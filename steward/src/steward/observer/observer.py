@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import threading
 from pathlib import Path
 
@@ -250,8 +251,11 @@ def _anomalies(es_objs: list[dict], matched: set[str], gt: list[dict], robot_pos
     for ent in es_objs:
         if ent.get("role") == "environment":
             continue
-        centre, size, yaw = _box(ent)
         cat = ent["category"]["value"]
+        # RoboCasa numbers floor slabs and their backing, and exposes both as objects.
+        if cat in {"floor", "floor_backing"} or re.match(r"floor_\d+(?:_|$)", cat):
+            continue
+        centre, size, yaw = _box(ent)
         name = f"{NAMES_ZH.get(cat, cat)} {ent['id']}"
         footprint = max(size[0], size[1])
         if robot_pose is not None and _within(centre, size, yaw, robot_pose["p"], -0.05):

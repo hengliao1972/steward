@@ -78,10 +78,22 @@ def test_switching_the_phase_level_changes_the_sensors_and_the_robot_follows(kit
         state = host.set_phase("phase1")
         assert state["level"] == "phase1" and host.sim.events[-1]["type"] == "phase/switch"
         assert host.sim.sensors("w:robot-1").get("imaging") == "rgbd"
-        _pump_until(host, lambda: runtime.perception_mode == "rgbd")
-        _pump_until(host, lambda: len(runtime.estimator.tracks) > 3)
-        assert all(t.voxels is not None for t in runtime.estimator.tracks.values()), \
-            "after the switch every object comes from the RGB-D pipeline"
+        def rgbd_tracks_ready():
+            # New tracks are registered before their point clouds are fused.
+            if not runtime._lock.acquire(blocking=False):
+                return False
+            try:
+                tracks = runtime.estimator.tracks
+                if runtime.perception_mode != "rgbd" or len(tracks) <= 3:
+                    return False
+                assert all(track.voxels is not None for track in tracks.values()), (
+                    "after the switch every object comes from the RGB-D pipeline"
+                )
+                return True
+            finally:
+                runtime._lock.release()
+
+        _pump_until(host, rgbd_tracks_ready)
         host.set_phase("phase0")
         _pump_until(host, lambda: runtime.perception_mode == "detections")
     finally:
