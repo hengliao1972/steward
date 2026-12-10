@@ -27,7 +27,10 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
+from steward.doro import (BASE_POLICY, DEEPSEEK_MODELS, DEFAULT_EFFORTS, DEFAULT_MAX_MODEL_CALLS, DEFAULT_MODEL, GEMINI_MODELS, RESPONSES_MODELS,
+                          DoroExperience, DoroTask, api_key_env, chat_models, experience_options, model_provider, task_outcome)
 from steward.ego.identity import EgoIdentity, EgoTarget
 from steward.ego.skill_catalog import PUBLIC_SKILLS
 from steward.embodiments import EMBODIMENTS
@@ -344,6 +347,11 @@ class ChatConfig:
     ego_api: str | None = None  # standalone chat clients without a World Host
     timeout_s: float = TURN_BUDGET_S  # wall seconds a turn may run before it is ended
     stop_wait_s: float = 15.0  # how long a stopped turn may take to end before a new task gives up on it
+    doro_home: Path | None = None
+    doro_policy: str = BASE_POLICY
+    doro_experience: Path | None = None
+    doro_max_model_calls: int | None = None
+    controller: str = "robot-1"
 
 
 @dataclass
@@ -363,6 +371,8 @@ class _Agent:
     session_id: str | None = None
     busy: bool = False
     turn_error: str | None = None
+    doro_outcome: dict | None = None
+    doro_task: DoroTask | None = None
     proc: subprocess.Popen | None = None
     cancellation: threading.Event | None = None
     # What the harness is waiting on during a busy turn: ``llm`` while the model answers,
@@ -393,8 +403,11 @@ class _Entry:
 
 
 class HarnessChat:
-    def __init__(self, config: ChatConfig | None, wca_url: Callable[[], str]):
+    def __init__(self, config: ChatConfig | None, wca_url: Callable[[], str], scenario_verdict=None):
+        self._scenario_verdict = scenario_verdict
+        self._experience_choice = "default"
         self.config = config
+        self.controller = "robot-1"
         self._lock = threading.Lock()
         self._entries: list[_Entry] = []
         self._next_id = 1
@@ -420,6 +433,48 @@ class HarnessChat:
             on_failure=lambda message: self._robot_alert(message),
             extra_reason=self._robot_unavailable)
 
+        if config.controller != "robot-1":
+            self.select_controller(config.controller)
+
+    def validate_controller(self, controller: str) -> None:
+        """Check a requested controller before disrupting the active episode."""
+        if controller not in ("robot-1", "doro-bot"):
+            raise HttpError(400, f"unknown controller: {controller}")
+        if controller == self.controller:
+            return
+        if not self.config:
+            raise HttpError(503, "robot chat is disabled")
+        home, profile = ((self.config.doro_home, "doro") if controller == "doro-bot"
+                         else (self.config.robot_home, "ego"))
+        if home is None or not (home / "profiles" / profile / "package.json").is_file():
+            raise HttpError(503, f"{controller} profile missing; run setup-dsh-profiles")
+
+    def select_controller(self, controller: str) -> None:
+        """Select a fresh controller session while the host has paused robot task admission."""
+        self.validate_controller(controller)
+        with self._lock:
+            agent = self.agents["robot"]
+            if agent.busy:
+                raise HttpError(409, "a robot turn is still running")
+            self.controller = controller
+            doro = controller == "doro-bot"
+            agent.home = self.config.doro_home if doro else self.config.robot_home
+            agent.profile = "doro" if doro else "ego"
+            agent.cwd = agent.home / "workspace" if agent.home else self.config.cwd
+            agent.session_id = agent.turn_error = None
+            agent.doro_task = agent.doro_outcome = None
+            self._refresh_robot_brief()
+
+    def _refresh_robot_brief(self) -> None:
+        agent = self.agents["robot"]
+        identity = self._robot_target.identity if self._robot_target else None
+        if self.controller == "doro-bot":
+            agent.label = "doro-bot"
+            agent.brief = self.config.doro_policy + "\n\n" + ROBOT_FOLLOW_UP
+        else:
+            agent.label = identity.robot_id.removeprefix("w:") if identity else "机器人"
+            agent.brief = robot_brief(identity)
+
     @property
     def robot_endpoint(self) -> str | None:
         """The current console target's API URL, if attached."""
@@ -436,12 +491,12 @@ class HarnessChat:
             agent = self.agents["robot"]
             if agent.busy:
                 raise HttpError(409, "cannot change robot while a turn is running")
-            identity = target.identity if target else None
             self._robot_target = target
-            agent.label = identity.robot_id.removeprefix("w:") if identity else "机器人"
-            agent.brief = robot_brief(identity)
+            self._refresh_robot_brief()
             agent.session_id = None
             agent.turn_error = None
+            agent.doro_outcome = None
+            agent.doro_task = None
             self._seen_alerts.clear()
 
     def suspend_robot(self) -> None:
@@ -489,9 +544,113 @@ class HarnessChat:
             messages = [e.to_dict() for e in self._entries if e.id > since]
             if robot and target == self._robot_target:
                 agents["robot"].update(robot)
+            if self.controller == "doro-bot":
+                default = self._doro_default_model()
+                agents["robot"]["defaultMaxModelCalls"] = self._doro_budget()
+                agents["robot"]["modelOptions"] = {"default": default, "models": chat_models(default),
+                                                   "featured": RESPONSES_MODELS, "deepseek": DEEPSEEK_MODELS, "gemini": GEMINI_MODELS}
         return {"agents": agents, "messages": messages}
 
-    def send(self, key: str, text: str) -> dict:
+    def _experience_options(self, home: Path, workspace: Path, settings: dict) -> dict[str, DoroExperience]:
+        options = experience_options(home)
+        if self.config.doro_experience is not None:
+            default = DoroExperience(self.config.doro_experience.resolve(), None)
+        elif settings.get("DORO_EXPERIENCE_FILE"):
+            default = DoroExperience((workspace / settings["DORO_EXPERIENCE_FILE"]).resolve(), None)
+        else:
+            return options
+        latest = options.pop("default")
+        return {"default": default, "latest": latest, **options}
+
+    def select_experience(self, choice: str) -> dict:
+        """Select the source for subsequent Doro tasks on this console."""
+        with self._lock:
+            if self.controller != "doro-bot":
+                raise HttpError(409, "当前控制器未使用 Doro 经验")
+            agent = self.agents["robot"]
+            settings = load_env_file(self.config.env_file) | os.environ
+            options = self._experience_options(agent.home, agent.cwd, settings)
+            if not isinstance(choice, str) or choice not in options:
+                raise HttpError(400, "请选择列表中的经验")
+            try:
+                options[choice].text()
+            except (OSError, UnicodeError) as error:
+                raise HttpError(409, "无法读取所选经验文件") from error
+            self._experience_choice = choice
+        return {"selected": choice}
+
+    def doro_context(self, task_id: str, after: int) -> dict:
+        """Return shared lessons and only the admitted task's trajectory, including while it is running."""
+        with self._lock:
+            agent = self.agents.get("robot")
+            if self.controller != "doro-bot" or agent is None or agent.home is None:
+                raise HttpError(404, "当前控制器没有 Doro 任务记录")
+            task = agent.doro_task
+            home, workspace = agent.home, agent.cwd
+            selected = self._experience_choice
+            status = ("running" if agent.busy else "error" if agent.turn_error else
+                      "stopped" if agent.cancellation else (agent.doro_outcome or {}).get("reason", "ended"))
+            settings = load_env_file(self.config.env_file) | os.environ
+        options = self._experience_options(home, workspace, settings)
+        try:
+            experience = options[selected]
+            lessons = {**experience.source(), "text": experience.text()}
+        except (KeyError, OSError, UnicodeError):
+            lessons = {"error": "无法读取所选经验文件，请重新选择"}
+        memory = None
+        if task is not None:
+            try:
+                memory = task.memory_page(task_id, after) | {"status": status}
+            except OSError:
+                memory = {"id": task.memory.stem, "file": task.memory.name, "instruction": task.instruction,
+                          "experience": task.experience.source(), "status": status, "error": "无法读取本任务的 Memory"}
+        if memory is not None:
+            memory["maxModelCalls"] = task.max_model_calls
+        return {"experience": lessons, "selected": selected, "memory": memory,
+                "options": [{"id": key, **source.source()} for key, source in options.items()]}
+
+    def _doro_default_model(self) -> str:
+        settings = load_env_file(self.config.env_file) | os.environ
+        return settings.get("DORO_MODEL") or DEFAULT_MODEL
+
+    def _doro_budget(self, requested: int | None = None) -> int:
+        value = requested if requested is not None else self.config.doro_max_model_calls
+        if value is None:
+            settings = load_env_file(self.config.env_file) | os.environ
+            raw = settings.get("DORO_MAX_MODEL_CALLS", str(DEFAULT_MAX_MODEL_CALLS))
+            value = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 16 else 0
+        if type(value) is not int or not 1 <= value <= 2**53 - 1:
+            raise HttpError(400, "模型调用上限须为正的安全整数")
+        return value
+
+    def _model_patch(self, key: str, model: str | None, effort: str | None) -> str:
+        """Resolve one message's choice to an isolated headless-runner overlay."""
+        if model is None and effort is None:
+            return ""
+        if key != "robot" or self.controller != "doro-bot":
+            raise HttpError(400, "模型和思考强度仅适用于 Doro 对话。")
+        default = self._doro_default_model()
+        models = chat_models(default)
+        if model is None:
+            model = default
+        if not isinstance(model, str) or model not in models:
+            raise HttpError(400, "请选择 Doro 模型列表中的模型。")
+        if effort is not None and effort not in models[model]:
+            raise HttpError(400, f"{model} 不支持所选思考强度。")
+        provider = model_provider(model)
+        patch = f"- id: agent-default-model\n  config:\n    provider: {provider}\n    model: {json.dumps(model)}\n"
+        effort = effort or DEFAULT_EFFORTS.get(model)
+        if effort is not None:
+            patch += f"    reasoningEffort: {json.dumps('off' if effort == 'none' else effort)}\n"
+        return patch
+
+    def _check_selected(self, key: str, controller: str | None) -> None:
+        if key == "robot" and controller is not None and controller != self.controller:
+            raise HttpError(409, "the active robot controller changed")
+
+    def send(self, key: str, text: str, *, controller: str | None = None,
+             model: str | None = None, reasoning_effort: str | None = None, max_model_calls: int | None = None) -> dict:
+        submitted = text
         text = (text or "").strip()
         if not text:
             raise HttpError(400, "message is empty")
@@ -499,19 +658,48 @@ class HarnessChat:
             raise HttpError(400, f"unknown chat target {key!r}; use one of {sorted(self.agents)}")
         agent = self.agents[key]
         with self._lock:
+            self._check_selected(key, controller)
+            if max_model_calls is not None and agent.profile != "doro":
+                raise HttpError(400, "模型调用上限仅适用于 Doro 任务")
+            model_patch = self._model_patch(key, model, reasoning_effort)
             reason = self.unavailable_reason(key)
             if reason:
                 raise HttpError(503, reason)
+            if key == "robot" and self.controller == "doro-bot":
+                settings = load_env_file(self.config.env_file) | os.environ
+                key_env = api_key_env(model or settings.get("DORO_MODEL") or DEFAULT_MODEL, settings)
+                if not settings.get(key_env):
+                    raise HttpError(503, f"请在服务器环境变量或 steward/.env 中配置 {key_env}，再发送消息。")
             if agent.busy:
                 raise HttpError(409, f"{agent.label} is still working on the previous message")
+            verdict = None
+            if agent.profile == "doro":
+                if self._scenario_verdict:
+                    verdict = self._scenario_verdict(submitted)
+                memory = (agent.home / "doro-memory" / f"{uuid4().hex}.jsonl").resolve()
+                options = self._experience_options(agent.home, agent.cwd, settings)
+                if self._experience_choice not in options:
+                    raise HttpError(409, "所选经验已移除，请重新选择")
+                source = options[self._experience_choice]
+                try:
+                    lessons = source.text()
+                except (OSError, UnicodeError) as error:
+                    raise HttpError(409, "无法读取所选经验文件，请重新选择") from error
+                agent.doro_task = DoroTask(memory, text, source, self._doro_budget(max_model_calls), lessons)
             agent.busy = True
             agent.cancellation = None
             agent.turn_error = None
+            agent.doro_outcome = None
             self._set_wait(agent, "llm")
             entry = self._add(key, "user", text)
             first = agent.session_id is None
-        threading.Thread(target=self._run, args=(agent, text, first), name=f"chat-{key}", daemon=True).start()
+        threading.Thread(target=self._run, args=(agent, text, first, model_patch, verdict), name=f"chat-{key}", daemon=True).start()
         return {"accepted": True, "id": entry.id}
+
+    def robot_transcript(self) -> list[dict]:
+        """Return the current console window of robot messages and tool results."""
+        with self._lock:
+            return [entry.to_dict() for entry in self._entries if entry.agent == "robot"]
 
     def turn_status(self, key: str) -> tuple[bool, str | None, str | None]:
         """Return whether the target is busy, its latest turn error, and its session ID."""
@@ -519,14 +707,16 @@ class HarnessChat:
             agent = self.agents[key]
             return agent.busy, agent.turn_error, agent.session_id
 
-    def reset(self, key: str) -> dict:
+    def reset(self, key: str, *, controller: str | None = None) -> dict:
         agent = self.agents.get(key)
         if agent is None:
             raise HttpError(400, f"unknown chat target {key!r}")
         with self._lock:
+            self._check_selected(key, controller)
             if agent.busy:
                 raise HttpError(409, "cannot start a new conversation while a message is running")
             agent.session_id = None
+            agent.doro_task = agent.doro_outcome = None
             self._add(key, "system", f"已开始新的 {agent.label} 会话")
         return {"reset": True}
 
@@ -538,13 +728,15 @@ class HarnessChat:
             for agent in self.agents.values():
                 if not agent.busy:
                     agent.session_id = None
+                    agent.doro_task = agent.doro_outcome = None
 
-    def cancel(self, key: str) -> dict:
+    def cancel(self, key: str, *, controller: str | None = None) -> dict:
         """Stop the running turn of one harness; robot control is released when the turn ends."""
         agent = self.agents.get(key)
         if agent is None:
             raise HttpError(400, f"unknown chat target {key!r}")
         with self._lock:
+            self._check_selected(key, controller)
             proc = agent.proc
             if not agent.busy or proc is None or proc.poll() is not None or agent.cancellation is not None:
                 return {"stopped": False}
@@ -675,23 +867,39 @@ class HarnessChat:
             agent.turn_error = text
             self._add(agent.key, "error", text)
 
-    def _run(self, agent: _Agent, text: str, first: bool) -> None:
+    def _run(self, agent: _Agent, text: str, first: bool, model_patch: str, verdict=None) -> None:
         cfg = self.config
         fd, name = tempfile.mkstemp(prefix=f"steward-{agent.key}-", suffix=".yml")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(agent.patch())
+            fh.write(agent.patch() + model_patch)
         patch = Path(name)
         args = [str(cfg.dsh), "--profile", agent.profile, "--patch", str(patch), "--json"]
         if agent.session_id:
             args += ["--session-id", agent.session_id]
         args.append("-")
-        if _assembly_enabled():
+        if agent.profile == "doro":
+            env = load_env_file(cfg.env_file) | os.environ | {"DSH_HOME": str(agent.home)}
+            memory = agent.doro_task.memory
+            env["DORO_MEMORY_FILE"] = str(memory)
+            env["DORO_EXPERIENCE_FILE"] = ""
+            env["DORO_MAX_MODEL_CALLS"] = str(agent.doro_task.max_model_calls)
+        elif _assembly_enabled():
             env = harness_environment(load_env_file(cfg.env_file)) | {"DSH_HOME": str(agent.home)}
         else:
             env = os.environ | load_env_file(cfg.env_file) | {"DSH_HOME": str(agent.home)}
+        runtime_bin = cfg.cwd / "var" / "runtime" / "bin"
+        node = runtime_bin / ("node.exe" if os.name == "nt" else "node")
+        if node.is_file() and os.access(node, os.X_OK):
+            env["PATH"] = os.pathsep.join((str(runtime_bin.resolve()), env.get("PATH", os.defpath)))
         stderr_tail: list[str] = []
         controlled = False
+        lessons_file = None
         try:
+            if agent.profile == "doro" and agent.doro_task.experience.path is not None:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as fh:
+                    lessons_file = Path(fh.name)
+                    fh.write(agent.doro_task.experience_text)
+                env["DORO_EXPERIENCE_FILE"] = str(lessons_file)
             if agent.before_turn is not None:
                 agent.before_turn()
                 controlled = True
@@ -701,7 +909,7 @@ class HarnessChat:
                                                  encoding="utf-8", errors="replace",  # dsh speaks UTF-8; the Windows
                                                  start_new_session=True)  # locale (GBK) would kill the reader
             prefix = agent.brief if first else agent.follow_up
-            if first and agent.key == "robot":
+            if first and agent.key == "robot" and self.controller == "robot-1":
                 # Reflection quotes the text after the last follow_up marker as the instruction.
                 prefix = prefix.removesuffix(agent.follow_up) + capabilities_digest(agent.home) + agent.follow_up
             err_reader = threading.Thread(target=lambda: stderr_tail.extend(proc.stderr), daemon=True)
@@ -723,18 +931,57 @@ class HarnessChat:
                     if not timed_out and agent.cancellation is None:
                         raise
                 last_text: str | None = None
+                received_final = False
+                blocked = False
                 for line in proc.stdout:
-                    last_text = self._ingest(agent, line, last_text)
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(event, dict):
+                        received_final |= event.get("type") == "final"
+                        if event.get("type") == "status" and event.get("phase") == "turn_end":
+                            blocked = (event.get("reason") or {}).get("kind") == "blocked"
+                        last_text = self._ingest(agent, event, last_text)
                 code = proc.wait()
             finally:
                 timer.cancel()
             err_reader.join(2)
-            if timed_out:
+            if timed_out and self.controller == "doro-bot" and agent.key == "robot":
+                self._report(agent, f"Doro exceeded its {cfg.timeout_s:g} second turn budget")
+            elif timed_out:
                 with self._lock:
                     self._add(agent.key, "system",
                               f"{agent.label} 回合预算（{cfg.timeout_s:.0f} 秒）到时，本轮已按设计结束，非异常")
-            elif code != 0 and code != -15 and agent.cancellation is None:
-                detail = "".join(stderr_tail[-6:]).strip() or f"exit code {code}"
+            elif (agent.profile == "doro" and received_final and agent.cancellation is None
+                  and (code == 0 or (code == 1 and blocked))):
+                try:
+                    outcome = task_outcome(memory)
+                    if blocked and outcome["reason"] != "model_call_limit":
+                        raise ValueError("Doro task blocked before completion")
+                except (OSError, ValueError) as exc:
+                    self._report(agent, f"Doro 任务记录不完整：{exc}")
+                else:
+                    if verdict is not None:
+                        try:
+                            row = verdict()
+                            if row is not None:
+                                directory = memory.parent.parent / "doro-verdicts"
+                                directory.mkdir(parents=True, exist_ok=True)
+                                destination = directory / (memory.stem + ".json")
+                                temporary = destination.with_suffix(".tmp")
+                                temporary.write_text(json.dumps(row | {"doroOutcome": outcome}, ensure_ascii=False) + "\n", encoding="utf-8")
+                                temporary.replace(destination)
+                        except (OSError, ValueError, RuntimeError) as error:
+                            self.post_note(agent.key, f"本轮 World 评分未能保存：{error}")
+                    with self._lock:
+                        agent.doro_outcome = outcome
+                        self._add(agent.key, "system", outcome["summary"])
+            elif agent.cancellation is None and (agent.profile == "doro" or code != -15) and (code != 0 or not received_final):
+                detail = "".join(stderr_tail[-6:]).strip()
+                if not detail:
+                    detail = (f"exit code {code}" if code else
+                              "DSH 启动器退出时没有返回完成事件，请检查服务使用的 Node.js 版本和启动配置。")
                 self._report(agent, f"{agent.label} 运行失败：{detail}")
                 if agent.on_failure is not None:
                     agent.on_failure(f"{agent.label} 运行失败：{detail[-400:]}")
@@ -744,11 +991,18 @@ class HarnessChat:
             self._report(agent, f"无法启动 {agent.label}：{exc}")
         finally:
             patch.unlink(missing_ok=True)
+            if lessons_file is not None:
+                lessons_file.unlink(missing_ok=True)
             with self._lock:
                 cancellation = agent.cancellation
             if cancellation is not None:
                 cancellation.wait()
             if controlled and agent.after_turn is not None:
+                if agent.profile == "doro":
+                    try:
+                        call("POST", f"{self.robot_endpoint}/skill/stop", {})
+                    except (HttpError, OSError) as exc:
+                        self._report(agent, f"结束 Doro 任务时无法确认机器人已停止：{exc}")
                 try:
                     agent.after_turn()
                 except (HttpError, OSError) as exc:
@@ -794,11 +1048,7 @@ class HarnessChat:
                 return value.strip()[:80]
         return None
 
-    def _ingest(self, agent: _Agent, line: str, last_text: str | None) -> str | None:
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            return last_text
+    def _ingest(self, agent: _Agent, event: dict, last_text: str | None) -> str | None:
         kind = event.get("type")
         with self._lock:
             if kind == "session":

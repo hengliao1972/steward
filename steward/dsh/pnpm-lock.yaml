@@ -75,6 +75,24 @@ importers:
         specifier: ^6.0.3
         version: 6.0.3
 
+  packages/dsh-bundle-doro:
+    dependencies:
+      '@deepseek-ai/dsh-llm':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)
+      '@deepseek-ai/dsh-tools':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(216a232736cc22d421973382c4e97320)
+      '@steward/dsh-ego-runtime-client':
+        specifier: workspace:*
+        version: link:../dsh-ego-runtime-client
+      '@steward/dsh-robot-safety':
+        specifier: workspace:*
+        version: link:../dsh-robot-safety
+      '@steward/dsh-tool-ego':
+        specifier: workspace:*
+        version: link:../dsh-tool-ego
+
   packages/dsh-bundle-ego:
     dependencies:
       '@steward/dsh-ego-reflection':

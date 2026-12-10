@@ -252,10 +252,11 @@ class PiperIK:
     # --------------------------------------------------------------------- ik
     def solve(self, arm: str, position: list[float], orientation: list[float] | None = None,
               q_init: list[float] | None = None, iterations: int = 120,
-              tolerance: float = 5e-3, orientation_tolerance: float = 0.05) -> list[float]:
+              tolerance: float = 5e-3, orientation_tolerance: float = 0.05, *, avoid_self: bool = False) -> list[float]:
         """Joint angles (6) that put the arm's end-effector at ``position`` (metres, world).
 
         ``orientation`` is a wxyz quaternion; when omitted only position is constrained.
+        With ``avoid_self``, apply the body's configured collision pairs at every IK iteration.
         Raises :class:`IkError` when the goal is unreachable within ``tolerance``.
         """
         arm = self._check(arm)
@@ -279,11 +280,12 @@ class PiperIK:
         self._posture.set_target(self.data.q)
         tasks = [task, self._posture]
 
+        limits = [self._limit, spec["avoid"]] if avoid_self else [self._limit]
         best, best_err, oerr = None, float("inf"), 0.0
         for _ in range(iterations):
             try:
                 velocity = mink.solve_ik(self.data, tasks, self.dt, solver="daqp",
-                                         limits=[self._limit], constraints=[self._freeze[arm]])
+                                         limits=limits, constraints=[self._freeze[arm]])
             except mink.NoSolutionFound as exc:  # solver gave up: report the best pose so far
                 raise IkError(f"{arm} arm IK found no solution toward {list(position)}") from exc
             self.data.integrate_inplace(velocity, self.dt)

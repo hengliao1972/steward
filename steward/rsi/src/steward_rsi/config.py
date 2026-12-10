@@ -188,7 +188,8 @@ def _path(base: Path, value: str | None) -> Path | None:
     return path if path.is_absolute() else (base / path).resolve()
 
 
-def _provider(data: dict, name: str) -> ProviderConfig:
+def provider_config(data: dict, name: str) -> ProviderConfig:
+    """Read a selected provider's model, endpoint and request options."""
     defaults = PROVIDER_DEFAULTS[name]
     table = _section(data, name)
     where = f"[{name}]"
@@ -359,7 +360,7 @@ def parse(data: dict, path: Path) -> Config:
     if controller.provider == "openai_compat" and task.backend != "benchmark" and not run.isolate_harness:
         raise ConfigError('[controller].provider = "openai_compat" writes the model into each episode\'s '
                           'Harness copy and needs [run].isolate_harness = true')
-    return Config(path=path, advisor=_provider(data, provider), machine=machine, task=task, run=run,
+    return Config(path=path, advisor=provider_config(data, provider), machine=machine, task=task, run=run,
                   repo_root=repo_root, output_dir=output_dir, language=language,
                   controller=controller, gate=gate)
 

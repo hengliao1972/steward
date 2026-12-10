@@ -45,7 +45,7 @@ UNRECORDED = frozenset({
 
 
 def ego_api(runtime: EgoRuntime, port: int = 0, bind_wait_s: float = 0.0, *,
-            robot_identity: dict | None = None) -> JsonServer:
+            robot_identity: dict | None = None, body_controls: bool = False) -> JsonServer:
     """Serve an Ego Runtime and advertise its capabilities when its robot identity is known."""
     def guarded(route, fn):
         def wrapped(q, b):
@@ -70,6 +70,13 @@ def ego_api(runtime: EgoRuntime, port: int = 0, bind_wait_s: float = 0.0, *,
         method, path = route
         return lambda q, b: runtime.apply({"method": method, "path": path, "query": q, "body": b}, lambda: fn(q, b))
 
+    if body_controls:
+        from steward.ego.work_block import BodyControls
+
+        if not robot_identity:
+            raise ValueError("Body controls require an identified robot port")
+        runtime.body_controls = BodyControls(runtime, robot_identity, _body_joints(runtime))
+        runtime.executor.run_work_block = runtime.body_controls.execute
     routes = _routes(runtime)
     if getattr(runtime, "_is_universal", False) or getattr(runtime, "_is_direct_macro", False):
         routes[("POST", "/ego/observe")] = lambda q, b: runtime.observe(b)
@@ -98,6 +105,21 @@ def ego_api(runtime: EgoRuntime, port: int = 0, bind_wait_s: float = 0.0, *,
                                       fixed_heading=getattr(runtime, "fixed_heading", False),
                                       head_recording="head_camera" in sensors and ("POST", "/ego/rgb/record/start") in routes,
                                       prediction=("POST", "/ego/predict") in routes)
+        from steward.embodiments import EMBODIMENTS
+
+        guide = EMBODIMENTS.get(identity.embodiment, {}).get("description")
+        body = {**identity.to_dict(), "guide": guide, "sensors": sorted(sensors), "joints": _body_joints(runtime)}
+        if body_controls:
+            body["controls"] = runtime.body_controls.fields
+            body["maxBlockActions"] = runtime.config.block_max_actions
+            if hasattr(runtime, "print_grid"):
+                body["printGrid"] = True
+            body["feedbackSignals"] = {"tcpFrame": "base (+X forward, +Y left, +Z up)",
+                                       "surfaceContact": "unavailable", "holding": "per-gripper",
+                                       "cameraFrames": sorted(camera for camera, (_, sensor) in runtime.estimator.cameras.items()
+                                                              if sensor["kind"] in ("rgb", "rgbd") and
+                                                              (runtime.config.cameras is None or camera in runtime.config.cameras))}
+        handlers[("GET", "/ego/body")] = lambda q, b: body
         identity.add_routes(handlers)
     if _assembly_enabled():
         import json
@@ -131,7 +153,23 @@ def replay(runtime: EgoRuntime, inputs: list[dict]) -> None:
             pass
 
 
+def _body_joints(runtime):
+    return [{"id": joint["id"], "type": joint["type"]["value"], "limits": joint["limits"]["value"]}
+            for joint in runtime.estimator.robot_model["body"]["joints"] if "limits" in joint]
+
+
 def _routes(runtime: EgoRuntime) -> dict:
+    controls = getattr(runtime, "body_controls", None)
+    block_routes = {
+        ("POST", "/body/preview"): lambda q, b: controls.preview(b["actions"]),
+        ("POST", "/body/execute"): lambda q, b: controls.start(b["actions"], b["requestId"], b.get("owner")),
+        ("POST", "/body/cancel"): lambda q, b: controls.cancel(b["requestId"], b.get("owner")),
+        ("GET", "/body/feedback"): lambda q, b: controls.feedback(),
+        ("POST", "/body/camera"): lambda q, b: runtime.observe_camera(b["camera"]),
+    } if controls is not None else {}
+    if controls is not None and hasattr(runtime, "print_grid"):
+        block_routes[("POST", "/body/print-grid")] = lambda q, b: runtime.print_grid(b["side"], b["widthM"])
+
     def report(b):
         message = str(b.get("message", "")).strip()
         if not message:
@@ -160,6 +198,7 @@ def _routes(runtime: EgoRuntime) -> dict:
 
     if _assembly_enabled():
         return {
+            **block_routes,
             ("GET", "/ego/localization"): lambda q, b: runtime.localization_status(),
             ("GET", "/ego/localization/preview"): lambda q, b: runtime.localization_preview(q.get("episode"), q.get("version")),
             ("GET", "/ego/segmentation"): lambda q, b: {
@@ -210,6 +249,7 @@ def _routes(runtime: EgoRuntime) -> dict:
         }
     else:
         return {
+            **block_routes,
             ("GET", "/ego/localization"): lambda q, b: runtime.localization_status(),
             ("GET", "/ego/localization/preview"): lambda q, b: runtime.localization_preview(q.get("episode"), q.get("version")),
             ("GET", "/ego/segmentation"): lambda q, b: {

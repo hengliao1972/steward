@@ -117,6 +117,12 @@ class RuntimeConfig:
     relocate_fallback_score: float = 0.55
     relocate_max_dz_m: float = 0.12  # an instance this far off in height is a different thing
     fresh_look_every_s: float = 10.0  # a retried pick of the same target reuses the last look
+    block_max_actions: int = 32
+    block_navigation_span_m: float = 30.0
+    block_linear_tol_m: float = 0.01
+    block_angular_tol_rad: float = 0.01
+    block_aperture_tol_m: float = 0.002
+    block_settle_s: float = 12.0  # simulated seconds for a body setpoint to reach its encoder target
     redock_max_m: float = 0.12  # a correction this small is folded into the plan; larger re-plans
     # Robot-side segmentation (frames without instance masks): a frame is segmented when the camera
     # moved or turned this much since the last segmented frame and at least ``keyframe_min_s`` of
@@ -322,6 +328,10 @@ class RobotLink:
             """One RGB-D frame (``npz``) of ``camera`` (None: the primary one) when the world provides
             raw imaging instead of detections."""
             return call("GET", f"{self.url}/sensors/rgbd" + ("" if camera is None else f"?camera={camera}"))
+
+    def rgbd_snapshot(self, camera: str) -> bytes:
+        """Request one synchronized frame without starting a streaming camera worker."""
+        return call("GET", f"{self.url}/sensors/rgbd/snapshot?camera={camera}", timeout=60.0)
 
     def command(self, cmd: dict) -> None:
         if _assembly_enabled():
@@ -572,6 +582,7 @@ class EgoRuntime:
         self._roles: dict[str, str] = {}  # the latest role assignment, kept unless clearly outweighed
         self.activity: collections.deque[dict] = collections.deque(maxlen=ACTIVITY_MAX)
         self._activity_ids = itertools.count(1)
+        self.body_controls = None
         self.boot = uuid.uuid4().hex  # a console drops the activity it shows when this changes
         self._input_lock = threading.Lock()
         self.inputs: list[dict] = []  # Ego API requests as applied, with their world time (:meth:`apply`)
@@ -737,23 +748,7 @@ class EgoRuntime:
                 unmasked = [pair for pair in pairs if pair[0]["mask"] is None]
                 if unmasked and not self._segment(unmasked):
                     pairs = [pair for pair in pairs if pair[0]["mask"] is not None]
-                frames = [rgbd for rgbd, _whole in pairs]
-                localization_frames = self._localization_frames(frame, frames)
-                with self._lock:
-                    if self._new_episode(frame):
-                        self._restart()
-                    self._advance_localization(frame, localization_frames)
-                    frame = self._feedback_header(frame)
-                    pairs = [(self._feedback_frame(rgbd), self._feedback_frame(full)) for rgbd, full in pairs]
-                    frames = [rgbd for rgbd, _whole in pairs]
-                    self._keep_motion_belief()  # what a motion loop reads while this update runs
-                    if not frames:
-                        self.estimator.update_body(frame)
-                    for rgbd, full in pairs:
-                        self.estimator.update_rgbd(rgbd, defer=self._handoff(rgbd, frames))
-                        self._look_at_faces(full)
-                    self._publish_view_scene()
-                    self._keep_motion_belief()
+                self._fuse_camera_frames(frame, pairs)
                 return
             frame = {**frame, "cameras": [c for c in frame.get("cameras", []) if c["id"] in cameras],
                      "detections": [d for d in frame.get("detections", []) if d.get("camera") in cameras]}
@@ -768,6 +763,27 @@ class EgoRuntime:
                 self.estimator.update(frame)
                 self._publish_view_scene()
                 self._keep_motion_belief()
+
+    def _fuse_camera_frames(self, frame, pairs):
+        """Fuse one synchronized camera batch and publish its body and object estimates."""
+        frames = [rgbd for rgbd, _whole in pairs]
+        localization_frames = self._localization_frames(frame, frames)
+        with self._lock:
+            if self._new_episode(frame):
+                self._restart()
+            self._advance_localization(frame, localization_frames)
+            frame = self._feedback_header(frame)
+            pairs = [(self._feedback_frame(rgbd), self._feedback_frame(full)) for rgbd, full in pairs]
+            frames = [rgbd for rgbd, _whole in pairs]
+            self._keep_motion_belief()  # what a motion loop reads while this update runs
+            if not frames:
+                self.estimator.update_body(frame)
+            for rgbd, full in pairs:
+                self.estimator.update_rgbd(rgbd, defer=self._handoff(rgbd, frames))
+                self._look_at_faces(full)
+            self._publish_view_scene()
+            self._keep_motion_belief()
+        return pairs
 
     if _assembly_enabled():
         def _observe_decision(self, reason, skill=None):
@@ -1971,6 +1987,8 @@ class EgoRuntime:
         with self._lock:
             for obj in objects:
                 track = self.estimator.tracks.get(obj["id"])
+                if track is not None and self.body_controls is not None:
+                    obj["observedAt"] = track.last_seen
                 if track is not None and track.held and track.grasp_association is not None:
                     obj["graspAssociation"] = dict(track.grasp_association)
                 if track is not None and track.placement is not None:
@@ -2635,6 +2653,41 @@ class EgoRuntime:
                     result['errors'][camera] = type(exc).__name__
             return result
 
+    def _visible_segments(self, rgbd, camera, pose=None):
+        """Describe size-classified objects visible in a single RGB-D observation."""
+        visible = []
+        if pose is None:
+            with self._lock:
+                pose = self.estimator.camera_pose(rgbd["header"]["odometry"], camera)
+        for seg in segments(rgbd, pose):
+            centre, size, _ = box_of(seg.points)
+            probs = self.estimator.category_probs(size, centre[2] - size[2] / 2, seg.color, seg.invalid_frac,
+                                                  True, seg.semantics)
+            best = max(probs, key=probs.get)
+            visible.append({"category": best, "confidence": round(probs[best], 2), "categories": probs,
+                            "visibleExtentM": [round(float(v), 3) for v in size], "rangeM": round(seg.range, 2),
+                            "camera": camera})
+        return visible
+
+    def _camera_observation(self, frame, full, pose=None):
+        picture = Image.fromarray(full["rgb"])
+        picture.thumbnail((640, 480))
+        with io.BytesIO() as encoded:
+            picture.save(encoded, format="JPEG")
+            return {"t": full["header"]["stamp"], "camera": full["camera"],
+                    "visible": self._visible_segments(frame, full["camera"], pose),
+                    "jpeg": base64.b64encode(encoded.getvalue()).decode("ascii")}
+
+    def observe_camera(self, camera):
+        """Read one named RGB camera with detections from the same exposure."""
+        if camera not in self._cameras(self.link.sensors()):
+            raise ValueError(f"Unknown active camera {camera!r}")
+        full = decode_rgbd(self.link.rgbd(camera))
+        frame = decimated(full, self._perception_rows(full), self.config.depth_join)
+        if frame["mask"] is None and not self._segment([(frame, full)]):
+            raise RuntimeError(f"Segmentation unavailable for {camera}")
+        return self._camera_observation(self._feedback_frame(frame), full)
+
     def observe(self) -> dict:
         if _assembly_enabled():
             with self._observation_io:
@@ -2656,15 +2709,7 @@ class EgoRuntime:
                     if rgbd["mask"] is None and not self._segment([(rgbd, whole)]):
                         raise RuntimeError(f"the {camera} image could not be segmented: {self.segmentation['lastError']}")
                     rgbd = self._feedback_frame(rgbd)
-                    with self._lock:
-                        cam = self.estimator.camera_pose(rgbd["header"]["odometry"], camera)
-                    for seg in segments(rgbd, cam):
-                        centre, size, _ = box_of(seg.points)
-                        probs = self.estimator.category_probs(size, centre[2] - size[2] / 2, seg.color, seg.invalid_frac,
-                                                              True, seg.semantics)
-                        best = max(probs, key=probs.get)
-                        visible.append({"category": best, "confidence": round(probs[best], 2), "rangeM": round(seg.range, 2),
-                                        "camera": camera})
+                    visible.extend(self._visible_segments(rgbd, camera))
             else:
                 visible = []
                 for d in frame["detections"]:
@@ -3341,7 +3386,7 @@ class EgoRuntime:
             controller._observation_job = job
             return refresh(controller, job, plan, params)
 
-    def _fresh_look_latest(self, target_id: str, track) -> bool:
+    def _fresh_look_latest(self, target_id: str, track, camera_pose=None) -> bool:
         """Re-place the target from the perception loop's latest frame, read by itself.
 
         Without a segmenter URL there is no service to ask: phase1 worlds send anonymous instance
@@ -3358,7 +3403,7 @@ class EgoRuntime:
             believed = np.asarray(track.pos, float)
             if frame.get("mask") is not None:
                 what = "the frame's own masks"
-                centre = _anonymous_reading(frame, self.estimator.camera_pose(), believed, self.config)
+                centre = _anonymous_reading(frame, camera_pose or self.estimator.camera_pose(), believed, self.config)
             else:
                 what = "the frame's own detections"
                 cameras = [c["id"] for c in frame.get("cameras", []) if c["id"] in self.estimator.cameras] \

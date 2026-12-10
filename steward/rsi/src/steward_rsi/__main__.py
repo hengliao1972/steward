@@ -396,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=os.environ.get("STEWARD_RSI_CONFIG", "rsi.toml"),
                         help="configuration file (default: ./rsi.toml or $STEWARD_RSI_CONFIG)")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    from .doro import register_doro_round
+    register_doro_round(sub)
     p = sub.add_parser("check", help="validate configuration, keys and the advisor connection")
     p.add_argument("--offline", action="store_true", help="do not send the advisor test request")
     p.set_defaults(fn=cmd_check)

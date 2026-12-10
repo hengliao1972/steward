@@ -11,6 +11,7 @@ import glob
 import hashlib
 import json
 import os
+from pathlib import Path
 import threading
 import time
 
@@ -28,10 +29,12 @@ def session_files(robot_home: str) -> set[str]:
     return set(glob.glob(f"{robot_home}/sessions/*/*/session.v4.jsonl.zstd"))
 
 
-def _session_file(robot_home: str, exclude: frozenset[str]) -> str | None:
+def _session_file(robot_home: str, exclude: frozenset[str], session: str | None = None) -> str | None:
     """The newest DSH session file of the robot's Harness home that is not in ``exclude``."""
     files = session_files(robot_home) - exclude
-    return max(files, key=os.path.getmtime) if files else None
+    if session is not None:
+        files = {path for path in files if Path(path).parent.name == session}
+    return max(files, key=os.path.getmtime, default=None)
 
 
 def _decode(path: str) -> list[dict]:
@@ -141,3 +144,64 @@ def thinking_text(robot_homes: dict[str, str], robot: str, entry: str,
                 return {"id": entry, "text": text}
             break
     raise KeyError(entry)
+
+
+def _output_block(block: dict) -> dict | None:
+    if block["type"] == "text":
+        return {"type": "text", "text": block["text"]}
+    if block["type"] == "tool-call":
+        return {"type": "tool-call", "name": block.get("name", ""), "arguments": block["arguments"]}
+    return None
+
+
+def _attempt_output(stream: list[dict]) -> list[dict]:
+    """Public text and tool arguments received before an uncommitted model attempt ended."""
+    blocks = {}
+    for record in stream:
+        kind = record["type"]
+        if kind in ("text-chunks", "tool-call-chunks"):
+            index = record["index"]
+            if kind == "text-chunks":
+                blocks.setdefault(index, {"type": "text", "text": ""})["text"] += "".join(record["texts"])
+            else:
+                call = blocks.setdefault(index, {"type": "tool-call", "name": "", "arguments": ""})
+                if record.get("name"):
+                    call["name"] = record["name"]
+                call["arguments"] += "".join(record["args"])
+        elif kind == "chunk":
+            chunk = record["chunk"]
+            if chunk["type"] == "block-end":
+                block = _output_block(chunk["block"])
+                if block is not None:
+                    blocks[chunk["index"]] = block
+            elif chunk["type"] == "tool-call-delta":
+                call = blocks.setdefault(chunk["index"], {"type": "tool-call", "name": "", "arguments": ""})
+                if chunk.get("name"):
+                    call["name"] = chunk["name"]
+                call["arguments"] += chunk["argumentsDelta"]
+    return [blocks[i] for i in sorted(blocks)]
+
+
+def doro_outputs(home: str, *, active: str | None, exclude: frozenset[str], session: str, after: int) -> dict:
+    """Read completed Doro calls after a session row cursor, including attempts with partial output."""
+    path = _session_file(home, exclude, active)
+    if path is None:
+        return {"session": None, "start": 0, "next": 0, "entries": []}
+    rows = _rows(path, time.monotonic() + _TIME_BUDGET_S)
+    selected = Path(path).parent.name
+    start = after if selected == session and 0 <= after <= len(rows) else 0
+    entries = []
+    for row in rows[start:]:
+        if row["type"] not in ("assistant/message", "assistant/attempt"):
+            continue
+        data = row["data"]
+        entry = {"turn": data["turn"], "step": data["step"]}
+        if row["type"] == "assistant/attempt":
+            entry.update(status="incomplete", blocks=_attempt_output(data["stream"]))
+        else:
+            msg = data["message"]
+            entry.update(status="interrupted" if data.get("interrupted") else "completed",
+                         model=msg.get("source", {}).get("model"),
+                         blocks=[part for b in msg["content"] if (part := _output_block(b)) is not None])
+        entries.append(entry)
+    return {"session": selected, "start": start, "next": len(rows), "entries": entries}

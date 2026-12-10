@@ -42,7 +42,7 @@ open http://127.0.0.1:7400/console   # 浏览器控制台：斜视主视图、�
 
 点击任一预览面板或用 Tab 聚焦：WASD 水平移动共用视角，Shift 加速，拖动原地转头，滚轮缩放。松开按键、焦点离开预览或按 Escape 停止移动，预设视角可回到场景中心。这些操作不移动机器人或其传感器相机。
 
-控制台的“当前思考”为每个分块标明模型步骤，用分隔线区分正文和后续工具调用，并突出最近一步。突出显示表示最近记录的步骤，不代表模型仍在生成。每段不超过2000字符时原样显示，超出时保留末尾2000字符、标明已截断，并提供展开／收起入口。全文通过 `GET /console/thinking?robot=<id>&entry=<id>` 按需读取；同一记录的展开状态在轮询刷新时保留，离开可见记录窗口后清除。读取失败保留预览并提供重试；场景重置后，旧会话也不能通过全文接口读取。
+robot-1 控制台的“当前思考”为每个分块标明模型步骤，用分隔线区分正文和后续工具调用，并突出最近一步。突出显示表示最近记录的步骤，不代表模型仍在生成。每段不超过2000字符时原样显示，超出时保留末尾2000字符、标明已截断，并提供展开／收起入口。全文通过 `GET /console/thinking?robot=<id>&entry=<id>` 按需读取；同一记录的展开状态在轮询刷新时保留，离开可见记录窗口后清除。读取失败保留预览并提供重试；场景重置后，旧会话也不能通过全文接口读取。
 
 聊天回合预算包含向 Harness 进程发送提示词的时间。操作员取消机器人回合时，Steward 会先请求停止动作，再交还机器人控制权。
 
@@ -63,6 +63,52 @@ Cobot 头部相机光心位于底盘中心前方 0.33 m，超出升降机构碰�
 AgileX 在停靠成功前保持机械臂姿态。放置规划检查目标腕姿及从实测关节状态出发的 IK 连续性，但不代替完整碰撞或动力学规划。操作成功且双手空闲时，双臂各六个关节归零后任务才完成，升降轴和夹爪开度保持不变。任一手持物或抓着把手时不归位；失败和停止也不启动归位。归位失败与已完成的动作分别报告。
 
 传入 `--misnames-config ''` 会禁用名称映射。缺少映射时切换到 `phase0-misnamed` 会被拒绝，当前世界和后续 Episode 保留原感知级别。
+
+## Doro 控制器
+
+在内层 `steward/` 目录运行 `./scripts/setup-dsh-profiles.sh`（Windows 使用 `./scripts/setup-dsh-profiles.ps1`）。在服务器环境或 `steward/.env` 中配置所选模型的密钥。OpenAI 使用 `OPENAI_API_KEY`，DeepSeek 使用 `DEEPSEEK_API_KEY`，Google Gemini 使用 `GEMINI_API_KEY`。Gemini 也接受 `GOOGLE_API_KEY`，两个 Google 密钥同时存在时优先用后者。Doro 默认使用 `gpt-6.2-sol`，可用 `DORO_MODEL` 更改。四个 OpenAI 主力模型使用 Responses，其他 OpenAI 预设使用 Chat Completions。OpenAI 网关通过 `DORO_OPENAI_BASE_URL` 配置。Gemini 使用原生流式 GenerateContent 和函数调用。Gemini 网关通过 `DORO_GEMINI_BASE_URL` 配置，地址包含 API 版本，默认是 `https://generativelanguage.googleapis.com/v1beta`。服务器环境变量优先于文件。控制台对话优先使用 `var/runtime/bin` 中的 Node，未安装时使用服务的 `PATH`。启动器失败时，对话框会显示错误。
+
+```sh
+.venv/bin/steward up --controller doro-bot --scenario test-size-select --no-dispatch-task
+```
+
+打开终端输出的控制台地址，切到机器人对话并发送任务。启用自动派发时，加载场景会向当前控制器发送场景任务。在 **智能体** 中选择控制器并点击 **加载** 即可切换。切换会结束当前机器人回合并开启新仿真局。Doro 固定使用 Phase 1 的 RGB-D 和匿名实例掩码。它的配置、会话和工作区位于 `var/dsh/doro-bot/`。可用 `--doro-harness` 指定其他 DSH 目录，用 `--doro-policy <文件>` 试用已保存的纯文本策略。
+
+Doro 控制台的“Doro 模型输出”按轮次和步骤展示当前会话的每次调用。每次返回后会追加完整正文、工具名和原始参数，并标记中断或未完成的调用。刷新页面可重读记录。控制台重启后，在开始新会话前可查看最近一次会话的输出。
+
+每次任务在同一局仿真中运行。Doro 在启动时读取本体实例的传感器、关节限位、可用手臂和动作。每次模型调用只能选择 `Plan`、`Explore`、`Reflect`、`Observe`、`Execute` 或 `Exit` 中的一项。Plan 预检有序的 `actions` 数组。`navigate` 动作必须提供 `x` 和 `y`。省略 `yaw` 时，目标朝向默认为当前朝向。Execute 将数组提交给同一本体实例，并返回已完成动作数和执行到的动作序号（从 1 起）。结果附带本体当前可读取的编码器和夹爪反馈。失败或停止时，该动作可能已部分执行，继续前可用 Observe 读取编码器和夹爪状态。一次回复请求多个工具时，整组请求都会被拒绝。已有策略文件请改用这六个决策名。
+
+Plan 可用 `verify` 指定对齐、靠近、持物、放置或表面接触。当 Execute 的动作及顺序与最近一次可行的 Plan 一致时，自动沿用该检查，返回计划步骤、剩余调用次数和证据判定（`met`、`not_met` 或 `unknown`）。移动臂报告底盘坐标系下实测关节对应的夹取点，工作块在操作夹爪后记录手部反馈。缺少接触信号、目标被遮挡或位置误差过大时返回 `unknown`。连续检查未成功且证据没有变化时，提示更换观测方法。放置检查省略 `toleranceM` 时，以观测到物体位于指定支撑面上为准；指定该值时，还要满足到支撑面中心的距离要求。把本工位交付和下一工位抓取分成两个动作块，松爪后可用 `Observe({"source":"state","verify":{"kind":"placed","target":"e:4","support":"e:9"}})` 根据 Ego 轨迹和夹爪反馈复核放置结果。将示例中的两个 ID 换成本次观测到的物体和支撑面。
+
+Steward-bot 操作带同尺度方形参考图的桌面拼图时，用 `Explore.printGrid` 指定每边片数和成品边长（米）。Doro 保存实拍盒盖，在四个方向比较拼片的 RGB-D 采样，报告可见印面、存在歧义的匹配和位置误差。得到桌面测量值后，`Plan.transfer.operation` 可选 `uncover`（开盖）、`decant`（倾倒）或 `next`（下一块）。Plan 逐项预检基础动作，`Execute.planStep` 执行一次已预检的工作块。抓空时在搬运前停下，松爪后由 `Reflect` 重新测量拼面。动作失败时先 Reflect，连续两个计划不可行时先 Explore，放置结果不确定时换视角复查。印面配准需要默认的 Phase 1 动作后相机快照。试提时先测量盒沿是否升高，确认后再倾倒；盒沿留在原位则先移开误夹的拼片。放置或翻面核验通过后，给 Reflect 传入 `prepareNext: true` 可预检下一块，将基础动作放入 `readyPlan`。用 `Execute(planStep=readyPlan.step)` 执行这次预检；实拍确认整盘对齐后，Reflect 建议 Exit。用 `--doro-experience config/experience/图案拼片配准与转移/experience.txt` 加载这套经验。DeepSeek 返回的工具参数 JSON 无法解析时，控制器会在动作下发前重试，并计入本轮调用预算。
+
+加载 Doro 场景会在新的仿真时钟上启动新的 Ego Runtime，即使机器人本体相同。Doro 在每局开始时，以及每次已执行的动作结束时，用每台已配置的相机各拍一帧 RGB-D。动作失败或中止也会拍摄，Execute 等待采样结束再返回。Observe 和 Plan 复用最近的画面，里程计、关节和夹爪反馈持续更新。采样失败时，可用 `Observe(source=sensors)` 重试。需要连续采样时，启动 `steward up` 加上 `--doro-continuous-cameras`。
+
+用 `Observe({"source":"sensors","camera":"head_camera"})` 选择本体提供的相机，可同时核对画面、候选类别、置信度和可见尺寸。支持图像的模型通过会话附件接收画面。检查依据目标轨迹的观测时间和配置项 `maxObservationAgeS` 判断视觉证据是否仍然有效。
+
+Doro 每轮任务默认最多调用模型 100 次。启动时可用 `--doro-max-model-calls N` 或 `DORO_MAX_MODEL_CALLS` 设置默认值。在控制台发送任务前填写「本轮调用上限」，或在 `POST /console/chat` 中传入正整数 `maxModelCalls`，即可单独设置这一轮。任务受理时固定上限，Memory 显示已用次数和剩余次数。用 `--doro-experience FILE` 加载 Verifier 提炼的只读经验。任务轨迹（Memory）保存在 Doro 主目录的 `doro-memory/` 下，Plan、Explore 和 Reflect 均可读取 Verifier 经验。Reflect 默认读取最近一次 Execute 的结果，也可用 `memoryStep` 指定 Execute 步骤，并将反思写入 Memory。批处理报告的 `doroOutcome` 记录轨迹路径、调用次数和退出原因。模型主动结束时标记为 `completed` 或 `gave_up`，达到上限时由 Harness 标记为 `model_call_limit`。World 独立评估任务结果。
+
+在 Doro 模式下，使用 **Experience** 面板的「后续任务使用」下拉框选择并预览经验。「跟随最新迭代」在最高编号的发布版和已保存的候选经验中按保存时间选择，选项中显示实际采用的名称。启动时若指定了经验文件，控制台会先使用它，仍可切换为跟随迭代。也可固定使用某个发布版或具名候选。将候选经验文本文件放在 Doro 主目录的 `doro-experience/candidates/` 下即可供选择。每轮任务使用受理时确定的经验正文。**Memory** 显示当前指令、本任务采用的经验，以及逐步写入的决策、观测、动作结果和反思。展开记录即可查看内容。开始新任务、新会话或新仿真局时，Memory 面板重置，旧轨迹继续保存在 `doro-memory/`。
+
+HTTP 客户端可向 `POST /wca/episode` 发送 `{"action":"load","scenario":"test-size-select","controller":"doro-bot"}` 切换到 Doro。用 `GET /console/state` 读取实际的 `controller` 和 `phase.level`。向 `POST /console/chat` 发送 `{"agent":"robot","controller":"doro-bot","message":"…"}` 可下达任务，向 `POST /console/chat/stop` 发送相同的 agent 和 controller 可停止任务。控制器已切换时，旧请求返回 HTTP 409。
+
+在机器人对话框下方选择**模型**和该模型支持的**思考强度**。**DeepSeek** 分组提供能读取相机图像的 `deepseek-flash` 和使用文本观测的 `deepseek-v4-pro`。两者均使用 DeepSeek Messages API，思考强度可选关闭、低、高（默认）和最高。使用兼容 Messages 的网关时可设置 `DEEPSEEK_BASE_URL`，默认地址为 `https://api.deepseek.com/anthropic`。**Google Gemini** 分组列出支持函数调用的型号，包括 Gemini 4 和 Robotics ER 2 Preview。模型的实际访问权限取决于 Google 项目。每条消息按界面上的设置继续当前对话，浏览器记住模型及其上次选择的强度。HTTP 客户端可随消息发送 `model` 和 `reasoningEffort`，并通过 `GET /console/chat` 的 `agents.robot.modelOptions` 查看选项。参见 [OpenAI 模型目录](https://developers.openai.com/api/docs/models)和 [Google Gemini 模型目录](https://ai.google.dev/gemini-api/docs/models)。
+
+### Doro RSI
+
+在内层 `steward/` 目录用 Steward 的 Python 环境运行策略对照评测。
+
+```sh
+PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-round --scenario test-size-select --seeds 17 23
+```
+
+基线策略在新的 Phase 1 仿真局中运行。Verifier 读取任务要求、Memory 中的决策和反馈，以及 World 的评分结果，分别写出候选策略（`v1.txt`）和可迁移的经验（`v1.experience.txt`）。候选版本在每局中读取同一份策略和经验，单独记录新的 Memory。可用 `--policy FILE` 和 `--experience FILE` 在其他场景复用任一版本。两个角色均使用所选模型及其提供方的密钥。选择 Gemini 时，文本 Verifier 调用 Google 在 `<DORO_GEMINI_BASE_URL>/openai` 下提供的 Chat Completions 接口。评测需要有评分器的场景和大于零的每局墙钟时限 `--timeout-s`。
+
+终端输出的 `comparison.json` 记录模型、策略哈希、逐种子判定及配对差值。每局目录单独保存世界评分 `episode.json`、控制台工具结果、Harness 会话和进程日志。运行被中断或失败时，部分结果保留在 `var/doro-rounds/` 或 `--output` 指定的目录。
+
+在有评分器的场景中，控制台每完成一轮，就将 World 评分保存到 `doro-verdicts/`，文件主名与本轮 Memory 相同。评分记录用户提交的指令（`task`）、场景预设指令（`scenarioTask`），以及本轮受理和结束时各项场景检查的结果。Verifier 在复盘时读取评分文件，机器人在执行时使用自身的传感器和工具反馈。批处理评分还会等待场景规定的稳定时间。控制台分别列出目标、里程碑和保护约束。可运行 `PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-review FILE [FILE ...]` 从已存档评估提炼候选经验，用 `--experience FILE` 指定要修订的旧经验。复盘或 `doro-round` 完成后，新经验会作为具名候选保存到所选的 Doro 主目录（`--harness`，默认 `var/dsh/doro-bot`）。下一次迭代从最新经验开始，也可用 `--experience FILE` 指定起点。用 `doro-review FILE --publish-home var/dsh/doro-bot` 可生成带编号的发布版。指定 `--doro-experience FILE` 或 `DORO_EXPERIENCE_FILE` 可在评测中使用固定来源。
+
+用 `PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-compare --baseline-steward OLD_STEWARD --experience FILE --model MODEL` 交叉对照两个已安装的 Harness 版本和两份 Experience，固定策略、模型、种子和调用上限。每套安装都需要独立的 Doro 工具包。默认场景包括同色碗大小选择、搬运马克杯、观察并报告碗的位置。报告任务按 World 坐标核对答案，容差为 0.10 米。`comparison.json` 逐局记录各项目标判定及观测确认的操作阶段。
 
 ## Merom 全屋场景
 

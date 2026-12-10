@@ -63,7 +63,7 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 import sapien.core as sapien
 from transforms3d.euler import euler2quat
-from transforms3d.quaternions import quat2mat
+from transforms3d.quaternions import mat2quat, quat2mat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -425,6 +425,8 @@ class SimplerPort:
         return self.R0 @ _rz(self.heading)
 
     def _arm_goal(self):
+        if isinstance(self.arm_goal, tuple):
+            return self.arm_goal
         v = self.arm_cmd
         Rp = self._plane()
         p = self.p0 + Rp @ np.array([TOOL_OFFSET + v["reach"], LATERAL, 0.0])
@@ -455,11 +457,17 @@ class SimplerPort:
         return {"state": "closed" if self.closed else "open", "holding": holding, "fingerQpos": [float(x) for x in q]}
 
     def identity(self) -> dict:
-        return {"robotId": "robot-1", "embodiment": BODY["id"]}
+        return {"robotId": "robot-1", "embodiment": BODY["id"], "tcpControl": "delta"}
 
     def proprioception(self) -> dict:
         g = self.gripper()
-        return {"stamp": float(self.t), "episode": f"simplerenv-{self.key}-{self.idx}", "joints": self.joints(),
+        p, R = self._tcp()
+        goal = self._arm_goal() if self.arm_goal is not None else None
+        return {"tcpInBase": {"p": (self.root_R.T @ (p - self.root_p)).tolist(),
+                              "q": mat2quat(self.root_R.T @ R).tolist()},
+                "tcpAtTarget": goal is not None and bool(np.linalg.norm(goal[0] - p) <= ARM_AT_TARGET_M
+                    and np.linalg.norm(_rotvec(goal[1] @ R.T)) <= ARM_AT_TARGET_RAD),
+                "stamp": float(self.t), "episode": f"simplerenv-{self.key}-{self.idx}", "joints": self.joints(),
                 "grippers": {"gripper": g}, "gripper": g}
 
     def intrinsics(self) -> dict:
@@ -518,6 +526,21 @@ class SimplerPort:
 
     # ---- commands: Steward's planar targets -> the official action ---------------------------------------------
     def command(self, cmd: dict) -> dict:
+        if set(cmd) == {"tcpHold"}:
+            self.arm_goal = None
+            return {"ok": True, "t": float(self.t)}
+        if set(cmd) == {"tcp"}:
+            from scipy.spatial.transform import Rotation
+            step = cmd["tcp"]
+            if step["action"] != "move_tcp_delta" or step["frame"] != "base":
+                raise Unsupported("Expected move_tcp_delta in the fixed root frame")
+            dp, dr = np.asarray(step["translation"], float), np.asarray(step["rotation"], float)
+            if dp.shape != (3,) or dr.shape != (3,) or not (np.isfinite(dp).all() and np.isfinite(dr).all()):
+                raise Unsupported("Invalid TCP delta")
+            p, R = self._tcp()
+            self.arm_cmd = {}
+            self.arm_goal = (p + self.root_R @ dp, Rotation.from_rotvec(self.root_R @ dr).as_matrix() @ R)
+            return {"ok": True, "t": float(self.t)}
         joints = dict(cmd.get("joints") or {})
         unknown = sorted(set(cmd) - {*PLANAR, "joints", "gripper", "base"}) + sorted(set(joints) - set(PLANAR))
         if unknown:

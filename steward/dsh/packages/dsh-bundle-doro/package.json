@@ -1,0 +1,18 @@
+{
+  "name": "@steward/dsh-bundle-doro",
+  "version": "0.0.1",
+  "private": true,
+  "description": "OpenAI, DeepSeek and Gemini controller for one Steward Ego Runtime.",
+  "type": "module",
+  "exports": { "./tools": "./tools.js", "./models": "./models.js" },
+  "files": ["cordis.patch.yml", "tools.js", "decisions.js", "evidence.js", "transfer.js", "models.js", "models.json"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": { "dsh": ">=0.2.1-rc.3 <0.3.0" },
+  "dependencies": {
+    "@deepseek-ai/dsh-llm": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
+    "@steward/dsh-ego-runtime-client": "workspace:*",
+    "@steward/dsh-robot-safety": "workspace:*",
+    "@steward/dsh-tool-ego": "workspace:*"
+  }
+}
