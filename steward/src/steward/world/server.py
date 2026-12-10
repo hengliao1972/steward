@@ -504,7 +504,7 @@ class StewardHost:
         return {
             ("GET", "/"): console_page,
             ("GET", "/console"): console_page,
-            ("GET", "/console/state"): guard(lambda q, b: console_state(self)),
+            ("GET", "/console/state"): guard(lambda q, b: console_state(self, q.get("collision"))),
             ("GET", "/console/thinking"): guard(lambda q, b: console_thinking_text(self, q.get("robot", ""), q.get("entry", ""))),
             ("GET", "/console/frame"): guard(frame),
             ("GET", "/console/segmentation"): guard(lambda q, b: self._relay_segmentation(q)),

@@ -3,6 +3,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 var/
+/assets/visual/gso/fitted/
+/assets/visual/polyhaven/fitted/
+/assets/visual/polyhaven/surfaces/box-*.obj
 dsh/node_modules/
 dsh/packages/*/node_modules/
 dsh/packages/*/lib/
