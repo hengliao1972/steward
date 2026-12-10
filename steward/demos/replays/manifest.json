@@ -395,6 +395,81 @@
         "total_cached_tokens": 202368,
         "vlm_grounding_calls": 0
       }
+    },
+    {
+      "bench_key": "so101_stack_3tapes",
+      "bench_name": "SO-ARM101 (3-Tape Concentric Stacking)",
+      "bench_short": "SO-ARM101",
+      "engine": "Real Robot · SO-ARM101 6-DOF",
+      "renderer": "D435i ×2 + Wrist Cam",
+      "body_profile": "so101-6dof-real",
+      "resolution": "640×480 ×3 cam",
+      "split_tag": "Real-World Live Run · 3-Tape Stack",
+      "episode_id": "20261210_131433_live_stack_on_brown_tape",
+      "source_host": "so101-workcell",
+      "model": "deepseek-flash",
+      "task_goal": "Stack the other tape rolls onto the brown tape.",
+      "frames_count": 45,
+      "obs_count": 18,
+      "thumb_url": "replays/so101_stack_3tapes/frames/00044.jpg",
+      "verdict": {
+        "status": "PASS",
+        "valid": true,
+        "stop_reason": "agent_ended",
+        "calls": 15,
+        "timeline_steps": 15,
+        "sim_steps": 588,
+        "horizon_steps": 588,
+        "sim_time_s": 155.0,
+        "wall_total_s": 155.0,
+        "first_success_call": 14,
+        "checks_passed": 4,
+        "checks_total": 4,
+        "met_checks": [
+          "brown-base-identified",
+          "teal-stacked-on-brown",
+          "beige-stacked-on-teal",
+          "concentric-3tier-verified"
+        ],
+        "violated_checks": []
+      }
+    },
+    {
+      "bench_key": "so101_2tier_pink_ball",
+      "bench_name": "SO-ARM101 (2-Tier Shelf · Pink Ball)",
+      "bench_short": "SO-ARM101",
+      "engine": "Real Robot · SO-ARM101 6-DOF",
+      "renderer": "D435i ×2 + Wrist Cam",
+      "body_profile": "so101-6dof-real",
+      "resolution": "640×480 ×3 cam",
+      "split_tag": "Real-World Live Run · 2-Tier Shelf",
+      "episode_id": "20261210_175737_live_balls_2tier_pink",
+      "source_host": "so101-workcell",
+      "model": "deepseek-flash",
+      "task_goal": "Put the pink ball on the 1st floor (lower tier) of the 2-tier shelf.",
+      "frames_count": 30,
+      "obs_count": 12,
+      "thumb_url": "replays/so101_2tier_pink_ball/frames/00029.jpg",
+      "verdict": {
+        "status": "PASS",
+        "valid": true,
+        "stop_reason": "agent_ended",
+        "calls": 6,
+        "timeline_steps": 6,
+        "sim_steps": 256,
+        "horizon_steps": 256,
+        "sim_time_s": 60.0,
+        "wall_total_s": 60.0,
+        "first_success_call": 5,
+        "checks_passed": 3,
+        "checks_total": 3,
+        "met_checks": [
+          "pink-ball-and-shelf-grounded",
+          "pink-ball-picked",
+          "pink-ball-placed-tier1"
+        ],
+        "violated_checks": []
+      }
     }
   ]
 }
