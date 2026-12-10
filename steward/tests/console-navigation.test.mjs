@@ -19,6 +19,7 @@ test('World and Ego labels name house objects even when their task role is unkno
   groundTruth.push({ id: 'w:floor/floor', category: 'floor', role: 'environment' });
   const controls = {
     ovWorld: { getContext: () => world }, ovEgo: { getContext: () => ego },
+    worldObjectBounds: { value: '' }, worldObjectCollision: { value: '' },
     showGtLabels: { checked: true }, showEgoLabels: { checked: true },
     showSigma: { checked: false }, showError: { checked: false },
   };

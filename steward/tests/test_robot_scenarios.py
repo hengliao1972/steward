@@ -5,6 +5,7 @@ from math import atan2, pi, radians
 import mujoco
 import pytest
 
+from steward.authoring.imported_kitchens import SCENARIOS as BUILTIN_KITCHENS
 from steward.authoring.robot_tests import RETIRED_ROBOT_TESTS, ROBOT_TESTS, TEST_SCENE_REVISION
 from steward.authoring.service import BUILTIN_SCENARIOS, AuthoringService
 from steward.batch import load_splits
@@ -24,11 +25,11 @@ def authoring(tmp_path_factory):
 def test_fresh_catalog_offers_all_scenarios_and_loads_puzzles_individually(tmp_path):
     service = AuthoringService(tmp_path)
     catalog = {entry["name"]: entry for entry in service.scenario_catalog()}
-    assert len(catalog) == 34
+    assert set(catalog) == BUILTIN_SCENARIOS.keys() | BUILTIN_KITCHENS.keys()
     assert not catalog["puzzle-cat"]["built"]
 
     service.ensure_scenario("puzzle-cat")
-    assert service.list_scenarios() == ["puzzle-cat"]
+    assert service.list_scenarios() == sorted([*BUILTIN_KITCHENS, "puzzle-cat"])
     scenario = service.load_scenario("puzzle-cat")
     assert scenario["task"] == catalog["puzzle-cat"]["task"]
     assert len(scenario["goal"]["entities"]) == 9
@@ -564,9 +565,10 @@ def test_retired_cases_do_not_appear_in_a_data_root_that_has_previous_scenarios(
     for name in RETIRED_ROBOT_TESTS:
         service.save_scenario({"name": name, "scene": scene, "robots": ["w:robot-1"], "task": "old test"})
 
-    assert service.list_scenarios() == [kept]
+    assert service.list_scenarios() == sorted([*BUILTIN_KITCHENS, kept])
     catalog = {record["name"] for record in service.scenario_catalog()}
-    assert len(catalog) == 34 and catalog.isdisjoint(RETIRED_ROBOT_TESTS)
+    assert catalog == BUILTIN_SCENARIOS.keys() | BUILTIN_KITCHENS.keys()
+    assert catalog.isdisjoint(RETIRED_ROBOT_TESTS)
     assert all((tmp_path / "scenarios" / f"{name}.json").is_file() for name in RETIRED_ROBOT_TESTS)
 
 

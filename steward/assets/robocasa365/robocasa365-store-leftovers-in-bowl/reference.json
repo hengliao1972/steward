@@ -1,0 +1,6534 @@
+{
+  "initial": {
+    "seed": 1607,
+    "layout_id": 11,
+    "style_id": 47,
+    "robot": "PandaOmron",
+    "control_hz": 20,
+    "instruction": "Pick the chicken drumstick and sweet potato from their plates and place them in the bowl. Then put the bowl in the fridge.",
+    "action_keys": [
+      "action.base_motion",
+      "action.control_mode",
+      "action.end_effector_position",
+      "action.end_effector_rotation",
+      "action.gripper_close"
+    ],
+    "qpos_sha256": "d0fb1d88bcc9d1e88a003812537ebb2e69d64e411326f09ca9eefe0b21ecce89",
+    "qvel_sha256": "850ce2494df298339fbd7f00364bd4f0a34b5c448cacd77a91a9c2423894b311",
+    "cameras": {
+      "video.robot0_agentview_left": {
+        "shape": [
+          256,
+          256,
+          3
+        ],
+        "sha256": "ed62de35a4fe2a0d0cf3fd338f6499090a33c199ef4fa2933f111d00dcf4cbfd"
+      },
+      "video.robot0_agentview_right": {
+        "shape": [
+          256,
+          256,
+          3
+        ],
+        "sha256": "ee16b44a9513846b2619ee5225ba197c15d3a6419dc5b8e4edf14f3f04766317"
+      },
+      "video.robot0_eye_in_hand": {
+        "shape": [
+          256,
+          256,
+          3
+        ],
+        "sha256": "7e7ecbb028281706186faaaa62aeda4f7d54d7ef4eb511012d16cb8f5c887f9d"
+      }
+    },
+    "camera_calibration": {
+      "video.robot0_agentview_left": {
+        "intrinsics": [
+          [
+            221.7025033688163,
+            0.0,
+            128.0
+          ],
+          [
+            0.0,
+            221.7025033688163,
+            128.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "position": [
+          -1.714792328009432,
+          -1.8088571168126895,
+          1.7500000266122462
+        ],
+        "rotation": [
+          [
+            -0.20197364208813529,
+            0.5281292963455083,
+            -0.8247945769967525
+          ],
+          [
+            -0.9792973817416407,
+            -0.09726116537766205,
+            0.17753000823338577
+          ],
+          [
+            0.013538316572630382,
+            0.8435755520704575,
+            0.5368398289372743
+          ]
+        ]
+      },
+      "video.robot0_agentview_right": {
+        "intrinsics": [
+          [
+            221.7025033688163,
+            0.0,
+            128.0
+          ],
+          [
+            0.0,
+            221.7025033688163,
+            128.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "position": [
+          -1.7147923374171687,
+          -2.508857116812689,
+          1.7500000266122462
+        ],
+        "rotation": [
+          [
+            0.20197351944094838,
+            0.5281292845410746,
+            -0.8247946145888503
+          ],
+          [
+            -0.9792974063667659,
+            0.09726105232167437,
+            -0.17752993433392122
+          ],
+          [
+            -0.013538365040236366,
+            0.8435755724956797,
+            0.5368397956193487
+          ]
+        ]
+      },
+      "video.robot0_eye_in_hand": {
+        "intrinsics": [
+          [
+            166.81284772367434,
+            0.0,
+            128.0
+          ],
+          [
+            0.0,
+            166.81284772367434,
+            128.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "position": [
+          -0.9383011578723535,
+          -2.1571359780465227,
+          1.3902598775297914
+        ],
+        "rotation": [
+          [
+            0.11907711804066334,
+            0.9616316477812555,
+            -0.24715423108786613
+          ],
+          [
+            -0.9924397794269676,
+            0.10782337509579731,
+            -0.05862937824930638
+          ],
+          [
+            -0.02973086224917068,
+            0.25226710797972735,
+            0.9672007971778469
+          ]
+        ]
+      }
+    },
+    "position": [
+      -1.2147923707962036,
+      -2.1588571071624756,
+      0.7000000476837158
+    ],
+    "rotation_xyzw": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "ee_rel": [
+      0.2523835599422455,
+      0.002017029793933034,
+      0.5838280320167542
+    ],
+    "gripper_qpos": [
+      0.02053280919790268,
+      -0.02053374983370304
+    ]
+  },
+  "simulation": {
+    "task": "StoreLeftoversInBowl",
+    "split": "pretrain",
+    "seed": 1607,
+    "sources": {
+      "robocasa": "8471065f52d088a0070d310c0d6ed599d099089e",
+      "robosuite": "5ce6643f3092639d08f7b0f90ed1c6a84f50552c",
+      "xiaomi": "0dd7aef8dc87296246aae812a1f59ccb708e5546"
+    },
+    "mujoco": "3.3.1",
+    "control_hz": 20,
+    "timestep_s": 0.002,
+    "actuator_initial": {
+      "robot0_torq_j1": 0.03913856055966651,
+      "robot0_torq_j2": 4.746171446250039,
+      "robot0_torq_j3": 0.35945365630018794,
+      "robot0_torq_j4": 17.426243912762317,
+      "robot0_torq_j5": 0.23078552561186283,
+      "robot0_torq_j6": 2.76211170397034,
+      "robot0_torq_j7": 0.09174859375596968,
+      "mobilebase0_actuator_mobile_forward": 0.0,
+      "mobilebase0_actuator_mobile_side": 0.0,
+      "mobilebase0_actuator_mobile_yaw": 0.0,
+      "mobilebase0_actuator_torso_height": 342.60542674717425,
+      "gripper0_right_gripper_finger_joint1": 0.02,
+      "gripper0_right_gripper_finger_joint2": -0.02
+    },
+    "joints": {
+      "mobilebase0_joint_mobile_forward": {
+        "qpos": [
+          -11.214794798722757
+        ],
+        "qvel": [
+          4.693851031029805e-07
+        ],
+        "warmstart": [
+          -2.9479077395398323e-06
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      },
+      "mobilebase0_joint_mobile_side": {
+        "qpos": [
+          -12.158854803580258
+        ],
+        "qvel": [
+          6.548866572739064e-07
+        ],
+        "warmstart": [
+          -4.793878032820743e-06
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      },
+      "mobilebase0_joint_mobile_yaw": {
+        "qpos": [
+          -2.1625553548959559e-07
+        ],
+        "qvel": [
+          2.9067703635768176e-06
+        ],
+        "warmstart": [
+          -1.6899848752666238e-05
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      },
+      "mobilebase0_joint_torso_height": {
+        "qpos": [
+          2.661224604304869e-08
+        ],
+        "qvel": [
+          7.178619707291682e-08
+        ],
+        "warmstart": [
+          -9.599235835574375e-07
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          0.34
+        ]
+      },
+      "robot0_joint1": {
+        "qpos": [
+          -0.003400991605872843
+        ],
+        "qvel": [
+          8.537483170884328e-06
+        ],
+        "warmstart": [
+          7.1549971695111356e-06
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -2.8973,
+          2.8973
+        ]
+      },
+      "robot0_joint2": {
+        "qpos": [
+          -1.021632316612291
+        ],
+        "qvel": [
+          0.0005774060621986875
+        ],
+        "warmstart": [
+          -0.007137748782354306
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.7628,
+          1.7628
+        ]
+      },
+      "robot0_joint3": {
+        "qpos": [
+          -0.019313545884903794
+        ],
+        "qvel": [
+          0.0006457564285773518
+        ],
+        "warmstart": [
+          -0.006411537147498624
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -2.8973,
+          2.8973
+        ]
+      },
+      "robot0_joint4": {
+        "qpos": [
+          -2.297085033958698
+        ],
+        "qvel": [
+          -2.6116822003731797e-05
+        ],
+        "warmstart": [
+          -6.092651911449619e-05
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -3.0718,
+          -0.0698
+        ]
+      },
+      "robot0_joint5": {
+        "qpos": [
+          0.04608067111309063
+        ],
+        "qvel": [
+          0.0007794428287828961
+        ],
+        "warmstart": [
+          -0.005797427129204069
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -2.8973,
+          2.8973
+        ]
+      },
+      "robot0_joint6": {
+        "qpos": [
+          1.5247575353761234
+        ],
+        "qvel": [
+          0.0001333708219923242
+        ],
+        "warmstart": [
+          -0.0012235265109692985
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -0.0175,
+          3.7525
+        ]
+      },
+      "robot0_joint7": {
+        "qpos": [
+          0.6626342641058031
+        ],
+        "qvel": [
+          0.00010986084484564222
+        ],
+        "warmstart": [
+          -3.811964179144015e-05
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -2.8973,
+          2.8973
+        ]
+      },
+      "gripper0_right_finger_joint1": {
+        "qpos": [
+          0.020532808941024636
+        ],
+        "qvel": [
+          -0.0004397827332699792
+        ],
+        "warmstart": [
+          0.00045763834579795945
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.04
+        ]
+      },
+      "gripper0_right_finger_joint2": {
+        "qpos": [
+          -0.020533750098495906
+        ],
+        "qvel": [
+          0.0004962671285911111
+        ],
+        "warmstart": [
+          -0.0005101735659105404
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.04,
+          0.0
+        ]
+      },
+      "stove_1_main_group_door_joint": {
+        "qpos": [
+          -3.014080117983984e-05
+        ],
+        "qvel": [
+          -4.2707790653742325e-07
+        ],
+        "warmstart": [
+          5.695267529739637e-06
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          1.5707963267948966
+        ]
+      },
+      "stove_1_main_group_knob_front_left_joint": {
+        "qpos": [
+          -6.4050343327579275e-09
+        ],
+        "qvel": [
+          -1.156774861607972e-10
+        ],
+        "warmstart": [
+          1.5388665158936904e-09
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          3.141592653589793
+        ]
+      },
+      "stove_1_main_group_knob_front_right_joint": {
+        "qpos": [
+          8.561238028427471e-08
+        ],
+        "qvel": [
+          1.7420579345663526e-07
+        ],
+        "warmstart": [
+          1.890527341865479e-14
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          3.141592653589793
+        ]
+      },
+      "stove_1_main_group_knob_rear_left_joint": {
+        "qpos": [
+          3.14517162398811e-08
+        ],
+        "qvel": [
+          6.399858484187182e-08
+        ],
+        "warmstart": [
+          6.9521799768518905e-15
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          3.141592653589793
+        ]
+      },
+      "stove_1_main_group_knob_rear_right_joint": {
+        "qpos": [
+          -2.255851679502098e-09
+        ],
+        "qvel": [
+          -4.0741585146217185e-11
+        ],
+        "warmstart": [
+          5.4198844547573e-10
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          3.141592653589793
+        ]
+      },
+      "stove_1_main_group_knob_temp_joint": {
+        "qpos": [
+          5.3665718429089026e-08
+        ],
+        "qvel": [
+          1.0920007725198575e-07
+        ],
+        "warmstart": [
+          -1.296780508456708e-14
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          5.585053606381854
+        ]
+      },
+      "stove_1_main_group_knob_time_joint": {
+        "qpos": [
+          -1.1371996123146968e-08
+        ],
+        "qvel": [
+          -2.0538279418344999e-10
+        ],
+        "warmstart": [
+          2.7322231837476766e-09
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          5.288347633542818
+        ]
+      },
+      "stove_1_main_group_rack0_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.40835907314259373
+        ]
+      },
+      "stack_1_main_group_1_slidejoint": {
+        "qpos": [
+          -2.5358914184804305e-16
+        ],
+        "qvel": [
+          -8.703749795633381e-18
+        ],
+        "warmstart": [
+          1.0391986242840774e-16
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_1_main_group_2_slidejoint": {
+        "qpos": [
+          -2.5358914184804305e-16
+        ],
+        "qvel": [
+          -8.703749795633381e-18
+        ],
+        "warmstart": [
+          1.0391986242840774e-16
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_1_main_group_3_slidejoint": {
+        "qpos": [
+          -2.5358914184804305e-16
+        ],
+        "qvel": [
+          -8.703749795633381e-18
+        ],
+        "warmstart": [
+          1.0391986242840774e-16
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_1_main_group_4_slidejoint": {
+        "qpos": [
+          -2.5358914184804305e-16
+        ],
+        "qvel": [
+          -8.703749795633381e-18
+        ],
+        "warmstart": [
+          1.0391986242840774e-16
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_2_main_group_1_doorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "stack_2_main_group_2_slidejoint": {
+        "qpos": [
+          -2.5072186484152097e-16
+        ],
+        "qvel": [
+          -8.136604657242751e-18
+        ],
+        "warmstart": [
+          9.828024015216704e-17
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_3_main_group_1_doorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "stack_3_main_group_2_slidejoint": {
+        "qpos": [
+          -2.5017535531104327e-16
+        ],
+        "qvel": [
+          -8.031426484675552e-18
+        ],
+        "warmstart": [
+          9.72255886783572e-17
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_4_main_group_1_slidejoint": {
+        "qpos": [
+          -2.5410081498781154e-16
+        ],
+        "qvel": [
+          -8.807689381728375e-18
+        ],
+        "warmstart": [
+          1.0494503484744455e-16
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_4_main_group_2_slidejoint": {
+        "qpos": [
+          -2.5410081498781154e-16
+        ],
+        "qvel": [
+          -8.807689381728375e-18
+        ],
+        "warmstart": [
+          1.0494503484744455e-16
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_4_main_group_3_slidejoint": {
+        "qpos": [
+          -2.5410081498781154e-16
+        ],
+        "qvel": [
+          -8.807689381728375e-18
+        ],
+        "warmstart": [
+          1.0494503484744455e-16
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_4_main_group_4_slidejoint": {
+        "qpos": [
+          -2.5410081498781154e-16
+        ],
+        "qvel": [
+          -8.807689381728375e-18
+        ],
+        "warmstart": [
+          1.0494503484744455e-16
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "stack_5_main_group_1_doorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "stack_5_main_group_2_doorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "cab_1_main_group_leftdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.57,
+          0.0
+        ]
+      },
+      "cab_1_main_group_rightdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "microwave_main_group_microjoint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.5707963267948966,
+          0.0
+        ]
+      },
+      "microwave_main_group_Button001_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.003680983803180468
+        ]
+      },
+      "microwave_main_group_Button002_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.003680983803180468
+        ]
+      },
+      "microwave_main_group_Disc001_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          360.0
+        ]
+      },
+      "microwave_main_group_Knob001_joint": {
+        "qpos": [
+          -3.732238345369253e-09
+        ],
+        "qvel": [
+          -6.741331621830827e-11
+        ],
+        "warmstart": [
+          8.968787458782534e-10
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          3.9269908169872414
+        ]
+      },
+      "cab_2_main_group_leftdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.57,
+          0.0
+        ]
+      },
+      "cab_2_main_group_rightdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "cab_3_main_group_leftdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.57,
+          0.0
+        ]
+      },
+      "cab_3_main_group_rightdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "counter_stack_main_group_1_doorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.57,
+          0.0
+        ]
+      },
+      "counter_stack_main_group_2_doorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.57,
+          0.0
+        ]
+      },
+      "counter_stack_main_group_3_leftdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.57,
+          0.0
+        ]
+      },
+      "counter_stack_main_group_3_rightdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "toaster_main_group_button_cancel_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.0010559896846481331
+        ]
+      },
+      "toaster_main_group_knob_doneness_joint": {
+        "qpos": [
+          -5.770211081168584e-11
+        ],
+        "qvel": [
+          -5.5360257048020663e-17
+        ],
+        "warmstart": [
+          2.0142216497835428e-15
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          4.206243497306334
+        ]
+      },
+      "toaster_main_group_lever_joint": {
+        "qpos": [
+          -0.001988514920579561
+        ],
+        "qvel": [
+          -1.0067459497161002e-06
+        ],
+        "warmstart": [
+          2.4971472682969455e-05
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "range": [
+          0.0,
+          0.05279948423240666
+        ]
+      },
+      "sink_left_group_handle_temp_joint": {
+        "qpos": [
+          -4.876191424299817e-09
+        ],
+        "qvel": [
+          -9.922213982428106e-09
+        ],
+        "warmstart": [
+          -6.542390355966434e-15
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "range": [
+          -0.7853981633974483,
+          0.7853981633974483
+        ]
+      },
+      "sink_left_group_handle_joint": {
+        "qpos": [
+          3.879548509126545e-07
+        ],
+        "qvel": [
+          7.894216421141889e-07
+        ],
+        "warmstart": [
+          5.205371694651164e-13
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.5
+        ]
+      },
+      "sink_left_group_spout_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.0471975511965976,
+          1.0471975511965976
+        ]
+      },
+      "dishwasher_left_group_button_lock_joint": {
+        "qpos": [
+          -0.0047761083165139785
+        ],
+        "qvel": [
+          -3.378777839170437e-07
+        ],
+        "warmstart": [
+          7.797079495358335e-06
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.0037530009584178024
+        ]
+      },
+      "dishwasher_left_group_button_power_joint": {
+        "qpos": [
+          -0.00477610747922027
+        ],
+        "qvel": [
+          -3.378777069953783e-07
+        ],
+        "warmstart": [
+          7.797077557704754e-06
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.0037530009584178024
+        ]
+      },
+      "dishwasher_left_group_door_joint": {
+        "qpos": [
+          0.0029007991161008675
+        ],
+        "qvel": [
+          6.51305480238795e-05
+        ],
+        "warmstart": [
+          -0.0007595609272735657
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.6035987755982988
+        ]
+      },
+      "dishwasher_left_group_rack0_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.1351080345030409
+        ]
+      },
+      "dishwasher_left_group_rack1_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.2570805656516194
+        ]
+      },
+      "stack_1_left_group_1_leftdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.57,
+          0.0
+        ]
+      },
+      "stack_1_left_group_1_rightdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "stack_2_left_group_1_doorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "stack_2_left_group_2_slidejoint": {
+        "qpos": [
+          -1.1664206904141287e-16
+        ],
+        "qvel": [
+          -4.1286972493835526e-18
+        ],
+        "warmstart": [
+          4.9676684501321326e-17
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "range": [
+          -0.6,
+          0.0
+        ]
+      },
+      "coffee_machine_left_group_Button001_joint": {
+        "qpos": [
+          -8.448828644988823e-05
+        ],
+        "qvel": [
+          -1.6645295102885723e-06
+        ],
+        "warmstart": [
+          2.6270956943535627e-05
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          -2.257804589089943e-18,
+          0.994902885599675,
+          -0.10083773215141234
+        ],
+        "range": [
+          0.0,
+          0.002
+        ]
+      },
+      "coffee_machine_left_group_Button002_joint": {
+        "qpos": [
+          -8.433055766455992e-05
+        ],
+        "qvel": [
+          -1.6619104540003193e-06
+        ],
+        "warmstart": [
+          2.6224236537086526e-05
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          -2.702122660676524e-18,
+          0.9944432093062974,
+          -0.10527441980173388
+        ],
+        "range": [
+          0.0,
+          0.002
+        ]
+      },
+      "coffee_machine_left_group_Button003_joint": {
+        "qpos": [
+          -8.404597563930829e-05
+        ],
+        "qvel": [
+          -1.6567588246001143e-06
+        ],
+        "warmstart": [
+          2.612917623980136e-05
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          -2.257804589089943e-18,
+          0.994902885599675,
+          -0.10083773215141234
+        ],
+        "range": [
+          0.0,
+          0.002
+        ]
+      },
+      "coffee_machine_left_group_Button004_joint": {
+        "qpos": [
+          -8.3987050134779e-05
+        ],
+        "qvel": [
+          -1.6558846621692746e-06
+        ],
+        "warmstart": [
+          2.6114439989991572e-05
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          -2.702122660676524e-18,
+          0.9944432093062974,
+          -0.10527441980173388
+        ],
+        "range": [
+          0.0,
+          0.002
+        ]
+      },
+      "coffee_machine_left_group_Lever001_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -0.7853981633974483,
+          0.7853981633974483
+        ]
+      },
+      "coffee_machine_left_group_Lever002_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "range": [
+          0.0,
+          0.7853981633974483
+        ]
+      },
+      "coffee_machine_left_group_Lid002_joint": {
+        "qpos": [
+          -0.0005848132946056717
+        ],
+        "qvel": [
+          1.6376077705571328e-12
+        ],
+        "warmstart": [
+          -1.5720056872464514e-10
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          1.5707963267948966
+        ]
+      },
+      "fridge_right_group_freezer0_door_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.43664615694468606
+        ]
+      },
+      "fridge_right_group_fridge_door_joint": {
+        "qpos": [
+          1.494941627510772
+        ],
+        "qvel": [
+          -1.1138999452786336e-05
+        ],
+        "warmstart": [
+          8.302153416858896e-11
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.5707963267948966
+        ]
+      },
+      "fridge_right_group_fridge_drawer0_joint": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_SLIDE",
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "range": [
+          0.0,
+          0.3881299172841654
+        ]
+      },
+      "cab_1_right_group_leftdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          -1.57,
+          0.0
+        ]
+      },
+      "cab_1_right_group_rightdoorhinge": {
+        "qpos": [
+          0.0
+        ],
+        "qvel": [
+          0.0
+        ],
+        "warmstart": [
+          0.0
+        ],
+        "type": "mjJNT_HINGE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          1.57
+        ]
+      },
+      "chicken_drumstick_joint0": {
+        "qpos": [
+          -0.5693448740359286,
+          -1.3446570187848776,
+          0.9351991695757433,
+          0.9675070143067973,
+          0.017585998938770084,
+          -0.029908563359460075,
+          -0.25045236622209593
+        ],
+        "qvel": [
+          -9.966084452216127e-06,
+          -2.925448613303919e-06,
+          1.3909948466424257e-05,
+          0.00044759522403610863,
+          -0.0007765453901126124,
+          -1.4835181324782293e-05
+        ],
+        "warmstart": [
+          -0.0002226291767706624,
+          0.0005039183059409483,
+          0.0005556065276487394,
+          -0.012667626781357431,
+          0.022391025448225917,
+          0.006065291846821582
+        ],
+        "type": "mjJNT_FREE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      },
+      "chicken_drumstick_container_joint0": {
+        "qpos": [
+          -0.5717274301105981,
+          -1.3395701340113781,
+          0.9274582726388801,
+          0.6945429809484424,
+          -2.7496704752321004e-05,
+          -3.4612903121029567e-05,
+          -0.7194512114529581
+        ],
+        "qvel": [
+          -8.680591783955971e-08,
+          -3.0738774313154146e-06,
+          3.5612992828774126e-05,
+          0.00037030743479981405,
+          8.266136960670249e-05,
+          -2.924803925366578e-05
+        ],
+        "warmstart": [
+          -0.0005041234341076127,
+          0.0005089859046847711,
+          -0.00024602558548027654,
+          -0.003127242767008518,
+          -0.0014092428074166316,
+          0.005709577897671245
+        ],
+        "type": "mjJNT_FREE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      },
+      "vegetable_joint0": {
+        "qpos": [
+          -0.5332940226099132,
+          -2.273627941013301,
+          0.9536454167934684,
+          0.9229125764120385,
+          -0.0917586844642717,
+          -0.23566977913789772,
+          -0.2902972189446082
+        ],
+        "qvel": [
+          -0.020148727045297504,
+          0.01309970846917604,
+          -0.004408372228538595,
+          0.021141628614523872,
+          -1.0692833503935233,
+          -0.05380876831974531
+        ],
+        "warmstart": [
+          -0.02483380551959902,
+          0.01625889313154549,
+          -0.03256913169925372,
+          0.03954306965205887,
+          -1.7754635084666677,
+          -0.0878822915773835
+        ],
+        "type": "mjJNT_FREE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      },
+      "vegetable_container_joint0": {
+        "qpos": [
+          -0.5195350735037457,
+          -2.279128140135649,
+          0.9362598888225853,
+          0.7963166967701638,
+          0.003066322803940181,
+          0.00037198583795808066,
+          -0.6048720341824827
+        ],
+        "qvel": [
+          -2.064665246107931e-06,
+          2.9877039130822593e-07,
+          3.887790138077307e-06,
+          0.0001155894311539805,
+          -5.1396740892669305e-05,
+          6.902482066953185e-07
+        ],
+        "warmstart": [
+          7.009536669464226e-05,
+          -1.6819116558217277e-05,
+          -1.865486764136957e-05,
+          -0.0032546022004247594,
+          0.0017845091466731954,
+          -3.908043767166511e-05
+        ],
+        "type": "mjJNT_FREE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      },
+      "bowl_joint0": {
+        "qpos": [
+          -0.5492432830647003,
+          -2.562695597121923,
+          0.956804399265011,
+          0.7469233170680831,
+          -3.693778728841851e-06,
+          -1.0129227561598955e-06,
+          -0.6649101882249537
+        ],
+        "qvel": [
+          2.9722715862973166e-07,
+          2.3003000493259663e-07,
+          1.575719895530554e-06,
+          -8.752450571634846e-06,
+          -5.346131755650778e-06,
+          9.645015823590576e-10
+        ],
+        "warmstart": [
+          -0.00024557778743618773,
+          -0.00023892563728656428,
+          0.00021368118910886514,
+          0.0073810588562295675,
+          0.005690165871184627,
+          -1.85997458407684e-07
+        ],
+        "type": "mjJNT_FREE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      },
+      "distr1_joint0": {
+        "qpos": [
+          4.986121889850875,
+          -1.1808316591926973,
+          1.4078568653018333,
+          0.6563612018187944,
+          -4.237790989281825e-06,
+          -0.00011803437126771395,
+          -0.7544467899043091
+        ],
+        "qvel": [
+          -1.9830959363613604e-05,
+          2.4488384108669747e-05,
+          1.5110106927420522e-05,
+          0.0004141909605400819,
+          -0.0003868477470845768,
+          1.1359147708371851e-10
+        ],
+        "warmstart": [
+          -1.6321733547739947e-06,
+          1.8786642195673687e-06,
+          -6.113062582439279e-05,
+          3.5053739177890606e-05,
+          -3.0534019121419694e-05,
+          3.242691666643202e-10
+        ],
+        "type": "mjJNT_FREE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      },
+      "distr2_joint0": {
+        "qpos": [
+          5.073550855610337,
+          -1.2748832588429095,
+          1.3756975902688298,
+          0.7135634922326627,
+          -0.0028556254115370957,
+          -0.011460051137830338,
+          -0.7004910100666206
+        ],
+        "qvel": [
+          7.846047562265837e-05,
+          -0.0003276933767443958,
+          5.0949014565030025e-05,
+          -0.002294800762766408,
+          0.007082834229365885,
+          1.943786881171399e-06
+        ],
+        "warmstart": [
+          0.0021397539800689118,
+          -0.05268027618588002,
+          0.002381384923011128,
+          -0.20554414159302578,
+          3.6108620325204006,
+          -0.047602254219368687
+        ],
+        "type": "mjJNT_FREE",
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "range": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "controller_configs": {
+      "type": "HYBRID_MOBILE_BASE",
+      "body_parts": {
+        "right": {
+          "type": "OSC_POSE",
+          "input_max": 1,
+          "input_min": -1,
+          "output_max": [
+            0.05,
+            0.05,
+            0.05,
+            0.5,
+            0.5,
+            0.5
+          ],
+          "output_min": [
+            -0.05,
+            -0.05,
+            -0.05,
+            -0.5,
+            -0.5,
+            -0.5
+          ],
+          "kp": 150,
+          "damping_ratio": 1,
+          "impedance_mode": "fixed",
+          "kp_limits": [
+            0,
+            300
+          ],
+          "damping_ratio_limits": [
+            0,
+            10
+          ],
+          "position_limits": null,
+          "orientation_limits": null,
+          "uncouple_pos_ori": true,
+          "input_type": "delta",
+          "input_ref_frame": "base",
+          "interpolation": null,
+          "ramp_ratio": 0.2,
+          "gripper": {
+            "type": "GRIP"
+          }
+        },
+        "torso": {
+          "type": "JOINT_POSITION",
+          "interpolation": "null",
+          "kp": 2000
+        },
+        "base": {
+          "type": "JOINT_VELOCITY_LEGACY",
+          "interpolation": "null"
+        }
+      },
+      "composite_controller_specific_configs": {
+        "body_part_ordering": [
+          "right",
+          "right_gripper",
+          "base",
+          "torso"
+        ]
+      }
+    },
+    "arm_rest_qpos": [
+      -0.003192248017370466,
+      -1.0218555535666325,
+      -0.018864989486681777,
+      -2.2977502381686956,
+      0.04646090527028235,
+      1.5256630932900435,
+      0.6638538561976315
+    ],
+    "arm_initial_goal": {
+      "position": [
+        0.2524960251786954,
+        0.0023012825003263515,
+        0.5836920663630696
+      ],
+      "rotation": [
+        [
+          -0.11842388758937206,
+          0.9616037134923725,
+          0.2475764145590128
+        ],
+        [
+          0.9925106635238935,
+          0.10710551344974324,
+          0.058745142607918424
+        ],
+        [
+          0.02997274828202383,
+          0.25267905965145443,
+          -0.9670857910103303
+        ]
+      ]
+    },
+    "body_inertials": {
+      "mobilebase0_fixed_support": {
+        "mass": 18.09557368467721,
+        "diaginertia": [
+          0.3064183810605341,
+          0.3064183810605341,
+          0.13028813052967592
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "mobilebase0_support": {
+        "mass": 15.90431280879833,
+        "diaginertia": [
+          0.26237974386389956,
+          0.26237974386389956,
+          0.10064447949317694
+        ],
+        "pos": [
+          -0.05,
+          0.0,
+          -0.2
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "robot0_link0": {
+        "mass": 4.0,
+        "diaginertia": [
+          0.4,
+          0.4,
+          0.4
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.05
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "robot0_link1": {
+        "mass": 3.0,
+        "diaginertia": [
+          0.3,
+          0.3,
+          0.3
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          -0.07
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "robot0_link2": {
+        "mass": 3.0,
+        "diaginertia": [
+          0.3,
+          0.3,
+          0.3
+        ],
+        "pos": [
+          0.0,
+          -0.1,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "robot0_link3": {
+        "mass": 2.0,
+        "diaginertia": [
+          0.2,
+          0.2,
+          0.2
+        ],
+        "pos": [
+          0.04,
+          0.0,
+          -0.05
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "robot0_link4": {
+        "mass": 2.0,
+        "diaginertia": [
+          0.2,
+          0.2,
+          0.2
+        ],
+        "pos": [
+          -0.04,
+          0.05,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "robot0_link5": {
+        "mass": 2.0,
+        "diaginertia": [
+          0.2,
+          0.2,
+          0.2
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          -0.15
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "robot0_link6": {
+        "mass": 1.5,
+        "diaginertia": [
+          0.1,
+          0.1,
+          0.1
+        ],
+        "pos": [
+          0.06,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "robot0_link7": {
+        "mass": 0.5,
+        "diaginertia": [
+          0.05,
+          0.05,
+          0.05
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.08
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "robot0_right_hand": {
+        "mass": 0.5,
+        "diaginertia": [
+          0.05,
+          0.05,
+          0.05
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "gripper0_right_right_gripper": {
+        "mass": 0.3,
+        "diaginertia": [
+          0.09,
+          0.07,
+          0.05
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.17
+        ],
+        "quat": [
+          0.7071067811865475,
+          0.7071067811865475,
+          0.0,
+          0.0
+        ]
+      },
+      "gripper0_right_leftfinger": {
+        "mass": 0.1,
+        "diaginertia": [
+          0.01,
+          0.01,
+          0.005
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.05
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "gripper0_right_finger_joint1_tip": {
+        "mass": 0.01,
+        "diaginertia": [
+          0.01,
+          0.01,
+          0.01
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "gripper0_right_rightfinger": {
+        "mass": 0.1,
+        "diaginertia": [
+          0.01,
+          0.01,
+          0.005
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.05
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "gripper0_right_finger_joint2_tip": {
+        "mass": 0.01,
+        "diaginertia": [
+          0.01,
+          0.01,
+          0.01
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "mobilebase0_wheeled_base": {
+        "mass": 1.3299999999999998,
+        "diaginertia": [
+          0.04371266666666666,
+          0.07031266666666665,
+          0.08201666666666665
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_left_1_room_main": {
+        "mass": 127.41120000000001,
+        "diaginertia": [
+          88.0836096,
+          13.004818713600002,
+          101.05445199360001
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_left_1_backing_room_main": {
+        "mass": 281.04960000000005,
+        "diaginertia": [
+          228.13732864000005,
+          29.84456334080001,
+          257.68210574080007
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_main_room_main": {
+        "mass": 636.2400000000001,
+        "diaginertia": [
+          477.26483200000007,
+          1490.5408680800003,
+          1967.6360360800006
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_main_backing_room_main": {
+        "mass": 3617.136000000001,
+        "diaginertia": [
+          3176.3276928000014,
+          9404.168977872005,
+          12556.382430672007
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_right_1_room_main": {
+        "mass": 571.44,
+        "diaginertia": [
+          428.656192,
+          1079.9379792800003,
+          1508.4417872800004
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_right_1_backing_room_main": {
+        "mass": 3085.7760000000007,
+        "diaginertia": [
+          2709.722764800001,
+          5841.5395713120015,
+          8530.690496112004
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_left_2_room_main": {
+        "mass": 105.98336,
+        "diaginertia": [
+          11.653788954453333,
+          47.06070986325335,
+          58.68623658837334
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_left_2_backing_room_main": {
+        "mass": 256.28032,
+        "diaginertia": [
+          41.281292238506666,
+          113.9008837137067,
+          154.9088102775467
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_left_3_room_main": {
+        "mass": 86.96544000000002,
+        "diaginertia": [
+          6.4424287836800005,
+          38.61601802368002,
+          45.03525602336001
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_left_3_backing_room_main": {
+        "mass": 173.93088000000003,
+        "diaginertia": [
+          12.95442991936,
+          77.30160839936003,
+          90.07051204672003
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_front_room_main": {
+        "mass": 951.48,
+        "diaginertia": [
+          713.736864,
+          4985.013124890001,
+          5698.496260890001
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_front_backing_room_main": {
+        "mass": 5267.592000000001,
+        "diaginertia": [
+          4625.648121600001,
+          29024.713297206003,
+          33615.244138806
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_left_outer_room_main": {
+        "mass": 570.96,
+        "diaginertia": [
+          428.296128,
+          1077.21900312,
+          1505.3628751200001
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_left_outer_backing_room_main": {
+        "mass": 3342.384000000001,
+        "diaginertia": [
+          2935.0588032000014,
+          7421.475112848002,
+          10334.251356048002
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_back_outer_room_main": {
+        "mass": 315.36,
+        "diaginertia": [
+          236.562048,
+          181.54181952000002,
+          418.01977152
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wall_back_outer_backing_room_main": {
+        "mass": 1702.9440000000002,
+        "diaginertia": [
+          1495.4118912000004,
+          985.7752462080002,
+          2469.8341774080004
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "floor_1_room_main": {
+        "mass": 1009.0766400000002,
+        "diaginertia": [
+          2363.997816774881,
+          1903.8050515140803,
+          4267.533781184961
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "floor_1_backing_room_main": {
+        "mass": 5045.383200000001,
+        "diaginertia": [
+          11836.134310114403,
+          9535.170483810401,
+          21337.668905924806
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "floor_2_room_main": {
+        "mass": 500.1609600000001,
+        "diaginertia": [
+          287.9253257587201,
+          943.6438467331201,
+          1231.4357962358401
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "floor_2_backing_room_main": {
+        "mass": 2500.8048000000003,
+        "diaginertia": [
+          1447.6292041536005,
+          4726.2218090256,
+          6157.1789811792005
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stool_2_room_main": {
+        "mass": 34.46363503617573,
+        "diaginertia": [
+          1.7883797355285205,
+          1.5669748803786074,
+          1.2070654969528514
+        ],
+        "pos": [
+          0.0004540769485048125,
+          0.06378686087238909,
+          0.1649972771971735
+        ],
+        "quat": [
+          0.685706569579218,
+          -0.16462479338886726,
+          0.1561716561384675,
+          0.6916036376831335
+        ]
+      },
+      "stool_1_room_main": {
+        "mass": 34.46363503617573,
+        "diaginertia": [
+          1.7883797355285205,
+          1.5669748803786074,
+          1.2070654969528514
+        ],
+        "pos": [
+          0.0004540769485048125,
+          0.06378686087238909,
+          0.1649972771971735
+        ],
+        "quat": [
+          0.685706569579218,
+          -0.16462479338886726,
+          0.1561716561384675,
+          0.6916036376831335
+        ]
+      },
+      "counter_corner_main_group_main": {
+        "mass": 0.4757724000000001,
+        "diaginertia": [
+          0.07550974138734147,
+          0.059723194580463136,
+          0.04955934144614233
+        ],
+        "pos": [
+          0.0,
+          0.018339777591133907,
+          0.107548092323136
+        ],
+        "quat": [
+          0.9985958703456845,
+          0.052974406353868644,
+          0.0,
+          0.0
+        ]
+      },
+      "counter_1_main_group_main": {
+        "mass": 0.22086499999999998,
+        "diaginertia": [
+          0.052698981784920246,
+          0.03695462343117026,
+          0.03127442343708334
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.45884375070744576
+        ],
+        "quat": [
+          0.707106781186548,
+          0.0,
+          0.0,
+          0.707106781186548
+        ]
+      },
+      "stove_1_main_group_main": {
+        "mass": 228.04589022223516,
+        "diaginertia": [
+          37.53939751767727,
+          31.167813936004375,
+          24.826435126655333
+        ],
+        "pos": [
+          -0.0009797925429396225,
+          0.0645322378410739,
+          -0.0736104697517514
+        ],
+        "quat": [
+          0.7074938512375487,
+          -0.0062029056684440535,
+          0.008533248635566835,
+          0.7066407560352393
+        ]
+      },
+      "stove_1_main_group_door": {
+        "mass": 19.93505322800993,
+        "diaginertia": [
+          1.3783232208322491,
+          0.8386656707022342,
+          0.5467960162671927
+        ],
+        "pos": [
+          -0.001796234189294525,
+          -0.28589055955842724,
+          -0.003553769831348192
+        ],
+        "quat": [
+          0.49454505036817176,
+          0.5053795444196331,
+          0.49466305943776123,
+          0.5052971075181641
+        ]
+      },
+      "stove_1_main_group_door_Clear": {
+        "mass": 4.867165851037867,
+        "diaginertia": [
+          0.07466556158414565,
+          0.196876922333576,
+          0.12255812076880392
+        ],
+        "pos": [
+          -0.000769138046080588,
+          -0.28143670588167885,
+          -0.012367129164929228
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stove_1_main_group_knob_front_left": {
+        "mass": 0.049967507126691346,
+        "diaginertia": [
+          1.7399595084254498e-05,
+          1.232594298364991e-05,
+          1.0710890005827658e-05
+        ],
+        "pos": [
+          -0.31082448386508993,
+          -0.30758120781287285,
+          0.3587944034734619
+        ],
+        "quat": [
+          0.7071061990352672,
+          -0.0009073510333870645,
+          0.0009073510333870645,
+          0.7071061990352672
+        ]
+      },
+      "stove_1_main_group_knob_front_right": {
+        "mass": 0.04996750397889148,
+        "diaginertia": [
+          1.7399594150239012e-05,
+          1.2325941562158373e-05,
+          1.0710889358597301e-05
+        ],
+        "pos": [
+          0.3105508323954754,
+          -0.3075812070448947,
+          0.3587944034812123
+        ],
+        "quat": [
+          0.7071061990355374,
+          -0.000907350822731225,
+          0.000907350822731225,
+          0.7071061990355374
+        ]
+      },
+      "stove_1_main_group_knob_rear_left": {
+        "mass": 0.04996749891582068,
+        "diaginertia": [
+          1.739959254039809e-05,
+          1.2325939192096949e-05,
+          1.0710888323293526e-05
+        ],
+        "pos": [
+          -0.18651784943773486,
+          -0.30758120580964204,
+          0.35879440349367825
+        ],
+        "quat": [
+          0.7071061990359525,
+          -0.0009073504993064306,
+          0.0009073504993064306,
+          0.7071061990359525
+        ]
+      },
+      "stove_1_main_group_knob_rear_right": {
+        "mass": 0.04996749446901501,
+        "diaginertia": [
+          1.7399591059652628e-05,
+          1.2325937058496835e-05,
+          1.0710887417568322e-05
+        ],
+        "pos": [
+          0.18650490032288947,
+          -0.30758120472474115,
+          0.3587944035046269
+        ],
+        "quat": [
+          0.7071061990363048,
+          -0.0009073502247638706,
+          0.0009073502247638706,
+          0.7071061990363048
+        ]
+      },
+      "stove_1_main_group_knob_temp": {
+        "mass": 0.042251106545983866,
+        "diaginertia": [
+          1.4765938101842996e-05,
+          1.016742153781268e-05,
+          8.450139280369461e-06
+        ],
+        "pos": [
+          0.061723769273388414,
+          -0.30534294718267874,
+          0.3577808403221422
+        ],
+        "quat": [
+          0.7071062779498821,
+          -0.0008436135754441637,
+          0.0008436135754441637,
+          0.7071062779498821
+        ]
+      },
+      "stove_1_main_group_knob_time": {
+        "mass": 0.04398068277196776,
+        "diaginertia": [
+          1.6219175513350088e-05,
+          1.1505718906079814e-05,
+          8.89970963928548e-06
+        ],
+        "pos": [
+          -0.06249531611633202,
+          -0.3049483870516547,
+          0.3583419198675077
+        ],
+        "quat": [
+          0.5006410724135835,
+          0.5006410724135835,
+          0.499358104582852,
+          0.499358104582852
+        ]
+      },
+      "stove_1_main_group_rack0": {
+        "mass": 1.3371781321478733,
+        "diaginertia": [
+          0.02853101804498454,
+          0.040171601300585856,
+          0.06869830164643785
+        ],
+        "pos": [
+          -0.0006721160323209367,
+          0.04617760742342198,
+          -0.01243524087108739
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "counter_2_main_group_main": {
+        "mass": 0.22086499999999998,
+        "diaginertia": [
+          0.052698981784920246,
+          0.03695462343117026,
+          0.03127442343708334
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.45884375070744576
+        ],
+        "quat": [
+          0.707106781186548,
+          0.0,
+          0.0,
+          0.707106781186548
+        ]
+      },
+      "stack_1_main_group_base_main": {
+        "mass": 17.225,
+        "diaginertia": [
+          0.4067970833333334,
+          0.6100520833333335,
+          1.0096720833333335
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_1_main_group_1_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09169400000000001,
+          0.06275000000000001,
+          0.037734
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "stack_1_main_group_1_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.06594808285581576,
+          0.04247541714418428,
+          0.025273100000000003
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          -0.011337935810500965,
+          0.7070158776233806,
+          -0.011337935810500965,
+          0.7070158776233806
+        ]
+      },
+      "stack_1_main_group_1_door_main": {
+        "mass": 0.03715753073602837,
+        "diaginertia": [
+          0.0001343598938771397,
+          0.0014174500816863578,
+          0.0012879236596363807
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_1_main_group_1_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_1_main_group_2_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09169400000000001,
+          0.06275000000000001,
+          0.037734
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "stack_1_main_group_2_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.06594808285581576,
+          0.04247541714418428,
+          0.025273100000000003
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          -0.011337935810500965,
+          0.7070158776233806,
+          -0.011337935810500965,
+          0.7070158776233806
+        ]
+      },
+      "stack_1_main_group_2_door_main": {
+        "mass": 0.03715753073602837,
+        "diaginertia": [
+          0.0001343598938771397,
+          0.0014174500816863578,
+          0.0012879236596363807
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_1_main_group_2_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_1_main_group_3_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09169400000000001,
+          0.06275000000000001,
+          0.037734
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "stack_1_main_group_3_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.06594808285581576,
+          0.04247541714418428,
+          0.025273100000000003
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          -0.011337935810500965,
+          0.7070158776233806,
+          -0.011337935810500965,
+          0.7070158776233806
+        ]
+      },
+      "stack_1_main_group_3_door_main": {
+        "mass": 0.03715753073602837,
+        "diaginertia": [
+          0.0001343598938771397,
+          0.0014174500816863578,
+          0.0012879236596363807
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_1_main_group_3_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_1_main_group_4_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09169400000000001,
+          0.06275000000000001,
+          0.037734
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "stack_1_main_group_4_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.06594808285581576,
+          0.04247541714418428,
+          0.025273100000000003
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          -0.011337935810500965,
+          0.7070158776233806,
+          -0.011337935810500965,
+          0.7070158776233806
+        ]
+      },
+      "stack_1_main_group_4_door_main": {
+        "mass": 0.03715753073602837,
+        "diaginertia": [
+          0.0001343598938771397,
+          0.0014174500816863578,
+          0.0012879236596363807
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_1_main_group_4_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_2_main_group_base_main": {
+        "mass": 12.773000000000001,
+        "diaginertia": [
+          0.3016556833333334,
+          0.24995057933333334,
+          0.5462841793333334
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_main_group_1_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.08561400000000002,
+          0.0834476,
+          0.06451159999999999
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_main_group_1_door_main": {
+        "mass": 0.0833249906931554,
+        "diaginertia": [
+          0.0027200435356186776,
+          0.004294653985423704,
+          0.0015854494099575497
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          9.33957417563188e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_main_group_1_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "stack_2_main_group_1_level1_main": {
+        "mass": 0.06709799999999999,
+        "diaginertia": [
+          0.0015756847,
+          0.0010007890359999998,
+          0.002566409036
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_main_group_2_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.06451159999999999,
+          0.037734,
+          0.0355676
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.5000000000000007,
+          0.5000000000000007,
+          -0.5000000000000007,
+          0.5000000000000007
+        ]
+      },
+      "stack_2_main_group_2_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.04471288285581575,
+          0.025273100000000003,
+          0.021240217144184264
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          0.4919185901777873,
+          0.5079528527703133,
+          -0.5079528527703133,
+          0.4919185901777873
+        ]
+      },
+      "stack_2_main_group_2_door_main": {
+        "mass": 0.027509207453721155,
+        "diaginertia": [
+          9.947200798632133e-05,
+          0.000619319477060708,
+          0.0005234258817563202
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_main_group_2_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_3_main_group_base_main": {
+        "mass": 11.925,
+        "diaginertia": [
+          0.28162875000000004,
+          0.20371875000000003,
+          0.4803787500000001
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_3_main_group_1_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.08561400000000002,
+          0.07923000000000002,
+          0.060294
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_3_main_group_1_door_main": {
+        "mass": 0.07775839423766276,
+        "diaginertia": [
+          0.00253832872739363,
+          0.00381731954896523,
+          0.0012891056758266687
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          9.33957417563188e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_3_main_group_1_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "stack_3_main_group_1_level1_main": {
+        "mass": 0.06201000000000001,
+        "diaginertia": [
+          0.0014562015000000005,
+          0.0007906275000000002,
+          0.0022375275000000006
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_3_main_group_2_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.060294,
+          0.037734,
+          0.03135
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.5000000000000007,
+          0.5000000000000007,
+          -0.5000000000000007,
+          0.5000000000000007
+        ]
+      },
+      "stack_3_main_group_2_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.041521416189149084,
+          0.025273100000000003,
+          0.018048750477517594
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          0.4919185901777873,
+          0.5079528527703133,
+          -0.5079528527703133,
+          0.4919185901777873
+        ]
+      },
+      "stack_3_main_group_2_door_main": {
+        "mass": 0.02567143159042454,
+        "diaginertia": [
+          9.282669638807021e-05,
+          0.0005150772547059667,
+          0.00042558991211502444
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_3_main_group_2_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_4_main_group_base_main": {
+        "mass": 18.020000000000003,
+        "diaginertia": [
+          0.42557233333333344,
+          0.6981248333333335,
+          1.1161888333333336
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_4_main_group_1_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09743900000000003,
+          0.06849500000000001,
+          0.037734
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "stack_4_main_group_1_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.07053208285581576,
+          0.04705941714418429,
+          0.025273100000000003
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          -0.011337935810500965,
+          0.7070158776233806,
+          -0.011337935810500965,
+          0.7070158776233806
+        ]
+      },
+      "stack_4_main_group_1_door_main": {
+        "mass": 0.03888044560786894,
+        "diaginertia": [
+          0.00014058987350050009,
+          0.0016108061708611538,
+          0.0014752738868923218
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_4_main_group_1_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_4_main_group_2_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09743900000000003,
+          0.06849500000000001,
+          0.037734
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "stack_4_main_group_2_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.07053208285581576,
+          0.04705941714418429,
+          0.025273100000000003
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          -0.011337935810500965,
+          0.7070158776233806,
+          -0.011337935810500965,
+          0.7070158776233806
+        ]
+      },
+      "stack_4_main_group_2_door_main": {
+        "mass": 0.03888044560786894,
+        "diaginertia": [
+          0.00014058987350050009,
+          0.0016108061708611538,
+          0.0014752738868923218
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_4_main_group_2_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_4_main_group_3_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09743900000000003,
+          0.06849500000000001,
+          0.037734
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "stack_4_main_group_3_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.07053208285581576,
+          0.04705941714418429,
+          0.025273100000000003
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          -0.011337935810500965,
+          0.7070158776233806,
+          -0.011337935810500965,
+          0.7070158776233806
+        ]
+      },
+      "stack_4_main_group_3_door_main": {
+        "mass": 0.03888044560786894,
+        "diaginertia": [
+          0.00014058987350050009,
+          0.0016108061708611538,
+          0.0014752738868923218
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_4_main_group_3_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_4_main_group_4_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09743900000000003,
+          0.06849500000000001,
+          0.037734
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "stack_4_main_group_4_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.07053208285581576,
+          0.04705941714418429,
+          0.025273100000000003
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          -0.011337935810500965,
+          0.7070158776233806,
+          -0.011337935810500965,
+          0.7070158776233806
+        ]
+      },
+      "stack_4_main_group_4_door_main": {
+        "mass": 0.03888044560786894,
+        "diaginertia": [
+          0.00014058987350050009,
+          0.0016108061708611538,
+          0.0014752738868923218
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_4_main_group_4_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "stack_5_main_group_base_main": {
+        "mass": 19.875000000000004,
+        "diaginertia": [
+          0.46938125000000014,
+          0.9357812500000001,
+          1.3968812500000005
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_5_main_group_1_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.25519875,
+          0.20998275,
+          0.11189400000000001
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.707106781186548,
+          0.0,
+          0.0,
+          0.707106781186548
+        ]
+      },
+      "stack_5_main_group_1_door_main": {
+        "mass": 0.23253358022467424,
+        "diaginertia": [
+          0.02427400313849072,
+          0.03498260968687831,
+          0.010738854643097378
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          1.671292220902547e-08
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_5_main_group_1_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "stack_5_main_group_1_level1_main": {
+        "mass": 0.10970999999999997,
+        "diaginertia": [
+          0.0025763565,
+          0.004360972499999998,
+          0.006920872499999998
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          -0.1825
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_5_main_group_1_level2_main": {
+        "mass": 0.10970999999999997,
+        "diaginertia": [
+          0.0025763565,
+          0.004360972499999998,
+          0.006920872499999998
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          0.1825
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_5_main_group_2_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.25519875,
+          0.20998275,
+          0.11189400000000001
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.707106781186548,
+          0.0,
+          0.0,
+          0.707106781186548
+        ]
+      },
+      "stack_5_main_group_2_door_main": {
+        "mass": 0.23253358022467424,
+        "diaginertia": [
+          0.02427400313849072,
+          0.03498260968687831,
+          0.010738854643097378
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          1.671292220902547e-08
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_5_main_group_2_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "stack_5_main_group_2_level1_main": {
+        "mass": 0.10970999999999997,
+        "diaginertia": [
+          0.0025763565,
+          0.004360972499999998,
+          0.006920872499999998
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          -0.1825
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_5_main_group_2_level2_main": {
+        "mass": 0.10970999999999997,
+        "diaginertia": [
+          0.0025763565,
+          0.004360972499999998,
+          0.006920872499999998
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          0.1825
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_1_main_group_main": {
+        "mass": 0.7183200000000001,
+        "diaginertia": [
+          0.18958631709999998,
+          0.12102652020016205,
+          0.08851376230016206
+        ],
+        "pos": [
+          0.0,
+          0.08039433678583362,
+          0.0
+        ],
+        "quat": [
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007
+        ]
+      },
+      "cab_1_main_group_left_door_main": {
+        "mass": 0.1431080559309607,
+        "diaginertia": [
+          0.009981762921987795,
+          0.013714665080624142,
+          0.003751517732461644
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          1.3659313427519036e-08
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_1_main_group_left_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "cab_1_main_group_right_door_main": {
+        "mass": 0.1431080559309607,
+        "diaginertia": [
+          0.009981762921987795,
+          0.013714665080624142,
+          0.003751517732461644
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          1.3659313427519036e-08
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_1_main_group_right_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "cab_1_main_group_level1_main": {
+        "mass": 0.106029,
+        "diaginertia": [
+          0.0009701653500000001,
+          0.010142919690749999,
+          0.011097180690749999
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          -0.14833333333333332
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_1_main_group_level2_main": {
+        "mass": 0.106029,
+        "diaginertia": [
+          0.0009701653500000001,
+          0.010142919690749999,
+          0.011097180690749999
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          0.14833333333333337
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "microwave_main_group_main": {
+        "mass": 55.87743709527479,
+        "diaginertia": [
+          5.19338857748038,
+          4.728961740733493,
+          2.34659844369682
+        ],
+        "pos": [
+          0.1030689321443029,
+          0.0357171217809866,
+          -0.010748077895614229
+        ],
+        "quat": [
+          0.5403460187422339,
+          0.5035054275558285,
+          0.47520290949796706,
+          0.47821612191132723
+        ]
+      },
+      "microwave_main_group_door": {
+        "mass": 2.1573720063073067,
+        "diaginertia": [
+          0.08433419816385193,
+          0.05560823698119863,
+          0.029257300687230533
+        ],
+        "pos": [
+          -0.03775199560287866,
+          -0.19993635392827597,
+          -0.0021944846777049564
+        ],
+        "quat": [
+          0.4962026492827561,
+          0.5179503201399943,
+          0.5038089965489888,
+          0.4813386455583585
+        ]
+      },
+      "microwave_main_group_door_Clear": {
+        "mass": 0.788050534168978,
+        "diaginertia": [
+          0.007338943301216559,
+          0.022117185148550905,
+          0.014781485606647632
+        ],
+        "pos": [
+          -0.06025887124870928,
+          -0.18977277641448073,
+          -0.002220830692986819
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "microwave_main_group_Button001": {
+        "mass": 0.002269200017814277,
+        "diaginertia": [
+          4.978625887079945e-08,
+          1.7717498564506593e-07,
+          1.3930421582160634e-07
+        ],
+        "pos": [
+          0.2620814511660023,
+          -0.2040847972696807,
+          -0.18008492948065752
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "microwave_main_group_Button002": {
+        "mass": 0.0022692106100586566,
+        "diaginertia": [
+          4.978651431015817e-08,
+          1.7717654174729606e-07,
+          1.393056181949146e-07
+        ],
+        "pos": [
+          0.33350442094991883,
+          -0.2040847972696807,
+          -0.18008492948065752
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "microwave_main_group_Disc001": {
+        "mass": 0.2853219664030228,
+        "diaginertia": [
+          0.001164663051944959,
+          0.001164663051944959,
+          0.002327852930120154
+        ],
+        "pos": [
+          -0.05419224725887851,
+          0.01314599561586649,
+          -0.21370997665975758
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "microwave_main_group_Knob001": {
+        "mass": 0.043462542651076096,
+        "diaginertia": [
+          1.5979315981209704e-05,
+          1.0939415941137559e-05,
+          9.181998487837802e-06
+        ],
+        "pos": [
+          0.2967223383525974,
+          -0.2114911826594216,
+          -0.11385746558738198
+        ],
+        "quat": [
+          0.7070366373952943,
+          -0.002555210027048011,
+          0.002572928224835445,
+          0.7071676210933471
+        ]
+      },
+      "cab_2_main_group_main": {
+        "mass": 0.3285629665460733,
+        "diaginertia": [
+          0.030828625351215083,
+          0.026825588855921394,
+          0.0131675540129517
+        ],
+        "pos": [
+          0.0,
+          0.05520308585270536,
+          0.0
+        ],
+        "quat": [
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007
+        ]
+      },
+      "cab_2_main_group_left_door_main": {
+        "mass": 0.04466305532058185,
+        "diaginertia": [
+          0.0006777707988071414,
+          0.001199492303177589,
+          0.00052753129892167
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          6.36054594560686e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_2_main_group_left_door_handle_main": {
+        "mass": 0.0002403318379996192,
+        "diaginertia": [
+          3.667063294810857e-08,
+          3.667063294810857e-08,
+          2.703733177495716e-08
+        ],
+        "pos": [
+          0.0,
+          -0.017,
+          0.0
+        ],
+        "quat": [
+          0.7071067811865476,
+          0.7071067811865476,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_2_main_group_right_door_main": {
+        "mass": 0.04466305532058185,
+        "diaginertia": [
+          0.0006777707988071414,
+          0.001199492303177589,
+          0.00052753129892167
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          6.36054594560686e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_2_main_group_right_door_handle_main": {
+        "mass": 0.0002403318379996192,
+        "diaginertia": [
+          3.667063294810857e-08,
+          3.667063294810857e-08,
+          2.703733177495716e-08
+        ],
+        "pos": [
+          0.0,
+          -0.017,
+          0.0
+        ],
+        "quat": [
+          0.7071067811865476,
+          0.7071067811865476,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_3_main_group_main": {
+        "mass": 0.71544,
+        "diaginertia": [
+          0.1877330215,
+          0.1194945474344599,
+          0.08811652993445994
+        ],
+        "pos": [
+          0.0,
+          0.08028975176115398,
+          0.0
+        ],
+        "quat": [
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007
+        ]
+      },
+      "cab_3_main_group_left_door_main": {
+        "mass": 0.14234481296599558,
+        "diaginertia": [
+          0.009928526853070526,
+          0.013601922061649866,
+          0.003691911499344237
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          1.3659313427519036e-08
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_3_main_group_left_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "cab_3_main_group_right_door_main": {
+        "mass": 0.14234481296599558,
+        "diaginertia": [
+          0.009928526853070526,
+          0.013601922061649866,
+          0.003691911499344237
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          1.3659313427519036e-08
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_3_main_group_right_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "cab_3_main_group_level1_main": {
+        "mass": 0.10543499999999999,
+        "diaginertia": [
+          0.00096473025,
+          0.009973492031249996,
+          0.010922407031249998
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          -0.14833333333333332
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_3_main_group_level2_main": {
+        "mass": 0.10543499999999999,
+        "diaginertia": [
+          0.00096473025,
+          0.009973492031249996,
+          0.010922407031249998
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          0.14833333333333337
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "counter_stack_main_group_base_main": {
+        "mass": 17.225,
+        "diaginertia": [
+          0.4067970833333334,
+          0.6100520833333335,
+          1.0096720833333335
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "counter_stack_main_group_1_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09169400000000001,
+          0.0855725375,
+          0.0605565375
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "counter_stack_main_group_1_door_main": {
+        "mass": 0.08302105297301023,
+        "diaginertia": [
+          0.0014770717870027728,
+          0.004343879573774576,
+          0.002877607210540222
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          6.889239324130374e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "counter_stack_main_group_1_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "counter_stack_main_group_2_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09169400000000001,
+          0.07774715,
+          0.05273115
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "counter_stack_main_group_2_door_main": {
+        "mass": 0.0710839718428369,
+        "diaginertia": [
+          0.0009283880918132879,
+          0.003382995407622227,
+          0.0024638539575652504
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          5.898678426714873e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "counter_stack_main_group_2_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "counter_stack_main_group_3_main": {
+        "mass": 0.43275449999999993,
+        "diaginertia": [
+          0.037389929935495385,
+          0.036687285351968746,
+          0.027584240712464136
+        ],
+        "pos": [
+          0.0,
+          0.05978022758862126,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "counter_stack_main_group_3_left_door_main": {
+        "mass": 0.04131805109321375,
+        "diaginertia": [
+          0.0007351114612285824,
+          0.001086479003994303,
+          0.00035674221734598464
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          6.889239324130374e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "counter_stack_main_group_3_left_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "counter_stack_main_group_3_right_door_main": {
+        "mass": 0.04131805109321375,
+        "diaginertia": [
+          0.0007351114612285824,
+          0.001086479003994303,
+          0.00035674221734598464
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          6.889239324130374e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "counter_stack_main_group_3_right_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "toaster_main_group_main": {
+        "mass": 0.002274911598222871,
+        "diaginertia": [
+          2.8071431495353665e-05,
+          2.7404580119052707e-05,
+          1.3342967738319154e-05
+        ],
+        "pos": [
+          -0.0016473419746160086,
+          0.012536063783689436,
+          -0.009308807014850377
+        ],
+        "quat": [
+          0.7037462589374922,
+          0.7080585410716836,
+          -0.04669045049882595,
+          0.03484691204599166
+        ]
+      },
+      "toaster_main_group_button_cancel": {
+        "mass": 4.4545400780660823e-07,
+        "diaginertia": [
+          3.016185716419551e-12,
+          1.840515483107629e-11,
+          1.5855934348179002e-11
+        ],
+        "pos": [
+          -0.0020713976857152385,
+          -0.13440937663261562,
+          -0.06276948412124984
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "toaster_main_group_knob_doneness": {
+        "mass": 1.5726104342924525e-06,
+        "diaginertia": [
+          8.28835317485156e-11,
+          7.791755714254017e-11,
+          4.026758720387753e-11
+        ],
+        "pos": [
+          -0.00106207537630479,
+          -0.13819153906383358,
+          0.04970350751921742
+        ],
+        "quat": [
+          0.0,
+          0.5000740790186511,
+          0.0,
+          0.8659826300184387
+        ]
+      },
+      "toaster_main_group_lever": {
+        "mass": 1.594749523856656e-05,
+        "diaginertia": [
+          1.5306932892129212e-07,
+          1.442473592357087e-07,
+          9.217738103374337e-09
+        ],
+        "pos": [
+          -0.0016866155348399454,
+          -0.04109375307548196,
+          0.005674317694375384
+        ],
+        "quat": [
+          0.5217097367014921,
+          0.4777443535540098,
+          -0.479629763866971,
+          0.5191671916550941
+        ]
+      },
+      "sink_left_group_main": {
+        "mass": 58.786567211267524,
+        "diaginertia": [
+          5.793080243281886,
+          4.280400672220549,
+          2.3890062209493204
+        ],
+        "pos": [
+          -0.005942797394947194,
+          0.02588580948070741,
+          -0.15171936066167144
+        ],
+        "quat": [
+          -0.0231922644445976,
+          0.7034289218974477,
+          -0.01658100906444865,
+          0.7101935939210771
+        ]
+      },
+      "sink_left_group_handle": {
+        "mass": 0.045884721996343664,
+        "diaginertia": [
+          1.9782713124179464e-05,
+          1.6046441474829836e-05,
+          8.210736049371476e-06
+        ],
+        "pos": [
+          0.07159382648592183,
+          0.20926910038189603,
+          0.06691158987684827
+        ],
+        "quat": [
+          0.9993547810321334,
+          -0.004673055332996572,
+          0.03561046759428957,
+          -0.00028067737292647183
+        ]
+      },
+      "sink_left_group_spout": {
+        "mass": 0.2647146820694239,
+        "diaginertia": [
+          0.0021004908010259175,
+          0.0017628924766245014,
+          0.0003611065652268131
+        ],
+        "pos": [
+          0.0006393093950588736,
+          0.14539080881398148,
+          0.2234227765873699
+        ],
+        "quat": [
+          0.8508820248658912,
+          0.5253568078856604,
+          3.1328066671025033e-06,
+          -6.448641020360488e-05
+        ]
+      },
+      "counter_1_left_group_main": {
+        "mass": 0.3416949196609562,
+        "diaginertia": [
+          0.24378627261685956,
+          0.22795224931289598,
+          0.04259328702931762
+        ],
+        "pos": [
+          -0.017371798921922935,
+          -0.009093278330152325,
+          0.4539483332179299
+        ],
+        "quat": [
+          0.5007625129684785,
+          0.4997400215689263,
+          0.500116693987181,
+          0.49937972410092757
+        ]
+      },
+      "counter_left_group_main": {
+        "mass": 0.09725600000000001,
+        "diaginertia": [
+          0.07101038895938779,
+          0.043188757525333334,
+          0.02813831036738781
+        ],
+        "pos": [
+          1.7836673068775263e-17,
+          0.0,
+          0.6658135230731265
+        ],
+        "quat": [
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007
+        ]
+      },
+      "panel_cab_left_group_base_main": {
+        "mass": 2.6500000000000004,
+        "diaginertia": [
+          0.06258416666666668,
+          0.0027604166666666675,
+          0.06424041666666669
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "panel_cab_left_group_1_main": {
+        "mass": 0.4787999999999999,
+        "diaginertia": [
+          0.04111694999999999,
+          0.028552439999999988,
+          0.013362509999999996
+        ],
+        "pos": [
+          0.0,
+          0.015,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "panel_cab_left_group_1_door_main": {
+        "mass": 0.024356700000000002,
+        "diaginertia": [
+          0.0014237891660250001,
+          2.0924435025e-05,
+          0.0014410600960500003
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          0.7071054825112363,
+          0.7071080798594735,
+          0.0,
+          0.0
+        ]
+      },
+      "dishwasher_left_group_main": {
+        "mass": 173.02415021835643,
+        "diaginertia": [
+          22.49064712278729,
+          22.233227286902615,
+          11.442387052098548
+        ],
+        "pos": [
+          0.0011830529466778422,
+          0.07963731445228439,
+          0.06688798037141835
+        ],
+        "quat": [
+          0.9970392394258517,
+          0.033877334085972405,
+          0.0025353678042379325,
+          -0.06898299203748759
+        ]
+      },
+      "dishwasher_left_group_button_lock": {
+        "mass": 0.006669983733911689,
+        "diaginertia": [
+          1.210001133073591e-06,
+          1.7107326807203951e-06,
+          5.255945731042792e-07
+        ],
+        "pos": [
+          -0.1970523972109326,
+          -0.27258913326634804,
+          0.3646457992670708
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "dishwasher_left_group_button_power": {
+        "mass": 0.0066699866703341295,
+        "diaginertia": [
+          1.2100027202168523e-06,
+          1.7107344883078752e-06,
+          5.255948044943036e-07
+        ],
+        "pos": [
+          0.19630390942804501,
+          -0.27258913326634804,
+          0.3646457992670708
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "dishwasher_left_group_door": {
+        "mass": 2.2404151814413553,
+        "diaginertia": [
+          0.1381697993322055,
+          0.09052150777491076,
+          0.04846278074571536
+        ],
+        "pos": [
+          0.00482508142259745,
+          -0.2685920595467822,
+          -0.017462540468368464
+        ],
+        "quat": [
+          0.7065909316840095,
+          0.006381856565382329,
+          -0.015495309619782002,
+          0.7074237927497851
+        ]
+      },
+      "dishwasher_left_group_rack0": {
+        "mass": 2.269042381999998,
+        "diaginertia": [
+          0.09063752082093694,
+          0.05229715621424888,
+          0.04568369139425273
+        ],
+        "pos": [
+          -0.004321641618774609,
+          0.005982636626481774,
+          -0.21517224044939112
+        ],
+        "quat": [
+          -0.00016499965806576755,
+          0.7068054553063721,
+          2.585262781729103e-05,
+          0.7074079589995514
+        ]
+      },
+      "dishwasher_left_group_rack1": {
+        "mass": 2.269042656841858,
+        "diaginertia": [
+          0.0906375384564352,
+          0.052297169109976595,
+          0.04568369757215822
+        ],
+        "pos": [
+          -0.004321667115019607,
+          0.005982636610420603,
+          0.03183802010805321
+        ],
+        "quat": [
+          -0.0001649999493598675,
+          0.706805461117243,
+          2.585294810630856e-05,
+          0.7074079531935498
+        ]
+      },
+      "stack_1_left_group_base_main": {
+        "mass": 29.150000000000006,
+        "diaginertia": [
+          0.6884258333333335,
+          2.9453645833333346,
+          3.621644583333335
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_1_left_group_1_main": {
+        "mass": 0.56096,
+        "diaginertia": [
+          0.12218515376496925,
+          0.10818774892052223,
+          0.04875812935215817
+        ],
+        "pos": [
+          0.0,
+          0.10059540787221904,
+          -0.0991692812321734
+        ],
+        "quat": [
+          0.5840323640952569,
+          0.3986304023645293,
+          0.5840323640952569,
+          0.3986304023645293
+        ]
+      },
+      "stack_1_left_group_1_left_door_main": {
+        "mass": 0.09515400816107725,
+        "diaginertia": [
+          0.003106187503096903,
+          0.005452992295907677,
+          0.0023591824779953872
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          9.33957417563188e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_1_left_group_1_left_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "stack_1_left_group_1_right_door_main": {
+        "mass": 0.09515400816107725,
+        "diaginertia": [
+          0.003106187503096903,
+          0.005452992295907677,
+          0.0023591824779953872
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          9.33957417563188e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_1_left_group_1_right_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "stack_1_left_group_1_level1_main": {
+        "mass": 0.16535999999999998,
+        "diaginertia": [
+          0.003883204,
+          0.014916849999999997,
+          0.01877525
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_1_left_group_2_door_main": {
+        "mass": 0.06300125381363697,
+        "diaginertia": [
+          0.00022780958822754595,
+          0.00648958313260659,
+          0.006269968781773785
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_left_group_base_main": {
+        "mass": 14.257000000000001,
+        "diaginertia": [
+          0.33670281666666674,
+          0.34685380066666677,
+          0.6776162006666668
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_left_group_1_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.09156760000000001,
+          0.08561400000000002,
+          0.07263159999999999
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.707106781186548,
+          0.0,
+          0.0,
+          0.707106781186548
+        ]
+      },
+      "stack_2_left_group_1_door_main": {
+        "mass": 0.09306653449026753,
+        "diaginertia": [
+          0.0030380444500125105,
+          0.005233498624766589,
+          0.0022075603202271472
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          9.33957417563188e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_left_group_1_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "stack_2_left_group_1_level1_main": {
+        "mass": 0.076002,
+        "diaginertia": [
+          0.0017847803000000002,
+          0.0014528035640000003,
+          0.0032261835640000004
+        ],
+        "pos": [
+          0.0,
+          0.005,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_left_group_2_main": {
+        "mass": 1.0,
+        "diaginertia": [
+          0.07263159999999999,
+          0.043687600000000014,
+          0.037734
+        ],
+        "pos": [
+          0.0,
+          0.069,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "stack_2_left_group_2_inner_box": {
+        "mass": 0.8,
+        "diaginertia": [
+          0.05095501618914908,
+          0.027482350477517604,
+          0.025273100000000003
+        ],
+        "pos": [
+          0.0,
+          0.06375,
+          -0.01475
+        ],
+        "quat": [
+          -0.011337935810500965,
+          0.7070158776233806,
+          -0.011337935810500965,
+          0.7070158776233806
+        ]
+      },
+      "stack_2_left_group_2_door_main": {
+        "mass": 0.03072531521449023,
+        "diaginertia": [
+          0.0001111013032832608,
+          0.0008359163179149899,
+          0.0007288117803620724
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          3.0834000866918645e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "stack_2_left_group_2_door_handle_main": {
+        "mass": 0.00040036245460388354,
+        "diaginertia": [
+          5.636979983533965e-07,
+          5.587150644524725e-07,
+          4.031192129570581e-08
+        ],
+        "pos": [
+          4.072932666679613e-06,
+          -0.004686894656944386,
+          3.2673793501647764e-06
+        ],
+        "quat": [
+          0.705973754519256,
+          4.222990370317238e-06,
+          -4.209489447177241e-06,
+          0.7082379952349586
+        ]
+      },
+      "box_left_group_main": {
+        "mass": 53.4,
+        "diaginertia": [
+          5.126844999999999,
+          3.569345,
+          1.6464999999999999
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "coffee_machine_left_group_main": {
+        "mass": 8.997635460608134,
+        "diaginertia": [
+          0.18891290814910858,
+          0.17444230721166404,
+          0.09389938996982977
+        ],
+        "pos": [
+          -0.025369919618813967,
+          -0.003593955522605822,
+          0.0013466318214233768
+        ],
+        "quat": [
+          0.9679368551532894,
+          0.25118597970380513,
+          0.000677244345694189,
+          0.0018410258814315435
+        ]
+      },
+      "coffee_machine_left_group_Button001": {
+        "mass": 0.00028612553030670895,
+        "diaginertia": [
+          2.6963774833082523e-09,
+          5.000522220867231e-09,
+          2.6592217499911835e-09
+        ],
+        "pos": [
+          -0.08525890559226224,
+          -0.14482351581085767,
+          0.09976041035808154
+        ],
+        "quat": [
+          0.9989268484157348,
+          -0.046315780401583954,
+          -1.0284169161064217e-17,
+          -1.7610666405534242e-24
+        ]
+      },
+      "coffee_machine_left_group_Button002": {
+        "mass": 0.0002946132747464426,
+        "diaginertia": [
+          2.7873703980603307e-09,
+          5.148859751707046e-09,
+          2.7491124619145675e-09
+        ],
+        "pos": [
+          -0.044809769844980626,
+          -0.14487831182234942,
+          0.09962031518880643
+        ],
+        "quat": [
+          0.9989268484157348,
+          -0.046315780401583954,
+          -1.0284169161064217e-17,
+          -1.7610666405534242e-24
+        ]
+      },
+      "coffee_machine_left_group_Button003": {
+        "mass": 0.00032240513469537297,
+        "diaginertia": [
+          3.0922149580114315e-09,
+          5.634568989484204e-09,
+          3.0503480222229546e-09
+        ],
+        "pos": [
+          -0.0049867248818128195,
+          -0.14501026285093166,
+          0.09963257625741383
+        ],
+        "quat": [
+          0.9989268484157348,
+          -0.046315780401583954,
+          -1.0284169161064217e-17,
+          -1.7610666405534242e-24
+        ]
+      },
+      "coffee_machine_left_group_Button004": {
+        "mass": 0.00032240513469537297,
+        "diaginertia": [
+          3.0922149580114315e-09,
+          5.634568989484204e-09,
+          3.0503480222229546e-09
+        ],
+        "pos": [
+          0.03523531818104123,
+          -0.14501026285093166,
+          0.09963257625741383
+        ],
+        "quat": [
+          0.9989268484157348,
+          -0.046315780401583954,
+          -1.0284169161064217e-17,
+          -1.7610666405534242e-24
+        ]
+      },
+      "coffee_machine_left_group_Container001_Clear": {
+        "mass": 1.7771263498362073,
+        "diaginertia": [
+          0.018839566371901904,
+          0.018159105954745527,
+          0.011620478676615406
+        ],
+        "pos": [
+          -0.0271822355616556,
+          0.1775111542192247,
+          -0.0030723564181550935
+        ],
+        "quat": [
+          0.9053500299282988,
+          -0.0027806390061782312,
+          -0.000911446346555134,
+          0.4246560497874778
+        ]
+      },
+      "coffee_machine_left_group_Lid001": {
+        "mass": 0.44664307761496574,
+        "diaginertia": [
+          0.0007084148543605289,
+          0.0011431590647761395,
+          0.0018253922458846353
+        ],
+        "pos": [
+          -0.02338509754756115,
+          0.17697145953524893,
+          0.15510148117536623
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "coffee_machine_left_group_Lever001": {
+        "mass": 0.2669207909088393,
+        "diaginertia": [
+          0.0011638806488699853,
+          0.001145959941698413,
+          7.136663714796645e-05
+        ],
+        "pos": [
+          -0.024494326646564687,
+          -0.1193289805288381,
+          0.008784888794139146
+        ],
+        "quat": [
+          0.5046289287374728,
+          0.496262600659026,
+          -0.4949925755995482,
+          0.5040391111508504
+        ]
+      },
+      "coffee_machine_left_group_Lever002": {
+        "mass": 0.06802101310164936,
+        "diaginertia": [
+          7.90677395105111e-05,
+          7.428065172291222e-05,
+          1.0797096399761124e-05
+        ],
+        "pos": [
+          0.1055207793799197,
+          -0.05106041821271739,
+          0.0006372566608963677
+        ],
+        "quat": [
+          0.8115184976822406,
+          0.003979797627861451,
+          0.016510019687223893,
+          0.5840798818486467
+        ]
+      },
+      "coffee_machine_left_group_Lid002": {
+        "mass": 0.3995869234273657,
+        "diaginertia": [
+          0.0004512148277127476,
+          0.0014408248488910972,
+          0.001873400341104791
+        ],
+        "pos": [
+          -0.02511545331521601,
+          0.047519520833132496,
+          0.1561136872148236
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "coffee_machine_left_group_Lid003": {
+        "mass": 0.06008805428665956,
+        "diaginertia": [
+          0.00019133231028713675,
+          0.0001298565339265523,
+          6.305489168441647e-05
+        ],
+        "pos": [
+          -0.02487881114894203,
+          -0.08317835039755592,
+          -0.12366604853951889
+        ],
+        "quat": [
+          0.008756955361378382,
+          0.7069088798655325,
+          0.0073937301967998414,
+          0.7072117674740981
+        ]
+      },
+      "paper_towel_left_group_main": {
+        "mass": 3.3232363619372105,
+        "diaginertia": [
+          0.030417180501479183,
+          0.02908703381574011,
+          0.007234465171982303
+        ],
+        "pos": [
+          -0.0034571886607994303,
+          0.0031870883824683645,
+          -0.0019275550280245409
+        ],
+        "quat": [
+          0.9848187721693794,
+          0.002846328360362058,
+          -0.007929310399480976,
+          -0.17338111325703748
+        ]
+      },
+      "box_right_group_main": {
+        "mass": 1287.9999999999998,
+        "diaginertia": [
+          636.4866666666666,
+          620.3866666666664,
+          121.28666666666665
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "fridge_right_group_main": {
+        "mass": 346.6099985883991,
+        "diaginertia": [
+          140.5741255311421,
+          130.868765068481,
+          46.49996908788192
+        ],
+        "pos": [
+          0.008595654204835945,
+          0.13422154203921083,
+          -0.0808047962528929
+        ],
+        "quat": [
+          0.7160113706541189,
+          -0.017385062569693018,
+          0.02017576869817612,
+          0.6975804004205512
+        ]
+      },
+      "fridge_right_group_freezer0": {
+        "mass": 51.14089079975365,
+        "diaginertia": [
+          5.1804843970692325,
+          3.7958073780138477,
+          3.171993957887602
+        ],
+        "pos": [
+          -0.002710317966984694,
+          -0.16097503085079218,
+          -0.5830062459164042
+        ],
+        "quat": [
+          0.5891237268529775,
+          0.3911931243710388,
+          -0.42291549341141477,
+          0.566607147268957
+        ]
+      },
+      "fridge_right_group_fridge_door": {
+        "mass": 37.744430541467295,
+        "diaginertia": [
+          5.395163348936997,
+          3.800824169544811,
+          1.6578077920618621
+        ],
+        "pos": [
+          -0.01570718310269069,
+          -0.32911591817462377,
+          0.30979559285104935
+        ],
+        "quat": [
+          0.7017797834128192,
+          0.001319343524389467,
+          0.003540401585258953,
+          0.7123839277260104
+        ]
+      },
+      "fridge_right_group_fridge_door_Clear": {
+        "mass": 2.4087524972262946,
+        "diaginertia": [
+          0.12356368628094459,
+          0.07550519033663822,
+          0.057052334356673826
+        ],
+        "pos": [
+          0.003162182879560809,
+          -0.2504177466045034,
+          0.34802765021329624
+        ],
+        "quat": [
+          0.49776276633204114,
+          0.5022709503809556,
+          0.5024860415680223,
+          0.49745743424557237
+        ]
+      },
+      "fridge_right_group_fridge_drawer0": {
+        "mass": 9.866812822402718,
+        "diaginertia": [
+          0.914867175072987,
+          0.5638007447137575,
+          0.5488527489652807
+        ],
+        "pos": [
+          -0.011666212731836247,
+          -0.019008000871632003,
+          -0.09989769521315749
+        ],
+        "quat": [
+          0.4816717615333893,
+          0.5187293746584883,
+          -0.436310367557969,
+          0.5554686428315895
+        ]
+      },
+      "fridge_right_group_Body001_Clear": {
+        "mass": 13.246701009172508,
+        "diaginertia": [
+          0.8942991044500197,
+          0.8373142123014181,
+          0.7477507064570978
+        ],
+        "pos": [
+          0.0,
+          0.11605704076002675,
+          0.2928995664699376
+        ],
+        "quat": [
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007,
+          0.5000000000000007
+        ]
+      },
+      "fridge_housing_right_group_main": {
+        "mass": 0.9469200000000001,
+        "diaginertia": [
+          0.4035434963157356,
+          0.35665931617281305,
+          0.1698899878570774
+        ],
+        "pos": [
+          0.0,
+          0.10955518945634268,
+          0.11517340430025769
+        ],
+        "quat": [
+          0.7068304044641361,
+          0.01976813914020302,
+          -0.01976813914020302,
+          0.7068304044641361
+        ]
+      },
+      "cab_1_right_group_main": {
+        "mass": 0.6876599999999999,
+        "diaginertia": [
+          0.09779213220857691,
+          0.08780559249999995,
+          0.06789888870857685
+        ],
+        "pos": [
+          0.0,
+          0.07109981676991534,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.7071067811865489,
+          0.0,
+          0.7071067811865489
+        ]
+      },
+      "cab_1_right_group_left_door_main": {
+        "mass": 0.05950825892853665,
+        "diaginertia": [
+          0.0013734832525140737,
+          0.002184289106427324,
+          0.0008185467206317079
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          7.850008916360445e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_1_right_group_left_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "cab_1_right_group_right_door_main": {
+        "mass": 0.05950825892853665,
+        "diaginertia": [
+          0.0013734832525140737,
+          0.002184289106427324,
+          0.0008185467206317079
+        ],
+        "pos": [
+          0.0,
+          0.0,
+          7.850008916360445e-09
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cab_1_right_group_right_door_handle_main": {
+        "mass": 0.0006672514495062539,
+        "diaginertia": [
+          3.228445699364664e-06,
+          3.209779464325638e-06,
+          6.073605540805719e-08
+        ],
+        "pos": [
+          2.450460783774158e-06,
+          -0.006002492996544385,
+          7.345193886682493e-06
+        ],
+        "quat": [
+          0.7067640134011662,
+          1.489215929533935e-06,
+          -1.4877731928653544e-06,
+          0.7074493828936782
+        ]
+      },
+      "dining_dining_group_main": {
+        "mass": 3.48975,
+        "diaginertia": [
+          2.7191275033852587,
+          2.5508163532717365,
+          0.3946522941569955
+        ],
+        "pos": [
+          3.976728363869749e-18,
+          0.05680851063829787,
+          0.040263271007951865
+        ],
+        "quat": [
+          0.4834171328095014,
+          0.5160502647090128,
+          0.4834171328095014,
+          0.5160502647090128
+        ]
+      },
+      "chicken_drumstick_main": {
+        "mass": 0.010170170846223698,
+        "diaginertia": [
+          1.101072753375778e-05,
+          9.050429580082066e-06,
+          2.889309849943762e-06
+        ],
+        "pos": [
+          0.006678637146126817,
+          0.020429628193794454,
+          -7.107826646316e-05
+        ],
+        "quat": [
+          0.3716089593482128,
+          0.6434223859949273,
+          -0.28894567312155456,
+          0.6036760824457661
+        ]
+      },
+      "chicken_drumstick_container_main": {
+        "mass": 0.012474049510388493,
+        "diaginertia": [
+          9.66796875383395e-05,
+          4.948382709424021e-05,
+          4.768035891574977e-05
+        ],
+        "pos": [
+          -0.000925704246331175,
+          0.0006756935828450978,
+          -0.0010586700375370146
+        ],
+        "quat": [
+          0.5052695421581148,
+          0.4939624675658671,
+          -0.5054147445851851,
+          0.4952370203846476
+        ]
+      },
+      "vegetable_main": {
+        "mass": 0.0165174003775852,
+        "diaginertia": [
+          1.5527333521399557e-05,
+          1.4658826828248174e-05,
+          4.068203459640348e-06
+        ],
+        "pos": [
+          0.0013037946211349675,
+          0.0011563820149957855,
+          0.0009821332833359533
+        ],
+        "quat": [
+          0.6910848003105264,
+          0.7220928020130265,
+          0.007134144587870249,
+          0.030543215969126646
+        ]
+      },
+      "vegetable_container_main": {
+        "mass": 0.05927686908693597,
+        "diaginertia": [
+          0.0004840703702678991,
+          0.00025067237566043664,
+          0.00024057005274387208
+        ],
+        "pos": [
+          0.0016274443312451427,
+          -0.0004985113189914908,
+          -0.0033083870005446623
+        ],
+        "quat": [
+          0.36814998639863733,
+          0.602146276724594,
+          -0.3671345760898588,
+          0.6058858407164787
+        ]
+      },
+      "bowl_main": {
+        "mass": 0.1654109453732193,
+        "diaginertia": [
+          0.0013074304363792993,
+          0.0007210180991302491,
+          0.0007042686660555562
+        ],
+        "pos": [
+          -0.0003253568573139584,
+          0.0009555537875737151,
+          -0.005118983729809901
+        ],
+        "quat": [
+          0.46810413619524055,
+          0.5325421716336326,
+          -0.46413724045536686,
+          0.5308992137224559
+        ]
+      },
+      "distr1_main": {
+        "mass": 0.021039368604323018,
+        "diaginertia": [
+          2.4700260105921045e-05,
+          2.4700290793564176e-05,
+          6.338336289695532e-06
+        ],
+        "pos": [
+          2.0251505856150065e-09,
+          -2.272322392634642e-09,
+          -2.2770423001440897e-06
+        ],
+        "quat": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "distr2_main": {
+        "mass": 0.008517245063190808,
+        "diaginertia": [
+          2.6221709060653365e-06,
+          2.6165428566928457e-06,
+          1.971201581706669e-06
+        ],
+        "pos": [
+          0.00024810121109059897,
+          -5.988115066385837e-05,
+          4.891760133079276e-05
+        ],
+        "quat": [
+          0.4032255436200149,
+          0.3777188663436125,
+          -0.5806205042343219,
+          0.5980112449136089
+        ]
+      }
+    },
+    "initial_policy_state": [
+      0.2523835599422455,
+      0.002017029793933034,
+      0.5838280320167542,
+      -3.0671024322509766,
+      -0.17747485637664795,
+      -0.3906325101852417,
+      0.02053280919790268,
+      -0.02053374983370304,
+      -1.2147923707962036,
+      -2.1588571071624756,
+      0.7000000476837158,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "task_parameters": {
+      "bowl_radius": 0.18384513042614245,
+      "bowl_bounds": [
+        [
+          -0.12999993759999995,
+          -0.12999526539999995,
+          -0.03680882919999999
+        ],
+        [
+          0.12999993759999995,
+          -0.12999526539999995,
+          -0.03680882919999999
+        ],
+        [
+          -0.12999993759999995,
+          0.12999741299999995,
+          -0.03680882919999999
+        ],
+        [
+          -0.12999993759999995,
+          -0.12999526539999995,
+          0.03680882919999999
+        ],
+        [
+          0.12999993759999995,
+          0.12999741299999995,
+          0.03680882919999999
+        ],
+        [
+          -0.12999993759999995,
+          0.12999741299999995,
+          0.03680882919999999
+        ],
+        [
+          0.12999993759999995,
+          -0.12999526539999995,
+          0.03680882919999999
+        ],
+        [
+          0.12999993759999995,
+          0.12999741299999995,
+          -0.03680882919999999
+        ]
+      ],
+      "fridge_shelves": [
+        {
+          "bounds": [
+            [
+              4.598343164827171,
+              -0.7969349588924696,
+              1.0096745240985356
+            ],
+            [
+              4.598343186347661,
+              -1.4256643025280809,
+              1.0096745240985356
+            ],
+            [
+              5.1377355078909925,
+              -0.7969349404298556,
+              1.0096745240985356
+            ],
+            [
+              4.598343164827171,
+              -0.7969349588924696,
+              1.3296210182035348
+            ]
+          ],
+          "min_z": 1.0096745240985356,
+          "max_z": 1.297626368793035
+        },
+        {
+          "bounds": [
+            [
+              4.598343164827808,
+              -0.7969535794252514,
+              1.3571854124637255
+            ],
+            [
+              4.59834318634493,
+              -1.4255845224235832,
+              1.3571854124637255
+            ],
+            [
+              5.137735507891629,
+              -0.7969535609626373,
+              1.3571854124637255
+            ],
+            [
+              4.598343164827808,
+              -0.7969535794252514,
+              1.6872098573272523
+            ]
+          ],
+          "min_z": 1.3571854124637255,
+          "max_z": 1.6542074128408997
+        }
+      ]
+    }
+  },
+  "fixtureRefs": {
+    "stool1": "stool_2_room",
+    "stool2": "stool_1_room",
+    "dining_counter": "dining_dining_group",
+    "fridge": "fridge_right_group"
+  }
+}

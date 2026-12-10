@@ -40,6 +40,8 @@ open http://127.0.0.1:7400/console   # 浏览器控制台：斜视主视图、�
 .venv/bin/steward build-kitchen # 机器人模型改动后（如头部加装的广角相机）重建默认场景
 ```
 
+在 **World State** 旁的 **包围盒** 列表选择物体，即可显示随物体转动的虚线包围盒。使用 **碰撞体** 可以用青色线框查看所选物体当前生效的 MuJoCo 碰撞几何。
+
 点击任一预览面板或用 Tab 聚焦：WASD 水平移动共用视角，Shift 加速，拖动原地转头，滚轮缩放。松开按键、焦点离开预览或按 Escape 停止移动，预设视角可回到场景中心。这些操作不移动机器人或其传感器相机。
 
 控制台的“当前思考”为每个分块标明模型步骤，用分隔线区分正文和后续工具调用，并突出最近一步。突出显示表示最近记录的步骤，不代表模型仍在生成。每段不超过2000字符时原样显示，超出时保留末尾2000字符、标明已截断，并提供展开／收起入口。全文通过 `GET /console/thinking?robot=<id>&entry=<id>` 按需读取；同一记录的展开状态在轮询刷新时保留，离开可见记录窗口后清除。读取失败保留预览并提供重试；场景重置后，旧会话也不能通过全文接口读取。
@@ -158,6 +160,20 @@ Phase 0 从盒沿抓取可倾倒容器；空心中心不能与盒内拼图竞争
 本地资产集成测试命令为 `STEWARD_TEST_AGILEX_USD=1 steward/.venv/bin/python -m pytest -q steward/tests/test_agilex.py`。它通过 Ego API 导航、抓起碗并放到桌面另一处，最后核对世界坐标。运动学测试夹具包含源关节数据，以小盒体替代网格；集成测试使用随仓库提供的网格，因完整物理任务耗时较长，需显式启用。
 
 同一资产开关还会启用 [`test_agilex_physics.py`](tests/test_agilex_physics.py)，验证原生肩高、原始升降行程、相机外参、手指联动、多个姿态下的网格遮罩覆盖，以及从记录的释放姿态撤离后物体仍由桌面支撑、从记录的停靠姿态下降时避开柜体并实际拉开抽屉，以及存在小幅感知误差时仍抓住正确的抽屉物体。[`test_cobot_ego.py`](tests/test_cobot_ego.py) 经各本体的正式运行装配执行共享任务断言；未启用开关时会跳过真实 USD 参数。[`test_body_retreat.py`](tests/test_body_retreat.py) 为三种本体验证表面支撑、抽屉打开与关闭、最终收拢姿态和观察位置，以及释放保护。轻量 IK 对照使用相同物理肩高，原生初态检查则保留 USD 配置自身的初始升降位置。
+
+## RoboCasa365 中的 PandaOmron
+
+[原生 PandaOmron Ego Runtime](src/steward/ego/pandaomron.py) 负责后台观测、导航凭据和 S0 任务，感知由 Universal Ego 提供。
+
+在无桌面的 Linux 服务器上，从 `steward/` 目录启动已安装的 RoboCasa365 场景。
+
+```sh
+MUJOCO_GL=egl .venv/bin/steward up --scenario robocasa365-open-cabinet --phase phase0
+```
+
+控制台可加载开柜门、收拾剩菜、装洗碗机和煮咖啡四个场景。每个场景都载入原生 MuJoCo PandaOmron 模型和三路相机。进程内策略在当前 `WorldSim` 上调用 `sim.step_pandaomron(action)`。12 维动作依次为末端 XYZ 位移增量、旋转向量增量、夹爪、底盘前向／侧向／偏航、躯干高度增量和控制模式。在已恢复且空闲时不推进物理的场景中，每次调用推进 50 毫秒仿真并返回动作后的 14 维策略观测。Console 通过通用 Ego API 显示 Ego State。 通用 Ego API 也提供坐标导航。用 `x`、`y` 和可选的弧度制 `yaw` 预测 `navigate`，再执行返回的凭据。原生 Robot Port 通过 S0 跟踪路点，并保持机械臂和夹爪的设定值。参见[资产来源说明](assets/robocasa365/NOTICE.md)。
+
+在控制台 World State 工具栏选择 **Flat · 平涂** 或 **Textured · 贴图**，即可实时切换预览材质。当前 Episode 和机器人相机继续按原有配置运行。
 
 ## 与 DeepSeek Harness 一起运行
 

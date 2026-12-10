@@ -78,13 +78,15 @@ def entity_obb(model: mujoco.MjModel, data: mujoco.MjData, names: EntityNames,
                links: list[str] | None = None) -> Obb:
     """OBB of the entity's geoms (or of the given links), aligned with the root body frame."""
     body_ids = set(entity_body_ids(model, names, links))
-    root_bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, next(iter(names.bodies.values())))
+    root_bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, names.root_body or next(iter(names.bodies.values())))
     r_root = data.xmat[root_bid].reshape(3, 3)
     p_root = data.xpos[root_bid]
     lo = np.full(3, np.inf)
     hi = np.full(3, -np.inf)
     for gid in range(model.ngeom):
         if model.geom_bodyid[gid] not in body_ids:
+            continue
+        if names.ignored_extent_geoms and model.geom(gid).name in names.ignored_extent_geoms:
             continue
         r_g = data.geom_xmat[gid].reshape(3, 3)
         p_g = data.geom_xpos[gid]

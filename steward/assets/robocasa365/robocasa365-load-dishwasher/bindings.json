@@ -1,0 +1,1042 @@
+{
+  "w:robot-1": {
+    "root_body": "mobilebase0_base",
+    "bodies": {
+      "mobilebase0_base": "mobilebase0_base",
+      "robot0_base": "robot0_base",
+      "mobilebase0_fixed_support": "mobilebase0_fixed_support",
+      "mobilebase0_support": "mobilebase0_support",
+      "manipulator_mount": "manipulator_mount",
+      "robot0_link0": "robot0_link0",
+      "robot0_link1": "robot0_link1",
+      "robot0_link2": "robot0_link2",
+      "robot0_link3": "robot0_link3",
+      "robot0_link4": "robot0_link4",
+      "robot0_link5": "robot0_link5",
+      "robot0_link6": "robot0_link6",
+      "robot0_link7": "robot0_link7",
+      "robot0_right_hand": "robot0_right_hand",
+      "gripper0_right_right_gripper": "gripper0_right_right_gripper",
+      "gripper0_right_eef": "gripper0_right_eef",
+      "gripper0_right_leftfinger": "gripper0_right_leftfinger",
+      "gripper0_right_finger_joint1_tip": "gripper0_right_finger_joint1_tip",
+      "gripper0_right_rightfinger": "gripper0_right_rightfinger",
+      "gripper0_right_finger_joint2_tip": "gripper0_right_finger_joint2_tip",
+      "mobilebase0_wheeled_base": "mobilebase0_wheeled_base"
+    },
+    "cameras": {
+      "robot0_agentview_left": "robot0_agentview_left",
+      "robot0_agentview_right": "robot0_agentview_right",
+      "robot0_eye_in_hand": "robot0_eye_in_hand"
+    },
+    "root_joints": [],
+    "joints": {
+      "mobilebase0_joint_mobile_forward": "mobilebase0_joint_mobile_forward",
+      "mobilebase0_joint_mobile_side": "mobilebase0_joint_mobile_side",
+      "mobilebase0_joint_mobile_yaw": "mobilebase0_joint_mobile_yaw",
+      "mobilebase0_joint_torso_height": "mobilebase0_joint_torso_height",
+      "robot0_joint1": "robot0_joint1",
+      "robot0_joint2": "robot0_joint2",
+      "robot0_joint3": "robot0_joint3",
+      "robot0_joint4": "robot0_joint4",
+      "robot0_joint5": "robot0_joint5",
+      "robot0_joint6": "robot0_joint6",
+      "robot0_joint7": "robot0_joint7",
+      "gripper0_right_finger_joint1": "gripper0_right_finger_joint1",
+      "gripper0_right_finger_joint2": "gripper0_right_finger_joint2"
+    }
+  },
+  "w:wall_left_1_room_main": {
+    "root_body": "wall_left_1_room_main",
+    "bodies": {
+      "wall_left_1_room_main": "wall_left_1_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_left_1_backing_room_main": {
+    "root_body": "wall_left_1_backing_room_main",
+    "bodies": {
+      "wall_left_1_backing_room_main": "wall_left_1_backing_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_main_1_room_main": {
+    "root_body": "wall_main_1_room_main",
+    "bodies": {
+      "wall_main_1_room_main": "wall_main_1_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_main_1_backing_room_main": {
+    "root_body": "wall_main_1_backing_room_main",
+    "bodies": {
+      "wall_main_1_backing_room_main": "wall_main_1_backing_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_right_1_room_main": {
+    "root_body": "wall_right_1_room_main",
+    "bodies": {
+      "wall_right_1_room_main": "wall_right_1_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_right_1_backing_room_main": {
+    "root_body": "wall_right_1_backing_room_main",
+    "bodies": {
+      "wall_right_1_backing_room_main": "wall_right_1_backing_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_right_2_room_main": {
+    "root_body": "wall_right_2_room_main",
+    "bodies": {
+      "wall_right_2_room_main": "wall_right_2_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_right_2_backing_room_main": {
+    "root_body": "wall_right_2_backing_room_main",
+    "bodies": {
+      "wall_right_2_backing_room_main": "wall_right_2_backing_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_main_2_room_main": {
+    "root_body": "wall_main_2_room_main",
+    "bodies": {
+      "wall_main_2_room_main": "wall_main_2_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_left_2_room_main": {
+    "root_body": "wall_left_2_room_main",
+    "bodies": {
+      "wall_left_2_room_main": "wall_left_2_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_left_2_backing_room_main": {
+    "root_body": "wall_left_2_backing_room_main",
+    "bodies": {
+      "wall_left_2_backing_room_main": "wall_left_2_backing_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_front_room_main": {
+    "root_body": "wall_front_room_main",
+    "bodies": {
+      "wall_front_room_main": "wall_front_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wall_front_backing_room_main": {
+    "root_body": "wall_front_backing_room_main",
+    "bodies": {
+      "wall_front_backing_room_main": "wall_front_backing_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:floor_1_room_main": {
+    "root_body": "floor_1_room_main",
+    "bodies": {
+      "floor_1_room_main": "floor_1_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:floor_1_backing_room_main": {
+    "root_body": "floor_1_backing_room_main",
+    "bodies": {
+      "floor_1_backing_room_main": "floor_1_backing_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wallaccessory_01_room_main": {
+    "root_body": "wallaccessory_01_room_main",
+    "bodies": {
+      "wallaccessory_01_room_main": "wallaccessory_01_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:lightswitch_01_room_main": {
+    "root_body": "lightswitch_01_room_main",
+    "bodies": {
+      "lightswitch_01_room_main": "lightswitch_01_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wallaccessory_04_room_main": {
+    "root_body": "wallaccessory_04_room_main",
+    "bodies": {
+      "wallaccessory_04_room_main": "wallaccessory_04_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wallaccessory_12_room_main": {
+    "root_body": "wallaccessory_12_room_main",
+    "bodies": {
+      "wallaccessory_12_room_main": "wallaccessory_12_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wallaccessory_06_room_main": {
+    "root_body": "wallaccessory_06_room_main",
+    "bodies": {
+      "wallaccessory_06_room_main": "wallaccessory_06_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wallaccessory_07_room_main": {
+    "root_body": "wallaccessory_07_room_main",
+    "bodies": {
+      "wallaccessory_07_room_main": "wallaccessory_07_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wallaccessory_08_room_main": {
+    "root_body": "wallaccessory_08_room_main",
+    "bodies": {
+      "wallaccessory_08_room_main": "wallaccessory_08_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wallaccessory_09_room_main": {
+    "root_body": "wallaccessory_09_room_main",
+    "bodies": {
+      "wallaccessory_09_room_main": "wallaccessory_09_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:wallaccessory_10_room_main": {
+    "root_body": "wallaccessory_10_room_main",
+    "bodies": {
+      "wallaccessory_10_room_main": "wallaccessory_10_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stool_1_room_main": {
+    "root_body": "stool_1_room_main",
+    "bodies": {
+      "stool_1_room_main": "stool_1_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stool_2_room_main": {
+    "root_body": "stool_2_room_main",
+    "bodies": {
+      "stool_2_room_main": "stool_2_room_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:counter_corner_1_main_group_1_main": {
+    "root_body": "counter_corner_1_main_group_1_main",
+    "bodies": {
+      "counter_corner_1_main_group_1_main": "counter_corner_1_main_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:counter_2_main_group_1_main": {
+    "root_body": "counter_2_main_group_1_main",
+    "bodies": {
+      "counter_2_main_group_1_main": "counter_2_main_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:counter_11_main_group_1_main": {
+    "root_body": "counter_11_main_group_1_main",
+    "bodies": {
+      "counter_11_main_group_1_main": "counter_11_main_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:counter_3_main_group_1_main": {
+    "root_body": "counter_3_main_group_1_main",
+    "bodies": {
+      "counter_3_main_group_1_main": "counter_3_main_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stove_main_group_1_main": {
+    "root_body": "stove_main_group_1_main",
+    "bodies": {
+      "stove_main_group_1_main": "stove_main_group_1_main",
+      "stove_main_group_1_door": "stove_main_group_1_door",
+      "stove_main_group_1_door_Clear": "stove_main_group_1_door_Clear",
+      "stove_main_group_1_knob_front_left": "stove_main_group_1_knob_front_left",
+      "stove_main_group_1_knob_front_right": "stove_main_group_1_knob_front_right",
+      "stove_main_group_1_knob_rear_left": "stove_main_group_1_knob_rear_left",
+      "stove_main_group_1_knob_rear_right": "stove_main_group_1_knob_rear_right",
+      "stove_main_group_1_knob_temp": "stove_main_group_1_knob_temp",
+      "stove_main_group_1_knob_time": "stove_main_group_1_knob_time",
+      "stove_main_group_1_rack0": "stove_main_group_1_rack0"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stove_main_group_1_door_joint": "stove_main_group_1_door_joint",
+      "stove_main_group_1_knob_front_left_joint": "stove_main_group_1_knob_front_left_joint",
+      "stove_main_group_1_knob_front_right_joint": "stove_main_group_1_knob_front_right_joint",
+      "stove_main_group_1_knob_rear_left_joint": "stove_main_group_1_knob_rear_left_joint",
+      "stove_main_group_1_knob_rear_right_joint": "stove_main_group_1_knob_rear_right_joint",
+      "stove_main_group_1_knob_temp_joint": "stove_main_group_1_knob_temp_joint",
+      "stove_main_group_1_knob_time_joint": "stove_main_group_1_knob_time_joint",
+      "stove_main_group_1_rack0_joint": "stove_main_group_1_rack0_joint"
+    }
+  },
+  "w:microwave_main_group_1_main": {
+    "root_body": "microwave_main_group_1_main",
+    "bodies": {
+      "microwave_main_group_1_main": "microwave_main_group_1_main",
+      "microwave_main_group_1_door": "microwave_main_group_1_door",
+      "microwave_main_group_1_door_Clear": "microwave_main_group_1_door_Clear",
+      "microwave_main_group_1_Button001": "microwave_main_group_1_Button001",
+      "microwave_main_group_1_Button002": "microwave_main_group_1_Button002",
+      "microwave_main_group_1_Disc001": "microwave_main_group_1_Disc001",
+      "microwave_main_group_1_Knob001": "microwave_main_group_1_Knob001"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "microwave_main_group_1_microjoint": "microwave_main_group_1_microjoint",
+      "microwave_main_group_1_Button001_joint": "microwave_main_group_1_Button001_joint",
+      "microwave_main_group_1_Button002_joint": "microwave_main_group_1_Button002_joint",
+      "microwave_main_group_1_Disc001_joint": "microwave_main_group_1_Disc001_joint",
+      "microwave_main_group_1_Knob001_joint": "microwave_main_group_1_Knob001_joint"
+    }
+  },
+  "w:micro_cab_main_group_1_main": {
+    "root_body": "micro_cab_main_group_1_main",
+    "bodies": {
+      "micro_cab_main_group_1_main": "micro_cab_main_group_1_main",
+      "micro_cab_main_group_1_hingeleftdoor": "micro_cab_main_group_1_hingeleftdoor",
+      "micro_cab_main_group_1_left_door_main": "micro_cab_main_group_1_left_door_main",
+      "micro_cab_main_group_1_left_door_handle_main": "micro_cab_main_group_1_left_door_handle_main",
+      "micro_cab_main_group_1_hingerightdoor": "micro_cab_main_group_1_hingerightdoor",
+      "micro_cab_main_group_1_right_door_main": "micro_cab_main_group_1_right_door_main",
+      "micro_cab_main_group_1_right_door_handle_main": "micro_cab_main_group_1_right_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "micro_cab_main_group_1_leftdoorhinge": "micro_cab_main_group_1_leftdoorhinge",
+      "micro_cab_main_group_1_rightdoorhinge": "micro_cab_main_group_1_rightdoorhinge"
+    }
+  },
+  "w:hingecabinet_01_main_group_1_main": {
+    "root_body": "hingecabinet_01_main_group_1_main",
+    "bodies": {
+      "hingecabinet_01_main_group_1_main": "hingecabinet_01_main_group_1_main",
+      "hingecabinet_01_main_group_1_hingeleftdoor": "hingecabinet_01_main_group_1_hingeleftdoor",
+      "hingecabinet_01_main_group_1_left_door_main": "hingecabinet_01_main_group_1_left_door_main",
+      "hingecabinet_01_main_group_1_left_door_handle_main": "hingecabinet_01_main_group_1_left_door_handle_main",
+      "hingecabinet_01_main_group_1_hingerightdoor": "hingecabinet_01_main_group_1_hingerightdoor",
+      "hingecabinet_01_main_group_1_right_door_main": "hingecabinet_01_main_group_1_right_door_main",
+      "hingecabinet_01_main_group_1_right_door_handle_main": "hingecabinet_01_main_group_1_right_door_handle_main",
+      "hingecabinet_01_main_group_1_level1_main": "hingecabinet_01_main_group_1_level1_main",
+      "hingecabinet_01_main_group_1_level2_main": "hingecabinet_01_main_group_1_level2_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "hingecabinet_01_main_group_1_leftdoorhinge": "hingecabinet_01_main_group_1_leftdoorhinge",
+      "hingecabinet_01_main_group_1_rightdoorhinge": "hingecabinet_01_main_group_1_rightdoorhinge"
+    }
+  },
+  "w:hingecabinet_02_main_group_1_main": {
+    "root_body": "hingecabinet_02_main_group_1_main",
+    "bodies": {
+      "hingecabinet_02_main_group_1_main": "hingecabinet_02_main_group_1_main",
+      "hingecabinet_02_main_group_1_hingeleftdoor": "hingecabinet_02_main_group_1_hingeleftdoor",
+      "hingecabinet_02_main_group_1_left_door_main": "hingecabinet_02_main_group_1_left_door_main",
+      "hingecabinet_02_main_group_1_left_door_handle_main": "hingecabinet_02_main_group_1_left_door_handle_main",
+      "hingecabinet_02_main_group_1_hingerightdoor": "hingecabinet_02_main_group_1_hingerightdoor",
+      "hingecabinet_02_main_group_1_right_door_main": "hingecabinet_02_main_group_1_right_door_main",
+      "hingecabinet_02_main_group_1_right_door_handle_main": "hingecabinet_02_main_group_1_right_door_handle_main",
+      "hingecabinet_02_main_group_1_level1_main": "hingecabinet_02_main_group_1_level1_main",
+      "hingecabinet_02_main_group_1_level2_main": "hingecabinet_02_main_group_1_level2_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "hingecabinet_02_main_group_1_leftdoorhinge": "hingecabinet_02_main_group_1_leftdoorhinge",
+      "hingecabinet_02_main_group_1_rightdoorhinge": "hingecabinet_02_main_group_1_rightdoorhinge"
+    }
+  },
+  "w:cube_3_main_group_1_main": {
+    "root_body": "cube_3_main_group_1_main",
+    "bodies": {
+      "cube_3_main_group_1_main": "cube_3_main_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:singlecabinet_01_main_group_1_main": {
+    "root_body": "singlecabinet_01_main_group_1_main",
+    "bodies": {
+      "singlecabinet_01_main_group_1_main": "singlecabinet_01_main_group_1_main",
+      "singlecabinet_01_main_group_1_hingedoor": "singlecabinet_01_main_group_1_hingedoor",
+      "singlecabinet_01_main_group_1_door_main": "singlecabinet_01_main_group_1_door_main",
+      "singlecabinet_01_main_group_1_door_handle_main": "singlecabinet_01_main_group_1_door_handle_main",
+      "singlecabinet_01_main_group_1_level1_main": "singlecabinet_01_main_group_1_level1_main",
+      "singlecabinet_01_main_group_1_level2_main": "singlecabinet_01_main_group_1_level2_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "singlecabinet_01_main_group_1_doorhinge": "singlecabinet_01_main_group_1_doorhinge"
+    }
+  },
+  "w:stack_6_main_group_1_base_main": {
+    "root_body": "stack_6_main_group_1_base_main",
+    "bodies": {
+      "stack_6_main_group_1_base_main": "stack_6_main_group_1_base_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_6_main_group_1_1_main": {
+    "root_body": "stack_6_main_group_1_1_main",
+    "bodies": {
+      "stack_6_main_group_1_1_main": "stack_6_main_group_1_1_main",
+      "stack_6_main_group_1_1_inner_box": "stack_6_main_group_1_1_inner_box",
+      "stack_6_main_group_1_1_door_main": "stack_6_main_group_1_1_door_main",
+      "stack_6_main_group_1_1_door_handle_main": "stack_6_main_group_1_1_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_6_main_group_1_1_slidejoint": "stack_6_main_group_1_1_slidejoint"
+    }
+  },
+  "w:stack_6_main_group_1_2_main": {
+    "root_body": "stack_6_main_group_1_2_main",
+    "bodies": {
+      "stack_6_main_group_1_2_main": "stack_6_main_group_1_2_main",
+      "stack_6_main_group_1_2_inner_box": "stack_6_main_group_1_2_inner_box",
+      "stack_6_main_group_1_2_door_main": "stack_6_main_group_1_2_door_main",
+      "stack_6_main_group_1_2_door_handle_main": "stack_6_main_group_1_2_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_6_main_group_1_2_slidejoint": "stack_6_main_group_1_2_slidejoint"
+    }
+  },
+  "w:stack_6_main_group_1_3_main": {
+    "root_body": "stack_6_main_group_1_3_main",
+    "bodies": {
+      "stack_6_main_group_1_3_main": "stack_6_main_group_1_3_main",
+      "stack_6_main_group_1_3_inner_box": "stack_6_main_group_1_3_inner_box",
+      "stack_6_main_group_1_3_door_main": "stack_6_main_group_1_3_door_main",
+      "stack_6_main_group_1_3_door_handle_main": "stack_6_main_group_1_3_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_6_main_group_1_3_slidejoint": "stack_6_main_group_1_3_slidejoint"
+    }
+  },
+  "w:stack_5_main_group_1_base_main": {
+    "root_body": "stack_5_main_group_1_base_main",
+    "bodies": {
+      "stack_5_main_group_1_base_main": "stack_5_main_group_1_base_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_5_main_group_1_1_main": {
+    "root_body": "stack_5_main_group_1_1_main",
+    "bodies": {
+      "stack_5_main_group_1_1_main": "stack_5_main_group_1_1_main",
+      "stack_5_main_group_1_1_hingedoor": "stack_5_main_group_1_1_hingedoor",
+      "stack_5_main_group_1_1_door_main": "stack_5_main_group_1_1_door_main",
+      "stack_5_main_group_1_1_door_handle_main": "stack_5_main_group_1_1_door_handle_main",
+      "stack_5_main_group_1_1_level1_main": "stack_5_main_group_1_1_level1_main",
+      "stack_5_main_group_1_1_level2_main": "stack_5_main_group_1_1_level2_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_5_main_group_1_1_doorhinge": "stack_5_main_group_1_1_doorhinge"
+    }
+  },
+  "w:cube_11_main_group_1_main": {
+    "root_body": "cube_11_main_group_1_main",
+    "bodies": {
+      "cube_11_main_group_1_main": "cube_11_main_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:cube_12_main_group_1_main": {
+    "root_body": "cube_12_main_group_1_main",
+    "bodies": {
+      "cube_12_main_group_1_main": "cube_12_main_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:coffee_machine_main_group_1_main": {
+    "root_body": "coffee_machine_main_group_1_main",
+    "bodies": {
+      "coffee_machine_main_group_1_main": "coffee_machine_main_group_1_main",
+      "coffee_machine_main_group_1_Body002": "coffee_machine_main_group_1_Body002",
+      "coffee_machine_main_group_1_Button001": "coffee_machine_main_group_1_Button001",
+      "coffee_machine_main_group_1_Button002": "coffee_machine_main_group_1_Button002",
+      "coffee_machine_main_group_1_Container001_Clear": "coffee_machine_main_group_1_Container001_Clear",
+      "coffee_machine_main_group_1_Lid003": "coffee_machine_main_group_1_Lid003",
+      "coffee_machine_main_group_1_Lever001": "coffee_machine_main_group_1_Lever001",
+      "coffee_machine_main_group_1_Lever002": "coffee_machine_main_group_1_Lever002",
+      "coffee_machine_main_group_1_Lid001": "coffee_machine_main_group_1_Lid001",
+      "coffee_machine_main_group_1_Lid002": "coffee_machine_main_group_1_Lid002"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "coffee_machine_main_group_1_Button001_joint": "coffee_machine_main_group_1_Button001_joint",
+      "coffee_machine_main_group_1_Button002_joint": "coffee_machine_main_group_1_Button002_joint",
+      "coffee_machine_main_group_1_Lever001_joint": "coffee_machine_main_group_1_Lever001_joint",
+      "coffee_machine_main_group_1_Lever002_joint": "coffee_machine_main_group_1_Lever002_joint"
+    }
+  },
+  "w:paper_towel_main_group_1_main": {
+    "root_body": "paper_towel_main_group_1_main",
+    "bodies": {
+      "paper_towel_main_group_1_main": "paper_towel_main_group_1_main",
+      "paper_towel_main_group_1_PaperTowelHolder005_prop": "paper_towel_main_group_1_PaperTowelHolder005_prop"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:plant_main_group_1_main": {
+    "root_body": "plant_main_group_1_main",
+    "bodies": {
+      "plant_main_group_1_main": "plant_main_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:fridgebottomfreezer_right_group_1_main": {
+    "root_body": "fridgebottomfreezer_right_group_1_main",
+    "bodies": {
+      "fridgebottomfreezer_right_group_1_main": "fridgebottomfreezer_right_group_1_main",
+      "fridgebottomfreezer_right_group_1_freezer0": "fridgebottomfreezer_right_group_1_freezer0",
+      "fridgebottomfreezer_right_group_1_fridge_door": "fridgebottomfreezer_right_group_1_fridge_door",
+      "fridgebottomfreezer_right_group_1_fridge_door_Clear": "fridgebottomfreezer_right_group_1_fridge_door_Clear",
+      "fridgebottomfreezer_right_group_1_fridge_drawer0": "fridgebottomfreezer_right_group_1_fridge_drawer0",
+      "fridgebottomfreezer_right_group_1_Body001_Clear": "fridgebottomfreezer_right_group_1_Body001_Clear"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "fridgebottomfreezer_right_group_1_freezer0_door_joint": "fridgebottomfreezer_right_group_1_freezer0_door_joint",
+      "fridgebottomfreezer_right_group_1_fridge_door_joint": "fridgebottomfreezer_right_group_1_fridge_door_joint",
+      "fridgebottomfreezer_right_group_1_fridge_drawer0_joint": "fridgebottomfreezer_right_group_1_fridge_drawer0_joint"
+    }
+  },
+  "w:fridgebottomfreezer_housing_right_group_1_main": {
+    "root_body": "fridgebottomfreezer_housing_right_group_1_main",
+    "bodies": {
+      "fridgebottomfreezer_housing_right_group_1_main": "fridgebottomfreezer_housing_right_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:hingecabinet_05_right_group_1_main": {
+    "root_body": "hingecabinet_05_right_group_1_main",
+    "bodies": {
+      "hingecabinet_05_right_group_1_main": "hingecabinet_05_right_group_1_main",
+      "hingecabinet_05_right_group_1_hingeleftdoor": "hingecabinet_05_right_group_1_hingeleftdoor",
+      "hingecabinet_05_right_group_1_left_door_main": "hingecabinet_05_right_group_1_left_door_main",
+      "hingecabinet_05_right_group_1_left_door_handle_main": "hingecabinet_05_right_group_1_left_door_handle_main",
+      "hingecabinet_05_right_group_1_hingerightdoor": "hingecabinet_05_right_group_1_hingerightdoor",
+      "hingecabinet_05_right_group_1_right_door_main": "hingecabinet_05_right_group_1_right_door_main",
+      "hingecabinet_05_right_group_1_right_door_handle_main": "hingecabinet_05_right_group_1_right_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "hingecabinet_05_right_group_1_leftdoorhinge": "hingecabinet_05_right_group_1_leftdoorhinge",
+      "hingecabinet_05_right_group_1_rightdoorhinge": "hingecabinet_05_right_group_1_rightdoorhinge"
+    }
+  },
+  "w:counter_6_right_group_1_main": {
+    "root_body": "counter_6_right_group_1_main",
+    "bodies": {
+      "counter_6_right_group_1_main": "counter_6_right_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:hingecabinet_04_right_group_1_main": {
+    "root_body": "hingecabinet_04_right_group_1_main",
+    "bodies": {
+      "hingecabinet_04_right_group_1_main": "hingecabinet_04_right_group_1_main",
+      "hingecabinet_04_right_group_1_hingeleftdoor": "hingecabinet_04_right_group_1_hingeleftdoor",
+      "hingecabinet_04_right_group_1_left_door_main": "hingecabinet_04_right_group_1_left_door_main",
+      "hingecabinet_04_right_group_1_left_door_handle_main": "hingecabinet_04_right_group_1_left_door_handle_main",
+      "hingecabinet_04_right_group_1_hingerightdoor": "hingecabinet_04_right_group_1_hingerightdoor",
+      "hingecabinet_04_right_group_1_right_door_main": "hingecabinet_04_right_group_1_right_door_main",
+      "hingecabinet_04_right_group_1_right_door_handle_main": "hingecabinet_04_right_group_1_right_door_handle_main",
+      "hingecabinet_04_right_group_1_level1_main": "hingecabinet_04_right_group_1_level1_main",
+      "hingecabinet_04_right_group_1_level2_main": "hingecabinet_04_right_group_1_level2_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "hingecabinet_04_right_group_1_leftdoorhinge": "hingecabinet_04_right_group_1_leftdoorhinge",
+      "hingecabinet_04_right_group_1_rightdoorhinge": "hingecabinet_04_right_group_1_rightdoorhinge"
+    }
+  },
+  "w:hingecabinet_06_right_group_1_main": {
+    "root_body": "hingecabinet_06_right_group_1_main",
+    "bodies": {
+      "hingecabinet_06_right_group_1_main": "hingecabinet_06_right_group_1_main",
+      "hingecabinet_06_right_group_1_hingeleftdoor": "hingecabinet_06_right_group_1_hingeleftdoor",
+      "hingecabinet_06_right_group_1_left_door_main": "hingecabinet_06_right_group_1_left_door_main",
+      "hingecabinet_06_right_group_1_left_door_handle_main": "hingecabinet_06_right_group_1_left_door_handle_main",
+      "hingecabinet_06_right_group_1_hingerightdoor": "hingecabinet_06_right_group_1_hingerightdoor",
+      "hingecabinet_06_right_group_1_right_door_main": "hingecabinet_06_right_group_1_right_door_main",
+      "hingecabinet_06_right_group_1_right_door_handle_main": "hingecabinet_06_right_group_1_right_door_handle_main",
+      "hingecabinet_06_right_group_1_level1_main": "hingecabinet_06_right_group_1_level1_main",
+      "hingecabinet_06_right_group_1_level2_main": "hingecabinet_06_right_group_1_level2_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "hingecabinet_06_right_group_1_leftdoorhinge": "hingecabinet_06_right_group_1_leftdoorhinge",
+      "hingecabinet_06_right_group_1_rightdoorhinge": "hingecabinet_06_right_group_1_rightdoorhinge"
+    }
+  },
+  "w:stack_7_right_group_1_base_main": {
+    "root_body": "stack_7_right_group_1_base_main",
+    "bodies": {
+      "stack_7_right_group_1_base_main": "stack_7_right_group_1_base_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_7_right_group_1_1_main": {
+    "root_body": "stack_7_right_group_1_1_main",
+    "bodies": {
+      "stack_7_right_group_1_1_main": "stack_7_right_group_1_1_main",
+      "stack_7_right_group_1_1_hingeleftdoor": "stack_7_right_group_1_1_hingeleftdoor",
+      "stack_7_right_group_1_1_left_door_main": "stack_7_right_group_1_1_left_door_main",
+      "stack_7_right_group_1_1_left_door_handle_main": "stack_7_right_group_1_1_left_door_handle_main",
+      "stack_7_right_group_1_1_hingerightdoor": "stack_7_right_group_1_1_hingerightdoor",
+      "stack_7_right_group_1_1_right_door_main": "stack_7_right_group_1_1_right_door_main",
+      "stack_7_right_group_1_1_right_door_handle_main": "stack_7_right_group_1_1_right_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_7_right_group_1_1_leftdoorhinge": "stack_7_right_group_1_1_leftdoorhinge",
+      "stack_7_right_group_1_1_rightdoorhinge": "stack_7_right_group_1_1_rightdoorhinge"
+    }
+  },
+  "w:stack_7_right_group_1_2_main": {
+    "root_body": "stack_7_right_group_1_2_main",
+    "bodies": {
+      "stack_7_right_group_1_2_main": "stack_7_right_group_1_2_main",
+      "stack_7_right_group_1_2_inner_box": "stack_7_right_group_1_2_inner_box",
+      "stack_7_right_group_1_2_door_main": "stack_7_right_group_1_2_door_main",
+      "stack_7_right_group_1_2_door_handle_main": "stack_7_right_group_1_2_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_7_right_group_1_2_slidejoint": "stack_7_right_group_1_2_slidejoint"
+    }
+  },
+  "w:stack_8_right_group_1_base_main": {
+    "root_body": "stack_8_right_group_1_base_main",
+    "bodies": {
+      "stack_8_right_group_1_base_main": "stack_8_right_group_1_base_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_8_right_group_1_1_main": {
+    "root_body": "stack_8_right_group_1_1_main",
+    "bodies": {
+      "stack_8_right_group_1_1_main": "stack_8_right_group_1_1_main",
+      "stack_8_right_group_1_1_hingeleftdoor": "stack_8_right_group_1_1_hingeleftdoor",
+      "stack_8_right_group_1_1_left_door_main": "stack_8_right_group_1_1_left_door_main",
+      "stack_8_right_group_1_1_left_door_handle_main": "stack_8_right_group_1_1_left_door_handle_main",
+      "stack_8_right_group_1_1_hingerightdoor": "stack_8_right_group_1_1_hingerightdoor",
+      "stack_8_right_group_1_1_right_door_main": "stack_8_right_group_1_1_right_door_main",
+      "stack_8_right_group_1_1_right_door_handle_main": "stack_8_right_group_1_1_right_door_handle_main",
+      "stack_8_right_group_1_1_level1_main": "stack_8_right_group_1_1_level1_main",
+      "stack_8_right_group_1_1_level2_main": "stack_8_right_group_1_1_level2_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_8_right_group_1_1_leftdoorhinge": "stack_8_right_group_1_1_leftdoorhinge",
+      "stack_8_right_group_1_1_rightdoorhinge": "stack_8_right_group_1_1_rightdoorhinge"
+    }
+  },
+  "w:cube_13_right_group_1_main": {
+    "root_body": "cube_13_right_group_1_main",
+    "bodies": {
+      "cube_13_right_group_1_main": "cube_13_right_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:toaster_oven_right_group_1_main": {
+    "root_body": "toaster_oven_right_group_1_main",
+    "bodies": {
+      "toaster_oven_right_group_1_main": "toaster_oven_right_group_1_main",
+      "toaster_oven_right_group_1_door": "toaster_oven_right_group_1_door",
+      "toaster_oven_right_group_1_window": "toaster_oven_right_group_1_window",
+      "toaster_oven_right_group_1_knob_function": "toaster_oven_right_group_1_knob_function",
+      "toaster_oven_right_group_1_knob_temp": "toaster_oven_right_group_1_knob_temp",
+      "toaster_oven_right_group_1_knob_time": "toaster_oven_right_group_1_knob_time",
+      "toaster_oven_right_group_1_rack0": "toaster_oven_right_group_1_rack0"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "toaster_oven_right_group_1_door_joint": "toaster_oven_right_group_1_door_joint",
+      "toaster_oven_right_group_1_knob_function_joint": "toaster_oven_right_group_1_knob_function_joint",
+      "toaster_oven_right_group_1_knob_temp_joint": "toaster_oven_right_group_1_knob_temp_joint",
+      "toaster_oven_right_group_1_knob_time_joint": "toaster_oven_right_group_1_knob_time_joint",
+      "toaster_oven_right_group_1_rack0_joint": "toaster_oven_right_group_1_rack0_joint"
+    }
+  },
+  "w:sink_left_group_1_main": {
+    "root_body": "sink_left_group_1_main",
+    "bodies": {
+      "sink_left_group_1_main": "sink_left_group_1_main",
+      "sink_left_group_1_handle": "sink_left_group_1_handle",
+      "sink_left_group_1_spout": "sink_left_group_1_spout"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "sink_left_group_1_handle_temp_joint": "sink_left_group_1_handle_temp_joint",
+      "sink_left_group_1_handle_joint": "sink_left_group_1_handle_joint",
+      "sink_left_group_1_spout_joint": "sink_left_group_1_spout_joint"
+    }
+  },
+  "w:counter_1_left_group_1_main": {
+    "root_body": "counter_1_left_group_1_main",
+    "bodies": {
+      "counter_1_left_group_1_main": "counter_1_left_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:counter_5_left_group_1_main": {
+    "root_body": "counter_5_left_group_1_main",
+    "bodies": {
+      "counter_5_left_group_1_main": "counter_5_left_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:cube_1_left_group_1_main": {
+    "root_body": "cube_1_left_group_1_main",
+    "bodies": {
+      "cube_1_left_group_1_main": "cube_1_left_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_1_left_group_1_base_main": {
+    "root_body": "stack_1_left_group_1_base_main",
+    "bodies": {
+      "stack_1_left_group_1_base_main": "stack_1_left_group_1_base_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_1_left_group_1_1_main": {
+    "root_body": "stack_1_left_group_1_1_main",
+    "bodies": {
+      "stack_1_left_group_1_1_main": "stack_1_left_group_1_1_main",
+      "stack_1_left_group_1_1_inner_box": "stack_1_left_group_1_1_inner_box",
+      "stack_1_left_group_1_1_door_main": "stack_1_left_group_1_1_door_main",
+      "stack_1_left_group_1_1_door_handle_main": "stack_1_left_group_1_1_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_1_left_group_1_1_slidejoint": "stack_1_left_group_1_1_slidejoint"
+    }
+  },
+  "w:stack_1_left_group_1_2_main": {
+    "root_body": "stack_1_left_group_1_2_main",
+    "bodies": {
+      "stack_1_left_group_1_2_main": "stack_1_left_group_1_2_main",
+      "stack_1_left_group_1_2_inner_box": "stack_1_left_group_1_2_inner_box",
+      "stack_1_left_group_1_2_door_main": "stack_1_left_group_1_2_door_main",
+      "stack_1_left_group_1_2_door_handle_main": "stack_1_left_group_1_2_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_1_left_group_1_2_slidejoint": "stack_1_left_group_1_2_slidejoint"
+    }
+  },
+  "w:stack_4_left_group_1_base_main": {
+    "root_body": "stack_4_left_group_1_base_main",
+    "bodies": {
+      "stack_4_left_group_1_base_main": "stack_4_left_group_1_base_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_4_left_group_1_1_main": {
+    "root_body": "stack_4_left_group_1_1_main",
+    "bodies": {
+      "stack_4_left_group_1_1_main": "stack_4_left_group_1_1_main",
+      "stack_4_left_group_1_1_hingedoor": "stack_4_left_group_1_1_hingedoor",
+      "stack_4_left_group_1_1_door_main": "stack_4_left_group_1_1_door_main",
+      "stack_4_left_group_1_1_door_handle_main": "stack_4_left_group_1_1_door_handle_main",
+      "stack_4_left_group_1_1_level1_main": "stack_4_left_group_1_1_level1_main",
+      "stack_4_left_group_1_1_level2_main": "stack_4_left_group_1_1_level2_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_4_left_group_1_1_doorhinge": "stack_4_left_group_1_1_doorhinge"
+    }
+  },
+  "w:stack_2_left_group_1_base_main": {
+    "root_body": "stack_2_left_group_1_base_main",
+    "bodies": {
+      "stack_2_left_group_1_base_main": "stack_2_left_group_1_base_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_2_left_group_1_1_main": {
+    "root_body": "stack_2_left_group_1_1_main",
+    "bodies": {
+      "stack_2_left_group_1_1_main": "stack_2_left_group_1_1_main",
+      "stack_2_left_group_1_1_hingeleftdoor": "stack_2_left_group_1_1_hingeleftdoor",
+      "stack_2_left_group_1_1_left_door_main": "stack_2_left_group_1_1_left_door_main",
+      "stack_2_left_group_1_1_left_door_handle_main": "stack_2_left_group_1_1_left_door_handle_main",
+      "stack_2_left_group_1_1_hingerightdoor": "stack_2_left_group_1_1_hingerightdoor",
+      "stack_2_left_group_1_1_right_door_main": "stack_2_left_group_1_1_right_door_main",
+      "stack_2_left_group_1_1_right_door_handle_main": "stack_2_left_group_1_1_right_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_2_left_group_1_1_leftdoorhinge": "stack_2_left_group_1_1_leftdoorhinge",
+      "stack_2_left_group_1_1_rightdoorhinge": "stack_2_left_group_1_1_rightdoorhinge"
+    }
+  },
+  "w:stack_2_left_group_1_2_main": {
+    "root_body": "stack_2_left_group_1_2_main",
+    "bodies": {
+      "stack_2_left_group_1_2_main": "stack_2_left_group_1_2_main",
+      "stack_2_left_group_1_2_door_main": "stack_2_left_group_1_2_door_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_3_left_group_1_base_main": {
+    "root_body": "stack_3_left_group_1_base_main",
+    "bodies": {
+      "stack_3_left_group_1_base_main": "stack_3_left_group_1_base_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:stack_3_left_group_1_1_main": {
+    "root_body": "stack_3_left_group_1_1_main",
+    "bodies": {
+      "stack_3_left_group_1_1_main": "stack_3_left_group_1_1_main",
+      "stack_3_left_group_1_1_inner_box": "stack_3_left_group_1_1_inner_box",
+      "stack_3_left_group_1_1_door_main": "stack_3_left_group_1_1_door_main",
+      "stack_3_left_group_1_1_door_handle_main": "stack_3_left_group_1_1_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_3_left_group_1_1_slidejoint": "stack_3_left_group_1_1_slidejoint"
+    }
+  },
+  "w:stack_3_left_group_1_2_main": {
+    "root_body": "stack_3_left_group_1_2_main",
+    "bodies": {
+      "stack_3_left_group_1_2_main": "stack_3_left_group_1_2_main",
+      "stack_3_left_group_1_2_inner_box": "stack_3_left_group_1_2_inner_box",
+      "stack_3_left_group_1_2_door_main": "stack_3_left_group_1_2_door_main",
+      "stack_3_left_group_1_2_door_handle_main": "stack_3_left_group_1_2_door_handle_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "stack_3_left_group_1_2_slidejoint": "stack_3_left_group_1_2_slidejoint"
+    }
+  },
+  "w:cube_4_left_group_1_main": {
+    "root_body": "cube_4_left_group_1_main",
+    "bodies": {
+      "cube_4_left_group_1_main": "cube_4_left_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:cube_2_left_group_1_main": {
+    "root_body": "cube_2_left_group_1_main",
+    "bodies": {
+      "cube_2_left_group_1_main": "cube_2_left_group_1_main"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {}
+  },
+  "w:dishwasher_1_left_group_1_main": {
+    "root_body": "dishwasher_1_left_group_1_main",
+    "bodies": {
+      "dishwasher_1_left_group_1_main": "dishwasher_1_left_group_1_main",
+      "dishwasher_1_left_group_1_door": "dishwasher_1_left_group_1_door",
+      "dishwasher_1_left_group_1_button_lock": "dishwasher_1_left_group_1_button_lock",
+      "dishwasher_1_left_group_1_button_power": "dishwasher_1_left_group_1_button_power",
+      "dishwasher_1_left_group_1_Handle001": "dishwasher_1_left_group_1_Handle001",
+      "dishwasher_1_left_group_1_rack0": "dishwasher_1_left_group_1_rack0",
+      "dishwasher_1_left_group_1_rack1": "dishwasher_1_left_group_1_rack1"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "dishwasher_1_left_group_1_door_joint": "dishwasher_1_left_group_1_door_joint",
+      "dishwasher_1_left_group_1_button_lock_joint": "dishwasher_1_left_group_1_button_lock_joint",
+      "dishwasher_1_left_group_1_button_power_joint": "dishwasher_1_left_group_1_button_power_joint",
+      "dishwasher_1_left_group_1_rack0_joint": "dishwasher_1_left_group_1_rack0_joint",
+      "dishwasher_1_left_group_1_rack1_joint": "dishwasher_1_left_group_1_rack1_joint"
+    }
+  },
+  "w:toaster_left_group_1_main": {
+    "root_body": "toaster_left_group_1_main",
+    "bodies": {
+      "toaster_left_group_1_main": "toaster_left_group_1_main",
+      "toaster_left_group_1_sideL_button_cancel": "toaster_left_group_1_sideL_button_cancel",
+      "toaster_left_group_1_sideL_knob_doneness": "toaster_left_group_1_sideL_knob_doneness",
+      "toaster_left_group_1_sideL_lever": "toaster_left_group_1_sideL_lever",
+      "toaster_left_group_1_sideR_button_cancel": "toaster_left_group_1_sideR_button_cancel",
+      "toaster_left_group_1_sideR_knob_doneness": "toaster_left_group_1_sideR_knob_doneness",
+      "toaster_left_group_1_sideR_lever": "toaster_left_group_1_sideR_lever",
+      "toaster_left_group_1_Body002": "toaster_left_group_1_Body002"
+    },
+    "cameras": {},
+    "root_joints": [],
+    "joints": {
+      "toaster_left_group_1_sideL_button_cancel_joint": "toaster_left_group_1_sideL_button_cancel_joint",
+      "toaster_left_group_1_sideL_knob_doneness_joint": "toaster_left_group_1_sideL_knob_doneness_joint",
+      "toaster_left_group_1_sideL_lever_joint": "toaster_left_group_1_sideL_lever_joint",
+      "toaster_left_group_1_sideR_button_cancel_joint": "toaster_left_group_1_sideR_button_cancel_joint",
+      "toaster_left_group_1_sideR_knob_doneness_joint": "toaster_left_group_1_sideR_knob_doneness_joint",
+      "toaster_left_group_1_sideR_lever_joint": "toaster_left_group_1_sideR_lever_joint"
+    }
+  },
+  "w:dish0_main": {
+    "root_body": "dish0_main",
+    "bodies": {
+      "dish0_main": "dish0_main"
+    },
+    "cameras": {},
+    "root_joints": [
+      "dish0_joint0"
+    ],
+    "joints": {}
+  },
+  "w:dish1_main": {
+    "root_body": "dish1_main",
+    "bodies": {
+      "dish1_main": "dish1_main"
+    },
+    "cameras": {},
+    "root_joints": [
+      "dish1_joint0"
+    ],
+    "joints": {}
+  }
+}

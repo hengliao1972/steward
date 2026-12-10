@@ -16,7 +16,15 @@ from __future__ import annotations
 
 import copy
 
+from steward.authoring.imported_kitchens import PANDAOMRON
+
 EMBODIMENTS: dict[str, dict] = {
+    PANDAOMRON: {
+        "label": "PandaOmron",
+        "description": "RoboCasa 厨房原生模型，Omron 移动底盘、Panda 手臂与三路相机",
+        "profile": "generated/robocasa-panda-omron.yaml",
+        "ego": "ego", "runs_mission": False, "skills": True, "generated": True,
+    },
     "steward-bot": {
         "label": "Steward 移动厨房机器人",
         "description": "平面移动底盘 + 升降柱 + 直线伸出臂 + 平行爪；1.5 m 固定头部 RGB-D 相机（俯视 30°）",
@@ -50,6 +58,8 @@ def _register_generated() -> None:
     from steward.assets.generated import GENERATED_DIR, generated_profiles
 
     for pid, profile in generated_profiles().items():
+        if pid == PANDAOMRON:
+            continue
         if pid in EMBODIMENTS:
             raise ValueError(f"generated profile {pid!r} would replace a built-in body")
         EMBODIMENTS[pid] = {"label": profile["display"], "description": profile.get("description", profile["display"]),
@@ -140,6 +150,10 @@ def with_body(scenario: dict, embodiment_id: str) -> dict:
     the objects and the task, not which robot does it."""
     if embodiment_id not in EMBODIMENTS:
         raise ValueError(f"unknown body {embodiment_id!r}; registered: {', '.join(EMBODIMENTS)}")
+    if scenario.get("importedModel") or embodiment_id == PANDAOMRON:
+        if scenario.get("importedModel") and embodiment_id == PANDAOMRON:
+            return copy.deepcopy(scenario)
+        raise ValueError("PandaOmron requires its installed RoboCasa365 kitchen")
     out = copy.deepcopy(scenario)
     robots = set(out["robots"])
     entities = out["sceneState"]["entities"]

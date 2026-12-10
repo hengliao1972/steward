@@ -1,0 +1,924 @@
+{
+  "qpos": {
+    "mobilebase0_joint_mobile_forward": [
+      -11.214794798722757
+    ],
+    "mobilebase0_joint_mobile_side": [
+      -12.158854803580258
+    ],
+    "mobilebase0_joint_mobile_yaw": [
+      -2.1625553548959559e-07
+    ],
+    "mobilebase0_joint_torso_height": [
+      2.661224604304869e-08
+    ],
+    "robot0_joint1": [
+      -0.003400991605872843
+    ],
+    "robot0_joint2": [
+      -1.021632316612291
+    ],
+    "robot0_joint3": [
+      -0.019313545884903794
+    ],
+    "robot0_joint4": [
+      -2.297085033958698
+    ],
+    "robot0_joint5": [
+      0.04608067111309063
+    ],
+    "robot0_joint6": [
+      1.5247575353761234
+    ],
+    "robot0_joint7": [
+      0.6626342641058031
+    ],
+    "gripper0_right_finger_joint1": [
+      0.020532808941024636
+    ],
+    "gripper0_right_finger_joint2": [
+      -0.020533750098495906
+    ],
+    "stove_1_main_group_door_joint": [
+      -3.014080117983984e-05
+    ],
+    "stove_1_main_group_knob_front_left_joint": [
+      -6.4050343327579275e-09
+    ],
+    "stove_1_main_group_knob_front_right_joint": [
+      8.561238028427471e-08
+    ],
+    "stove_1_main_group_knob_rear_left_joint": [
+      3.14517162398811e-08
+    ],
+    "stove_1_main_group_knob_rear_right_joint": [
+      -2.255851679502098e-09
+    ],
+    "stove_1_main_group_knob_temp_joint": [
+      5.3665718429089026e-08
+    ],
+    "stove_1_main_group_knob_time_joint": [
+      -1.1371996123146968e-08
+    ],
+    "stove_1_main_group_rack0_joint": [
+      0.0
+    ],
+    "stack_1_main_group_1_slidejoint": [
+      -2.5358914184804305e-16
+    ],
+    "stack_1_main_group_2_slidejoint": [
+      -2.5358914184804305e-16
+    ],
+    "stack_1_main_group_3_slidejoint": [
+      -2.5358914184804305e-16
+    ],
+    "stack_1_main_group_4_slidejoint": [
+      -2.5358914184804305e-16
+    ],
+    "stack_2_main_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_2_main_group_2_slidejoint": [
+      -2.5072186484152097e-16
+    ],
+    "stack_3_main_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_3_main_group_2_slidejoint": [
+      -2.5017535531104327e-16
+    ],
+    "stack_4_main_group_1_slidejoint": [
+      -2.5410081498781154e-16
+    ],
+    "stack_4_main_group_2_slidejoint": [
+      -2.5410081498781154e-16
+    ],
+    "stack_4_main_group_3_slidejoint": [
+      -2.5410081498781154e-16
+    ],
+    "stack_4_main_group_4_slidejoint": [
+      -2.5410081498781154e-16
+    ],
+    "stack_5_main_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_5_main_group_2_doorhinge": [
+      0.0
+    ],
+    "cab_1_main_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_1_main_group_rightdoorhinge": [
+      0.0
+    ],
+    "microwave_main_group_microjoint": [
+      0.0
+    ],
+    "microwave_main_group_Button001_joint": [
+      0.0
+    ],
+    "microwave_main_group_Button002_joint": [
+      0.0
+    ],
+    "microwave_main_group_Disc001_joint": [
+      0.0
+    ],
+    "microwave_main_group_Knob001_joint": [
+      -3.732238345369253e-09
+    ],
+    "cab_2_main_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_2_main_group_rightdoorhinge": [
+      0.0
+    ],
+    "cab_3_main_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_3_main_group_rightdoorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_1_doorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_2_doorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_3_leftdoorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_3_rightdoorhinge": [
+      0.0
+    ],
+    "toaster_main_group_button_cancel_joint": [
+      0.0
+    ],
+    "toaster_main_group_knob_doneness_joint": [
+      -5.770211081168584e-11
+    ],
+    "toaster_main_group_lever_joint": [
+      -0.001988514920579561
+    ],
+    "sink_left_group_handle_temp_joint": [
+      -4.876191424299817e-09
+    ],
+    "sink_left_group_handle_joint": [
+      3.879548509126545e-07
+    ],
+    "sink_left_group_spout_joint": [
+      0.0
+    ],
+    "dishwasher_left_group_button_lock_joint": [
+      -0.0047761083165139785
+    ],
+    "dishwasher_left_group_button_power_joint": [
+      -0.00477610747922027
+    ],
+    "dishwasher_left_group_door_joint": [
+      0.0029007991161008675
+    ],
+    "dishwasher_left_group_rack0_joint": [
+      0.0
+    ],
+    "dishwasher_left_group_rack1_joint": [
+      0.0
+    ],
+    "stack_1_left_group_1_leftdoorhinge": [
+      0.0
+    ],
+    "stack_1_left_group_1_rightdoorhinge": [
+      0.0
+    ],
+    "stack_2_left_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_2_left_group_2_slidejoint": [
+      -1.1664206904141287e-16
+    ],
+    "coffee_machine_left_group_Button001_joint": [
+      -8.448828644988823e-05
+    ],
+    "coffee_machine_left_group_Button002_joint": [
+      -8.433055766455992e-05
+    ],
+    "coffee_machine_left_group_Button003_joint": [
+      -8.404597563930829e-05
+    ],
+    "coffee_machine_left_group_Button004_joint": [
+      -8.3987050134779e-05
+    ],
+    "coffee_machine_left_group_Lever001_joint": [
+      0.0
+    ],
+    "coffee_machine_left_group_Lever002_joint": [
+      0.0
+    ],
+    "coffee_machine_left_group_Lid002_joint": [
+      -0.0005848132946056717
+    ],
+    "fridge_right_group_freezer0_door_joint": [
+      0.0
+    ],
+    "fridge_right_group_fridge_door_joint": [
+      1.494941627510772
+    ],
+    "fridge_right_group_fridge_drawer0_joint": [
+      0.0
+    ],
+    "cab_1_right_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_1_right_group_rightdoorhinge": [
+      0.0
+    ],
+    "chicken_drumstick_joint0": [
+      -0.5693448740359286,
+      -1.3446570187848776,
+      0.9351991695757433,
+      0.9675070143067973,
+      0.017585998938770084,
+      -0.029908563359460075,
+      -0.25045236622209593
+    ],
+    "chicken_drumstick_container_joint0": [
+      -0.5717274301105981,
+      -1.3395701340113781,
+      0.9274582726388801,
+      0.6945429809484424,
+      -2.7496704752321004e-05,
+      -3.4612903121029567e-05,
+      -0.7194512114529581
+    ],
+    "vegetable_joint0": [
+      -0.5332940226099132,
+      -2.273627941013301,
+      0.9536454167934684,
+      0.9229125764120385,
+      -0.0917586844642717,
+      -0.23566977913789772,
+      -0.2902972189446082
+    ],
+    "vegetable_container_joint0": [
+      -0.5195350735037457,
+      -2.279128140135649,
+      0.9362598888225853,
+      0.7963166967701638,
+      0.003066322803940181,
+      0.00037198583795808066,
+      -0.6048720341824827
+    ],
+    "bowl_joint0": [
+      -0.5492432830647003,
+      -2.562695597121923,
+      0.956804399265011,
+      0.7469233170680831,
+      -3.693778728841851e-06,
+      -1.0129227561598955e-06,
+      -0.6649101882249537
+    ],
+    "distr1_joint0": [
+      4.986121889850875,
+      -1.1808316591926973,
+      1.4078568653018333,
+      0.6563612018187944,
+      -4.237790989281825e-06,
+      -0.00011803437126771395,
+      -0.7544467899043091
+    ],
+    "distr2_joint0": [
+      5.073550855610337,
+      -1.2748832588429095,
+      1.3756975902688298,
+      0.7135634922326627,
+      -0.0028556254115370957,
+      -0.011460051137830338,
+      -0.7004910100666206
+    ]
+  },
+  "qvel": {
+    "mobilebase0_joint_mobile_forward": [
+      4.693851031029805e-07
+    ],
+    "mobilebase0_joint_mobile_side": [
+      6.548866572739064e-07
+    ],
+    "mobilebase0_joint_mobile_yaw": [
+      2.9067703635768176e-06
+    ],
+    "mobilebase0_joint_torso_height": [
+      7.178619707291682e-08
+    ],
+    "robot0_joint1": [
+      8.537483170884328e-06
+    ],
+    "robot0_joint2": [
+      0.0005774060621986875
+    ],
+    "robot0_joint3": [
+      0.0006457564285773518
+    ],
+    "robot0_joint4": [
+      -2.6116822003731797e-05
+    ],
+    "robot0_joint5": [
+      0.0007794428287828961
+    ],
+    "robot0_joint6": [
+      0.0001333708219923242
+    ],
+    "robot0_joint7": [
+      0.00010986084484564222
+    ],
+    "gripper0_right_finger_joint1": [
+      -0.0004397827332699792
+    ],
+    "gripper0_right_finger_joint2": [
+      0.0004962671285911111
+    ],
+    "stove_1_main_group_door_joint": [
+      -4.2707790653742325e-07
+    ],
+    "stove_1_main_group_knob_front_left_joint": [
+      -1.156774861607972e-10
+    ],
+    "stove_1_main_group_knob_front_right_joint": [
+      1.7420579345663526e-07
+    ],
+    "stove_1_main_group_knob_rear_left_joint": [
+      6.399858484187182e-08
+    ],
+    "stove_1_main_group_knob_rear_right_joint": [
+      -4.0741585146217185e-11
+    ],
+    "stove_1_main_group_knob_temp_joint": [
+      1.0920007725198575e-07
+    ],
+    "stove_1_main_group_knob_time_joint": [
+      -2.0538279418344999e-10
+    ],
+    "stove_1_main_group_rack0_joint": [
+      0.0
+    ],
+    "stack_1_main_group_1_slidejoint": [
+      -8.703749795633381e-18
+    ],
+    "stack_1_main_group_2_slidejoint": [
+      -8.703749795633381e-18
+    ],
+    "stack_1_main_group_3_slidejoint": [
+      -8.703749795633381e-18
+    ],
+    "stack_1_main_group_4_slidejoint": [
+      -8.703749795633381e-18
+    ],
+    "stack_2_main_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_2_main_group_2_slidejoint": [
+      -8.136604657242751e-18
+    ],
+    "stack_3_main_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_3_main_group_2_slidejoint": [
+      -8.031426484675552e-18
+    ],
+    "stack_4_main_group_1_slidejoint": [
+      -8.807689381728375e-18
+    ],
+    "stack_4_main_group_2_slidejoint": [
+      -8.807689381728375e-18
+    ],
+    "stack_4_main_group_3_slidejoint": [
+      -8.807689381728375e-18
+    ],
+    "stack_4_main_group_4_slidejoint": [
+      -8.807689381728375e-18
+    ],
+    "stack_5_main_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_5_main_group_2_doorhinge": [
+      0.0
+    ],
+    "cab_1_main_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_1_main_group_rightdoorhinge": [
+      0.0
+    ],
+    "microwave_main_group_microjoint": [
+      0.0
+    ],
+    "microwave_main_group_Button001_joint": [
+      0.0
+    ],
+    "microwave_main_group_Button002_joint": [
+      0.0
+    ],
+    "microwave_main_group_Disc001_joint": [
+      0.0
+    ],
+    "microwave_main_group_Knob001_joint": [
+      -6.741331621830827e-11
+    ],
+    "cab_2_main_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_2_main_group_rightdoorhinge": [
+      0.0
+    ],
+    "cab_3_main_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_3_main_group_rightdoorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_1_doorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_2_doorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_3_leftdoorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_3_rightdoorhinge": [
+      0.0
+    ],
+    "toaster_main_group_button_cancel_joint": [
+      0.0
+    ],
+    "toaster_main_group_knob_doneness_joint": [
+      -5.5360257048020663e-17
+    ],
+    "toaster_main_group_lever_joint": [
+      -1.0067459497161002e-06
+    ],
+    "sink_left_group_handle_temp_joint": [
+      -9.922213982428106e-09
+    ],
+    "sink_left_group_handle_joint": [
+      7.894216421141889e-07
+    ],
+    "sink_left_group_spout_joint": [
+      0.0
+    ],
+    "dishwasher_left_group_button_lock_joint": [
+      -3.378777839170437e-07
+    ],
+    "dishwasher_left_group_button_power_joint": [
+      -3.378777069953783e-07
+    ],
+    "dishwasher_left_group_door_joint": [
+      6.51305480238795e-05
+    ],
+    "dishwasher_left_group_rack0_joint": [
+      0.0
+    ],
+    "dishwasher_left_group_rack1_joint": [
+      0.0
+    ],
+    "stack_1_left_group_1_leftdoorhinge": [
+      0.0
+    ],
+    "stack_1_left_group_1_rightdoorhinge": [
+      0.0
+    ],
+    "stack_2_left_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_2_left_group_2_slidejoint": [
+      -4.1286972493835526e-18
+    ],
+    "coffee_machine_left_group_Button001_joint": [
+      -1.6645295102885723e-06
+    ],
+    "coffee_machine_left_group_Button002_joint": [
+      -1.6619104540003193e-06
+    ],
+    "coffee_machine_left_group_Button003_joint": [
+      -1.6567588246001143e-06
+    ],
+    "coffee_machine_left_group_Button004_joint": [
+      -1.6558846621692746e-06
+    ],
+    "coffee_machine_left_group_Lever001_joint": [
+      0.0
+    ],
+    "coffee_machine_left_group_Lever002_joint": [
+      0.0
+    ],
+    "coffee_machine_left_group_Lid002_joint": [
+      1.6376077705571328e-12
+    ],
+    "fridge_right_group_freezer0_door_joint": [
+      0.0
+    ],
+    "fridge_right_group_fridge_door_joint": [
+      -1.1138999452786336e-05
+    ],
+    "fridge_right_group_fridge_drawer0_joint": [
+      0.0
+    ],
+    "cab_1_right_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_1_right_group_rightdoorhinge": [
+      0.0
+    ],
+    "chicken_drumstick_joint0": [
+      -9.966084452216127e-06,
+      -2.925448613303919e-06,
+      1.3909948466424257e-05,
+      0.00044759522403610863,
+      -0.0007765453901126124,
+      -1.4835181324782293e-05
+    ],
+    "chicken_drumstick_container_joint0": [
+      -8.680591783955971e-08,
+      -3.0738774313154146e-06,
+      3.5612992828774126e-05,
+      0.00037030743479981405,
+      8.266136960670249e-05,
+      -2.924803925366578e-05
+    ],
+    "vegetable_joint0": [
+      -0.020148727045297504,
+      0.01309970846917604,
+      -0.004408372228538595,
+      0.021141628614523872,
+      -1.0692833503935233,
+      -0.05380876831974531
+    ],
+    "vegetable_container_joint0": [
+      -2.064665246107931e-06,
+      2.9877039130822593e-07,
+      3.887790138077307e-06,
+      0.0001155894311539805,
+      -5.1396740892669305e-05,
+      6.902482066953185e-07
+    ],
+    "bowl_joint0": [
+      2.9722715862973166e-07,
+      2.3003000493259663e-07,
+      1.575719895530554e-06,
+      -8.752450571634846e-06,
+      -5.346131755650778e-06,
+      9.645015823590576e-10
+    ],
+    "distr1_joint0": [
+      -1.9830959363613604e-05,
+      2.4488384108669747e-05,
+      1.5110106927420522e-05,
+      0.0004141909605400819,
+      -0.0003868477470845768,
+      1.1359147708371851e-10
+    ],
+    "distr2_joint0": [
+      7.846047562265837e-05,
+      -0.0003276933767443958,
+      5.0949014565030025e-05,
+      -0.002294800762766408,
+      0.007082834229365885,
+      1.943786881171399e-06
+    ]
+  },
+  "ctrl": {
+    "robot0_torq_j1": 0.03913856055966651,
+    "robot0_torq_j2": 4.746171446250039,
+    "robot0_torq_j3": 0.35945365630018794,
+    "robot0_torq_j4": 17.426243912762317,
+    "robot0_torq_j5": 0.23078552561186283,
+    "robot0_torq_j6": 2.76211170397034,
+    "robot0_torq_j7": 0.09174859375596968,
+    "mobilebase0_actuator_mobile_forward": 0.0,
+    "mobilebase0_actuator_mobile_side": 0.0,
+    "mobilebase0_actuator_mobile_yaw": 0.0,
+    "mobilebase0_actuator_torso_height": 342.60542674717425,
+    "gripper0_right_gripper_finger_joint1": 0.02,
+    "gripper0_right_gripper_finger_joint2": -0.02
+  },
+  "arm_rest_qpos": [
+    -0.003192248017370466,
+    -1.0218555535666325,
+    -0.018864989486681777,
+    -2.2977502381686956,
+    0.04646090527028235,
+    1.5256630932900435,
+    0.6638538561976315
+  ],
+  "arm_initial_goal": {
+    "position": [
+      0.2524960251786954,
+      0.0023012825003263515,
+      0.5836920663630696
+    ],
+    "rotation": [
+      [
+        -0.11842388758937206,
+        0.9616037134923725,
+        0.2475764145590128
+      ],
+      [
+        0.9925106635238935,
+        0.10710551344974324,
+        0.058745142607918424
+      ],
+      [
+        0.02997274828202383,
+        0.25267905965145443,
+        -0.9670857910103303
+      ]
+    ]
+  },
+  "warmstart": {
+    "mobilebase0_joint_mobile_forward": [
+      -2.9479077395398323e-06
+    ],
+    "mobilebase0_joint_mobile_side": [
+      -4.793878032820743e-06
+    ],
+    "mobilebase0_joint_mobile_yaw": [
+      -1.6899848752666238e-05
+    ],
+    "mobilebase0_joint_torso_height": [
+      -9.599235835574375e-07
+    ],
+    "robot0_joint1": [
+      7.1549971695111356e-06
+    ],
+    "robot0_joint2": [
+      -0.007137748782354306
+    ],
+    "robot0_joint3": [
+      -0.006411537147498624
+    ],
+    "robot0_joint4": [
+      -6.092651911449619e-05
+    ],
+    "robot0_joint5": [
+      -0.005797427129204069
+    ],
+    "robot0_joint6": [
+      -0.0012235265109692985
+    ],
+    "robot0_joint7": [
+      -3.811964179144015e-05
+    ],
+    "gripper0_right_finger_joint1": [
+      0.00045763834579795945
+    ],
+    "gripper0_right_finger_joint2": [
+      -0.0005101735659105404
+    ],
+    "stove_1_main_group_door_joint": [
+      5.695267529739637e-06
+    ],
+    "stove_1_main_group_knob_front_left_joint": [
+      1.5388665158936904e-09
+    ],
+    "stove_1_main_group_knob_front_right_joint": [
+      1.890527341865479e-14
+    ],
+    "stove_1_main_group_knob_rear_left_joint": [
+      6.9521799768518905e-15
+    ],
+    "stove_1_main_group_knob_rear_right_joint": [
+      5.4198844547573e-10
+    ],
+    "stove_1_main_group_knob_temp_joint": [
+      -1.296780508456708e-14
+    ],
+    "stove_1_main_group_knob_time_joint": [
+      2.7322231837476766e-09
+    ],
+    "stove_1_main_group_rack0_joint": [
+      0.0
+    ],
+    "stack_1_main_group_1_slidejoint": [
+      1.0391986242840774e-16
+    ],
+    "stack_1_main_group_2_slidejoint": [
+      1.0391986242840774e-16
+    ],
+    "stack_1_main_group_3_slidejoint": [
+      1.0391986242840774e-16
+    ],
+    "stack_1_main_group_4_slidejoint": [
+      1.0391986242840774e-16
+    ],
+    "stack_2_main_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_2_main_group_2_slidejoint": [
+      9.828024015216704e-17
+    ],
+    "stack_3_main_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_3_main_group_2_slidejoint": [
+      9.72255886783572e-17
+    ],
+    "stack_4_main_group_1_slidejoint": [
+      1.0494503484744455e-16
+    ],
+    "stack_4_main_group_2_slidejoint": [
+      1.0494503484744455e-16
+    ],
+    "stack_4_main_group_3_slidejoint": [
+      1.0494503484744455e-16
+    ],
+    "stack_4_main_group_4_slidejoint": [
+      1.0494503484744455e-16
+    ],
+    "stack_5_main_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_5_main_group_2_doorhinge": [
+      0.0
+    ],
+    "cab_1_main_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_1_main_group_rightdoorhinge": [
+      0.0
+    ],
+    "microwave_main_group_microjoint": [
+      0.0
+    ],
+    "microwave_main_group_Button001_joint": [
+      0.0
+    ],
+    "microwave_main_group_Button002_joint": [
+      0.0
+    ],
+    "microwave_main_group_Disc001_joint": [
+      0.0
+    ],
+    "microwave_main_group_Knob001_joint": [
+      8.968787458782534e-10
+    ],
+    "cab_2_main_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_2_main_group_rightdoorhinge": [
+      0.0
+    ],
+    "cab_3_main_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_3_main_group_rightdoorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_1_doorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_2_doorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_3_leftdoorhinge": [
+      0.0
+    ],
+    "counter_stack_main_group_3_rightdoorhinge": [
+      0.0
+    ],
+    "toaster_main_group_button_cancel_joint": [
+      0.0
+    ],
+    "toaster_main_group_knob_doneness_joint": [
+      2.0142216497835428e-15
+    ],
+    "toaster_main_group_lever_joint": [
+      2.4971472682969455e-05
+    ],
+    "sink_left_group_handle_temp_joint": [
+      -6.542390355966434e-15
+    ],
+    "sink_left_group_handle_joint": [
+      5.205371694651164e-13
+    ],
+    "sink_left_group_spout_joint": [
+      0.0
+    ],
+    "dishwasher_left_group_button_lock_joint": [
+      7.797079495358335e-06
+    ],
+    "dishwasher_left_group_button_power_joint": [
+      7.797077557704754e-06
+    ],
+    "dishwasher_left_group_door_joint": [
+      -0.0007595609272735657
+    ],
+    "dishwasher_left_group_rack0_joint": [
+      0.0
+    ],
+    "dishwasher_left_group_rack1_joint": [
+      0.0
+    ],
+    "stack_1_left_group_1_leftdoorhinge": [
+      0.0
+    ],
+    "stack_1_left_group_1_rightdoorhinge": [
+      0.0
+    ],
+    "stack_2_left_group_1_doorhinge": [
+      0.0
+    ],
+    "stack_2_left_group_2_slidejoint": [
+      4.9676684501321326e-17
+    ],
+    "coffee_machine_left_group_Button001_joint": [
+      2.6270956943535627e-05
+    ],
+    "coffee_machine_left_group_Button002_joint": [
+      2.6224236537086526e-05
+    ],
+    "coffee_machine_left_group_Button003_joint": [
+      2.612917623980136e-05
+    ],
+    "coffee_machine_left_group_Button004_joint": [
+      2.6114439989991572e-05
+    ],
+    "coffee_machine_left_group_Lever001_joint": [
+      0.0
+    ],
+    "coffee_machine_left_group_Lever002_joint": [
+      0.0
+    ],
+    "coffee_machine_left_group_Lid002_joint": [
+      -1.5720056872464514e-10
+    ],
+    "fridge_right_group_freezer0_door_joint": [
+      0.0
+    ],
+    "fridge_right_group_fridge_door_joint": [
+      8.302153416858896e-11
+    ],
+    "fridge_right_group_fridge_drawer0_joint": [
+      0.0
+    ],
+    "cab_1_right_group_leftdoorhinge": [
+      0.0
+    ],
+    "cab_1_right_group_rightdoorhinge": [
+      0.0
+    ],
+    "chicken_drumstick_joint0": [
+      -0.0002226291767706624,
+      0.0005039183059409483,
+      0.0005556065276487394,
+      -0.012667626781357431,
+      0.022391025448225917,
+      0.006065291846821582
+    ],
+    "chicken_drumstick_container_joint0": [
+      -0.0005041234341076127,
+      0.0005089859046847711,
+      -0.00024602558548027654,
+      -0.003127242767008518,
+      -0.0014092428074166316,
+      0.005709577897671245
+    ],
+    "vegetable_joint0": [
+      -0.02483380551959902,
+      0.01625889313154549,
+      -0.03256913169925372,
+      0.03954306965205887,
+      -1.7754635084666677,
+      -0.0878822915773835
+    ],
+    "vegetable_container_joint0": [
+      7.009536669464226e-05,
+      -1.6819116558217277e-05,
+      -1.865486764136957e-05,
+      -0.0032546022004247594,
+      0.0017845091466731954,
+      -3.908043767166511e-05
+    ],
+    "bowl_joint0": [
+      -0.00024557778743618773,
+      -0.00023892563728656428,
+      0.00021368118910886514,
+      0.0073810588562295675,
+      0.005690165871184627,
+      -1.85997458407684e-07
+    ],
+    "distr1_joint0": [
+      -1.6321733547739947e-06,
+      1.8786642195673687e-06,
+      -6.113062582439279e-05,
+      3.5053739177890606e-05,
+      -3.0534019121419694e-05,
+      3.242691666643202e-10
+    ],
+    "distr2_joint0": [
+      0.0021397539800689118,
+      -0.05268027618588002,
+      0.002381384923011128,
+      -0.20554414159302578,
+      3.6108620325204006,
+      -0.047602254219368687
+    ]
+  }
+}

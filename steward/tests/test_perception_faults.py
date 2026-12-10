@@ -55,6 +55,17 @@ def test_a_phantom_corner_box_and_a_robot_inside_it_are_explained():
     assert _anomalies([table], {"e:6"}, GT, {"p": [-1.5, -1.24, 0.0]}) == [], "a matched object far from the robot is fine"
 
 
+def test_floor_slabs_and_backing_do_not_report_obstacle_faults():
+    robot = {"p": [0.0, 0.0, 0.0]}
+    floor = _ent("e:1", "floor_1_room", [0.0, 0.0, -0.02], [7.69, 6.18, 0.04])
+    backing = _ent("e:2", "floor_1_backing_room", [0.0, 0.0, -0.14], [7.43, 6.16, 0.20])
+    lamp = _ent("e:3", "floor_lamp", [0.0, 0.0, 0.6], [1.1, 0.6, 1.2])
+    faults = _anomalies([floor, backing, lamp], set(), GT, robot)
+    assert {(fault["entity"], fault["kind"]) for fault in faults} == {
+        ("e:3", "robot-inside"), ("e:3", "phantom"),
+    }
+
+
 def test_a_fault_is_reported_once_after_it_persists():
     reports = []
     observer = Observer(lambda: None, on_anomaly=lambda robot, a: reports.append((robot, a["key"])))

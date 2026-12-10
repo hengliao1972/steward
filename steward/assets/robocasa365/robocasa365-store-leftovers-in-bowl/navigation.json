@@ -1,0 +1,32 @@
+{
+  "station": "Empty-gripper staging along the surveyed dining-counter aisle toward the chicken plate visible to the left of the bowl",
+  "goal_xy": [
+    -1.24,
+    -2.01
+  ],
+  "bounds_xyxy": [
+    -1.43,
+    -2.61,
+    -1.18,
+    -1.89
+  ],
+  "obstacles": [
+    {
+      "id": "stool_1_room",
+      "cx": -0.78,
+      "cy": -2.3,
+      "hx": 0.225,
+      "hy": 0.225
+    },
+    {
+      "id": "stool_2_room",
+      "cx": -0.78,
+      "cy": -1.4,
+      "hx": 0.225,
+      "hy": 0.225
+    }
+  ],
+  "layout_id": 11,
+  "style_id": 47,
+  "minimum_opening": 0.025
+}

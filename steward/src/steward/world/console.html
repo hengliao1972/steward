@@ -35,6 +35,9 @@
   .viewport.dragging { cursor: grabbing; }
   .viewport:focus-visible { outline: 2px solid var(--gt); outline-offset: 2px; }
   .viewport img, .viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .world-pane-title { flex-wrap: wrap; }
+  #worldObjectBounds { margin-left: auto; }
+  #worldObjectBounds, #worldObjectCollision { max-width: min(34%, 14rem); }
   .viewport img:not([src]) { visibility: hidden; }
   .viewport .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; }
   .hint { position: absolute; right: 10px; bottom: 8px; max-width: calc(100% - 20px); padding: 3px 6px;
@@ -188,8 +191,19 @@
     </h2>
     <div class="panes">
       <div>
-        <div class="pane-title"><span class="dot" style="background:var(--gt)"></span>World State
-          <span class="sub">世界真实状态（WSim 渲染）</span></div>
+        <div class="pane-title world-pane-title"><span class="dot" style="background:var(--gt)"></span>World State
+          <span class="sub">世界真实状态（WSim 渲染）</span>
+          <select id="worldAppearance" aria-label="World State 材质" title="切换 World State 材质" hidden>
+            <option value="flat">Flat · 平涂</option>
+            <option value="textured">Textured · 贴图</option>
+          </select>
+          <select id="worldObjectBounds" aria-label="包围盒物体" title="选择一个物体显示虚线包围盒" disabled>
+            <option value="">包围盒 · 不显示</option>
+          </select>
+          <select id="worldObjectCollision" aria-label="碰撞体物体" title="选择一个物体显示当前生效的 MuJoCo 碰撞体" disabled>
+            <option value="">碰撞体 · 不显示</option>
+          </select>
+        </div>
         <div class="pane-stats" id="fpsWorld" aria-live="polite"></div>
         <div class="viewport" id="vpWorld" tabindex="0" role="region" aria-label="世界预览，WASD 移动视角" aria-describedby="worldViewHint">
           <img id="imgWorld" alt="World State">
@@ -491,12 +505,78 @@ function groupLabels(items) {
 }
 
 // ----------------------------------------------------------------- overlays
+let worldObjectChoices = '';
+function updateWorldObjectPickers() {
+  const objects = (state?.groundTruth || []).filter(g => g.role === 'object');
+  const choices = objects.map(g => [g.id, label(g.category, g.id)]);
+  const key = JSON.stringify(choices);
+  if (key === worldObjectChoices) return;
+  worldObjectChoices = key;
+  for (const [pickerId, emptyLabel] of [
+    ['worldObjectBounds', '包围盒 · 不显示'],
+    ['worldObjectCollision', '碰撞体 · 不显示'],
+  ]) {
+    const picker = $(pickerId);
+    const selected = picker.value;
+    picker.replaceChildren(new Option(emptyLabel, ''),
+      ...choices.map(([id, name]) => new Option(name, id)));
+    picker.value = objects.some(g => g.id === selected) ? selected : '';
+    picker.disabled = objects.length === 0;
+  }
+}
+
+function drawObjectBounds(ctx, painter, { center, size, quat }) {
+  const [w, x, y, z] = quat;
+  // Columns of the rotation matrix for the box's local axes.
+  const axes = [
+    [1 - 2 * (y*y + z*z), 2 * (x*y + w*z), 2 * (x*z - w*y)],
+    [2 * (x*y - w*z), 1 - 2 * (x*x + z*z), 2 * (y*z + w*x)],
+    [2 * (x*z + w*y), 2 * (y*z - w*x), 1 - 2 * (x*x + y*y)],
+  ];
+  const corners = Array.from({ length: 8 }, (_, corner) => center.map((coordinate, i) =>
+    axes.reduce((value, axis, j) =>
+      value + axis[i] * size[j] * (corner & (1 << j) ? 0.5 : -0.5), coordinate)));
+  ctx.save();
+  ctx.strokeStyle = '#ffd36a';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([6, 4]);
+  ctx.shadowColor = '#0b0e12';
+  ctx.shadowBlur = 4;
+  for (let corner = 0; corner < corners.length; corner++) {
+    for (const axis of [1, 2, 4]) {
+      if (!(corner & axis)) painter.line(corners[corner], corners[corner | axis]);
+    }
+  }
+  ctx.restore();
+}
+
+function drawCollisionWireframe(ctx, painter, geoms) {
+  ctx.save();
+  ctx.strokeStyle = '#58e0ff';
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = '#0b0e12';
+  ctx.shadowBlur = 3;
+  ctx.setLineDash([]);
+  for (const { points, edges } of geoms) {
+    for (const [a, b] of edges) painter.line(points[a], points[b]);
+  }
+  ctx.restore();
+}
+
 function drawWorldOverlay() {
   const cv = $('ovWorld'), ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, cv.width, cv.height);
   const cam = panes.world.rendered;
-  if (!state || !state.loaded || !cam || !$('showGtLabels').checked) return;
+  if (!state?.loaded || !cam) return;
   const p = painter(ctx, cameraFrame(cam));
+  const target = $('worldObjectBounds').value;
+  const selected = target && state.groundTruth.find(g => g.id === target);
+  if (selected?.quat) drawObjectBounds(ctx, p, selected);
+  const collision = state.collisionWireframe;
+  if (collision?.entity === $('worldObjectCollision').value) {
+    drawCollisionWireframe(ctx, p, collision.geoms);
+  }
+  if (!$('showGtLabels').checked) return;
   const items = state.groundTruth.filter(g => g.role !== 'environment').map(g => ({
     kind: g.category, top: [g.center[0], g.center[1], g.center[2] + g.size[2] / 2 + 0.1],
     text: label(g.category, g.id), color: '#cfe6ff' }));
@@ -741,9 +821,15 @@ $('thinkBody').addEventListener('click', async (event) => {
 
 async function refresh() {
   try {
-    state = await api('GET', '/console/state');
+    const collision = $('worldObjectCollision').value;
+    const query = collision ? `?collision=${encodeURIComponent(collision)}` : '';
+    state = await api('GET', '/console/state' + query);
+    const appearance = $('worldAppearance');
+    appearance.hidden = !state.worldAppearance;
+    if (state.worldAppearance && !appearance.disabled) appearance.value = state.worldAppearance;
+    updateWorldObjectPickers();
     showError(null);
-    if (!state.loaded) { stopNavigation(false); setText($('clock'), '未加载 Episode'); return; }
+    if (!state.loaded) { drawWorldOverlay(); stopNavigation(false); setText($('clock'), '未加载 Episode'); return; }
     robotId = robotId && state.robots[robotId] ? robotId : Object.keys(state.robots)[0];
     const key = `${state.scenario}|${state.view.lookat}|${state.view.distance}`;
     if (key !== viewKey) { stopNavigation(false); viewKey = key; view = presetView('south'); panes.world.rendered = panes.ego.rendered = null;
@@ -1310,8 +1396,8 @@ async function refreshSegmentation() {
 
 // ------------------------------------------------------------------ scenarios & bodies
 // ---------------------------------------------------------------- body & scenario
-// The body (embodiment) and the scenario are chosen apart: any registered body takes any scenario
-// (its robot keeps the scenario's id and start pose). The body is compiled into the world model,
+// Generated scenarios allow body selection. Installed RoboCasa365 kitchens use their native body.
+// The body is compiled into the world model,
 // so a load is what changes it, with a confirmation, because it means a new episode and another
 // Ego Runtime. The host remembers the body for later loads.
 let catalog = [];
@@ -1330,7 +1416,10 @@ function loadedBody() {
   const ids = Object.values((state && state.loaded && state.embodiments) || {}).map(b => b.id);
   return ids.length ? ids[0] : hostBody;
 }
-function selectedBody() { return $('body').value; }
+function selectedBody() {
+  const scenario = catalog.find(s => s.name === $('scenario').value);
+  return scenario?.fixedBody || $('body').value;
+}
 function fillScenarios(preferred) {
   const sel = $('scenario');
   sel.innerHTML = catalog.map(s => {
@@ -1355,7 +1444,17 @@ function renderBodies() {
     const want = bodies.some(b => b.id === keep) ? keep : loadedBody();
     if (want && bodies.some(b => b.id === want)) sel.value = want;
   }
-  const body = bodies.find(b => b.id === sel.value) || {};
+  const scenario = catalog.find(s => s.name === $('scenario').value);
+  const body = bodies.find(b => b.id === selectedBody()) || {};
+  for (const opt of sel.options) {
+    opt.disabled = scenario?.fixedBody ? opt.value !== scenario.fixedBody : opt.value === 'robocasa-panda-omron';
+  }
+  if (scenario?.fixedBody) sel.value = scenario.fixedBody;
+  else if (sel.selectedOptions[0]?.disabled) {
+    const fallback = [...sel.options].find(opt => !opt.disabled && opt.value === hostBody)
+      || [...sel.options].find(opt => !opt.disabled);
+    if (fallback) sel.value = fallback.value;
+  }
   const running = state && state.embodiments ? bodyLabel(state.embodiments) : null;
   sel.title = `${body.label || '本体'}${body.description ? '\n' + body.description : ''}`
     + (running ? `\n\n当前运行：${running}` : '');
@@ -1394,16 +1493,17 @@ async function loadScenarios() {
     catalog = res.catalog || res.scenarios.map(name => ({ name, robots: {}, built: true }));
     bodies = res.bodies || [];
     hostBody = res.body || null;
-    renderBodies();
     // Keep the operator's place: the scenario they are looking at, else the loaded one.
     fillScenarios($('scenario').value || (state && state.scenario) || '');
+    renderBodies();
   } catch (e) { showError(e); }
 }
 $('body').onchange = () => renderBodies();
-$('scenario').onchange = () => updateLoadButton();
+$('scenario').onchange = () => renderBodies();
 $('load').onclick = async () => {
   const name = $('scenario').value;
   const target = catalog.find(s => s.name === name);
+  if (target?.assetError) return showError(new Error(target.assetError));
   const body = selectedBody();
   const now = state && state.loaded ? bodyLabel(state.embodiments) : null;
   const next = (bodies.find(b => b.id === body) || {}).label;
@@ -1417,6 +1517,21 @@ $('pause').onclick = async () => { try { await api('POST', '/wca/clock', { actio
 $('speed').onchange = async () => { try { await api('POST', '/wca/clock', { action: 'speed', value: $('speed').value === 'max' ? 'max' : Number($('speed').value) }); refresh(); } catch (e) { showError(e); } };
 for (const id of ['showGtLabels', 'showEgoLabels', 'showSigma', 'showError']) $(id).onchange = drawOverlays;
 
+$('worldAppearance').onchange = async (event) => {
+  const select = event.currentTarget;
+  select.disabled = true;
+  try {
+    const result = await api('POST', '/console/world-appearance', { appearance: select.value });
+    select.value = result.appearance;
+  } catch (error) {
+    select.value = state.worldAppearance;
+    showError(error);
+  } finally {
+    select.disabled = false;
+  }
+};
+$('worldObjectBounds').onchange = drawWorldOverlay;
+$('worldObjectCollision').onchange = () => { drawWorldOverlay(); refresh(); };
 $('fps').value = String(fps);
 $('showLocalization').onclick = () => showLocalization($('localizationPanel').hidden);
 $('localizationLayer').onchange = drawLocalization;
