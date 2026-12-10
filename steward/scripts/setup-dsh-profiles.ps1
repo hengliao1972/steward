@@ -1,5 +1,6 @@
-# Windows counterpart of setup-dsh-profiles.sh: build the Steward DSH plugins and create two
+# Windows counterpart of setup-dsh-profiles.sh: build the Steward DSH plugins and create
 # isolated DeepSeek Harness homes:
+#   var\dsh\doro-bot profile "doro"  (Phase 1 OpenAI controller)
 #   var\dsh\robot-1  profile "ego"   (Ego Harness, from the shipped headless template by default)
 #   var\dsh\world    profile "world" (World Harness, from the shipped web template)
 # Everything goes through upstream launcher commands; no upstream file is modified.
@@ -33,6 +34,7 @@ function Initialize-Profile([string]$HomeDir, [string]$ProfileName, [string]$Tem
 try {
     $robot = Join-Path $DshVar 'robot-1'
     $world = Join-Path $DshVar 'world'
+    Initialize-Profile (Join-Path $DshVar 'doro-bot') 'doro' 'headless' 'dsh-bundle-doro'
     Initialize-Profile $robot 'ego' $robotTemplate 'dsh-bundle-ego'
     Add-StewardPlugin $robot 'ego' 'dsh-bundle-rgbd-video-gen'
     Add-StewardPlugin $robot 'ego' 'dsh-bundle-novelanything'

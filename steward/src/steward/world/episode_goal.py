@@ -204,11 +204,11 @@ class EpisodeGoal:
         violations = self._violations
         for check in self.protections + [{"id": "unedited-world"}]:
             key = check["id"]
-            checks.append({"id": key, "status": "violated", "time": violations[key]} if key in violations
-                          else {"id": key, "status": "met" if self._next_stage >= check.get("after", 0) else "pending"})
-        checks.extend({"id": check["id"], "status": "met" if i < self._next_stage else "pending"}
+            checks.append({"id": key, "role": "constraint", "status": "violated", "time": violations[key]} if key in violations
+                          else {"id": key, "role": "constraint", "status": "met" if self._next_stage >= check.get("after", 0) else "pending"})
+        checks.extend({"id": check["id"], "role": "milestone", "status": "met" if i < self._next_stage else "pending"}
                       for i, check in enumerate(self.milestones))
-        checks.extend({"id": check["id"], "status": "met" if self._terminal.get(check["id"]) else "pending"}
+        checks.extend({"id": check["id"], "role": "outcome", "status": "met" if self._terminal.get(check["id"]) else "pending"}
                       for check in self.outcomes)
         since = self._settled_since
         complete = not violations and since is not None and self.sim.time - since >= self.goal["settleS"]

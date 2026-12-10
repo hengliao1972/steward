@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the Steward DSH plugins and create two isolated DeepSeek Harness homes:
+# Build the Steward DSH plugins and create isolated DeepSeek Harness homes:
+#   var/dsh/doro-bot profile "doro"  (Phase 1 OpenAI controller)
 #   var/dsh/robot-1  profile "ego"   (Ego Harness, from the shipped headless template by default)
 #   var/dsh/world    profile "world" (World Harness, from the shipped web template)
 # Everything goes through upstream launcher commands; no upstream file is modified.
@@ -22,6 +23,7 @@ setup_profile() {
   echo "profile $profile ready in $home"
 }
 
+setup_profile "$VAR/doro-bot" doro headless dsh-bundle-doro
 setup_profile "$VAR/robot-1" ego "$ROBOT_TEMPLATE" dsh-bundle-ego
 DSH_HOME="$VAR/robot-1" "$DSH" plugin --profile ego add "$STEWARD/dsh/packages/dsh-bundle-rgbd-video-gen"
 DSH_HOME="$VAR/robot-1" "$DSH" plugin --profile ego add "$STEWARD/dsh/packages/dsh-bundle-novelanything"

@@ -234,16 +234,29 @@ def _chat_config(args):
     """Operator chat for the console: the steward-local DSH launcher, the World Harness home and
     the robot's Ego Harness home. The host binds the Ego API after checking its identity."""
     from steward.world.chat import ChatConfig
+    from steward.doro import read_policy
 
     world, robot = getattr(args, "world_harness", None), getattr(args, "robot_harness", None)
-    if not world and not robot:
+    doro = getattr(args, "doro_harness", None)
+    call_limit = getattr(args, "doro_max_model_calls", None)
+    if call_limit is not None and call_limit < 1:
+        raise ValueError("--doro-max-model-calls must be positive")
+    if doro is None and hasattr(args, "controller") and (robot or args.controller == "doro-bot"):
+        doro = STEWARD_DIR / "var" / "dsh" / "doro-bot"
+    if doro and robot and Path(doro).resolve() == Path(robot).resolve():
+        raise ValueError("Doro and robot-1 require distinct Harness homes")
+    if not world and not robot and not doro:
         return None
     _dsh_bin = STEWARD_DIR / "dsh" / "node_modules" / ".bin"
     # Windows cannot exec the POSIX sh launcher; dsh.CMD is the npm-generated cmd wrapper
     _dsh = _dsh_bin / ("dsh.CMD" if os.name == "nt" and (_dsh_bin / "dsh.CMD").exists() else "dsh")
     return ChatConfig(dsh=_dsh, cwd=STEWARD_DIR,
                       env_file=STEWARD_DIR / ".env", world_home=Path(world) if world else None,
-                      robot_home=Path(robot) if robot else None,
+                      robot_home=Path(robot) if robot else None, doro_home=Path(doro) if doro else None,
+                      controller=getattr(args, "controller", "robot-1"),
+                      doro_policy=read_policy(getattr(args, "doro_policy", None)),
+                      doro_experience=getattr(args, "doro_experience", None),
+                      doro_max_model_calls=call_limit,
                       timeout_s=getattr(args, "turn_budget_s", TURN_BUDGET_S))
 
 
@@ -284,7 +297,8 @@ def _segmenter(config: str, root: str):
 
 
 def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float = 0.0, segmenter=None,
-               body: str = "steward-bot", localization_config: str | None = None, localization_apply: bool = False):
+               body: str = "steward-bot", localization_config: str | None = None, localization_apply: bool = False,
+               action_cameras: bool = False, body_controls: bool = False):
     from steward.ego.bodies import declared_arm, declared_base, prepare_body
     from steward.ego.runtime import EgoRuntime, RobotLink
     from steward.ego.server import ego_api
@@ -295,10 +309,14 @@ def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float 
     setup = prepare_body(body, base_footprint=declared_base(identity), arm_envelope=declared_arm(identity))
     setup.config.localization_config = localization_config
     setup.config.localization_apply = localization_apply
-    runtime = EgoRuntime(link, setup.model, setup.config, out_dir=out_dir, segmenter=segmenter,
+    runtime_type = EgoRuntime
+    if action_cameras:
+        from steward.ego.doro_runtime import DoroEgoRuntime
+        runtime_type = DoroEgoRuntime
+    runtime = runtime_type(link, setup.model, setup.config, out_dir=out_dir, segmenter=segmenter,
                          arm=setup.arm)
     runtime.start()
-    api = ego_api(runtime, port=api_port, bind_wait_s=bind_wait_s, robot_identity=identity).start()
+    api = ego_api(runtime, port=api_port, bind_wait_s=bind_wait_s, robot_identity=identity, body_controls=body_controls or action_cameras).start()
     return runtime, api
 
 
@@ -306,7 +324,8 @@ def cmd_ego(args) -> int:
     out_dir = Path(args.out_dir) if args.out_dir else Path(args.root) / "ego" / "observations"
     runtime, api = _start_ego(args.robot_url, args.api_port, out_dir, args.bind_wait,
                               _segmenter(args.segmentation_config, args.root), body=args.body,
-                              localization_config=args.localization_config, localization_apply=args.apply_localization)
+                              localization_config=args.localization_config, localization_apply=args.apply_localization,
+                              action_cameras=args.action_cameras, body_controls=args.body_controls)
     print(json.dumps({"egoApi": api.url, "robot": args.robot_url}), flush=True)
     if args.parent_pid:
         _exit_with_parent(args.parent_pid)
@@ -373,7 +392,9 @@ class _EgoProcess:
     through."""
 
     def __init__(self, args, robot_url: str, out_dir: Path, *, embodiment: str, api_port: int,
-                 task: str | None = None, mission_config: dict | None = None):
+                 task: str | None = None, mission_config: dict | None = None, action_cameras: bool = False, body_controls: bool = False):
+        self.body_controls = body_controls
+        self.action_cameras = action_cameras
         self.embodiment = embodiment
         self.task = task
         self.mission_config = dict(mission_config or {})
@@ -383,6 +404,10 @@ class _EgoProcess:
         cmd = [sys.executable, "-m", "steward.cli", "--root", str(args.root), body["ego"],
                "--robot-url", robot_url, "--api-port", str(api_port), "--out-dir", str(out_dir),
                "--parent-pid", str(os.getpid()), "--bind-wait", str(args.bind_wait)]
+        if body_controls:
+            cmd.append("--body-controls")
+        if action_cameras:
+            cmd.append("--action-cameras")
         if task is not None:
             cmd += ["--task", task]
         if self.mission_config:
@@ -438,9 +463,10 @@ class EgoSupervisor:
     the old world is still up, and stops every runtime that cannot survive the new scenario -- a
     runtime still polling when its world is replaced would see the clock go back and start a
     round against a scenario it is not built for. :meth:`reconcile` runs afterwards and starts
-    the runtimes the new bodies need. Same robot, same body: the process is kept and reboots
-    itself on the new episode. The console's reset action replaces every process (:meth:`retire`, then
-    :meth:`reconcile`), so nothing the robot believed, planned or recorded is left over.
+    the runtimes the new bodies need. A Doro scene load retires the old world's clock waiters
+    before the swap. Other matching runtimes reboot in place. The console's reset action replaces
+    every process (:meth:`retire`, then :meth:`reconcile`), so nothing the robot believed, planned
+    or recorded is left over.
 
     The first robot keeps the fixed Ego API port (the console chat and `steward chores --api`
     find it there); any further robot takes a free port. A robot whose body is not in the
@@ -453,23 +479,25 @@ class EgoSupervisor:
         self.procs: dict[str, _EgoProcess] = {}
         self._lock = threading.Lock()
 
-    @staticmethod
-    def _wanted(scenario: dict) -> dict[str, tuple[str, str | None, dict]]:
+    def _wanted(self, scenario: dict, controller: str) -> dict[str, tuple[str, str | None, dict, bool, bool]]:
         """Per robot: the body, the mission and its parameters the scenario asks for."""
         from steward.embodiments import scenario_embodiments
 
-        wanted: dict[str, tuple[str, str | None, dict]] = {}
+        wanted: dict[str, tuple[str, str | None, dict, bool, bool]] = {}
         for rid, body in scenario_embodiments(scenario).items():
             if not body["registered"]:
                 continue
-            runs_mission = EMBODIMENTS[body["id"]]["runs_mission"] and not getattr(self.args, "batch_report", None)
+            doro_drives = controller == "doro-bot" and not wanted
+            runs_mission = (EMBODIMENTS[body["id"]]["runs_mission"]
+                            and not getattr(self.args, "batch_report", None) and not doro_drives)
             wanted[rid] = (body["id"],
                            scenario.get("mission") if runs_mission else None,
-                           dict(scenario.get("missionConfig") or {}) if runs_mission else {})
+                           dict(scenario.get("missionConfig") or {}) if runs_mission else {},
+                           doro_drives, doro_drives and not getattr(self.args, "doro_continuous_cameras", False))
         return wanted
 
     @staticmethod
-    def _departing(wanted: dict[str, tuple[str, str | None, dict]],
+    def _departing(wanted: dict[str, tuple[str, str | None, dict, bool, bool]],
                    procs: dict[str, _EgoProcess]) -> list[str]:
         """Robots whose runtime is not what the incoming scenario asks for.
 
@@ -478,12 +506,15 @@ class EgoSupervisor:
         retasking it in place would leave it acting on the old scenario.
         """
         return [rid for rid, proc in procs.items()
-                if wanted.get(rid) != (proc.embodiment, proc.task, proc.mission_config)]
+                if wanted.get(rid) != (proc.embodiment, proc.task, proc.mission_config, proc.body_controls, proc.action_cameras)]
 
     def depart(self, host, scenario: dict) -> None:
-        """Stop the runtimes whose robot or body is not in the scenario about to load."""
+        """Retire Doro's clock waiters before replacing their world, or stop unmatched runtimes."""
+        if host.chat.controller == "doro-bot":
+            self.retire(host)
+            return
         with self._lock:
-            for rid in self._departing(self._wanted(scenario), self.procs):
+            for rid in self._departing(self._wanted(scenario, host.chat.controller), self.procs):
                 self.procs.pop(rid).stop()
                 host.detach_ego_api(rid)
 
@@ -497,7 +528,7 @@ class EgoSupervisor:
 
     def reconcile(self, host) -> dict[str, str]:
         with self._lock:
-            wanted = self._wanted(host.scenario)
+            wanted = self._wanted(host.scenario, host.chat.controller)
             for rid in self._departing(wanted, self.procs):
                 self.procs.pop(rid).stop()
                 host.detach_ego_api(rid)
@@ -508,10 +539,10 @@ class EgoSupervisor:
                     print(f"steward up: {rid} is a {body['id']}, which is not a registered embodiment; "
                           f"no Ego Runtime drives it", file=sys.stderr, flush=True)
                     continue
-                _, task, mission_config = wanted[rid]
+                _, task, mission_config, body_controls, action_cameras = wanted[rid]
                 proc = _EgoProcess(self.args, host.robot_servers[rid].url, self.run_dir / f"ego-{rid.removeprefix('w:')}",
                                    embodiment=body["id"], api_port=self.args.api_port if not self.procs else 0,
-                                   task=task, mission_config=mission_config)
+                                   task=task, mission_config=mission_config, action_cameras=action_cameras, body_controls=body_controls)
                 try:
                     host.attach_ego_api(rid, proc.url)
                 except (HttpError, OSError):
@@ -1163,6 +1194,14 @@ def main(argv: list[str] | None = None) -> int:
                            help="Ego API of the robot, for robot tasks from the console chat")
         if name == "up":
             p.add_argument("--api-port", type=int, default=7420)
+            p.add_argument("--controller", choices=("robot-1", "doro-bot"), default="robot-1")
+            p.add_argument("--doro-harness", type=Path,
+                           help="isolated DSH home containing the doro profile")
+            p.add_argument("--doro-policy", type=Path, help="Doro plain-text policy for this host")
+            p.add_argument("--doro-continuous-cameras", action="store_true",
+                           help="render Doro camera observations at every perception tick")
+            p.add_argument("--doro-experience", type=Path, help="read-only verifier experience for Doro")
+            p.add_argument("--doro-max-model-calls", type=int, help="maximum model decisions per Doro task (default 100)")
             p.add_argument("--batch-report", type=Path, help=argparse.SUPPRESS)
             p.add_argument("--dispatch-task", action=argparse.BooleanOptionalAction, default=True,
                            help="start the robot's Ego Harness on the scenario's task, in a new conversation, "
@@ -1207,6 +1246,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--robot-url", default="http://127.0.0.1:7410")
         p.add_argument("--api-port", type=int, default=7420)
         p.add_argument("--out-dir", help="where the runtime writes its observations (default: <root>/ego/observations)")
+        p.add_argument("--body-controls", action="store_true", help="serve instance-bound Doro body work blocks")
+        p.add_argument("--action-cameras", action="store_true", help="capture RGB-D at episode start and after each motion")
         p.add_argument("--parent-pid", type=int, help="exit when this process is gone (set by `steward up`)")
         p.add_argument("--bind-wait", type=float, default=10.0,
                        help="seconds to wait for a fixed port still held by a service that just stopped")

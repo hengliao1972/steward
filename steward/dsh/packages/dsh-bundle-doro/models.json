@@ -1,0 +1,52 @@
+{
+  "default": "gpt-6.2-sol",
+  "defaultMaxModelCalls": 100,
+  "responses": {
+    "gpt-6.2-astra": ["low", "medium", "high", "xhigh", "max"],
+    "gpt-6.2-sol": ["low", "medium", "high", "xhigh", "max"],
+    "gpt-6.1-terra": ["none", "low", "medium", "high", "xhigh", "max"],
+    "gpt-6-luna": ["none", "low", "medium", "high", "xhigh", "max"]
+  },
+  "chatCompletions": {
+    "gpt-4.1-mini": [],
+    "gpt-4.1": [],
+    "gpt-5-mini": ["minimal", "low", "medium", "high"],
+    "gpt-5.4-mini": ["none", "low", "medium", "high", "xhigh"],
+    "gpt-5.4": ["none", "low", "medium", "high", "xhigh"],
+    "gpt-5.5": ["none", "low", "medium", "high", "xhigh"]
+  },
+  "deepseek": {
+    "deepseek-flash": ["none", "low", "high", "max"],
+    "deepseek-v4-pro": ["none", "low", "high", "max"]
+  },
+  "gemini": {
+    "gemini-4-carbon": ["low", "medium", "high"],
+    "gemini-4-neon": ["low", "medium", "high"],
+    "gemini-4-hydrogen": ["low", "medium", "high"],
+    "gemini-3.8-flash": ["low", "medium", "high"],
+    "gemini-3.6-flash": ["minimal", "low", "medium", "high"],
+    "gemini-3.5-flash-lite": ["minimal", "low", "medium", "high"],
+    "gemini-3.1-flash-lite": ["minimal", "low", "medium", "high"],
+    "gemini-3.1-pro-preview": ["low", "medium", "high"],
+    "gemini-3-flash-preview": ["minimal", "low", "medium", "high"],
+    "gemini-robotics-er-2-preview": [],
+    "gemini-2.5-flash-lite": []
+  },
+  "defaultEfforts": {
+    "deepseek-flash": "high",
+    "deepseek-v4-pro": "high",
+    "gemini-4-carbon": "medium",
+    "gemini-4-neon": "high",
+    "gemini-4-hydrogen": "high",
+    "gemini-3.8-flash": "medium",
+    "gemini-3.6-flash": "medium",
+    "gemini-3.5-flash-lite": "minimal",
+    "gemini-3.1-flash-lite": "minimal",
+    "gemini-3.1-pro-preview": "high",
+    "gemini-3-flash-preview": "high",
+    "gpt-6.1-terra": "medium",
+    "gpt-6-luna": "medium",
+    "gpt-5-mini": "medium",
+    "gpt-5.5": "medium"
+  }
+}

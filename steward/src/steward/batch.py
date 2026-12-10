@@ -76,9 +76,10 @@ def _write_json(path: Path, value: dict) -> None:
     temporary.replace(path)
 
 
-def _copy_harness(source: Path, home: Path) -> None:
-    profile = source / "profiles" / "ego"
-    destination = home / "profiles" / "ego"
+def _copy_harness(source: Path, home: Path, profile_name: str = "ego") -> None:
+    """Create a fresh profile sharing installed modules but no sessions or workspace."""
+    profile = source / "profiles" / profile_name
+    destination = home / "profiles" / profile_name
     shutil.copytree(profile, destination, ignore=shutil.ignore_patterns("node_modules", ".plugin-manager"))
     modules = profile / "node_modules"
     if modules.is_dir():
@@ -91,7 +92,7 @@ def _copy_harness(source: Path, home: Path) -> None:
         else:
             link.symlink_to(modules, target_is_directory=True)
     capabilities = source / "steward-capabilities"
-    if capabilities.is_dir():
+    if profile_name == "ego" and capabilities.is_dir():
         shutil.copytree(capabilities, home / capabilities.name)
 
 
@@ -256,6 +257,17 @@ def score_episode(host, pump, report: Path) -> None:
 
     task = host.scenario["task"].strip()
     stop = report.with_name("stop")
+    doro = getattr(host.chat, "controller", None) == "doro-bot"
+    if doro and not host.scenario.get("goal"):
+        _write_json(report, {"status": "error", "error": "Doro evaluation requires a scored scenario",
+                             "controller": "doro-bot", "phase": host.phase, "transcript": [],
+                             "goal": None, "simTimeS": host.sim.time})
+        return
+    if doro and task and host.primary_ego is not None:
+        # Phase 1 needs the main thread to serve RGB-D while the first observation is assembled.
+        rid = host.primary_ego.identity.robot_id
+        while rid not in host.observer.latest and not stop.exists():
+            pump(0.05)
     stopping = stop.exists()
     outcome = {"status": "stopped" if stopping else "no-task"}
     if task and not stopping:
@@ -281,4 +293,8 @@ def score_episode(host, pump, report: Path) -> None:
     goal = host.goal_progress()
     if outcome["status"] == "unscored" and goal is not None:
         outcome["status"] = "passed" if goal["complete"] else ("violated" if goal.get("failed") else "incomplete")
+    if doro:
+        outcome.update(controller="doro-bot", task=task, phase=host.phase, transcript=host.chat.robot_transcript())
+        if task and not stopping and "sessionId" in outcome:
+            outcome["doroOutcome"] = host.chat.agents["robot"].doro_outcome
     _write_json(report, outcome | {"goal": goal, "simTimeS": host.sim.time})

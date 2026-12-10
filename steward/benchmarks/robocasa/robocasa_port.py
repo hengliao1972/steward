@@ -312,6 +312,11 @@ class RoboCasaPort:
     def _base_frame(self):
         return self.d.xpos[self.base_body].copy(), self.d.xmat[self.base_body].reshape(3, 3).copy()
 
+    def _tcp_base_frame(self):
+        p, R = self._base_frame()
+        p[:2] = self.base_pose()[:2]
+        return p, R
+
     def base_pose(self):
         """Pose of the profile pivot (a fixed point of mobilebase0_base); a frame change only."""
         p, R = self._base_frame()
@@ -344,11 +349,18 @@ class RoboCasaPort:
         return {"state": state, "holding": bool(self.closed and settled and gap > FINGER_HOLD_GAP_M), "fingerQpos": q}
 
     def identity(self) -> dict:
-        return {"robotId": "robot-1", "embodiment": PROFILE["id"]}
+        return {"robotId": "robot-1", "embodiment": PROFILE["id"], "tcpControl": "absolute"}
 
     def proprioception(self) -> dict:
         g = self.gripper()
-        return {"stamp": float(self.d.time), "episode": self.episode, "joints": self.joints(),
+        p0, R0 = self._tcp_base_frame()
+        p, R = self.d.site_xpos[self.site], self.d.site_xmat[self.site].reshape(3, 3)
+        q = np.empty(4)
+        mujoco.mju_mat2Quat(q, np.ascontiguousarray(R0.T @ R).ravel())
+        return {"tcpInBase": {"p": (R0.T @ (p - p0)).tolist(), "q": q.tolist()},
+                "tcpAtTarget": self.arm_goal is not None and bool(np.linalg.norm(p - self.arm_goal[0]) <= ARM_AT_TARGET_M)
+                and bool(np.linalg.norm(_rotvec(self.arm_goal[1] @ R.T)) <= ARM_AT_TARGET_RAD),
+                "stamp": float(self.d.time), "episode": self.episode, "joints": self.joints(),
                 "grippers": {"gripper": g}, "gripper": g}
 
     def camera_fovy(self, cam: str) -> float:
@@ -428,6 +440,22 @@ class RoboCasaPort:
 
     # ---- commands: Steward's planar targets -> the official action ---------------------------------------------
     def command(self, cmd: dict) -> dict:
+        if set(cmd) == {"tcpHold"}:
+            self.arm_goal = None
+            return {"ok": True, "t": float(self.d.time)}
+        if set(cmd) == {"tcp"}:
+            step = cmd["tcp"]
+            if step["action"] != "move_tcp" or step["frame"] != "base":
+                raise Unsupported("Expected absolute move_tcp in base frame")
+            p, q = np.asarray(step["position"], float), np.asarray(step["orientation"], float)
+            if p.shape != (3,) or q.shape != (4,) or not np.isfinite(p).all() or not abs(np.linalg.norm(q)-1) <= 1e-5:
+                raise Unsupported("Invalid TCP position or unit quaternion")
+            rot = np.empty(9)
+            mujoco.mju_quat2Mat(rot, q)
+            p0, R0 = self._tcp_base_frame()
+            self.arm_cmd = {}
+            self.arm_goal = (p0 + R0 @ p, R0 @ rot.reshape(3, 3))
+            return {"ok": True, "t": float(self.d.time)}
         unknown = sorted(set(cmd) - {*PLANAR, "joints", "base", "gripper"})
         joints = dict(cmd.get("joints") or {})
         unknown += sorted(set(joints) - set(PLANAR))

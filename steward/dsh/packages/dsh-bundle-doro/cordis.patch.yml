@@ -1,0 +1,55 @@
+- id: system-prompt
+  config:
+    personaPrefix: You are Doro, an embodied robot controller.
+- id: agent-default-model
+  config: !!js "process.getBuiltinModule('node:module').createRequire(baseUrl)('@steward/dsh-bundle-doro/models').defaultSelection(process.env.DORO_MODEL)"
+- id: llm-pi-ai
+  config:
+    providers:
+      google:
+        baseURL: !!js "process.env.DORO_GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta'"
+        apiKeyEnv: !!js "process.env.GOOGLE_API_KEY ? 'GOOGLE_API_KEY' : 'GEMINI_API_KEY'"
+        defaultContextWindow: 1048576
+        defaultMaxTokens: 65536
+        defaultInput: [text, image]
+        models: !!js "process.getBuiltinModule('node:module').createRequire(baseUrl)('@steward/dsh-bundle-doro/models').geminiModels"
+      openai:
+        api: openai-completions
+        baseURL: !!js "process.env.DORO_OPENAI_BASE_URL || 'https://api.openai.com/v1'"
+        apiKeyEnv: OPENAI_API_KEY
+      doro-openai-responses:
+        api: openai-responses
+        baseURL: !!js "process.env.DORO_OPENAI_BASE_URL || 'https://api.openai.com/v1'"
+        apiKeyEnv: OPENAI_API_KEY
+        defaultContextWindow: 1050000
+        defaultMaxTokens: 128000
+        defaultInput: [text, image]
+        models: !!js "process.getBuiltinModule('node:module').createRequire(baseUrl)('@steward/dsh-bundle-doro/models').responsesModels"
+- id: llm-deepseek
+  config:
+    retryPolicy:
+      mode: normal
+      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, MALFORMED_RESPONSE]
+- id: tools
+  config:
+    mode: native
+- id: agent-instructions
+  disabled: true
+- id: session-title-llm
+  disabled: true
+- insert:
+    - id: steward-ego-runtime
+      name: '@steward/dsh-ego-runtime-client'
+      config:
+        owner: operator
+    - id: steward-robot-safety
+      name: '@steward/dsh-robot-safety'
+    - id: doro-tools
+      name: '@steward/dsh-bundle-doro/tools'
+      config:
+        maxModelCalls: !!js "Number(process.env.DORO_MAX_MODEL_CALLS ?? process.getBuiltinModule('node:module').createRequire(baseUrl)('@steward/dsh-bundle-doro/models').defaultMaxModelCalls)"
+        waitSeconds: 180
+        maxObservationAgeS: 30
+        memoryDirectory: !!js "(process.env.DSH_HOME || process.cwd()) + '/doro-memory'"
+        memoryFile: !!js "process.env.DORO_MEMORY_FILE || ''"
+        experienceFile: !!js "process.env.DORO_EXPERIENCE_FILE || ''"

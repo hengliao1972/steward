@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-alpha.2/doro-body-controls/guide.md
+/:
+  en: ec48ee899d1218cb
+  zh: 0bb0cd3c36692fc1
+/doro-body-controls:
+  en: 56c4213a93848150
+  zh: 4418d4f8532b42ef
+/doro-body-controls/change:
+  en: 387e8e6c4109ae72
+  zh: eda3d7e59226c633
+/doro-body-controls/migration:
+  en: 1d0e4468acc104ba
+  zh: 219ac90c1828c88e

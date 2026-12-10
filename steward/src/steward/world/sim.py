@@ -206,6 +206,8 @@ class _Hold:
 class _GripState:
     """Per-gripper ideal-grasp state; a robot has one entry per ``grasp-point`` link."""
     closed: bool = False
+    aperture: float | None = None  # commanded spacing when using calibrated position control
+    finger_travel: tuple = ()  # (id, closed, open) for this parallel jaw pair
     attached: str | None = None
     rel: dict | None = None
     saved_contacts: dict[int, tuple[int, int]] = field(default_factory=dict)
@@ -277,7 +279,8 @@ if _assembly_enabled():
 
 
 def _robot_state(ent) -> _RobotState:
-    return _RobotState(ent.id, {lid: _GripState() for lid in _gripper_links(ent)})
+    return _RobotState(ent.id, {lid: _GripState(finger_travel=tuple(_finger_joints(ent, lid)))
+                                for lid in _gripper_links(ent)})
 
 
 if _assembly_enabled():
@@ -309,6 +312,7 @@ class WorldSim:
             self.appearance = appearance
             self.lock = threading.RLock()
             self._clock = threading.Condition(self.lock)
+            self._lease_lock = threading.Lock()
             self._thread: threading.Thread | None = None
             self._running = False
             self.paused = False
@@ -341,6 +345,7 @@ class WorldSim:
             self.appearance = appearance
             self.lock = threading.RLock()
             self._clock = threading.Condition(self.lock)
+            self._lease_lock = threading.Lock()
             self._thread: threading.Thread | None = None
             self._running = False
             self.paused = False
@@ -385,7 +390,8 @@ class WorldSim:
             close_renderer(renderer)
         self._epoch = getattr(self, "_epoch", 0) + 1
         self.odometry_frame_id = uuid.uuid4().hex
-        self._holds: dict[str, _Hold] = {}
+        with self._lease_lock:
+            self._holds: dict[str, _Hold] = {}
         self._renderers: dict[tuple[int, int], mujoco.Renderer] = {}
         self._index_bodies()
         self.cleaning = SurfaceCleaning(self, HIDDEN_GROUP)
@@ -872,7 +878,8 @@ class WorldSim:
             if self._thread is None and step > self._step_now():
                 self.step(step - self._step_now())
             if hold is not None:
-                self._holds[hold] = _Hold(step, rank, pulls)
+                with self._lease_lock:
+                    self._holds[hold] = _Hold(step, rank, pulls)
                 self._clock.notify_all()
             pulling = hold is None and pulls and step > self._step_now()
             self._pulling_waits += pulling
@@ -881,7 +888,8 @@ class WorldSim:
             finally:
                 self._pulling_waits -= pulling
             if hold is not None and self._epoch == epoch and hold in self._holds:
-                self._holds[hold] = _Hold(step, rank, pulls, woken=True)
+                with self._lease_lock:
+                    self._holds[hold] = _Hold(step, rank, pulls, woken=True)
             return self.time
 
     def _wait_due(self, step: int, hold: str | None, epoch: int, end: float | None) -> None:
@@ -891,20 +899,20 @@ class WorldSim:
             if left is not None and left <= 0:
                 raise TimeoutError(f"the world clock did not let {hold or 'the caller'} wake at step {step}")
             if hold is not None:
-                self._holds[hold].seen = time.monotonic()
+                self.renew(hold)
             self._clock.wait(0.05 if left is None else min(0.05, left))
 
     def renew(self, hold: str) -> None:
-        """Keep ``hold`` live while its woken owner works longer than ``HOLD_LEASE_S`` wall seconds
-        (a remote segmentation request); unknown holds are ignored."""
-        with self._clock:
+        """Refresh an existing lease even while a camera render owns the simulation lock."""
+        with self._lease_lock:
             if hold in self._holds:
                 self._holds[hold].seen = time.monotonic()
 
     def release(self, hold: str) -> None:
         """End ``hold``: the world no longer waits for its owner."""
         with self._clock:
-            self._holds.pop(hold, None)
+            with self._lease_lock:
+                self._holds.pop(hold, None)
             self._clock.notify_all()
 
     def _step_index(self, t: float) -> int:
@@ -916,8 +924,9 @@ class WorldSim:
         return round(self.time / self.timestep)
 
     def _live_holds(self) -> dict[str, _Hold]:
-        now = time.monotonic()
-        return {name: h for name, h in self._holds.items() if now - h.seen < HOLD_LEASE_S}
+        with self._lease_lock:
+            now = time.monotonic()
+            return {name: h for name, h in self._holds.items() if now - h.seen < HOLD_LEASE_S}
 
     def _due(self, step: int, hold: str | None) -> bool:
         """True when the caller of :meth:`wait_until` may wake: ``step`` is reached and, for a hold, no
@@ -954,68 +963,63 @@ class WorldSim:
         """Apply a robot actuator command: base [x, y, yaw], lift, reach, wrist_yaw, wrist_roll,
         gripper "open"/"close", or generic ``joints`` {joint id: target} for any actuated joint of
         any embodiment, and ``gripper`` {grasp-point link id: "open"/"close"} for multi-gripper robots."""
-        if _assembly_enabled():
-            with self.lock:
-                rs = self._robot(robot_id)
-                names = self.build.names[robot_id]
-                if "base" in cmd:
-                    for key, value in zip(("root_x", "root_y", "root_yaw"), cmd["base"], strict=True):
-                        self._set_ctrl(names.actuators[key], value)
-                for joint in ("lift", "reach", "wrist_yaw", "wrist_roll"):
-                    if joint in cmd:
-                        self._set_ctrl(names.actuators[joint], cmd[joint])
-                for name, value in (cmd.get("joints") or {}).items():
-                    if name not in names.actuators:
-                        raise KeyError(f"robot {robot_id!r} has no actuated joint {name!r}")
-                    self._set_ctrl(names.actuators[name], float(value))
-                if "gripper" in cmd:
-                    grip = cmd["gripper"]
-                    wanted = dict(grip) if isinstance(grip, dict) else {self._sole_gripper(rs): grip}
-                    for link_id, action in wanted.items():
-                        g = rs.grippers.get(link_id)
-                        if g is None:
-                            raise KeyError(f"robot {robot_id!r} has no gripper link {link_id!r}")
-                        if action == "close" and not g.closed:
-                            g.closed = True
-                            self._set_fingers(rs, link_id, closed=True)
-                            self._try_attach(rs, g, link_id)
-                            self._finger_display_set(rs, link_id, closed=True)
-                        elif action == "open" and g.closed:
-                            g.closed = False
-                            self._set_fingers(rs, link_id, closed=False)
-                            self._release(rs, g)
-                            self._finger_display_set(rs, link_id, closed=False)
-                return {"ok": True, "t": self.time}
-        else:
-            with self.lock:
-                rs = self._robot(robot_id)
-                names = self.build.names[robot_id]
-                if "base" in cmd:
-                    for key, value in zip(("root_x", "root_y", "root_yaw"), cmd["base"], strict=True):
-                        self._set_ctrl(names.actuators[key], value)
-                for joint in ("lift", "reach", "wrist_yaw", "wrist_roll"):
-                    if joint in cmd:
-                        self._set_ctrl(names.actuators[joint], cmd[joint])
-                for name, value in (cmd.get("joints") or {}).items():
-                    if name not in names.actuators:
-                        raise KeyError(f"robot {robot_id!r} has no actuated joint {name!r}")
-                    self._set_ctrl(names.actuators[name], float(value))
-                if "gripper" in cmd:
-                    grip = cmd["gripper"]
-                    wanted = dict(grip) if isinstance(grip, dict) else {self._sole_gripper(rs): grip}
-                    for link_id, action in wanted.items():
-                        g = rs.grippers.get(link_id)
-                        if g is None:
-                            raise KeyError(f"robot {robot_id!r} has no gripper link {link_id!r}")
-                        if action == "close" and not g.closed:
-                            g.closed = True
-                            self._set_fingers(rs, link_id, closed=True)
-                            self._try_attach(rs, g, link_id)
-                        elif action == "open" and g.closed:
-                            g.closed = False
-                            self._set_fingers(rs, link_id, closed=False)
-                            self._release(rs, g)
-                return {"ok": True, "t": self.time}
+        with self.lock:
+            rs = self._robot(robot_id)
+            names = self.build.names[robot_id]
+            if "base" in cmd:
+                for key, value in zip(("root_x", "root_y", "root_yaw"), cmd["base"], strict=True):
+                    self._set_ctrl(names.actuators[key], value)
+            for joint in ("lift", "reach", "wrist_yaw", "wrist_roll"):
+                if joint in cmd:
+                    self._set_ctrl(names.actuators[joint], cmd[joint])
+            for name, value in (cmd.get("joints") or {}).items():
+                if name not in names.actuators:
+                    raise KeyError(f"robot {robot_id!r} has no actuated joint {name!r}")
+                self._set_ctrl(names.actuators[name], float(value))
+            if "gripper" in cmd:
+                grip = cmd["gripper"]
+                wanted = grip if isinstance(grip, dict) else {self._sole_gripper(rs): grip}
+                for link, mode in wanted.items():
+                    self._grip(rs, link, mode)
+            for link, spacing in cmd.get("aperture", {}).items():
+                maximum = self.gripper_apertures(robot_id).get(link)
+                if (maximum is None or type(spacing) not in (int, float)
+                        or not 0 <= spacing <= maximum):
+                    raise ValueError(f"Invalid aperture for {link}: {spacing}")
+                self._grip(rs, link, "close" if spacing == 0 else "open")
+                rs.grippers[link].aperture = spacing
+                for joint, closed, opened in rs.grippers[link].finger_travel:
+                    self._set_ctrl(names.actuators[joint], closed + (opened - closed) * spacing / maximum)
+            return {"ok": True, "t": self.time}
+
+    def gripper_apertures(self, robot_id: str) -> dict:
+        """Full spacing in metres for parallel fingers with two independent position actuators."""
+        with self.lock:
+            names = self.build.names[robot_id]
+            out = {}
+            for link, hand in self._robot(robot_id).grippers.items():
+                fingers = hand.finger_travel
+                if len(fingers) == 2 and all(j in names.actuators and a != b for j, a, b in fingers):
+                    out[link] = sum(abs(b - a) for _, a, b in fingers)
+            return out
+
+    def _grip(self, rs, link, mode):
+        g = rs.grippers[link]
+        closed = mode == "close"
+        if mode not in ("open", "close"):
+            raise ValueError(f"Unknown gripper mode {mode!r}")
+        if closed == g.closed and g.aperture is None:
+            return
+        changed = closed != g.closed
+        g.closed, g.aperture = closed, None
+        self._set_fingers(rs, link, closed=closed)
+        if changed:
+            if closed:
+                self._try_attach(rs, g, link)
+            else:
+                self._release(rs, g)
+            if _assembly_enabled():
+                self._finger_display_set(rs, link, closed=closed)
 
     @staticmethod
     def _sole_gripper(rs: _RobotState) -> str:
@@ -1456,6 +1460,9 @@ class WorldSim:
                            "holding": g.attached is not None or g.handle is not None,
                            "holdingHandle": g.handle is not None}
                      for lid, g in rs.grippers.items()}
+            for lid, g in rs.grippers.items():
+                if len(g.finger_travel) == 2 and all(j in names.actuators for j, _, _ in g.finger_travel):
+                    grips[lid]["openingM"] = sum(abs(joints[j] - closed) for j, closed, _ in g.finger_travel)
             frame = {"stamp": self.time, "episode": self.episode, "joints": joints, "grippers": grips}
             if len(grips) == 1:
                 frame["gripper"] = next(iter(grips.values()))
@@ -1495,6 +1502,18 @@ class WorldSim:
             if blob is not None:
                 return blob
         return self._rgbd_render(robot_id, sensor_id, timeout)
+
+    def rgbd_snapshot(self, robot_id: str, sensor_id: str | None) -> bytes:
+        """Render this camera once, including any configured remote segmentation."""
+        import os
+
+        blob = self._rgbd_render(robot_id, sensor_id)
+        url = os.environ.get("STEWARD_SEGMENTER_URL")
+        if url:
+            from steward.world.realseg import RealSegmenter
+
+            return RealSegmenter(self, robot_id, url).segment_frame(blob)
+        return blob
 
     def _realseg(self, robot_id: str):
         """The robot's real-segmentation worker, or None unless STEWARD_SEGMENTER_URL is set."""

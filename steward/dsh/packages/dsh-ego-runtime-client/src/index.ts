@@ -35,7 +35,7 @@ export class EgoRuntimeClient extends EgoService {
     owner: z.string(),
   })
 
-  private readonly base: string
+  private base: string
   private profileRequest?: Promise<'off' | 'toy'>
   private profile: 'off' | 'toy' = process.env.STEWARD_ASSEMBLY_PROFILE === 'toy' ? 'toy' : 'off'
 
@@ -75,6 +75,39 @@ export class EgoRuntimeClient extends EgoService {
     return this.call('GET', '/ego/summary', undefined, signal)
   }
 
+  override async bindBody(signal?: AbortSignal): Promise<JsonObject> {
+    const body = await this.call<JsonObject>('GET', '/ego/body', undefined, signal)
+    if (typeof body.instance !== 'string' || !/^[A-Za-z0-9_-]+$/.test(body.instance)) {
+      throw new EgoError('Ego body guide is missing a valid instance identifier')
+    }
+    const suffix = '/instance/' + body.instance
+    if (!this.base.endsWith(suffix)) {
+      if (this.base.includes('/instance/')) throw new EgoError('Ego body guide identifies a different instance')
+      this.base += suffix
+    }
+    return body
+  }
+
+  previewBlock(actions: JsonObject[], signal?: AbortSignal): Promise<JsonObject> {
+    return this.call('POST', '/body/preview', { actions }, signal)
+  }
+
+  printGrid(side: number, widthM: number, signal?: AbortSignal): Promise<JsonObject> {
+    return this.call('POST', '/body/print-grid', { side, widthM }, signal)
+  }
+
+  executeBlock(actions: JsonObject[], requestId: string, signal?: AbortSignal): Promise<SkillJob> {
+    return this.call('POST', '/body/execute', { actions, requestId, owner: this.config.owner }, signal)
+  }
+
+  cancelBlock(requestId: string): Promise<JsonObject> {
+    return this.call('POST', '/body/cancel', { requestId, owner: this.config.owner })
+  }
+
+  bodyFeedback(signal?: AbortSignal): Promise<JsonObject> {
+    return this.call('GET', '/body/feedback', undefined, signal)
+  }
+
   async query(query: EgoQuery, signal?: AbortSignal): Promise<JsonObject[]> {
     const params = new URLSearchParams()
     if (query.category) params.set('category', query.category)
@@ -84,8 +117,9 @@ export class EgoRuntimeClient extends EgoService {
     return result.objects
   }
 
-  observe(signal?: AbortSignal): Promise<JsonObject> {
-    return this.call('POST', '/ego/observe', {}, signal)
+  observe(signal?: AbortSignal, camera?: string): Promise<JsonObject> {
+    return camera === undefined ? this.call('POST', '/ego/observe', {}, signal)
+      : this.call('POST', '/body/camera', { camera }, signal)
   }
 
   async captureCameras(signal?: AbortSignal): Promise<JsonObject> {

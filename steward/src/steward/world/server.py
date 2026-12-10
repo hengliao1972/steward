@@ -34,7 +34,7 @@ from steward.embodiments import EMBODIMENTS, embodiment_catalog, scenario_embodi
 from steward.glrender import IMAGE_FORMATS
 from steward.net import NO_CONTENT, Binary, HttpError, JsonServer, call, fetch
 from steward.observer.observer import Observer
-from steward.world.console import CONSOLE_HTML, console_state, console_thinking_text
+from steward.world.console import CONSOLE_HTML, console_doro_outputs, console_state, console_thinking_text
 from steward.phases import DEFAULT_PHASE, phase_catalog, phase_modules
 from steward.scene.extent import entity_body_ids
 from steward.scene.mjcf import build_mjcf
@@ -101,7 +101,7 @@ class StewardHost:
         self._fallback_phase = fallback_phase
         self.phase = phase or fallback_phase
         self.authoring = AuthoringService(root)
-        self.chat = HarnessChat(chat, lambda: self.wca.url)
+        self.chat = HarnessChat(chat, lambda: self.wca.url, self._scenario_verdict)
         # Session files of reset episodes, whose thinking the console no longer shows.
         self.stale_sessions: frozenset[str] = frozenset()
         # On: every episode the WCA loads or resets starts the robot's Ego Harness on the scenario's
@@ -129,6 +129,7 @@ class StewardHost:
         self._main_tasks: queue.Queue[_MainTask] = queue.Queue()
         self._ego_targets: dict[str, EgoTarget] = {}
         self._episode_lock = threading.Lock()
+        self._controller_recovery = False
         # Called with the scenario about to load, before the world it replaces stops, and again
         # after it is up: `steward up` stops the Ego Runtimes of bodies that are leaving and
         # starts the ones the new bodies need. Stopping first matters -- a runtime whose clock
@@ -161,20 +162,29 @@ class StewardHost:
                                  f"robot: {'; '.join(blocked)}")
         return bodied
 
-    def load_episode(self, name: str) -> dict:
-        scenario = self.scenario_for(name)
+    def load_episode(self, name: str, *, controller: str | None = None, scenario: dict | None = None) -> dict:
+        if scenario is None:
+            scenario = self.scenario_for(name)
+        selected = controller or self.chat.controller
         if scenario.get("phase"):
             phase_modules(scenario["phase"])  # a scenario declares the level it was built for; unknown ones fail here
-        self.phase = self._pinned_phase or scenario.get("phase") or self._fallback_phase
+        level = ("phase1" if selected == "doro-bot" else
+                 self._pinned_phase or scenario.get("phase") or self._fallback_phase)
         self.sensor_cameras.recordings.interrupt("Scene changed; start a new RGB recording")
         if self.sim is not None:
             self.sim.stop()
-        perception = PerceptionConfig(mode=phase_modules(self.phase)["perception"],
-                                      masks=phase_modules(self.phase).get("masks", True),
-                                      misnames=self._misnames_at(self.phase))
+        perception = PerceptionConfig(mode=phase_modules(level)["perception"],
+                                      masks=phase_modules(level).get("masks", True),
+                                      misnames=self._misnames_at(level))
         self.sim = WorldSim(scenario["sceneState"], speed=self.speed, seed=self.seed, freeze_idle=self.freeze_idle,
                             appearance=self.appearance, perception=perception.with_odometry_drift(self.odom_drift),
                             goal=scenario.get("goal"))
+        self.phase = level
+        if selected != self.chat.controller:
+            self.chat.select_controller(selected)
+            self.clear_transcripts()
+        elif selected == "doro-bot" and self.scenario is not None:
+            self.chat.reset("robot")
         self.scenario = scenario
         self.embodiments = scenario_embodiments(scenario)
         self.observer.reset()
@@ -212,6 +222,10 @@ class StewardHost:
         If the level or its required name mapping is invalid, the active and pinned levels
         and the running simulation's perception settings are preserved.
         """
+        if self.chat.controller == "doro-bot":
+            if level != "phase1":
+                raise HttpError(409, "doro-bot runs in phase1")
+            return self.phase_state()
         modules = phase_modules(level)
         misnames = self._misnames_at(level)
         self.phase = self._pinned_phase = level
@@ -228,7 +242,28 @@ class StewardHost:
         return dict(self.misnames) if phase_modules(level).get("misnamed") else {}
 
     def phase_state(self) -> dict:
-        return {"level": self.phase, "levels": phase_catalog()}
+        return {"level": self.phase, "levels": [p for p in phase_catalog()
+                                                if self.chat.controller != "doro-bot" or p["level"] == "phase1"]}
+
+    def _scenario_verdict(self, task):
+        """Sample the loaded scenario's checks for this instruction in the same episode."""
+        sim, scenario = self.sim, self.scenario
+        if sim is None or not scenario or not scenario.get("goal"):
+            return None
+        with sim.lock:
+            episode, seed, phase = sim.episode, self.seed, self.phase
+            initial_goal = sim.goal_progress()
+
+        def snapshot():
+            with sim.lock:
+                if sim is not self.sim or sim.episode != episode:
+                    return None
+                goal = sim.goal_progress()
+                return {"scenario": scenario["name"], "scenarioTask": scenario["task"].strip(), "task": task,
+                        "initialGoal": initial_goal, "seed": seed, "phase": phase,
+                        "simTimeS": sim.time, "sample": "turn_end", "goal": goal, "controller": "doro-bot",
+                        "status": "passed" if goal["complete"] else "violated" if goal.get("failed") else "incomplete"}
+        return snapshot
 
     def goal_progress(self) -> dict | None:
         """Progress towards the loaded scenario's ``goal`` from the World State, or None without one."""
@@ -371,7 +406,8 @@ class StewardHost:
         sessions that exist now are no longer read); its plan and activity record go with its Ego
         Runtime process (:attr:`before_episode_reset`)."""
         self.chat.clear()
-        home = getattr(self.chat.config, "robot_home", None)
+        agent = self.chat.agents.get("robot")
+        home = agent.home if agent else None
         if home is not None:
             self.stale_sessions = frozenset(session_files(str(home)))
 
@@ -418,25 +454,39 @@ class StewardHost:
             if not self._episode_lock.acquire(blocking=False):
                 raise HttpError(409, "the world is already changing episodes")
             try:
+                controller = b.get("controller", self.chat.controller)
+                switching = controller != self.chat.controller
+                if switching:
+                    if action != "load" or self.before_episode_reset is None:
+                        raise HttpError(400, "switch controllers by loading an episode on a steward up host")
+                    self.chat.validate_controller(controller)
                 if action == "load" and "body" in b:
                     self.set_body(b["body"] or None)
                 self.chat.suspend_robot()
                 try:
                     self._stop_robot_turn()
-                    result = change_episode(action, b)
-                finally:
-                    self.chat.resume_robot()
+                    result = change_episode(action, b, controller)
+                except Exception:
+                    if not self._controller_recovery:
+                        self.chat.resume_robot()
+                    raise
+                self._controller_recovery = False
+                self.chat.resume_robot()
                 self.dispatch_scenario_task()
                 return result
             finally:
                 self._episode_lock.release()
 
-        def change_episode(action, b):
+        def change_episode(action, b, controller):
             if action == "load":
                 def load() -> dict:
-                    if self.before_episode_load is not None:
-                        self.before_episode_load(self.scenario_for(b["scenario"]))
-                    result = self.load_episode(b["scenario"])
+                    scenario = self.scenario_for(b["scenario"])
+                    if controller != self.chat.controller:
+                        self._controller_recovery = True
+                        self.before_episode_reset()
+                    elif self.before_episode_load is not None:
+                        self.before_episode_load(scenario)
+                    result = self.load_episode(b["scenario"], scenario=scenario, controller=controller)
                     self.sim.start()
                     return result
                 result = self.on_main(load)
@@ -486,8 +536,27 @@ class StewardHost:
             return Binary(sim.render(camera, int(q.get("width", 800)), int(q.get("height", 600)), fmt=fmt),
                           IMAGE_FORMATS[fmt])
 
+        def reset_chat(q, b):
+            agent = b.get("agent", "world")
+            doro = agent == "robot" and self.chat.controller == "doro-bot"
+            if doro:
+                old_sessions = frozenset(session_files(str(self.chat.config.doro_home)))
+            result = self.chat.reset(agent, controller=b.get("controller"))
+            if doro:
+                self.stale_sessions = old_sessions
+            return result
+
         def console_page(q, b):
             return Binary(CONSOLE_HTML.read_bytes(), "text/html; charset=utf-8")
+
+        def doro_context(q, b):
+            try:
+                after = int(q.get("after", "0"))
+                if not 0 <= after <= (1 << 63) - 1:
+                    raise ValueError
+            except ValueError as error:
+                raise HttpError(400, "Memory 读取位置无效") from error
+            return self.chat.doro_context(q.get("task", ""), after)
 
         def frame(q, b):
             after = q.get("after")
@@ -505,6 +574,10 @@ class StewardHost:
             ("GET", "/"): console_page,
             ("GET", "/console"): console_page,
             ("GET", "/console/state"): guard(lambda q, b: console_state(self)),
+            ("GET", "/console/doro/context"): guard(doro_context),
+            ("POST", "/console/doro/experience"): guard(lambda q, b: self.chat.select_experience(b.get("id"))),
+            ("GET", "/console/doro/outputs"): guard(lambda q, b: console_doro_outputs(
+                self, q.get("robot", ""), q.get("session", ""), q.get("after", "0"))),
             ("GET", "/console/thinking"): guard(lambda q, b: console_thinking_text(self, q.get("robot", ""), q.get("entry", ""))),
             ("GET", "/console/frame"): guard(frame),
             ("GET", "/console/segmentation"): guard(lambda q, b: self._relay_segmentation(q)),
@@ -542,9 +615,11 @@ class StewardHost:
             ("GET", "/wca/phase"): guard(lambda q, b: self.phase_state()),
             ("POST", "/wca/phase"): guard(lambda q, b: self._set_phase_request(b)),
             ("GET", "/console/chat"): guard(lambda q, b: self.chat.state(int(q.get("since", 0)), int(q.get("activity", 0)))),
-            ("POST", "/console/chat"): guard(lambda q, b: self.chat.send(b.get("agent", "world"), b.get("message", ""))),
-            ("POST", "/console/chat/reset"): guard(lambda q, b: self.chat.reset(b.get("agent", "world"))),
-            ("POST", "/console/chat/stop"): guard(lambda q, b: self.chat.cancel(b.get("agent", "world"))),
+            ("POST", "/console/chat"): guard(lambda q, b: self.chat.send(
+                b.get("agent", "world"), b.get("message", ""), controller=b.get("controller"),
+                model=b.get("model"), reasoning_effort=b.get("reasoningEffort"), max_model_calls=b.get("maxModelCalls"))),
+            ("POST", "/console/chat/reset"): guard(reset_chat),
+            ("POST", "/console/chat/stop"): guard(lambda q, b: self.chat.cancel(b.get("agent", "world"), controller=b.get("controller"))),
             ("POST", "/console/alerts/ack"): guard(lambda q, b: self.acknowledge_alerts()),
         }
 
@@ -672,10 +747,14 @@ class StewardHost:
             raise HttpError(502, f"the Ego API of {robot} is unreachable: {exc}") from None
 
     def _set_phase_request(self, body: dict) -> dict:
+        if not self._episode_lock.acquire(blocking=False):
+            raise HttpError(409, "the world is changing episodes")
         try:
             return self.set_phase(str(body.get("level", "")))
         except ValueError as exc:
             raise HttpError(400, str(exc)) from None
+        finally:
+            self._episode_lock.release()
 
     # -------------------------------------------------------------- edits
     def edit(self, request: dict) -> dict:
@@ -760,13 +839,24 @@ class StewardHost:
             self.observer.ingest(rid, b)
             return {"accepted": True}
 
+        def identity(q, b):
+            body = self.embodiments[rid]["id"]
+            result = {"robotId": rid, "embodiment": body}
+            if body in ("robocasa-panda-omron", "simplerenv-google-robot"):
+                result["tcpControl"] = "planar_absolute" if body == "robocasa-panda-omron" else "planar_delta"
+            if body == "cobot-magic":
+                result["gripperApertures"] = self._require_sim().gripper_apertures(rid)
+            return result
+
         return {
-            ("GET", "/identity"): lambda q, b: {"robotId": rid, "embodiment": self.embodiments[rid]["id"]},
+            ("GET", "/identity"): identity,
             ("GET", "/sensors"): lambda q, b: self._require_sim().sensors(rid),
             # The robot's own encoders without a perception sample: an Ego-State view polling
             # them at frame rate must not advance the detector's noise stream.
             ("GET", "/sensors/proprioception"): lambda q, b: self._require_sim().proprioception(rid),
             ("GET", "/sensors/rgbd"): lambda q, b: Binary(self._require_sim().rgbd(rid, camera_id(q)), "application/octet-stream"),
+            ("GET", "/sensors/rgbd/snapshot"): lambda q, b: Binary(
+                self._require_sim().rgbd_snapshot(rid, camera_id(q)), "application/octet-stream"),
             ("GET", "/sensors/cameras"): lambda q, b: self.sensor_cameras.sensor_snapshot(rid),
             ("GET", "/sensors/kinematics"): lambda q, b: self.sensor_cameras.kinematics(rid),
             ("GET", "/sensors/cameras/calibration"): lambda q, b: self.sensor_cameras.calibration(rid),

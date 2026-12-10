@@ -94,6 +94,11 @@
                        border-radius: 8px; padding: 7px 9px; font: inherit; }
   .composer textarea:focus { outline: none; border-color: #3c4652; }
   .composer button { height: 58px; }
+  .model-options { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; }
+  .model-options[hidden] { display: none; }
+  .model-options label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+  .model-options select { max-width: 16em; }
+  .model-options input { width: 5em; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
   button:disabled { opacity: .5; cursor: default; }
   @keyframes alertOutline { 0%, 100% { outline-color: #ff4d4d; } 50% { outline-color: #ff4d4d33; } }
   .robot-status { margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; background: #11151a; padding: 8px 10px;
@@ -136,6 +141,21 @@
                   white-space: pre-wrap; word-break: break-word; }
   .plan-trouble.stuck { background: #3a1f24; color: #ffb3b3; }
   .thinking-list { display: grid; gap: 10px; }
+  #doroEntries { max-height: 66vh; overflow: auto; scrollbar-gutter: stable; }
+  .doro-context { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px;
+                  margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+  .doro-context[hidden] { display: none; }
+  .doro-context section { min-width: 0; }
+  .doro-context .sub { font-weight: 400; }
+  .experience-picker { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .experience-picker select { min-width: 0; max-width: 100%; }
+  .doro-context .thinking-list { max-height: 22rem; overflow: auto; }
+  #doroMemoryTask { margin-bottom: 6px; overflow-wrap: anywhere; }
+  #doroMemoryEntries summary { cursor: pointer; overflow-wrap: anywhere; }
+  #doroMemoryEntries pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+  .doro-block { margin: 0; }
+  .doro-block + .doro-block { margin-top: 10px; }
+  .doro-block pre { margin: 4px 0 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .thinking-entry { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
   .thinking-entry.active { border-color: var(--ego); }
   .thinking-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding-bottom: 8px;
@@ -156,6 +176,7 @@
 <body>
 <header>
   <h1>Steward 控制台</h1>
+  <label>智能体 <select id="controller" title="选择控制器，加载时生效"></select></label>
   <select id="body" title="本体：这台机器人是哪种身体，与场景无关；加载时生效，换本体会重开 Episode 并换掉机器人运行时"></select>
   <select id="scenario" title="Scenario：房间、物体和任务；用左边所选的本体加载"></select>
   <button id="load">加载</button>
@@ -245,6 +266,11 @@
       <textarea id="chatInput"></textarea>
       <button id="chatSend">发送</button>
     </div>
+    <div class="model-options" id="doroOptions" hidden>
+      <label>模型 <select id="doroModel"></select></label>
+      <label>思考强度 <select id="doroEffort"></select></label>
+      <label>本轮调用上限 <input id="doroBudget" type="number" min="1" step="1" inputmode="numeric"></label>
+    </div>
   </section>
   </div>
   <div class="grid3">
@@ -282,10 +308,32 @@
     </section>
   </div>
   <section class="card" id="planCard">
-    <h2>机器人计划 <span class="pill" id="planState"></span><span class="sub" id="planMeta"></span></h2>
-    <div id="planBody" class="task">机器人尚未发布计划</div>
-    <h2 style="margin-top:14px">当前思考 <span class="sub" id="thinkMeta"></span></h2>
-    <div id="thinkBody" class="task thinking-list"></div>
+    <div id="egoPlanPanel">
+      <h2>机器人计划 <span class="pill" id="planState"></span><span class="sub" id="planMeta"></span></h2>
+      <div id="planBody" class="task">机器人尚未发布计划</div>
+      <h2 style="margin-top:14px">当前思考 <span class="sub" id="thinkMeta"></span></h2>
+      <div id="thinkBody" class="task thinking-list"></div>
+    </div>
+    <div id="doroOutputPanel" hidden>
+      <div class="doro-context" id="doroContext" hidden>
+        <section aria-labelledby="doroExperienceHeading">
+          <h2 id="doroExperienceHeading">Experience · 跨任务经验 <span class="sub" id="doroExperienceSource"></span></h2>
+          <label class="experience-picker caption">后续任务使用 <select id="doroExperienceChoice" disabled></select></label>
+          <div id="doroExperienceError" class="err" role="status"></div>
+          <div id="doroExperienceText" class="thinking-text thinking-list"></div>
+        </section>
+        <section aria-labelledby="doroMemoryHeading">
+          <h2 id="doroMemoryHeading">Memory · 当前任务 <span class="sub" id="doroMemoryMeta"></span></h2>
+          <div id="doroMemoryTask" class="task"></div>
+          <div id="doroMemoryEntries" class="thinking-list"></div>
+        </section>
+      </div>
+      <div id="doroContextError" class="err" role="status"></div>
+      <h2>Doro 模型输出 <span class="sub" id="doroOutputMeta"></span></h2>
+      <div id="doroWait"></div>
+      <div id="doroOutputStatus" class="task" role="status"></div>
+      <div id="doroEntries" class="thinking-list" tabindex="0" aria-label="按调用顺序排列的模型输出"></div>
+    </div>
   </section>
 </div>
 <script>
@@ -691,7 +739,184 @@ document.querySelectorAll('[data-view]').forEach(btn => btn.onclick = () => {
 
 // ------------------------------------------------------------------ refresh
 const thinkingExpanded = new Map();
+let doroFeed = null;
+function selectOutputPanel(robot) {
+  $('egoPlanPanel').hidden = !!robot;
+  $('doroOutputPanel').hidden = !robot;
+  $('doroContext').hidden = !robot || !state?.doroContext;
+  if ((doroFeed?.robot || null) === robot) return;
+  doroFeed = robot ? { robot, session: null, next: 0, count: 0 } : null;
+  for (const id of ['doroEntries', 'doroExperienceSource', 'doroExperienceChoice', 'doroExperienceError', 'doroExperienceText', 'doroMemoryMeta', 'doroMemoryTask', 'doroMemoryEntries', 'doroContextError']) {
+    $(id).replaceChildren();
+  }
+  $('doroExperienceChoice').disabled = true;
+  setText($('doroOutputMeta'), '');
+  setText($('doroOutputStatus'), robot ? '正在读取模型输出…' : '');
+}
+function experienceLabel(source) {
+  if (source.revision) return 'Verifier · v' + source.revision;
+  return source.file || '';
+}
+function renderExperience(feed, experience, options, selected) {
+  const picker = $('doroExperienceChoice');
+  const signature = JSON.stringify(options);
+  if (feed.experienceOptions !== signature) {
+    const follows = options.some(source => source.id === 'latest') ? 'latest' : 'default';
+    picker.replaceChildren(...options.map(source => {
+      let label = experienceLabel(source);
+      if (source.id === follows) {
+        const current = source.revision ? 'v' + source.revision : source.file?.replace(/\.txt$/, '');
+        label = current ? '跟随最新迭代 · ' + current : '跟随最新迭代';
+      } else if (source.id === 'default') {
+        label = '启动配置 · ' + source.file;
+      } else if (source.id.startsWith('candidate/')) {
+        label = '候选 · ' + source.file.replace(/\.txt$/, '');
+      }
+      return new Option(label, source.id);
+    }));
+    feed.experienceOptions = signature;
+  }
+  picker.value = selected;
+  picker.disabled = !options.length;
+  setText($('doroExperienceSource'), experienceLabel(experience));
+  setText($('doroExperienceText'), experience.error || experience.text || '暂无经验，完成首次迭代后在此显示。');
+}
+$('doroExperienceChoice').onchange = async event => {
+  const feed = doroFeed;
+  const picker = event.currentTarget;
+  picker.disabled = true;
+  setText($('doroExperienceError'), '');
+  const change = api('POST', '/console/doro/experience', { id: picker.value });
+  feed.experienceChange = change;
+  feed.savingExperience = true;
+  try {
+    await change;
+  } catch (error) {
+    if (feed === doroFeed) setText($('doroExperienceError'), '切换经验失败：' + error.message);
+  } finally {
+    feed.savingExperience = false;
+    if (feed === doroFeed) refreshDoroContext();
+  }
+};
+function memoryRow(row, calls) {
+  const labels = { task: '任务开始', input: '任务输入', decision: '决策', feedback: '反馈', exit: '任务结束', read_error: '记录格式异常' };
+  const reasons = { completed: '完成', gave_up: '放弃', model_call_limit: '达到调用上限' };
+  const parts = row.content || row.message;
+  let label = labels[row.type] || row.type;
+  let detail = row;
+  if (parts) {
+    detail = parts.map(block => {
+      if (block.type === 'tool-call') {
+        calls.set(block.id, block.name);
+        label += ' · ' + block.name;
+        let args = block.arguments;
+        try { args = JSON.parse(args); } catch { /* Keep incomplete tool arguments as recorded. */ }
+        return { tool: block.name, arguments: args };
+      }
+      if (block.type === 'text') {
+        if (row.type === 'feedback') {
+          try { return JSON.parse(block.text); } catch { /* Errors may be plain text. */ }
+        }
+        return block.text;
+      }
+      return block;
+    });
+    if (detail.length === 1) detail = detail[0];
+  }
+  if (row.type === 'feedback') {
+    const result = row.status === 'error' ? '出错' : ({ met: '满足', not_met: '未满足', unknown: '证据不足' }[detail?.evidence?.status]);
+    label = [calls.get(row.call), '反馈', result].filter(Boolean).join(' · ');
+  }
+  if (row.type === 'exit') label += ' · ' + (reasons[row.reason] || row.reason);
+  const item = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = (row.step != null ? '步骤 ' + row.step + ' · ' : '') + label;
+  item.append(summary);
+  item.addEventListener('toggle', () => {
+    if (!item.open || item.children.length > 1) return;
+    const pre = document.createElement('pre');
+    pre.textContent = typeof detail === 'string' ? detail : JSON.stringify(detail, null, 2);
+    item.append(pre);
+  });
+  return item;
+}
+async function refreshDoroContext() {
+  const feed = doroFeed;
+  if (!feed) return;
+  if (!state?.doroContext) return;
+  const previous = feed.memory;
+  const change = feed.experienceChange;
+  try {
+    const query = new URLSearchParams({ task: previous?.id || '', after: String(previous?.next || 0) });
+    const { experience, memory, options = [], selected } = await api('GET', state.doroContext + '?' + query);
+    if (feed !== doroFeed || previous !== feed.memory) return;
+    if (!feed.savingExperience && change === feed.experienceChange) renderExperience(feed, experience, options, selected);
+    const box = $('doroMemoryEntries');
+    if (!memory || memory.id !== previous?.id || (!memory.error && memory.start !== previous?.next)) {
+      box.replaceChildren();
+      feed.memory = memory ? { id: memory.id, next: 0, calls: new Map() } : null;
+    }
+    setText($('doroContextError'), memory?.error || '');
+    setText($('doroMemoryTask'), memory?.instruction || '等待开始任务。');
+    if (memory) {
+      const label = { running: '执行中', completed: '完成', gave_up: '放弃', model_call_limit: '达到调用上限',
+                      stopped: '已停止', ended: '已结束', error: '出错' }[memory.status] || '';
+      if (!memory.error) {
+        for (const row of memory.entries) {
+          if (Number.isInteger(row.modelCalls)) feed.memory.used = row.modelCalls;
+          if (row.type !== 'model_call') box.append(memoryRow(row, feed.memory.calls));
+        }
+        feed.memory.next = memory.next;
+      }
+      const used = feed.memory.used ?? 0;
+      const budget = memory.maxModelCalls ? `已用 ${used} / ${memory.maxModelCalls} 次，剩余 ${memory.maxModelCalls - used} 次` : '';
+      setText($('doroMemoryMeta'), [label, budget, memory.experience.revision ? '使用 v' + memory.experience.revision : experienceLabel(memory.experience)].filter(Boolean).join(' · '));
+    } else {
+      setText($('doroMemoryMeta'), '');
+    }
+  } catch (error) {
+    if (feed === doroFeed) setText($('doroContextError'), '读取 Doro 经验和任务记录失败，正在重试。');
+  }
+}
+function doroCallHtml(entry, ordinal) {
+  const status = { incomplete: '调用未完成', interrupted: '已中断' }[entry.status];
+  const blocks = entry.blocks.map(block => block.type === 'text'
+    ? `<div class="doro-block thinking-text">${esc(block.text)}</div>`
+    : `<div class="doro-block"><strong>${esc(block.name || '工具调用')}</strong><pre>${esc(block.arguments)}</pre></div>`).join('');
+  return `<article class="thinking-entry"><div class="thinking-head"><span class="thinking-step">第 ${ordinal} 次调用</span>`
+    + `<span class="thinking-status">第 ${esc(entry.turn)} 轮 · 步骤 ${esc(entry.step)}${entry.model ? ' · ' + esc(entry.model) : ''}</span>`
+    + (status ? `<span class="thinking-error">${status}</span>` : '') + '</div>'
+    + (blocks && entry.blocks.some(b => b.type === 'tool-call' || b.text) ? blocks : '<span class="task">本次调用没有返回正文或工具调用。</span>') + '</article>';
+}
+async function refreshDoroOutputs() {
+  const feed = doroFeed;
+  if (!feed) return;
+  try {
+    const query = new URLSearchParams({ robot: feed.robot, session: feed.session || '', after: String(feed.next) });
+    const page = await api('GET', '/console/doro/outputs?' + query);
+    if (feed !== doroFeed) return;
+    const box = $('doroEntries');
+    const reset = feed.session !== page.session || page.start !== feed.next;
+    const follow = reset || (box.scrollHeight - box.scrollTop - box.clientHeight < 30 && !selecting(box));
+    if (reset) { box.replaceChildren(); feed.count = 0; }
+    if (page.entries.length) {
+      box.insertAdjacentHTML('beforeend', page.entries.map((entry, i) => doroCallHtml(entry, feed.count + i + 1)).join(''));
+      feed.count += page.entries.length;
+      if (follow) box.scrollTop = box.scrollHeight;
+    }
+    feed.session = page.session;
+    feed.next = page.next;
+    const scope = chatState?.agents.robot?.sessionId === feed.session ? '当前会话' : '最近会话';
+    setText($('doroOutputMeta'), feed.count ? `　${scope} · 共 ${feed.count} 次调用` : '');
+    setText($('doroOutputStatus'), feed.count ? '' : '等待 Doro 返回第一条模型输出。');
+  } catch (error) {
+    if (feed === doroFeed) setText($('doroOutputStatus'), '读取模型输出失败，正在重试。');
+  }
+}
+
 function renderThinking() {
+  selectOutputPanel(state.controller === 'doro-bot' ? Object.keys(state.robots)[0] || null : null);
+  if (doroFeed) { thinkingExpanded.clear(); return; }
   const t = state.thinking && state.thinking[robotId];
   if (!t) { thinkingExpanded.clear(); setText($('thinkMeta'), ''); setText($('thinkBody'), '尚无思考记录'); return; }
   if (t.error) { setText($('thinkMeta'), '读取失败'); setText($('thinkBody'), t.error); return; }
@@ -743,7 +968,7 @@ async function refresh() {
   try {
     state = await api('GET', '/console/state');
     showError(null);
-    if (!state.loaded) { stopNavigation(false); setText($('clock'), '未加载 Episode'); return; }
+    if (!state.loaded) { selectOutputPanel(null); stopNavigation(false); setText($('clock'), '未加载 Episode'); return; }
     robotId = robotId && state.robots[robotId] ? robotId : Object.keys(state.robots)[0];
     const key = `${state.scenario}|${state.view.lookat}|${state.view.distance}`;
     if (key !== viewKey) { stopNavigation(false); viewKey = key; view = presetView('south'); panes.world.rendered = panes.ego.rendered = null;
@@ -757,7 +982,12 @@ async function refresh() {
     const goal = state.goal;
     const grouping = goal && state.scenario?.startsWith('puzzle-') ? `，最大拼合 ${goal.largestGroup}/${goal.entities}` : '';
     const result = goal?.failed ? '（过程违规）' : goal?.complete ? '（通过）' : '';
-    const progress = goal ? ` · 目标进度：${goal.satisfied}/${goal.total} 项${grouping}${result}` : '';
+    const outcomes = goal?.checks?.filter(check => check.role === 'outcome') ?? [];
+    const constraints = goal?.checks?.filter(check => check.role === 'constraint') ?? [];
+    const met = checks => checks.filter(check => check.status === 'met').length;
+    const milestones = goal?.checks?.filter(check => check.role === 'milestone') ?? [];
+    const stages = milestones.length ? `，里程碑 ${met(milestones)}/${milestones.length}` : '';
+    const progress = outcomes.length ? ` · 目标 ${met(outcomes)}/${outcomes.length}${stages}，约束 ${met(constraints)}/${constraints.length}${result}` : goal ? ` · 目标进度：${goal.satisfied}/${goal.total} 项${grouping}${result}` : '';
     const task = $('task');
     const taskLabel = goal?.kind === 'episode-checks' ? state.task?.split('\n', 1)[0] : state.task;
     setText(task, taskLabel ? `任务：${taskLabel}${progress}` : '');
@@ -961,7 +1191,8 @@ function renderPhase(phase) {
     phaseKey = key;
     sel.innerHTML = phase.levels.map(l => `<option value="${l.level}" title="${l.description}">${l.label}</option>`).join('');
   }
-  if (document.activeElement !== sel) sel.value = phase.level;
+  sel.disabled = phase.levels.length === 1;
+  if (sel.disabled || document.activeElement !== sel) sel.value = phase.level;
   const current = phase.levels.find(l => l.level === phase.level);
   sel.title = `功能级别：${current ? current.description : ''}（运行中可切换）`;
 }
@@ -1029,8 +1260,53 @@ function renderTarget() {
   $('chatChips').querySelectorAll('button').forEach(b => b.onclick = () => { $('chatInput').value = b.textContent; $('chatInput').focus(); });
   renderStatus();
 }
+const effortNames = { none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
+const modelPreference = 'steward.doro.model';
+function renderDoroEfforts() {
+  const model = $('doroModel').value;
+  const levels = chatState.agents.robot.modelOptions.models[model];
+  const effort = $('doroEffort');
+  effort.replaceChildren(new Option('模型默认', ''), ...levels.map(level => new Option(effortNames[level] || level, level)));
+  const saved = localStorage.getItem(modelPreference + '.effort.' + model);
+  effort.value = levels.includes(saved) ? saved : '';
+  effort.disabled = levels.length === 0;
+}
+$('doroModel').onchange = () => {
+  localStorage.setItem(modelPreference, $('doroModel').value);
+  renderDoroEfforts();
+};
+$('doroEffort').onchange = () => localStorage.setItem(modelPreference + '.effort.' + $('doroModel').value, $('doroEffort').value);
+function renderDoroOptions(agent) {
+  const options = chatTarget === 'robot' && state?.controller === 'doro-bot' && agent?.modelOptions;
+  const panel = $('doroOptions');
+  panel.hidden = !options;
+  if (!options) return;
+  $('doroBudget').placeholder = String(agent.defaultMaxModelCalls ?? '');
+  const signature = JSON.stringify(options);
+  if (panel.dataset.catalog === signature) return;
+  panel.dataset.catalog = signature;
+  const select = $('doroModel');
+  const models = Object.keys(options.models);
+  if (options.featured?.length) {
+    const groups = [['OpenAI 主力模型', options.featured], ['DeepSeek', options.deepseek || []], ['Google Gemini', options.gemini || []]];
+    const grouped = new Set(groups.flatMap(([, ids]) => ids));
+    groups.push(['其他模型', models.filter(id => !grouped.has(id))]);
+    select.replaceChildren(...groups.filter(([, ids]) => ids.length).map(([label, ids]) => {
+      const group = document.createElement('optgroup');
+      group.label = label;
+      group.append(...ids.map(id => new Option(id, id)));
+      return group;
+    }));
+  } else {
+    select.replaceChildren(...models.map(id => new Option(id, id)));
+  }
+  const saved = localStorage.getItem(modelPreference);
+  select.value = models.includes(saved) ? saved : options.default;
+  renderDoroEfforts();
+}
 function renderStatus() {
   const a = chatState && chatState.agents[chatTarget];
+  renderDoroOptions(a);
   if (!a) { setText($('chatStatus'), ''); return; }
   const robot = chatState.agents.robot;
   const control = robot && robot.control ? `　机器人由 ${robot.control} 接管` : '';
@@ -1098,6 +1374,7 @@ setInterval(tickWaitBars, 250);
 function renderPlan(chat) {
   const robot = chat.agents.robot || {};
   const view = robot.plan, todos = agentTodos(chat), wait = waitHtml(robot.wait);
+  if (state?.controller === 'doro-bot') { setHtml($('doroWait'), wait); return; }
   const skill = view && view.skill ? `${view.skill.skill}（已执行 ${Math.max(0, (view.t - view.skill.started)).toFixed(0)} s）` : '无';
   if (todos) {
     setText($('planState'), '操作员任务'); $('planState').className = 'pill running';
@@ -1190,8 +1467,17 @@ async function sendChat() {
   const a = chatState && chatState.agents[chatTarget];
   if (!text || (a && a.busy)) return;
   try {
-    await api('POST', '/console/chat', { agent: chatTarget, message: text });
+    if (chatTarget === 'robot' && doroFeed?.savingExperience) await doroFeed.experienceChange;
+    const selection = !$('doroOptions').hidden && chatTarget === 'robot' && state?.controller === 'doro-bot'
+      ? { model: $('doroModel').value, reasoningEffort: $('doroEffort').value || undefined } : {};
+    if (selection.model) {
+      const budget = $('doroBudget');
+      if (!budget.reportValidity()) return;
+      if (budget.value !== '') selection.maxModelCalls = budget.valueAsNumber;
+    }
+    await api('POST', '/console/chat', { agent: chatTarget, controller: state?.controller, message: text, ...selection });
     $('chatInput').value = '';
+    if (selection.model) $('doroBudget').value = '';
     chatFollow = true;
     refreshChat();
   } catch (e) { showError(e); }
@@ -1207,8 +1493,8 @@ $('egoAlertAck').onclick = async () => {
   renderAlerts();
   try { await api('POST', '/console/alerts/ack'); refreshChat(); } catch (e) { showError(e); }
 };
-$('chatStop').onclick = async () => { try { await api('POST', '/console/chat/stop', { agent: chatTarget }); refreshChat(); } catch (e) { showError(e); } };
-$('chatReset').onclick = async () => { try { await api('POST', '/console/chat/reset', { agent: chatTarget }); refreshChat(); } catch (e) { showError(e); } };
+$('chatStop').onclick = async () => { try { await api('POST', '/console/chat/stop', { agent: chatTarget, controller: state?.controller }); refreshChat(); } catch (e) { showError(e); } };
+$('chatReset').onclick = async () => { try { await api('POST', '/console/chat/reset', { agent: chatTarget, controller: state?.controller }); refreshChat(); } catch (e) { showError(e); } };
 renderTarget();
 
 const ROBOT_CAMERA_ORDER = ['head_camera', 'wide_camera', 'L_wrist_camera', 'R_wrist_camera'];
@@ -1346,6 +1632,15 @@ function fillScenarios(preferred) {
   updateLoadButton();
 }
 function renderBodies() {
+  const controllers = state?.controllers || ['robot-1'];
+  const controller = $('controller');
+  const current = state?.controller || 'robot-1';
+  const controllerKey = controllers.join('|') + ':' + current;
+  if (controller.dataset.key !== controllerKey) {
+    controller.replaceChildren(...controllers.map(id => new Option(id, id)));
+    controller.value = current;
+    controller.dataset.key = controllerKey;
+  }
   const sel = $('body');
   const key = bodies.map(b => `${b.id}:${b.label}`).join('|');
   if (sel.dataset.key !== key) {
@@ -1364,6 +1659,11 @@ function renderBodies() {
 // Say it on the button when loading would mean a different body, so the confirm is no surprise.
 function updateLoadButton() {
   const switching = !!(state && state.loaded && loadedBody() && selectedBody() && loadedBody() !== selectedBody());
+  if (state && $('controller').value !== (state.controller || 'robot-1')) {
+    $('load').textContent = '加载（换智能体）';
+    $('load').title = '结束当前回合并以选中的智能体重新加载场景';
+    return;
+  }
   $('load').textContent = switching ? '加载（换本体）' : '加载';
   $('load').title = switching
     ? '这会重开 Episode 并换掉机器人运行时：本体编译在世界模型里，不能热切换'
@@ -1375,11 +1675,12 @@ function renderRobotTarget() {
   const rid = state && state.loaded ? Object.keys(state.robots)[0] : null;
   const button = document.querySelector('[data-target="robot"]');
   const body = (state.embodiments || {})[rid] || {};
+  const name = state.controller === 'doro-bot' ? 'doro-bot' : rid?.replace(/^w:/, '');
   if (button) {
-    button.textContent = `机器人 · ${rid ? rid.replace(/^w:/, '') : '–'}`;
+    button.textContent = `机器人 · ${name || '–'}`;
     button.title = body.label ? `${body.label}\n${body.description || ''}`.trim() : '';
   }
-  TARGETS.robot.placeholder = `给 ${rid ? rid.replace(/^w:/, '') : '机器人'} 下达新任务`
+  TARGETS.robot.placeholder = `给 ${name || '机器人'} 下达新任务`
     + '（Ego Harness 执行），Enter 发送，Shift+Enter 换行';
   const skills = (state.robots[rid] || {}).embodiment || {};
   TARGETS.robot.empty = skills.skills === false
@@ -1399,6 +1700,7 @@ async function loadScenarios() {
     fillScenarios($('scenario').value || (state && state.scenario) || '');
   } catch (e) { showError(e); }
 }
+$('controller').onchange = updateLoadButton;
 $('body').onchange = () => renderBodies();
 $('scenario').onchange = () => updateLoadButton();
 $('load').onclick = async () => {
@@ -1407,10 +1709,13 @@ $('load').onclick = async () => {
   const body = selectedBody();
   const now = state && state.loaded ? bodyLabel(state.embodiments) : null;
   const next = (bodies.find(b => b.id === body) || {}).label;
+  const controller = $('controller').value;
+  if (state?.controller && controller !== state.controller && !confirm(
+    `切换到 ${controller} 将结束当前回合，重新加载场景。继续？`)) return;
   if (now && next && loadedBody() !== body && !confirm(
     `切换本体：${now} → ${next}\n\n本体编译在世界模型里，这不是热切换：会重开 Episode，停掉当前机器人的运行时，再拉起新本体的运行时。继续？`)) return;
   if (target && !target.built) setText($('clock'), '正在构建场景…');
-  try { await api('POST', '/wca/episode', { action: 'load', scenario: name, body }); viewKey = ''; refresh(); loadScenarios(); } catch (e) { showError(e); }
+  try { await api('POST', '/wca/episode', { action: 'load', scenario: name, body, controller }); viewKey = ''; refresh(); loadScenarios(); } catch (e) { showError(e); }
 };
 $('reset').onclick = async () => { try { await api('POST', '/wca/episode', { action: 'reset' }); refresh(); refreshChat(); } catch (e) { showError(e); } };
 $('pause').onclick = async () => { try { await api('POST', '/wca/clock', { action: state && state.paused ? 'resume' : 'pause' }); refresh(); } catch (e) { showError(e); } };
@@ -1428,6 +1733,8 @@ $('fps').onchange = () => {
 };
 refresh().then(loadScenarios);
 paced(refresh, () => Math.min(fps, 5));
+paced(refreshDoroOutputs, () => 1);
+paced(refreshDoroContext, () => 1);
 paced(refreshLocalization, () => 5);
 ticked(() => pullFrame('world'));
 ticked(() => pullFrame('ego'));

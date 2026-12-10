@@ -143,7 +143,8 @@ def _path(base: Path, value: str | None) -> Path | None:
     return path if path.is_absolute() else (base / path).resolve()
 
 
-def _provider(data: dict, name: str) -> ProviderConfig:
+def provider_config(data: dict, name: str) -> ProviderConfig:
+    """Read a selected provider's model, endpoint and request options."""
     defaults = PROVIDER_DEFAULTS[name]
     table = _section(data, name)
     where = f"[{name}]"
@@ -241,7 +242,7 @@ def parse(data: dict, path: Path) -> Config:
                     else repo_root / "steward" / "var" / "dsh" / "robot-1",
                     pause_on_perception_fault=_get(r, "pause_on_perception_fault", bool, False, "[run]"))
 
-    return Config(path=path, advisor=_provider(data, provider), machine=machine, task=task, run=run,
+    return Config(path=path, advisor=provider_config(data, provider), machine=machine, task=task, run=run,
                   repo_root=repo_root, output_dir=output_dir, language=language)
 
 

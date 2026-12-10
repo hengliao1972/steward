@@ -125,22 +125,8 @@ class RealSegmenter:
         while not self._stop.is_set():
             try:
                 blob = self._sim._rgbd_render(self._robot)
-                frame = np.load(io.BytesIO(blob))
-                rgb, depth_mm, fovy = frame["rgb"], frame["depth"], float(frame["fovy"])
-                header = json.loads(str(frame["header"]))
-                points = self._points(depth_mm)
-                boxes = self._boxes(depth_mm)
-                labels, instances = self._segment(rgb, points, boxes)
-                with self._sim.lock:
-                    pose, _sensor = self._sim.camera_pose(self._robot)
-                labels, instances = self._merge_furniture(labels, instances, depth_mm, fovy, pose)
-                labels, instances = self._fuse_geometry(labels, instances, depth_mm, fovy, pose)
-                labels = self._carve_standing(labels, instances, depth_mm, fovy, pose)
-                mask = self._filter(labels, instances, depth_mm, fovy, pose)
-                out = io.BytesIO()
-                np.savez_compressed(out, rgb=rgb, depth=depth_mm, mask=mask,
-                                    fovy=np.float32(fovy), header=np.array(json.dumps(header)))
-                self._publish(out.getvalue(), float(header["stamp"]))
+                stamp = float(json.loads(str(np.load(io.BytesIO(blob))["header"]))["stamp"])
+                self._publish(self.segment_frame(blob), stamp)
                 if self._failures:
                     print(f"realseg: segmenter recovered after {self._failures} failures",
                           file=sys.stderr, flush=True)
@@ -151,10 +137,31 @@ class RealSegmenter:
                       file=sys.stderr, flush=True)
                 # Keep the robot perceiving: publish the frame with its synthetic mask.
                 try:
-                    self._publish(blob, float(header["stamp"]))
+                    self._publish(blob, stamp)
                 except Exception:
                     pass
                 self._stop.wait(1.0)
+
+    def segment_frame(self, blob: bytes) -> bytes:
+        """Apply remote instance segmentation to one rendered camera frame."""
+        frame = np.load(io.BytesIO(blob))
+        camera = str(frame["camera"])
+        self._camera_id = camera
+        rgb, depth_mm, fovy = frame["rgb"], frame["depth"], float(frame["fovy"])
+        header = json.loads(str(frame["header"]))
+        points = self._points(depth_mm)
+        boxes = self._boxes(depth_mm)
+        labels, instances = self._segment(rgb, points, boxes)
+        with self._sim.lock:
+            pose, _sensor = self._sim.camera_pose(self._robot, camera)
+        labels, instances = self._merge_furniture(labels, instances, depth_mm, fovy, pose)
+        labels, instances = self._fuse_geometry(labels, instances, depth_mm, fovy, pose)
+        labels = self._carve_standing(labels, instances, depth_mm, fovy, pose)
+        mask = self._filter(labels, instances, depth_mm, fovy, pose)
+        out = io.BytesIO()
+        np.savez_compressed(out, rgb=rgb, depth=depth_mm, mask=mask,
+                            camera=camera, fovy=np.float32(fovy), header=np.array(json.dumps(header)))
+        return out.getvalue()
 
     def _publish(self, blob: bytes, stamp: float) -> None:
         with self._cond:
@@ -860,9 +867,6 @@ class RealSegmenter:
             if self._estimator is None:
                 entity = self._sim.template.entity(self._robot)
                 self._estimator = EgoEstimator(robot_model=entity.to_dict())
-                self._camera_id = next(
-                    sensor["id"] for link in entity.rigid.links for sensor in link.sensors
-                    if sensor.get("kind") in ("rgb", "depth", "rgbd"))
             frame = self._sim.sensors(self._robot)
             self._estimator.joints = frame["joints"]
             self._estimator.odometry = frame["odometry"]
