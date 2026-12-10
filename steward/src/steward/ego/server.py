@@ -71,12 +71,15 @@ def ego_api(runtime: EgoRuntime, port: int = 0, bind_wait_s: float = 0.0, *,
         return lambda q, b: runtime.apply({"method": method, "path": path, "query": q, "body": b}, lambda: fn(q, b))
 
     routes = _routes(runtime)
-    if getattr(runtime, "_is_universal", False) or getattr(runtime, "_is_direct_macro", False):
+    if (getattr(runtime, "supports_observation_requests", False)
+            or getattr(runtime, "_is_universal", False) or getattr(runtime, "_is_direct_macro", False)):
         routes[("POST", "/ego/observe")] = lambda q, b: runtime.observe(b)
         routes[("POST", "/ego/capture-cameras")] = lambda q, b: runtime.capture_cameras()
         routes[("GET", "/ego/camera-calibration")] = lambda q, b: runtime.camera_calibration()
         routes[("GET", "/ego/gripper-pose")] = lambda q, b: runtime.gripper_pose()
         routes[("GET", "/sensors/cameras")] = lambda q, b: runtime.capture_cameras()
+    for route in getattr(runtime, "unsupported_ego_routes", ()):
+        routes.pop(route, None)
     handlers = {k: guarded(k, recorded(k, v)) for k, v in routes.items()}
     match_route = ("POST", "/ego/match-face")
 
@@ -92,7 +95,7 @@ def ego_api(runtime: EgoRuntime, port: int = 0, bind_wait_s: float = 0.0, *,
         model = runtime.estimator.robot_model
         sensors = {sensor["id"] for link in model["body"]["links"] for sensor in link.get("sensors", [])}
         identity = EgoIdentity.create(robot_identity["robotId"], robot_identity["embodiment"],
-                                      skills=tuple(s for s in PUBLIC_SKILLS
+                                      skills=tuple(s for s in getattr(runtime, "supported_skills", PUBLIC_SKILLS)
                                                    if not (runtime.fixed_base and s in ("navigate", "look_around"))),
                                       arms=runtime.selectable_arms, fixed_base=runtime.fixed_base,
                                       fixed_heading=getattr(runtime, "fixed_heading", False),

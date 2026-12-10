@@ -161,6 +161,20 @@ For the local asset integration test, run `STEWARD_TEST_AGILEX_USD=1 steward/.ve
 
 The same asset opt-in enables [`test_agilex_physics.py`](tests/test_agilex_physics.py) for native shoulder height, raw lift travel, camera extrinsics, finger coupling, mesh-mask coverage across poses and table support after retreat from a recorded release posture, cabinet clearance and drawer travel from a recorded docking posture, and correct-object drawer grasps with small perception offsets. [`test_cobot_ego.py`](tests/test_cobot_ego.py) runs shared task assertions through each body’s formal runtime assembly; without the opt-in its real-USD parameters are skipped. [`test_body_retreat.py`](tests/test_body_retreat.py) checks surface support, drawer opening and closure, final stow and viewing position, and release guards for all three bodies. Lightweight IK comparisons use matched physical shoulder heights, while native-home checks retain the USD profile’s own initial lift.
 
+## PandaOmron in RoboCasa365
+
+The [native PandaOmron Ego Runtime](src/steward/ego/pandaomron.py) owns background observation, navigation receipts, and S0 jobs. It uses Universal Ego for perception.
+
+From the `steward/` directory, start an installed RoboCasa365 scene on a headless Linux server.
+
+```sh
+MUJOCO_GL=egl .venv/bin/steward up --scenario robocasa365-open-cabinet --phase phase0
+```
+
+The console lists Open Cabinet, Store Leftovers in Bowl, Load Dishwasher, and Prepare Coffee. Each scene loads the native MuJoCo PandaOmron model and its three cameras. An in-process policy calls `sim.step_pandaomron(action)` on the active `WorldSim`. The 12 values are ordered as end-effector XYZ delta, rotation-vector delta, gripper, base forward/lateral/yaw, torso increment, and control mode. Each action advances 50 ms in a resumed, freeze-idle scene and returns the resulting 14-value policy observation. The Console shows Ego State through the standard Ego API. The standard Ego API also exposes coordinate navigation. Predict `navigate` with `x`, `y`, and optional `yaw` in radians, then run the receipt. The native Robot Port tracks the waypoint targets through S0, holding the arm and gripper setpoints. See the [asset notices](assets/robocasa365/NOTICE.md).
+
+Choose **Flat** or **Textured** in the Console’s World State toolbar to change the live preview. The episode and robot cameras keep running with their existing settings.
+
 ## Run with DeepSeek Harness
 
 ```sh

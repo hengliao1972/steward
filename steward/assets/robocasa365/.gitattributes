@@ -1,0 +1,2 @@
+# Manifest checksums cover the upstream mesh bytes, including line endings.
+resources/*.obj -text -whitespace

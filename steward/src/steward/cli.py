@@ -285,16 +285,32 @@ def _segmenter(config: str, root: str):
 
 def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float = 0.0, segmenter=None,
                body: str = "steward-bot", localization_config: str | None = None, localization_apply: bool = False):
-    if os.environ.get("STEWARD_EGO_ENGINE", "stock").strip().lower() in {"universal", "direct_macro"}:
+    from steward.authoring.imported_kitchens import PANDAOMRON
+
+    universal = os.environ.get("STEWARD_EGO_ENGINE", "stock").strip().lower() in {"universal", "direct_macro"}
+    if universal or body == PANDAOMRON:
         from steward.ego.server import ego_api
         from steward.ego.universal_runtime import DirectRobotLink, UniversalEgoRuntime
 
         link = DirectRobotLink(robot_url)
         identity = link.require_body(body)
-        runtime = UniversalEgoRuntime(link, body=body, identity=identity, out_dir=out_dir, segmenter=segmenter)
-        runtime.start()
-        api = ego_api(runtime, port=api_port, bind_wait_s=bind_wait_s, robot_identity=identity).start()
-        return runtime, api
+        native = body == PANDAOMRON and identity.get("nativePandaOmron") is True
+        if native:
+            from steward.ego.pandaomron import PandaOmronEgoRuntime
+
+            runtime = PandaOmronEgoRuntime(link, identity=identity, out_dir=out_dir, segmenter=segmenter)
+            runtime.start()
+            try:
+                api = ego_api(runtime, port=api_port, bind_wait_s=bind_wait_s, robot_identity=identity).start()
+            except Exception:
+                runtime.stop()
+                raise
+            return runtime, api
+        if universal:
+            runtime = UniversalEgoRuntime(link, body=body, identity=identity, out_dir=out_dir, segmenter=segmenter)
+            runtime.start()
+            api = ego_api(runtime, port=api_port, bind_wait_s=bind_wait_s, robot_identity=identity).start()
+            return runtime, api
     from steward.ego.bodies import declared_arm, declared_base, prepare_body
     from steward.ego.runtime import EgoRuntime, RobotLink
     from steward.ego.server import ego_api
@@ -491,7 +507,10 @@ class EgoSupervisor:
                 if wanted.get(rid) != (proc.embodiment, proc.task, proc.mission_config)]
 
     def depart(self, host, scenario: dict) -> None:
-        """Stop the runtimes whose robot or body is not in the scenario about to load."""
+        """Stop replaced runtimes and discard native-scene observations on episode changes."""
+        if (host.scenario or {}).get("importedModel"):
+            self.retire(host)
+            return
         with self._lock:
             for rid in self._departing(self._wanted(scenario), self.procs):
                 self.procs.pop(rid).stop()

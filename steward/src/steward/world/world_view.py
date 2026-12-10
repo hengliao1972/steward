@@ -13,6 +13,8 @@ from steward.assembly_profile import enabled as _assembly_enabled
 
 import copy
 from collections.abc import Callable
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 
 import mujoco
 
@@ -24,71 +26,108 @@ else:
     from steward.world.sim import HIDDEN_GROUP, WorldSim
 
 
-class WorldViewRenderer:
-    """Renders the World State from a free camera, walls on the camera side cut away."""
+@dataclass
+class _ViewModel:
+    model: mujoco.MjModel
+    data: mujoco.MjData
+    shadows: bool
+    renderers: dict[tuple[int, int], mujoco.Renderer] = field(default_factory=dict)
 
-    def __init__(self, sim: Callable[[], WorldSim | None]):
+
+class WorldViewRenderer:
+    """Render the live pose using a private model for each requested appearance."""
+
+    def __init__(self, sim: Callable[[], WorldSim | None], appearance: Callable[[], str]):
         self._sim = sim
+        self._appearance = appearance
         self._source: mujoco.MjModel | None = None
-        self._model: mujoco.MjModel | None = None
-        self._data: mujoco.MjData | None = None
-        self._renderers: dict[tuple[int, int], mujoco.Renderer] = {}
+        self._models: dict[str, _ViewModel] = {}
+
+    def _view_model(self, sim: WorldSim, appearance: str) -> _ViewModel:
+        with sim.lock:
+            source = sim.model
+            if self._source is not source:
+                self.close()
+                self._source = source
+            cached = self._models.get(appearance)
+            if cached is not None:
+                return cached
+            if appearance == sim.appearance:
+                model, shadows, build = copy.deepcopy(source), sim.build.shadows, None
+            else:
+                build = sim.world_view_build(appearance)
+        if build is not None:
+            model, shadows = build.compile(), build.shadows
+            # Appearance can change the geom and light tables. The kinematic tree must stay ordered
+            # identically so the live poses can be copied without transplanting physics state.
+            if (model.nq != source.nq or model.nmocap != source.nmocap or model.nbody != source.nbody
+                    or model.njnt != source.njnt
+                    or any(model.body(i).name != source.body(i).name for i in range(model.nbody))
+                    or any(model.joint(i).name != source.joint(i).name
+                           or model.jnt_type[i] != source.jnt_type[i] for i in range(model.njnt))):
+                raise ValueError("World State appearance changed the kinematic tree")
+        view = _ViewModel(model, mujoco.MjData(model), shadows)
+        self._models[appearance] = view
+        return view
 
     def render(self, settings: ViewSettings) -> tuple[bytes, str, dict]:
-        """Render one JPEG frame of the current World State.
-
-        :param settings: camera and image size.
-        :returns: the image, its content type and ``{"t": sim time}``.
-        """
+        """Render World State with the configured camera and display appearance."""
         sim = self._sim()
         if sim is None:
             raise RuntimeError("no episode is loaded")
-        if _assembly_enabled():
-            with sim.lock:
-                if self._source is not sim.model:
-                    self.close()
-                    self._model = copy.deepcopy(sim.model)
-                    self._data = mujoco.MjData(self._model)
-                    self._source = sim.model
-                mujoco.mj_copyData(self._data, self._model, sim.data)
-                hidden = sim.cutaway_walls(settings.camera)
-                fingers = sim.finger_display()
-                t = sim.time
-        else:
-            with sim.lock:
-                if self._source is not sim.model:
-                    self.close()
-                    self._model = copy.deepcopy(sim.model)
-                    self._data = mujoco.MjData(self._model)
-                    self._source = sim.model
-                mujoco.mj_copyData(self._data, self._model, sim.data)
-                hidden = sim.cutaway_walls(settings.camera)
-                t = sim.time
+        appearance = self._appearance()
+        view = self._view_model(sim, appearance)
+        model, data = view.model, view.data
+        with sim.lock:
+            if self._source is not sim.model:
+                raise RuntimeError("world changed while preparing the view")
+            model.body_pos[:] = sim.model.body_pos
+            model.body_quat[:] = sim.model.body_quat
+            if appearance == sim.appearance:
+                model.geom_group[:] = sim.model.geom_group
+                mujoco.mj_copyData(data, model, sim.data)
+            else:
+                data.qpos[:] = sim.data.qpos
+                data.mocap_pos[:] = sim.data.mocap_pos
+                data.mocap_quat[:] = sim.data.mocap_quat
+                mujoco.mj_kinematics(model, data)
+                mujoco.mj_comPos(model, data)
+                mujoco.mj_camlight(model, data)
+                for state, geom_ids in sim.cleaning.surfaces.values():
+                    for mark, gid in zip(state["marks"], geom_ids, strict=True):
+                        if mark["clean"]:
+                            other = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, sim.model.geom(gid).name)
+                            if other >= 0:
+                                model.geom_group[other] = HIDDEN_GROUP
+            walls = sim.cutaway_wall_bodies(settings.camera)
+            fingers = sim.finger_display() if _assembly_enabled() else []
+            if fingers and appearance != sim.appearance:
+                fingers = [
+                    (display, fixed, shift)
+                    for d, f, shift in fingers
+                    if (display := mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, sim.model.geom(d).name)) >= 0
+                    and (fixed := mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, sim.model.geom(f).name)) >= 0
+                ]
+            t = sim.time
         key = (settings.width, settings.height)
-        if key not in self._renderers:
-            self._renderers[key] = mujoco.Renderer(self._model, settings.height, settings.width)
-        saved = {gid: int(self._model.geom_group[gid]) for gid in hidden}
-        if _assembly_enabled():
-            try:
-                for gid in hidden:
-                    self._model.geom_group[gid] = HIDDEN_GROUP
-                with shown_fingers(self._model, self._data, fingers):
-                    self._renderers[key].update_scene(self._data, camera=free_camera(settings.camera))
-            finally:
-                for gid, group in saved.items():
-                    self._model.geom_group[gid] = group
-        else:
-            try:
-                for gid in hidden:
-                    self._model.geom_group[gid] = HIDDEN_GROUP
-                self._renderers[key].update_scene(self._data, camera=free_camera(settings.camera))
-            finally:
-                for gid, group in saved.items():
-                    self._model.geom_group[gid] = group
-        return encode_image(self._renderers[key].render(), "jpeg"), "image/jpeg", {"t": round(t, 3)}
+        if key not in view.renderers:
+            view.renderers[key] = mujoco.Renderer(model, settings.height, settings.width)
+        renderer = view.renderers[key]
+        saved = {gid: int(model.geom_group[gid]) for gid, body in enumerate(model.geom_bodyid) if body in walls}
+        try:
+            for gid in saved:
+                model.geom_group[gid] = HIDDEN_GROUP
+            with shown_fingers(model, data, fingers) if _assembly_enabled() else nullcontext():
+                renderer.update_scene(data, camera=free_camera(settings.camera))
+            renderer.scene.flags[int(mujoco.mjtRndFlag.mjRND_SHADOW)] = view.shadows
+        finally:
+            for gid, group in saved.items():
+                model.geom_group[gid] = group
+        return encode_image(renderer.render(), "jpeg"), "image/jpeg", {"t": round(t, 3), "appearance": appearance}
 
     def close(self) -> None:
-        for renderer in self._renderers.values():
-            close_renderer(renderer)
-        self._renderers.clear()
-        self._source = self._model = self._data = None
+        for view in self._models.values():
+            for renderer in view.renderers.values():
+                close_renderer(renderer)
+        self._models.clear()
+        self._source = None

@@ -193,6 +193,10 @@
       <div>
         <div class="pane-title world-pane-title"><span class="dot" style="background:var(--gt)"></span>World State
           <span class="sub">世界真实状态（WSim 渲染）</span>
+          <select id="worldAppearance" aria-label="World State 材质" title="切换 World State 材质" hidden>
+            <option value="flat">Flat · 平涂</option>
+            <option value="textured">Textured · 贴图</option>
+          </select>
           <select id="worldObjectBounds" aria-label="包围盒物体" title="选择一个物体显示虚线包围盒" disabled>
             <option value="">包围盒 · 不显示</option>
           </select>
@@ -820,6 +824,9 @@ async function refresh() {
     const collision = $('worldObjectCollision').value;
     const query = collision ? `?collision=${encodeURIComponent(collision)}` : '';
     state = await api('GET', '/console/state' + query);
+    const appearance = $('worldAppearance');
+    appearance.hidden = !state.worldAppearance;
+    if (state.worldAppearance && !appearance.disabled) appearance.value = state.worldAppearance;
     updateWorldObjectPickers();
     showError(null);
     if (!state.loaded) { drawWorldOverlay(); stopNavigation(false); setText($('clock'), '未加载 Episode'); return; }
@@ -1389,8 +1396,8 @@ async function refreshSegmentation() {
 
 // ------------------------------------------------------------------ scenarios & bodies
 // ---------------------------------------------------------------- body & scenario
-// The body (embodiment) and the scenario are chosen apart: any registered body takes any scenario
-// (its robot keeps the scenario's id and start pose). The body is compiled into the world model,
+// Generated scenarios allow body selection. Installed RoboCasa365 kitchens use their native body.
+// The body is compiled into the world model,
 // so a load is what changes it, with a confirmation, because it means a new episode and another
 // Ego Runtime. The host remembers the body for later loads.
 let catalog = [];
@@ -1409,7 +1416,10 @@ function loadedBody() {
   const ids = Object.values((state && state.loaded && state.embodiments) || {}).map(b => b.id);
   return ids.length ? ids[0] : hostBody;
 }
-function selectedBody() { return $('body').value; }
+function selectedBody() {
+  const scenario = catalog.find(s => s.name === $('scenario').value);
+  return scenario?.fixedBody || $('body').value;
+}
 function fillScenarios(preferred) {
   const sel = $('scenario');
   sel.innerHTML = catalog.map(s => {
@@ -1434,7 +1444,17 @@ function renderBodies() {
     const want = bodies.some(b => b.id === keep) ? keep : loadedBody();
     if (want && bodies.some(b => b.id === want)) sel.value = want;
   }
-  const body = bodies.find(b => b.id === sel.value) || {};
+  const scenario = catalog.find(s => s.name === $('scenario').value);
+  const body = bodies.find(b => b.id === selectedBody()) || {};
+  for (const opt of sel.options) {
+    opt.disabled = scenario?.fixedBody ? opt.value !== scenario.fixedBody : opt.value === 'robocasa-panda-omron';
+  }
+  if (scenario?.fixedBody) sel.value = scenario.fixedBody;
+  else if (sel.selectedOptions[0]?.disabled) {
+    const fallback = [...sel.options].find(opt => !opt.disabled && opt.value === hostBody)
+      || [...sel.options].find(opt => !opt.disabled);
+    if (fallback) sel.value = fallback.value;
+  }
   const running = state && state.embodiments ? bodyLabel(state.embodiments) : null;
   sel.title = `${body.label || '本体'}${body.description ? '\n' + body.description : ''}`
     + (running ? `\n\n当前运行：${running}` : '');
@@ -1473,16 +1493,17 @@ async function loadScenarios() {
     catalog = res.catalog || res.scenarios.map(name => ({ name, robots: {}, built: true }));
     bodies = res.bodies || [];
     hostBody = res.body || null;
-    renderBodies();
     // Keep the operator's place: the scenario they are looking at, else the loaded one.
     fillScenarios($('scenario').value || (state && state.scenario) || '');
+    renderBodies();
   } catch (e) { showError(e); }
 }
 $('body').onchange = () => renderBodies();
-$('scenario').onchange = () => updateLoadButton();
+$('scenario').onchange = () => renderBodies();
 $('load').onclick = async () => {
   const name = $('scenario').value;
   const target = catalog.find(s => s.name === name);
+  if (target?.assetError) return showError(new Error(target.assetError));
   const body = selectedBody();
   const now = state && state.loaded ? bodyLabel(state.embodiments) : null;
   const next = (bodies.find(b => b.id === body) || {}).label;
@@ -1496,6 +1517,19 @@ $('pause').onclick = async () => { try { await api('POST', '/wca/clock', { actio
 $('speed').onchange = async () => { try { await api('POST', '/wca/clock', { action: 'speed', value: $('speed').value === 'max' ? 'max' : Number($('speed').value) }); refresh(); } catch (e) { showError(e); } };
 for (const id of ['showGtLabels', 'showEgoLabels', 'showSigma', 'showError']) $(id).onchange = drawOverlays;
 
+$('worldAppearance').onchange = async (event) => {
+  const select = event.currentTarget;
+  select.disabled = true;
+  try {
+    const result = await api('POST', '/console/world-appearance', { appearance: select.value });
+    select.value = result.appearance;
+  } catch (error) {
+    select.value = state.worldAppearance;
+    showError(error);
+  } finally {
+    select.disabled = false;
+  }
+};
 $('worldObjectBounds').onchange = drawWorldOverlay;
 $('worldObjectCollision').onchange = () => { drawWorldOverlay(); refresh(); };
 $('fps').value = String(fps);

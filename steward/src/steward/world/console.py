@@ -90,6 +90,7 @@ def console_state(host, collision_entity: str | None = None) -> dict:
         **collision,
         "loaded": True,
         "view": view,
+        "worldAppearance": host.world_appearance,
         "scenario": (host.scenario or {}).get("name"),
         "embodiments": host.embodiments,
         "phase": host.phase_state(),
