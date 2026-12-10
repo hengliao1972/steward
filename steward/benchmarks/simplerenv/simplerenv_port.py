@@ -1,5 +1,5 @@
 """Steward robot port for SimplerEnv: a translator between Steward's HTTP robot port and one official SimplerEnv
-Google Robot visual-matching episode.
+Google Robot or WidowX visual-matching episode.
 
 The episode is built and reset exactly as SimplerEnv's official evaluator does it
 (``simpler_env/evaluation/maniskill2_evaluator.py``: ``build_maniskill2_env(env_name, **additional_env_build_kwargs,
@@ -7,22 +7,29 @@ obs_mode="rgbd", robot, sim_freq, control_mode, control_freq, max_episode_steps,
 camera_cfgs={"add_segmentation": True}, rgb_overlay_path)`` then ``env.reset(options={"robot_init_options": ...,
 "obj_init_options": ...})``), with the episode grid of the official scripts:
 
-  coke_h / coke_v / coke_s   scripts/rt1_pick_coke_can_visual_matching.sh  (4 urdf versions x 5 x 5 object positions)
-  move_near                  scripts/rt1_move_near_visual_matching.sh       (4 urdf versions x 60 episodes)
+  Google Robot (``simplerenv-google-robot``, 3 Hz, 80 steps, ``overhead_camera`` 640x512):
+    coke_h / coke_v / coke_s          scripts/rt1_pick_coke_can_visual_matching.sh  (4 urdf versions x 5 x 5)
+    move_near                         scripts/rt1_move_near_visual_matching.sh      (4 urdf versions x 60 episodes)
+
+  WidowX 250s (``simplerenv-widowx``, 5 Hz, 60 / 120 steps, ``3rd_view_camera`` 640x480):
+    widowx_spoon_on_towel             PutSpoonOnTableClothInScene-v0                   (24 episodes)
+    widowx_carrot_on_plate            PutCarrotOnPlateInScene-v0                       (24 episodes)
+    widowx_stack_cube                 StackGreenCubeOnYellowCubeBakedTexInScene-v0     (24 episodes)
+    widowx_put_eggplant_in_basket     PutEggplantInBasketScene-v0                      (24 episodes)
 
 The port only translates:
 
-  /sensors, /sensors/rgbd, /camera/rgb   the official observation: ``overhead_camera`` RGB (with SimplerEnv's
-                                         real-image overlay) and depth; proprioception (official qpos and tcp_pose)
-                                         re-expressed in Steward's planar terms plus the real joints
-  /sensors/kinematics                    joint encoders; overhead_camera is the reference camera (single camera)
-  /identity                              the real robot: the generated profile of SimplerEnv's Google Robot
+  /sensors, /sensors/rgbd, /camera/rgb   the official observation: ``overhead_camera`` / ``3rd_view_camera`` RGB
+                                         (with SimplerEnv's real-image overlay) and depth; proprioception (official
+                                         qpos and tcp_pose) re-expressed in Steward's planar terms plus the real joints
+  /sensors/kinematics                    joint encoders; the official camera is its own reference camera (single camera)
+  /identity                              the real robot: ``simplerenv-google-robot`` or ``simplerenv-widowx``
   /command                               Steward's planar arm and gripper targets -> the official action
-                                         (arm_pd_ee_delta_pose_align ... + gripper_pd_joint_target_delta_pos ...);
-                                         a base command that only turns the heading turns the vertical plane the
-                                         planar targets are expressed in (the real root stays fixed); a base
-                                         translation and anything else are answered with HTTP 400
-  /clock/wait                            whole official env.step calls at 3 Hz; after max_episode_steps HTTP 409
+                                         (``ee_align`` / ``ee_align2`` pose delta + gripper); a base command that only
+                                         turns the heading turns the vertical plane the planar targets are expressed in
+                                         (the real root stays fixed); a base translation and anything else get HTTP 400
+  /clock/wait                            whole official env.step calls at 3 Hz (Google) or 5 Hz (WidowX); after
+                                         max_episode_steps HTTP 409
   evaluator channel                      info["success"] of every env.step, to $STEWARD_EVAL_FD if set, else
                                          <out>/eval.json (success only in the final record: at max_episode_steps or
                                          on SIGTERM)
@@ -39,11 +46,14 @@ Rendering (``STEWARD_BENCH_RENDERER``):
                 comparable with official native numbers.
 
 Run:  python simplerenv_port.py --key coke_h --idx 12 --port 20961 --out OUT
+      python simplerenv_port.py --key widowx_spoon_on_towel --idx 0 --port 20961 --out OUT
 Environment (defaults in brackets):
-  STEWARD_BODY [simplerenv-google-robot]   body profile id
+  STEWARD_BODY [auto by --key]             body profile id (simplerenv-google-robot | simplerenv-widowx)
+  SX_ROBOT [auto]                          auto | google_robot | widowx (also ``--robot``)
   STEWARD_PROFILE_DIR [auto]               directory holding <id>.yaml; auto = the first ``steward/embodiments/generated``
                                            or ``embodiments/generated`` found walking up from this file
   STEWARD_EVAL_FD [unset]                  evaluator pipe; unset = <out>/eval.json
+  SIMPLER_ASSET_DIR [unset]                optional override for ``MS2_REAL2SIM_ASSET_DIR`` before importing ms2
   SIMPLER_OVERLAY_DIR [<ManiSkill2_real2sim ASSET_DIR>/real_inpainting]   official real-image overlays
   SX_FRAME_DT [0.25]                       sim seconds between evaluation video frames; 0 = no frames
   STEWARD_BENCH_RENDERER [native]          native | npu_tex | tex_lit | torch_render | module:factory
@@ -60,6 +70,10 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
+# Allow overriding SimplerEnv asset dir even when launcher wrappers pre-set MS2_REAL2SIM_ASSET_DIR.
+if os.environ.get("SIMPLER_ASSET_DIR"):
+    os.environ["MS2_REAL2SIM_ASSET_DIR"] = os.environ["SIMPLER_ASSET_DIR"]
+
 import numpy as np
 import sapien.core as sapien
 from transforms3d.euler import euler2quat
@@ -71,10 +85,34 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 GOOGLE = dict(robot="google_robot_static", control_freq=3, sim_freq=513, max_episode_steps=80,
               # simpler_env/utils/env/env_builder.py get_robot_control_mode("google_robot_static", ...)
               control_mode="arm_pd_ee_delta_pose_align_interpolate_by_planner_gripper_pd_joint_target_delta_pos_interpolate_by_planner")
+WIDOWX = dict(control_freq=5, sim_freq=500,
+              control_mode="arm_pd_ee_target_delta_pose_align2_gripper_pd_joint_pos")
 URDF_VERSIONS = [None, "recolor_tabletop_visual_matching_1", "recolor_tabletop_visual_matching_2",
                  "recolor_cabinet_visual_matching_1"]  # urdf_version_arr, in script order
 COKE_OPTIONS = {"coke_h": "lr_switch", "coke_v": "laid_vertically", "coke_s": "upright"}
-KEYS = ("coke_h", "coke_v", "coke_s", "move_near")
+WIDOWX_TASKS = {
+    "widowx_spoon_on_towel": dict(
+        env_name="PutSpoonOnTableClothInScene-v0", robot="widowx", max_episode_steps=60,
+        scene_name="bridge_table_1_v1", overlay="bridge_real_eval_1.png",
+        robot_xy=(0.147, 0.028), robot_rpy=(0.0, 0.0, 0.0),
+    ),
+    "widowx_carrot_on_plate": dict(
+        env_name="PutCarrotOnPlateInScene-v0", robot="widowx", max_episode_steps=60,
+        scene_name="bridge_table_1_v1", overlay="bridge_real_eval_1.png",
+        robot_xy=(0.147, 0.028), robot_rpy=(0.0, 0.0, 0.0),
+    ),
+    "widowx_stack_cube": dict(
+        env_name="StackGreenCubeOnYellowCubeBakedTexInScene-v0", robot="widowx", max_episode_steps=60,
+        scene_name="bridge_table_1_v1", overlay="bridge_real_eval_1.png",
+        robot_xy=(0.147, 0.028), robot_rpy=(0.0, 0.0, 0.0),
+    ),
+    "widowx_put_eggplant_in_basket": dict(
+        env_name="PutEggplantInBasketScene-v0", robot="widowx_sink_camera_setup", max_episode_steps=120,
+        scene_name="bridge_table_1_v2", overlay="bridge_sink.png",
+        robot_xy=(0.127, 0.06), robot_rpy=(0.0, 0.0, 0.0),
+    ),
+}
+KEYS = ("coke_h", "coke_v", "coke_s", "move_near", *WIDOWX_TASKS)
 
 
 def episodes(key: str) -> list[dict]:
@@ -96,6 +134,10 @@ def episodes(key: str) -> list[dict]:
                             "scene_name": "google_pick_coke_can_1_v4", "overlay": "google_move_near_real_eval_1.png",
                             "robot_xy": (0.35, 0.21), "robot_rpy": (0.0, 0.0, -0.09),
                             "obj": {"episode_id": e}, "kw": {"urdf_version": u}})
+    elif key in WIDOWX_TASKS:
+        task = WIDOWX_TASKS[key]
+        for e in range(0, 24):
+            out.append({**WIDOWX, **task, "obj": {"episode_id": e}, "kw": {}})
     else:
         raise KeyError(f"key must be one of {KEYS}")
     return out
@@ -240,12 +282,195 @@ def _refresh_obs(env):
     return obs
 
 
+def _collect_scene_render_parts(scene) -> list[tuple[str, int, int, int]]:
+    """Collect ``(entity_name, shape_idx, verts, tris)`` in exact ``_materials.export`` part order."""
+    ents = [(a, "actor", "") for a in scene.get_all_actors()]
+    for art in scene.get_all_articulations():
+        ents += [(l, "link", art.name) for l in art.get_links()]
+    parts = []
+    for actor, _kind, _art in ents:
+        ent_parts = []
+        for vb in actor.get_visual_bodies():
+            for si, sh in enumerate(vb.get_render_shapes()):
+                idx = np.asarray(sh.mesh.indices, np.int64).reshape(-1, 3)
+                if len(idx) == 0:
+                    continue
+                verts = np.asarray(sh.mesh.vertices, np.float64)
+                ent_parts.append((actor.name, si, int(len(verts)), int(len(idx))))
+        parts.extend(ent_parts)
+    return parts
+
+
+def _glb_image_records(glb_path: str):
+    """Extract embedded GLB images and per-primitive ``(verts, tris) -> (baseColor_img, emissive_img)``."""
+    import hashlib
+    import struct
+
+    raw_bytes = open(glb_path, "rb").read()
+    magic, _ver, _length = struct.unpack_from("<4sII", raw_bytes, 0)
+    if magic != b"glTF":
+        raise RuntimeError(f"not a glb container: {glb_path}")
+    off, js, binc = 12, None, None
+    while off < len(raw_bytes):
+        chunk_len, chunk_type = struct.unpack_from("<I4s", raw_bytes, off)
+        chunk = raw_bytes[off + 8: off + 8 + chunk_len]
+        if chunk_type == b"JSON":
+            js = json.loads(chunk)
+        elif chunk_type == b"BIN\x00":
+            binc = chunk
+        off += 8 + chunk_len
+    from PIL import Image
+
+    imgs = []
+    for im in (js or {}).get("images", []):
+        bv = js["bufferViews"][im["bufferView"]]
+        blob = binc[bv.get("byteOffset", 0): bv.get("byteOffset", 0) + bv["byteLength"]]
+        size = Image.open(io.BytesIO(blob)).size
+        mime = im.get("mimeType", "image/png")
+        imgs.append((blob, mime, size, hashlib.md5(blob).hexdigest()[:16]))
+
+    textures = (js or {}).get("textures", [])
+    materials = (js or {}).get("materials", [])
+    accessors = (js or {}).get("accessors", [])
+
+    def _tex_img(tex_ref):
+        if not isinstance(tex_ref, dict) or "index" not in tex_ref:
+            return None
+        ti = tex_ref["index"]
+        if ti < 0 or ti >= len(textures):
+            return None
+        return textures[ti].get("source")
+
+    prim_map: dict[tuple[int, int], list[dict]] = {}
+    for mesh in (js or {}).get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            attrs = prim.get("attributes") or {}
+            pos_i = attrs.get("POSITION")
+            idx_i = prim.get("indices")
+            if pos_i is None or idx_i is None:
+                continue
+            nv = int(accessors[pos_i]["count"])
+            nt = int(accessors[idx_i]["count"]) // 3
+            mi = prim.get("material")
+            mat = materials[mi] if mi is not None and 0 <= mi < len(materials) else {}
+            pbr = mat.get("pbrMetallicRoughness") or {}
+            prim_map.setdefault((nv, nt), []).append({
+                "diffuse": _tex_img(pbr.get("baseColorTexture")),
+                "emis_tex": _tex_img(mat.get("emissiveTexture")),
+            })
+    return imgs, prim_map
+
+
+def _resolve_widowx_textures(scene_dir: str, data: str, texdir: str, parts_info: list[tuple[str, int, int, int]]):
+    """Resolve embedded multi-image GLB materials cleanly per render shape for WidowX scenes."""
+    os.makedirs(texdir, exist_ok=True)
+    with open(os.path.join(scene_dir, "materials.json")) as f:
+        M = json.load(f)
+    with open(os.path.join(scene_dir, "lights.json")) as f:
+        L = json.load(f)
+    tp_path = os.path.join(scene_dir, "texpack.npz")
+    mats = M["materials"]
+
+    part_shape: dict[int, tuple[str, int, int, int]] = {}
+    if os.path.isfile(tp_path):
+        with np.load(tp_path) as tp:
+            tp_arr = {k: tp[k].copy() for k in tp.files}
+        tri_mat = tp_arr["tri_mat"]
+        tri_part = tp_arr["tri_part"]
+        seen_mat_part: dict[int, int] = {}
+        changed_tm = False
+        for pid in np.unique(tri_part):
+            pid_int = int(pid)
+            mask = tri_part == pid
+            mi = int(tri_mat[mask][0])
+            md = mats[mi]
+            has_emb = any(md.get(s) is not None and not md[s].get("file") for s in ("diffuse", "emis_tex"))
+            if not has_emb:
+                continue
+            if mi not in seen_mat_part:
+                seen_mat_part[mi] = pid_int
+                if 0 <= pid_int < len(parts_info):
+                    part_shape[mi] = parts_info[pid_int]
+            elif seen_mat_part[mi] != pid_int:
+                new_mi = len(mats)
+                clone = json.loads(json.dumps(md))
+                mats.append(clone)
+                tri_mat[mask] = new_mi
+                changed_tm = True
+                if 0 <= pid_int < len(parts_info):
+                    part_shape[new_mi] = parts_info[pid_int]
+        if changed_tm:
+            tp_arr["tri_mat"] = tri_mat
+            tmp = os.path.join(scene_dir, "texpack.tmp.npz")
+            np.savez_compressed(tmp, **tp_arr)
+            os.replace(tmp, tp_path)
+
+    glb_cache = {}
+    notes = []
+    for mi, m in enumerate(mats):
+        for slot in ("diffuse", "emis_tex"):
+            t = m.get(slot)
+            if t is None or t.get("file"):
+                continue
+            ent = m["first_entity"]
+            if ent == "arena":
+                glb = os.path.join(data, "hab2_bench_assets/stages", L["scene_name"] + ".glb")
+            else:
+                glb = os.path.join(data, "custom/models", ent, "textured.glb")
+            if not os.path.isfile(glb):
+                raise RuntimeError(f"no glb for {ent}: {glb}")
+            if glb not in glb_cache:
+                glb_cache[glb] = _glb_image_records(glb)
+            imgs, prim_map = glb_cache[glb]
+            picked = None
+            sinfo = part_shape.get(mi)
+            if sinfo is not None:
+                _ename, _si, nv, nt = sinfo
+                for rec in prim_map.get((nv, nt), ()):
+                    img_idx = rec.get(slot)
+                    if img_idx is not None and 0 <= img_idx < len(imgs):
+                        cand = imgs[img_idx]
+                        if cand[2] == (t["w"], t["h"]):
+                            picked = cand
+                            break
+            if picked is None:
+                cands = [im for im in imgs if im[2] == (t["w"], t["h"])]
+                if len(cands) != 1:
+                    raise RuntimeError(f"{ent}: {len(cands)} images of size {t['w']}x{t['h']} in {glb}")
+                picked = cands[0]
+            raw, mime, _sz, md5 = picked
+            ext = {"image/png": "png", "image/jpeg": "jpg"}[mime]
+            fn = os.path.join(os.path.abspath(texdir), f"{md5}_{t['w']}x{t['h']}.{ext}")
+            if not os.path.exists(fn):
+                with open(fn, "wb") as f:
+                    f.write(raw)
+            t["file"] = fn
+            notes.append(dict(entity=ent, slot=slot, glb=glb, file=fn))
+    M["resolve"] = dict(tool="simplerenv_port (widowx multi-image glb resolver)", filled=notes)
+    with open(os.path.join(scene_dir, "materials_resolved.json"), "w") as f:
+        json.dump(M, f)
+    return notes
+
+
 def use_npu_renderer(env, *, mode: str = "npu_tex"):
     """Swap every official camera for its NPU stand-in (``npu_tex`` T2 or ``tex_lit`` T3) and refresh obs."""
-    from npu_renderer import Renderer
+    from npu_renderer import Renderer, _textures
 
     U = env.unwrapped
-    renderer = Renderer(U, mode=mode, benchmark="simplerenv")
+    if str(getattr(U, "robot_uid", "")).startswith("widowx"):
+        parts_info = _collect_scene_render_parts(U._scene)
+        orig_resolve = _textures.resolve
+
+        def _widowx_resolve(scene_dir, data, desc, texdir):
+            return _resolve_widowx_textures(scene_dir, data, texdir, parts_info)
+
+        _textures.resolve = _widowx_resolve
+        try:
+            renderer = Renderer(U, mode=mode, benchmark="simplerenv")
+        finally:
+            _textures.resolve = orig_resolve
+    else:
+        renderer = Renderer(U, mode=mode, benchmark="simplerenv")
     U._cameras = {uid: NpuRenderCamera(cam, renderer) for uid, cam in U._cameras.items()}
     return renderer, _refresh_obs(env)
 
@@ -278,19 +503,24 @@ def find_profile(body: str) -> str:
         d = parent
 
 
+def _load_profile(body: str) -> tuple[str, dict]:
+    path = find_profile(body)
+    with open(path) as f:  # generated profiles are JSON text (also valid YAML)
+        prof = json.load(f)
+    if prof.get("id") != body:
+        raise SystemExit(f"{path}: id {prof.get('id')!r} != {body!r}")
+    if not prof["base"].get("fixedRoot"):
+        raise SystemExit(f"this port supports fixed-root profiles only ({body})")
+    return path, prof
+
+
 BODY_ID = os.environ.get("STEWARD_BODY", "simplerenv-google-robot")
-PROFILE_PATH = find_profile(BODY_ID)
-with open(PROFILE_PATH) as _f:  # generated profiles are JSON text (also valid YAML)
-    BODY = json.load(_f)
-if BODY.get("id") != BODY_ID:
-    raise SystemExit(f"{PROFILE_PATH}: id {BODY.get('id')!r} != {BODY_ID!r}")
-if not BODY["base"].get("fixedRoot"):
-    raise SystemExit("this port supports the fixed-root Google Robot profile only")
+PROFILE_PATH, BODY = _load_profile(BODY_ID)
 _ARM_P = BODY["arms"][0]
 TOOL_OFFSET = float(_ARM_P["tool_offset"])
 LATERAL = float(_ARM_P["lateral"])
 PIVOT = (float(BODY["base"]["pivot"][0]), float(BODY["base"]["pivot"][1]))
-OFFICIAL_CAMERA = "overhead_camera"  # the Google Robot visual-matching observation camera (obs_mode rgbd)
+OFFICIAL_CAMERA = "3rd_view_camera" if BODY_ID == "simplerenv-widowx" else "overhead_camera"
 PLANAR = ("lift", "reach", "wrist_yaw", "wrist_roll", "wrist_pitch")  # Steward planar-arm targets this port translates
 # Steward turns a fixed root "in place": a base command that only changes the heading. The real root does not
 # move; the heading is the direction of the vertical plane the planar-arm targets are expressed in, about the
@@ -300,6 +530,11 @@ BASE_TRANSLATION_TOL = 0.02  # m
 FINGERS = ("joint_finger_right", "joint_finger_left")
 FINGER_EMPTY = 1.07  # rad: where the Google Robot's fingers stop when they close on nothing (measured in this env)
 FINGER_MARGIN = 0.08  # rad short of FINGER_EMPTY that counts as stopped on an object
+WIDOWX_FINGERS = ("left_finger", "right_finger")
+WIDOWX_FINGER_CLOSED_REF = 0.015  # m: URDF lower limit where WidowX fingers meet on nothing
+WIDOWX_HOLD_GAP = 0.0025  # m total residual gap across both fingers that counts as holding an object
+WIDOWX_FINGER_SETTLE = 0.0004  # m total gap change over one 5 Hz control step below which fingers stopped
+WIDOWX_GRIP_SETTLE_STEPS = 8
 # Step counting. "all" (default): every env.step counts against the official max_episode_steps, as in the official
 # evaluator. "motion": a step counts only while the robot is commanded to move (arm short of its target, heading
 # turning, gripper changing); steps in which it stands still while Steward observes are simulated but not counted,
@@ -372,13 +607,41 @@ class EvalSink:
 class SimplerPort:
     """Translator between Steward's robot port and one official SimplerEnv episode (official controller, camera)."""
 
-    def __init__(self, key: str, idx: int, out: str, frame_dt: float = 0.25):
+    def __init__(self, key: str, idx: int, out: str, frame_dt: float = 0.25, robot: str | None = None):
         self.key, self.idx, self.out, self.frame_dt = key, idx, out, frame_dt
+        self.ep = episodes(key)[idx]
+        self.robot_kind = "widowx" if str(self.ep["robot"]).startswith("widowx") else "google_robot"
+        req_robot = (robot if robot is not None else os.environ.get("SX_ROBOT", "auto")).strip().lower() or "auto"
+        if req_robot not in ("auto", "google_robot", "widowx"):
+            raise SystemExit(f"unsupported --robot / SX_ROBOT {req_robot!r}; expected 'auto', 'google_robot', or 'widowx'")
+        if req_robot != "auto" and req_robot != self.robot_kind:
+            raise SystemExit(
+                f"requested robot {req_robot!r} disagrees with task {key!r} (official robot {self.ep['robot']!r})"
+            )
+        default_body = "simplerenv-widowx" if self.robot_kind == "widowx" else "simplerenv-google-robot"
+        env_body = os.environ.get("STEWARD_BODY", "").strip()
+        target_body = env_body or default_body
+        if env_body == "simplerenv-google-robot" and self.robot_kind == "widowx":
+            raise SystemExit(f"STEWARD_BODY={env_body!r} cannot run WidowX task {key!r}; use 'simplerenv-widowx' or unset")
+        if env_body == "simplerenv-widowx" and self.robot_kind != "widowx":
+            raise SystemExit(f"STEWARD_BODY={env_body!r} cannot run Google Robot task {key!r}; use 'simplerenv-google-robot' or unset")
+        self.profile_path, self.body = _load_profile(target_body)
+        self.body_id = str(self.body["id"])
+        self.is_widowx = self.robot_kind == "widowx"
+        arm_p = self.body["arms"][0]
+        self.tool_offset = float(arm_p["tool_offset"])
+        self.lateral = float(arm_p["lateral"])
+        self.pivot = (float(self.body["base"]["pivot"][0]), float(self.body["base"]["pivot"][1]))
+        self.tool_down = np.asarray((arm_p.get("tcp") or {}).get("tool_down") or TOOL_DOWN, dtype=float)
+        self.frame_base_link = self.body["base"].get("frame") == "base_link"
+        self.fingers = WIDOWX_FINGERS if self.is_widowx else FINGERS
+        self.cam = "3rd_view_camera" if self.is_widowx else "overhead_camera"
+        self.eval_w, self.eval_h = (320, 240) if self.is_widowx else (EVAL_W, EVAL_H)
+
         os.makedirs(out, exist_ok=True)
         if frame_dt > 0:
             os.makedirs(os.path.join(out, "frames"), exist_ok=True)
         self.sink = EvalSink(out)
-        self.ep = episodes(key)[idx]
         self.env, self.obs = build_env(self.ep)
         self.renderer_mode, self.renderer_spec = _parse_renderer_spec()
         self.renderer = self.renderer_spec if self.renderer_mode == "plugin" else self.renderer_mode
@@ -393,19 +656,20 @@ class SimplerPort:
         self.max_steps = int(self.ep["max_episode_steps"])
         self.over = False
         self.dt = 1.0 / float(self.ep["control_freq"])
-        self.cam = OFFICIAL_CAMERA
         self.cam_obj = U._cameras[self.cam].camera
         self.robot = U.agent.robot
         self.joint_names = [j.name for j in self.robot.get_active_joints()]
-        self.finger_idx = [self.joint_names.index(n) for n in FINGERS]
-        root = self.robot.get_pose()  # fixed root (google_robot_static)
+        self.finger_idx = [self.joint_names.index(n) for n in self.fingers]
+        root = self.robot.get_pose()  # fixed root (google_robot_static on floor, widowx on tabletop)
         self.root_p, self.root_R = np.asarray(root.p, float), quat2mat(root.q)
         yaw0 = math.atan2(self.root_R[1, 0], self.root_R[0, 0])
-        self.R0 = _rz(yaw0)  # Steward's planar frame: the root's heading, about the profile pivot, on the floor
-        self.p0 = self.root_p + self.root_R @ np.array([PIVOT[0], PIVOT[1], 0.0])
-        self.p0[2] = 0.0
+        self.R0 = _rz(yaw0)  # Steward's planar frame: the root's heading, about the profile pivot
+        self.p0 = self.root_p + self.root_R @ np.array([self.pivot[0], self.pivot[1], 0.0])
+        if not self.frame_base_link:
+            self.p0[2] = 0.0
         self.arm_goal, self.arm_cmd = None, {}
-        self.grip_steps, self.finger_prev = 2, 0.0  # control steps since the last gripper change; last mean finger q
+        self.grip_steps = WIDOWX_GRIP_SETTLE_STEPS if self.is_widowx else 2
+        self.finger_prev = self._finger_metric() if self.is_widowx else 0.0
         self.heading, self.heading_target = 0.0, 0.0  # of the planar-arm plane, relative to the root's own heading
         self.closed, self.grip_pending = False, 0.0
         self.t, self.steps, self.sim_steps = 0.0, 0, 0  # steps: counted against max_steps; sim_steps: every env.step
@@ -416,6 +680,12 @@ class SimplerPort:
         self._dump()
 
     # ---- robot-side state (official proprioception, re-expressed in Steward's planar terms) --------------------
+    def _finger_metric(self) -> float:
+        q = np.asarray(self.obs["agent"]["qpos"], float)[self.finger_idx]
+        if self.is_widowx:
+            return float((q - WIDOWX_FINGER_CLOSED_REF).sum())
+        return float(q.mean())
+
     def _tcp(self):
         tp = np.asarray(self.obs["extra"]["tcp_pose"], float)  # official obs: world p (3) + q wxyz (4)
         return tp[:3], quat2mat(tp[3:])
@@ -427,16 +697,17 @@ class SimplerPort:
     def _arm_goal(self):
         v = self.arm_cmd
         Rp = self._plane()
-        p = self.p0 + Rp @ np.array([TOOL_OFFSET + v["reach"], LATERAL, 0.0])
-        p[2] = v["lift"]
-        return p, Rp @ _rz(v["wrist_yaw"]) @ _ry(-v["wrist_pitch"]) @ _rx(v["wrist_roll"]) @ TOOL_DOWN
+        p = self.p0 + Rp @ np.array([self.tool_offset + v["reach"], self.lateral, 0.0])
+        p[2] = self.p0[2] + v["lift"] if self.frame_base_link else v["lift"]
+        return p, Rp @ _rz(v["wrist_yaw"]) @ _ry(-v["wrist_pitch"]) @ _rx(v["wrist_roll"]) @ self.tool_down
 
     def virtual_joints(self) -> dict:
         p_w, R_w = self._tcp()
         Rp = self._plane()
         p = Rp.T @ (p_w - self.p0)
-        Rt = Rp.T @ R_w @ TOOL_DOWN.T
-        return {"lift": float(p_w[2]), "reach": float(p[0] - TOOL_OFFSET),
+        Rt = Rp.T @ R_w @ self.tool_down.T
+        lift = float(p[2]) if self.frame_base_link else float(p_w[2])
+        return {"lift": lift, "reach": float(p[0] - self.tool_offset),
                 "wrist_yaw": float(math.atan2(Rt[1, 0], Rt[0, 0])), "wrist_roll": float(math.atan2(Rt[2, 1], Rt[2, 2])),
                 "wrist_pitch": float(math.asin(max(-1.0, min(1.0, Rt[2, 0]))))}
 
@@ -447,15 +718,20 @@ class SimplerPort:
 
     def gripper(self) -> dict:
         """Steward's port protocol reads ``holding`` to tell a grasp from a miss. It is taken from the official
-        proprioception only: the gripper is commanded closed, the finger joints have stopped (two control steps after
-        the command, mean change under FINGER_SETTLE) and they stopped short of where they meet on nothing."""
+        proprioception only: the gripper is commanded closed, the finger joints have stopped and they stopped short
+        of where they meet on nothing."""
         q = np.asarray(self.obs["agent"]["qpos"], float)[self.finger_idx]
-        settled = self.grip_steps >= 2 and abs(float(q.mean()) - self.finger_prev) < FINGER_SETTLE
-        holding = bool(self.closed and settled and float(q.mean()) < FINGER_EMPTY - FINGER_MARGIN)
+        metric = self._finger_metric()
+        if self.is_widowx:
+            settled = self.grip_steps >= 3 and abs(metric - self.finger_prev) < WIDOWX_FINGER_SETTLE
+            holding = bool(self.closed and settled and metric > WIDOWX_HOLD_GAP)
+        else:
+            settled = self.grip_steps >= 2 and abs(metric - self.finger_prev) < FINGER_SETTLE
+            holding = bool(self.closed and settled and metric < FINGER_EMPTY - FINGER_MARGIN)
         return {"state": "closed" if self.closed else "open", "holding": holding, "fingerQpos": [float(x) for x in q]}
 
     def identity(self) -> dict:
-        return {"robotId": "robot-1", "embodiment": BODY["id"]}
+        return {"robotId": "robot-1", "embodiment": self.body_id}
 
     def proprioception(self) -> dict:
         g = self.gripper()
@@ -521,7 +797,7 @@ class SimplerPort:
         joints = dict(cmd.get("joints") or {})
         unknown = sorted(set(cmd) - {*PLANAR, "joints", "gripper", "base"}) + sorted(set(joints) - set(PLANAR))
         if unknown:
-            raise Unsupported(f"not translatable to SimplerEnv's official action (fixed-root Google Robot, "
+            raise Unsupported(f"not translatable to SimplerEnv's official action ({self.body_id}, "
                               f"7-D end-effector delta + gripper): {unknown}")
         if "base" in cmd:
             bx, by, byaw = (float(v) for v in cmd["base"])
@@ -540,42 +816,63 @@ class SimplerPort:
             self.arm_goal = True
         if "gripper" in cmd:
             g = cmd["gripper"]
-            closed = (next(iter(g.values())) if isinstance(g, dict) else g) == "close"
+            val = next(iter(g.values())) if isinstance(g, dict) else g
+            if val not in ("open", "close"):
+                raise Unsupported(f"unsupported gripper command: {val!r}")
+            closed = val == "close"
             changed = closed != self.closed
             if changed:
-                self.grip_pending = 1.0 if closed else -1.0
+                if not self.is_widowx:
+                    self.grip_pending = 1.0 if closed else -1.0
                 self.grip_steps = 0
             self.closed = closed
             if changed:
                 # Steward reads `holding` one clock tick after a gripper command; the official gripper takes several
-                # 3 Hz control steps to close. The command therefore returns when the fingers have stopped (at most
-                # GRIP_SETTLE_STEPS official steps, all counted against the episode).
-                for _ in range(GRIP_SETTLE_STEPS):
+                # control steps to close. The command therefore returns when the fingers have stopped (all counted
+                # against the episode).
+                max_gsteps = WIDOWX_GRIP_SETTLE_STEPS if self.is_widowx else GRIP_SETTLE_STEPS
+                min_gsteps = 3 if self.is_widowx else 2
+                settle_tol = WIDOWX_FINGER_SETTLE if self.is_widowx else FINGER_SETTLE
+                for _ in range(max_gsteps):
                     self.wait_until(None, self.dt, 600.0)
-                    q = float(np.asarray(self.obs["agent"]["qpos"], float)[self.finger_idx].mean())
-                    if self.grip_steps >= 2 and abs(q - self.finger_prev) < FINGER_SETTLE:
+                    metric = self._finger_metric()
+                    if self.grip_steps >= min_gsteps and abs(metric - self.finger_prev) < settle_tol:
                         break
         return {"ok": True, "t": float(self.t)}
 
     def _action(self) -> np.ndarray:
-        """One official action of arm_pd_ee_delta_pose_align (frame ee_align, normalize_action False: metres and
-        axis-angle in the root frame) + gripper_pd_joint_target_delta_pos (normalized). Arm: the delta from the TCP to
-        the commanded pose. Gripper: +1 / -1 on the first step after an open/close change, else 0 (the controller
-        keeps its last target)."""
+        """One official 7-D action: Google Robot (``ee_align`` delta pose + delta gripper) or WidowX (``ee_align2``
+        target-delta pose + absolute normalized gripper ``-1`` close / ``+1`` open)."""
         a = np.zeros(7)
         e = (self.heading_target - self.heading + math.pi) % (2 * math.pi) - math.pi
         self.heading += max(-HEADING_SPEED * self.dt, min(HEADING_SPEED * self.dt, e))
         if self.arm_goal is not None:
             p_t, R_t = self._arm_goal()
-            p_c, R_c = self._tcp()
-            a[:3] = self.root_R.T @ (p_t - p_c)
-            a[3:6] = self.root_R.T @ _rotvec(R_t @ R_c.T)
-        a[6], self.grip_pending = self.grip_pending, 0.0
+            if self.is_widowx:
+                arm_ctrl = self.U.agent.controller.controllers["arm"]
+                prev = arm_ctrl._target_pose
+                cur = arm_ctrl.compute_fk(arm_ctrl.qpos)
+                pg_r = self.root_R.T @ (p_t - self.root_p)
+                Rg_r = self.root_R.T @ R_t
+                dR = Rg_r @ quat2mat(prev.q).T
+                rv = _rotvec(dR)
+                dp = pg_r - (np.asarray(cur.p, float) + dR @ (np.asarray(prev.p, float) - np.asarray(cur.p, float)))
+                a[:3], a[3:6] = dp, rv
+            else:
+                p_c, R_c = self._tcp()
+                a[:3] = self.root_R.T @ (p_t - p_c)
+                a[3:6] = self.root_R.T @ _rotvec(R_t @ R_c.T)
+        if self.is_widowx:
+            a[6] = -1.0 if self.closed else 1.0
+            self.grip_pending = 0.0
+        else:
+            a[6], self.grip_pending = self.grip_pending, 0.0
         return a
 
     def _moving(self) -> bool:
         """The robot is commanded to move in the step about to be taken (see STEP_COUNT)."""
-        if self.grip_pending or self.grip_steps < 2 or abs(self.heading_target - self.heading) > 1e-3:
+        min_gsteps = 3 if self.is_widowx else 2
+        if self.grip_pending or self.grip_steps < min_gsteps or abs(self.heading_target - self.heading) > 1e-3:
             return True
         if self.arm_goal is None:
             return False
@@ -584,14 +881,14 @@ class SimplerPort:
         return bool(np.linalg.norm(p_t - p_c) > ARM_AT_TARGET_M or np.linalg.norm(_rotvec(R_t @ R_c.T)) > ARM_AT_TARGET_RAD)
 
     def wait_until(self, until, seconds, wall_timeout) -> float:
-        """Advance the episode in whole official control steps (env.step at 3 Hz), lockstep with Steward's clock."""
+        """Advance the episode in whole official control steps (env.step at 3 Hz / 5 Hz), lockstep with Steward's clock."""
         target = (self.t if until is None else until) + seconds
         deadline = time.monotonic() + wall_timeout
         while self.t < target - 1e-9:
             if self.over:
                 self._dump()
                 raise EpisodeOver(f"episode over: the official {self.max_steps} control steps are done")
-            self.finger_prev = float(np.asarray(self.obs["agent"]["qpos"], float)[self.finger_idx].mean())
+            self.finger_prev = self._finger_metric()
             moving = self._moving()
             self.obs, _r, _term, trunc, info = self.env.step(self._action())
             self.sim_steps += 1
@@ -618,11 +915,11 @@ class SimplerPort:
 
     def _dump(self, final=False):
         final = final or self.over
-        rec = {"key": self.key, "idx": self.idx, "env_name": self.ep["env_name"], "kw": self.ep["kw"],
-               "lang": self.instruction, "max_steps": self.max_steps, "control_hz": self.ep["control_freq"],
-               "steps": self.steps, "sim_steps": self.sim_steps, "step_count": STEP_COUNT,
-               "sim_t": round(self.t, 3), "n_frames": self.n_frames,
-               "telemetry_frames": self.telemetry_frames, "body": BODY["id"], "renderer": self.renderer,
+        rec = {"key": self.key, "idx": self.idx, "env_name": self.ep["env_name"], "robot": self.ep["robot"],
+               "kw": self.ep["kw"], "lang": self.instruction, "max_steps": self.max_steps,
+               "control_hz": self.ep["control_freq"], "steps": self.steps, "sim_steps": self.sim_steps,
+               "step_count": STEP_COUNT, "sim_t": round(self.t, 3), "n_frames": self.n_frames,
+               "telemetry_frames": self.telemetry_frames, "body": self.body_id, "renderer": self.renderer,
                "official_comparable": self.renderer == "native" and STEP_COUNT == "all", "wall": time.time()}
         # official score: info["success"] of the final step (the evaluator overwrites it every step until truncation)
         success = {"success": self.success_now}
@@ -636,7 +933,7 @@ class SimplerPort:
         from PIL import Image
 
         self.next_frame = self.t + self.frame_dt
-        Image.fromarray(self.image(None)[0]).resize((EVAL_W, EVAL_H)).save(
+        Image.fromarray(self.image(None)[0]).resize((self.eval_w, self.eval_h)).save(
             os.path.join(self.out, "frames", f"{self.n_frames:05d}.jpg"), quality=85)
         self.n_frames += 1
 
@@ -718,11 +1015,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--key", required=True, choices=KEYS)
     ap.add_argument("--idx", type=int, default=0, help="episode index in the official script's order")
+    ap.add_argument("--robot", choices=("auto", "google_robot", "widowx"), default=None)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=20961)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
-    bot = SimplerPort(a.key, a.idx, a.out, float(os.environ.get("SX_FRAME_DT", "0.25")))
+    bot = SimplerPort(a.key, a.idx, a.out, float(os.environ.get("SX_FRAME_DT", "0.25")), robot=a.robot)
 
     def _final(signum, frame):
         bot._dump(final=True)
@@ -734,7 +1032,7 @@ def main() -> None:
         os._exit(0)
 
     signal.signal(signal.SIGTERM, _final)
-    serve(bot, a.host, a.port, banner=f"key={a.key} idx={a.idx} body={BODY['id']} lang={bot.instruction!r}")
+    serve(bot, a.host, a.port, banner=f"key={a.key} idx={a.idx} body={bot.body_id} lang={bot.instruction!r}")
 
 
 if __name__ == "__main__":

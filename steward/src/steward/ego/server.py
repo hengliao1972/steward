@@ -77,6 +77,8 @@ def ego_api(runtime: EgoRuntime, port: int = 0, bind_wait_s: float = 0.0, *,
         routes[("GET", "/ego/camera-calibration")] = lambda q, b: runtime.camera_calibration()
         routes[("GET", "/ego/gripper-pose")] = lambda q, b: runtime.gripper_pose()
         routes[("GET", "/sensors/cameras")] = lambda q, b: runtime.capture_cameras()
+        routes[("POST", "/ego/pixel-to-3d")] = lambda q, b: runtime.pixel_to_3d(b)
+        routes[("POST", "/ego/move-tcp-delta")] = lambda q, b: runtime.move_tcp_delta(b)
     handlers = {k: guarded(k, recorded(k, v)) for k, v in routes.items()}
     match_route = ("POST", "/ego/match-face")
 

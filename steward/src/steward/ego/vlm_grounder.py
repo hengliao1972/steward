@@ -217,6 +217,8 @@ class SomBox:
     prompts: tuple[str, ...] = ()
     border_clipped: bool = False
     near_robot_base: bool = False
+    z_m: float | None = None
+    range_m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -437,6 +439,8 @@ def _draw_som_panel(
             prompts=box.prompts,
             border_clipped=box.border_clipped,
             near_robot_base=box.near_robot_base,
+            z_m=box.z_m,
+            range_m=box.range_m,
         ))
 
     scale = 1.0
@@ -822,6 +826,7 @@ class VlmGrounder:
         occluded_in_primary: set[str] | None = None,
         primary_rot_deg: int = 0,
         crop_rot_by_id: dict[str, int] | None = None,
+        timeout_s: float | None = None,
     ) -> VlmGroundResult:
         """Ground ``boxes`` visually on ``rgb`` (plus optional close-up views) via cached VLM query."""
         conf = cfg or VlmConfig.from_env()
@@ -928,9 +933,18 @@ class VlmGrounder:
                 if len(b.size_m) >= 3 and max(float(b.size_m[0]), float(b.size_m[1])) < 0.45
             ]
             size_ranks = compute_relative_size_ranks(rank_items)
+            img_h, img_w = int(rgb_u8.shape[0]), int(rgb_u8.shape[1])
             box_lines = []
             for b in boxes:
                 line = f"[{b.index}] size_m={[round(v, 3) for v in b.size_m]}"
+                if b.z_m is not None or b.range_m is not None:
+                    cx_norm = round(0.5 * float(b.bbox[0] + b.bbox[2]) / max(1, img_w), 2)
+                    cy_norm = round(0.5 * float(b.bbox[1] + b.bbox[3]) / max(1, img_h), 2)
+                    line += f", img_xy=[{cx_norm:.2f}, {cy_norm:.2f}]"
+                if b.z_m is not None:
+                    line += f", z_m={float(b.z_m):.2f}"
+                if b.range_m is not None:
+                    line += f", range_m={float(b.range_m):.2f}"
                 dx_m, dy_m, dz_m = (float(v) for v in b.size_m)
                 max_xy_m, min_xy_m = max(dx_m, dy_m), min(dx_m, dy_m)
                 hint_trusted = b.category in _TRUSTED_STRUCTURAL_HINTS
@@ -950,8 +964,6 @@ class VlmGrounder:
                     tags.append("occluded_in_main")
                 if b.entity_id in sec_eids:
                     tags.append("in_closeup_view")
-                if b.border_clipped:
-                    tags.append("clipped_edge")
                 if tags:
                     line += ", view=" + "+".join(tags)
                 box_lines.append(line)
@@ -968,22 +980,24 @@ class VlmGrounder:
                 + "Detected boxes (3D size_m=[dx, dy, dz] in metres):\n"
                 + "\n".join(box_lines)
                 + "\n\nRules:\n"
-                "1) Look strictly at each box's crop pixels AND CLOSEUP VIEW overhead shape/color FIRST, plus 3D size_m=[dx, dy, dz]. Use CLOSEUP VIEW to see the true top-down color (e.g. black vs white) and cross-section (square carton vs round bottle), and trust structural 'hint=' when present (e.g. drawer/cabinet/basket).\n"
+                "1) Look strictly at each box's crop pixels AND CLOSEUP VIEW overhead shape/color FIRST, plus 3D size_m=[dx, dy, dz] and height z_m. Use CLOSEUP VIEW to see the true top-down color (e.g. black vs white) and cross-section (square carton vs round bottle), and trust structural 'hint=' when present (e.g. drawer/cabinet/basket).\n"
                 "2) STRICT 3D GEOMETRY CHECK:\n"
                 "   - Flat wide dish/surface (dz <= 0.024m, dx/dy >= 0.09m): white/pink/ceramic circular dinner dish -> 'plate' (NEVER 'bowl' or 'ramekin'); dark/gray/metallic stove hotplate, slotted/perforated gray metal disk, heating coil, square trivet, or board -> 'burner' or 'tray' (NEVER call a metal or perforated burner disk 'plate'!).\n"
                 "   - Small flat pack (dz <= 0.025m, dx/dy < 0.09m): 'packet' or 'box' (NEVER 'can', 'bottle', 'soup', or 'juice').\n"
                 "   - Standing cylinder (0.045m <= dz <= 0.115m, max(dx, dy) < 0.085m, even if clipped thin in one axis like 0.015m): 'can' (if multiple similar-sized cans exist and label print is illegible, keep generic 'can' + accurate top/body color cue instead of guessing one brand/soup prompt; NEVER 'plate', 'packet', or 'bowl').\n"
+                "   - Small handheld cup/scoop (min(dx, dy) <= 0.11m, dz <= 0.085m, max(dx, dy) <= 0.20m): 'measuring cup' (if requested) or 'cup', NEVER large 'pot' (>=0.14m in both XY), tall 'knife block' (dz > 0.12m), or 'car wheel'.\n"
                 "   - Tall bottle or rectangular carton (dz >= 0.115m, max(dx, dy) < 0.09m): colorful rectangular carton -> matching juice/milk prompt or 'carton'; narrow-neck glass/plastic bottle -> matching bottle prompt or 'bottle' (NEVER 'can' or 'bowl'). Match by CLOSEUP VIEW top-down shape & body color!\n"
                 "   - Wide low open circular dish (0.028m <= dz <= 0.095m, max(dx, dy) >= 0.070m): dark charcoal/speckled stoneware bowl -> 'black bowl' or 'bowl' (match 'black bowl' if requested for dark speckled bowls); small white/fluted dish -> 'ramekin'. (Tall items dz >= 0.12m or furniture are NEVER 'bowl').\n"
+                "   - Compact button/knob/switch (all size_m <= 0.15m; NEVER on >=0.16m drawer/door/panel!): if tiny dark buttons (<=0.06m) are unreadable, label 'button' and note panel position (e.g. 'bottom-right button').\n"
                 "   - Dark wooden/tiered furniture/drawers (dz >= 0.06m with handles or hint=drawer/cabinet): 'drawer' or 'cabinet' (NEVER 'bowl', 'fork', 'knife', 'basket').\n"
                 "   - Large woven open container (dx,dy >= 0.13m, dz >= 0.09m): 'basket'.\n"
                 "   - Robot base/pedestal/mount/arm/gripper hardware (or near_robot_base=true): label 'robot base' or 'robot gripper'.\n"
-                "3) Prompt matching & detail: When ONE box clearly matches a Requested prompt in BOTH 3D geometry AND distinctive visual color/shape (e.g. bright orange gable-top carton, dark speckled bowl, single red soda can, woven basket), set \"label\" to THAT exact Requested prompt (do not hide it only in \"note\"); NEVER repeat one product name on multiple items. When multiple lookalike small cans (~5-8cm tall) exist with unreadable small print, keep 'can' + top/label color cue rather than guessing one brand name. If Requested prompts contains an abstract destination/marker word ('target', 'goal', 'destination', 'spot', 'marker') not matched by any other box, and a box is a small isolated visual marker/site (e.g. floating/colored sphere, dot, circle, disc, ring, or pad) that does NOT fit any physical object prompt, assign that destination prompt as its 'label'. Use 1-3 word nouns WITHOUT prepositions ('between', 'left', 'near'); omit pure walls/tabletop.\n"
-                "4) Cabinetry/appliances: label open shelves inside an open cabinet as 'cabinet shelf', distinguish 'open fridge door' vs 'closed fridge door', and 'lower cabinet' vs 'upper cabinet'.\n"
+                "3) Prompt matching & detail: When ONE box clearly matches a Requested prompt in BOTH 3D geometry AND distinctive visual color/shape (e.g. bright orange gable-top carton, dark speckled bowl, single red soda can, woven basket), set \"label\" to THAT exact Requested prompt (do not hide it only in \"note\"); NEVER repeat one product name on multiple items. When multiple lookalike small cans (~5-8cm tall) exist with unreadable small print, keep 'can' + top/label color cue rather than guessing one brand name. For 'left ...'/'right ...' prompts across 2+ peers, assign 'left ...' to smallest img_xy[0] and 'right ...' to largest img_xy[0] ONLY on that extreme item. If Requested prompts contains an abstract destination/marker word ('target', 'goal', 'destination', 'spot', 'marker') not matched by any other box, and a box is a small isolated visual marker/site (e.g. floating/colored sphere, dot, circle, disc, ring, or pad) that does NOT fit any physical object prompt, assign that destination prompt as its 'label'. Use 1-3 word nouns WITHOUT vague spatial prepositions ('between', 'near', 'beside', 'on', 'under'); omit pure walls/tabletop.\n"
+                "4) Cabinetry/appliances: open shelf -> 'cabinet shelf'; tall fridge panels (dz >= 0.70m, never deep carcass): compare panels into 'open fridge door' (protruding/angled, smaller range_m) vs 'closed fridge door' (flush); never label <=0.14m tiles/brackets as doors; horizontal under-counter pulls (dz <= 0.32m, z_m < 1.10m) -> 'drawer' (never 'cabinet face'), taller/upper (dz >= 0.38m or z_m >= 1.20m) -> 'cabinet door'/'upper cabinet'.\n"
                 "5) When multiple boxes share a category and include 'size_rank', keep 'note' strictly consistent with 'size_rank' (e.g. 'smallest', 'middle', 'largest').\n"
                 "6) Missing targets check: if ANY requested item (including abstract goal/target markers or small objects) is NOT assigned to any numbered box above, scan the FULL scene overview (including mid-air, tabletop, and corners) for any unboxed object or colored marker (e.g. small sphere, dot, circle, disc, pad, cube, toy) and list concise visual color+shape phrases in \"_missing_prompts\" (e.g. [\"blue sphere\"]).\n"
                 "Return ONLY one compact JSON object with top-level keys \"boxes\" and \"_missing_prompts\":\n"
-                "{\"boxes\": {\"1\": {\"label\": \"<verified prompt or canonical noun>\", \"color\": \"<true dominant color>\", \"note\": \"<2-4 word cue>\"}}, "
+                "{\"boxes\": {\"1\": {\"label\": \"<verified prompt or canonical noun>\", \"color\": \"<true dominant color>\", \"note\": \"<2-4 word cue mentioning handle, never write 'clipped edge'>\"}}, "
                 "\"_missing_prompts\": [\"<visual phrase for any requested item visible OUTSIDE all numbered boxes, or [] if none>\"]}."
             )
             payload: dict[str, Any] = {
@@ -1010,9 +1024,10 @@ class VlmGrounder:
             sender = self._transport or self._default_post
             raw_req = json.dumps(payload).encode("utf-8")
             sys_text = str(payload["messages"][0]["content"])
-            est_tok = len(sys_text + " " + user_text) / 3.8
+            est_tok = len(sys_text + " " + user_text) / 4.2
             lowres_max_tok = max(140.0, est_tok + 160.0)
-            deadline = time.monotonic() + max(5.0, float(conf.timeout_s))
+            eff_timeout_s = max(2.0, float(timeout_s)) if timeout_s is not None else max(5.0, float(conf.timeout_s))
+            deadline = time.monotonic() + eff_timeout_s
             best_annotations: dict[str, VlmBoxAnnotation] = {}
             best_missing: tuple[str, ...] = ()
             best_ptok = 0
@@ -1021,9 +1036,9 @@ class VlmGrounder:
             max_vlm_tries = 10
             for vlm_try in range(1, max_vlm_tries + 1):
                 rem = deadline - time.monotonic()
-                if rem <= 2.5 and vlm_try > 1 and (best_annotations or best_missing):
+                if vlm_try > 1 and (rem <= 1.0 or (rem <= 2.5 and (best_annotations or best_missing))):
                     break
-                try_timeout = (min(48.0, max(3.0, rem)) if self._transport is None else conf.timeout_s)
+                try_timeout = (min(eff_timeout_s, max(2.0, rem)) if self._transport is None else eff_timeout_s)
                 try:
                     raw_resp = sender(conf.completions_url, headers, raw_req, try_timeout)
                 except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, KeyError) as exc:
