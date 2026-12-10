@@ -3,12 +3,23 @@
 English | [中文](README.zh.md)
 
 This is an optional, additive directory, organized like `steward/npu` and `steward/rsi`. It holds robot-port
-adapters that let Steward drive two public manipulation benchmarks:
+adapters that let Steward drive public manipulation benchmarks:
 
 | Benchmark | Robot | Simulator | Adapter |
 |---|---|---|---|
 | RoboCasa | PandaOmron (mobile base, Panda arm) | MuJoCo (robosuite) | [`robocasa/`](robocasa/) |
 | SimplerEnv | Google robot (fixed base, 7-DoF arm) | SAPIEN 2 (ManiSkill2 real2sim) | [`simplerenv/`](simplerenv/) |
+| CALVIN (env D) | Franka Panda (table-mounted) | PyBullet | [`robot_ports/`](robot_ports/) |
+| LIBERO | MountedPanda | MuJoCo (robosuite) | [`robot_ports/`](robot_ports/) |
+| LIBERO-Plus | MountedPanda | MuJoCo (robosuite) | [`robot_ports/`](robot_ports/) |
+| LIBERO-PRO | MountedPanda | MuJoCo (robosuite) | [`robot_ports/`](robot_ports/) |
+| VLABench | Franka | MuJoCo (dm_control) | [`robot_ports/`](robot_ports/) |
+| ManiSkill2 0.5 | Franka Panda | SAPIEN 2 | [`robot_ports/`](robot_ports/) |
+| ManiSkill3 | Franka Panda | SAPIEN 3 | [`robot_ports/`](robot_ports/) |
+| MetaWorld v3 | Sawyer (mocap hand) | MuJoCo | [`robot_ports/`](robot_ports/) |
+| RoboTwin 2.0 | ALOHA AgileX (dual-arm Piper) | SAPIEN 3 | [`robot_ports/`](robot_ports/) |
+| ALOHA (gym-aloha) | ViperX 300s (dual-arm, port only) | MuJoCo (dm_control) | [`robot_ports/`](robot_ports/) |
+| MolmoSpaces | Franka FR3 | MuJoCo | [`robot_ports/`](robot_ports/) |
 
 Each adapter starts the benchmark's own environment and serves Steward's robot-port HTTP API (`/identity`,
 `/sensors`, `/command`, ...) on top of it, and reports the benchmark's own success signal. Outside teams run
@@ -20,23 +31,27 @@ Steward against that port and judge the results themselves.
   stay as they are. One commit lets `steward ego --body` load a body generated from a benchmark robot's own model
   files (`steward/src/steward/ego`, `embodiments.py`). This directory adds the adapters (robot ports), their setup
   and run scripts, an optional renderer and data files.
-- Benchmark settings are the official ones: RoboCasa's own `create_env` and evaluation split, SimplerEnv's official
-  task configs. The adapters do not tune scenes, seeds, control rates or success checks.
-- Both benchmark robots are added as Steward bodies the way Steward adds a body: a profile generated from the
-  benchmark's own model files, registered beside the existing bodies and selected with `steward ego --body`. No body
-  number is typed by hand. Each adapter README states which body id its port presents.
+- Benchmark settings are the official ones across all 13 adapters: official scenes, task configs, initial states /
+  evaluation splits, camera resolutions, controllers, horizons and success checks. The adapters do not tune scenes,
+  seeds, control rates or success checks.
+- Benchmark robots with a Steward body (12 of the 13 benchmarks; only ALOHA VX300s remains port-only because Steward's
+  generated-body loader supports single-arm `grid` and dual-arm AgileX `piper` bodies) are added the way Steward adds a
+  body: a profile generated from the benchmark's own model files, registered beside the existing bodies and selected
+  with `steward ego --body`. No body number is typed by hand. Each adapter README states which body id its port presents.
 
 ## Backend matrix
 
-Physics runs on the CPU in both simulators. Two renderers are available per adapter:
+For all 13 adapters (RoboCasa, SimplerEnv, and the 11 ports in [`robot_ports/`](robot_ports/)), physics runs on the CPU
+and a unified `STEWARD_BENCH_RENDERER` selector switches between four renderer modes (see
+[`robot_ports/setup.md`](robot_ports/setup.md) and [`robot_ports/MEASURED.md`](robot_ports/MEASURED.md) for the full
+13-benchmark matrix and 8-card NPU host layout):
 
-- native: the benchmark's own renderer (MuJoCo for RoboCasa, SAPIEN 2 for SimplerEnv), on a GPU or, with
-  software OpenGL/Vulkan, on the CPU. This is the default and the setting comparable with official numbers.
-- `npu_tex`: the NPU renderer already in this repository (`steward/npu`, `steward_npu.renderer_tex`), selected with
-  `STEWARD_BENCH_RENDERER=npu_tex`. RoboCasa uses it as it is; for SimplerEnv this directory adds the missing live SAPIEN 2
-  scene source (`simplerenv/npu_renderer/`) on top of the same renderer. Its images differ from the native
-  renderer's, so results with it are not comparable with official native-renderer numbers and are reported
-  separately.
+- `native` (default): the benchmark's own renderer (MuJoCo EGL/OSMesa, SAPIEN 2/3 Vulkan/lavapipe, PyBullet). This is the setting comparable with official numbers.
+- `npu_tex` (T2, NPU rendering acceleration operators): unlit textured clay + metric depth via `steward_npu.renderer_tex` (Ascend C `npu_ascriptor_t2`, vendored in `steward/npu`).
+- `tex_lit` (T3, NPU rendering acceleration operators): lit Blinn-Phong + shadows + metric depth via self-contained PyTorch NPU rasterizers (`_sapien2_lit.py`, `sapien3_renderer.py`, `calvin_renderer.py`, and vendored `steward/npu/ascendsim/common/tex_lit` for MuJoCo ports).
+- `module.path:factory_fn`: plugin hook for external lit or neural renderers without modifying any port.
+
+Both `npu_tex` and `tex_lit` images differ from native renderers, so results taken with them are reported separately.
 
 "NPU host" means the whole stack runs on an Ascend (aarch64) host; SAM 3 segmentation runs on the NPU there.
 
@@ -55,8 +70,9 @@ differ from native ones by design, so scores taken with it are reported separate
 
 ## What stock Steward scores through these adapters
 
-Steward's skills, perception and prompts as they are, driven through these adapters on the benchmarks' official
-episodes. Success is the benchmark's own check, as the adapter reports it. The brain was `deepseek-flash` at low
+Steward's skills, perception and prompts as they are, driven through the RoboCasa and SimplerEnv adapters on the
+benchmarks' official episodes (see [`robot_ports/MEASURED.md`](robot_ports/MEASURED.md) for the 11 ports in
+`robot_ports/`). Success is the benchmark's own check, as the adapter reports it. The brain was `deepseek-flash` at low
 reasoning effort; no episode was stopped by a model-call or wall-clock limit.
 
 Steward's runtime keeps the simulator running while the model thinks and while it observes: before its first arm
@@ -110,6 +126,12 @@ with the native renderer and with `STEWARD_BENCH_RENDERER=npu_tex` side by side:
 Depth is valid on 100 % of pixels for every camera on both renderers, and the per-camera depth ranges agree
 between the two to within 1-5 mm. The RoboCasa panels are one realized episode, recorded once and rebuilt for
 the second renderer with the port's `--replay`.
+
+All 13 benchmarks on one NPU host, first official camera of the first frame of the connection check (`run_smoke.sh`),
+with the native renderer and the two NPU rendering acceleration operators, T2 (`npu_tex`) and T3 (`tex_lit`). The
+MetaWorld T2/T3 panels have no sky behind the scene, which the native renderer draws grey.
+
+![13 benchmarks, native, T2 and T3](figures/benchmarks_native_t2_t3.jpg)
 
 ## Setup per backend
 

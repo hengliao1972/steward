@@ -1,0 +1,16 @@
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2/aarch64-linux/ascend_toolkit_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2/aarch64-linux/ascend_toolkit_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+[vlm_grounder] cam=robot0_agentview_left boxes=12 ptok=2654 tries=1 grounded={'e:19': 'burner(black)', 'e:7': 'microwave(black)', 'e:2': 'lower cabinet(dark blue)', 'e:17': 'cabinet door(dark blue)', 'e:5': 'drawer(dark blue)', 'e:32': 'drawer handle(brass)', 'e:33': 'drawer handle(brass)', 'e:31': 'drawer handle(brass)', 'e:18': 'drawer(dark blue)', 'e:20': 'left drawer(dark blue)', 'e:14': 'cabinet side(dark blue)', 'e:29': 'drawer handle(brass)'} missing=[]
+[vlm_grounder] cam=robot0_agentview_left boxes=12 ptok=1936 tries=1 grounded={'e:10': 'cabinet(black)', 'e:11': 'cabinet shelf(white)', 'e:6': 'counter(beige)', 'e:4': 'toaster(white)', 'e:21': 'toast(gray)', 'e:25': 'toast(gray)', 'e:30': 'toaster side(beige)', 'e:22': 'robot gripper(white)', 'e:24': 'toast(gray)', 'e:8': 'drawer(dark blue)', 'e:15': 'left drawer(dark blue)', 'e:16': 'lower cabinet(dark blue)'} missing=[]
+[vlm_grounder] cam=robot0_agentview_right boxes=9 ptok=1799 tries=1 grounded={'e:3': 'cabinet(black)', 'e:35': 'handle(white)', 'e:2': 'left drawer(black)', 'e:28': 'robot arm(gray)', 'e:36': 'handle(gray)', 'e:34': 'button(black)', 'e:12': 'countertop(white)', 'e:13': 'burner(black)', 'e:9': 'cabinet(black)'} missing=[]
+{"egoApi": "http://127.0.0.1:27965", "robot": "http://127.0.0.1:27960"}
+[vlm_grounder] cam=robot0_agentview_left boxes=12 error=TimeoutError: timed out
+[vlm_grounder] cam=robot0_agentview_right boxes=1 ptok=1456 tries=1 grounded={'e:13': 'left drawer(dark blue)'} missing=[]
+[vlm_grounder] cam=robot0_agentview_left boxes=12 ptok=2329 tries=1 grounded={'e:48': 'drawer(dark blue)', 'e:11': 'cutting board(light brown)', 'e:6': 'counter(white)', 'e:61': 'outlet(gray)', 'e:38': 'counter(light gray)', 'e:53': 'cabinet(dark blue)', 'e:13': 'left drawer(dark blue)', 'e:39': 'cabinet(dark blue)', 'e:42': 'cabinet door(dark blue)', 'e:34': 'button(white)', 'e:54': 'right drawer(dark blue)', 'e:60': 'robot arm(dark gray)'} missing=[]
+[vlm_grounder] cam=robot0_agentview_right boxes=3 ptok=1545 tries=1 grounded={'e:42': 'left drawer(dark blue)', 'e:39': 'cabinet door(dark blue)', 'e:60': 'drawer handle(gold)'} missing=[]

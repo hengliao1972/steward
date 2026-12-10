@@ -26,6 +26,7 @@ import urllib.request
 from pathlib import Path
 
 from .config import Config
+from .openai_bridge import install_harness_model_patch
 
 SCENARIO = "toy-assembly"
 PORT_STRIDE = 10
@@ -105,6 +106,7 @@ class EpisodePlan:
     build_cmd: list[str]
     up_cmd: list[str]
     task_file: Path
+    harness_patch: str = ""  # home-level cordis.patch.yml written into the per-episode Harness copy
 
     def to_dict(self) -> dict:
         """JSON-ready plan with secret-looking environment values redacted."""
@@ -284,6 +286,12 @@ class Episode:
                 self.save_meta(status="error", error=f"robot harness template has no profiles/ego: {template}")
                 return
             copy_harness(template, p.harness_home)
+            if p.harness_patch:
+                try:
+                    install_harness_model_patch(p.harness_home, p.harness_patch)
+                except (OSError, RuntimeError) as error:
+                    self.save_meta(status="error", error=str(error))
+                    return
         if not self._build():
             return
         if self.stop.is_set():

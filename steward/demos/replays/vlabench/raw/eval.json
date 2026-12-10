@@ -1,0 +1,9 @@
+{
+ "horizon_steps": 200,
+ "lang": "Put the ironman into the giftbox_seen",
+ "steps": 55,
+ "success_ever": true,
+ "success_now": true,
+ "success_step": 55,
+ "task": "select_toy"
+}

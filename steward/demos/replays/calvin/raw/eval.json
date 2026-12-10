@@ -1,0 +1,9 @@
+{
+ "horizon_steps": 360,
+ "lang": "grasp and lift the red block",
+ "steps": 35,
+ "success_ever": true,
+ "success_now": true,
+ "success_step": 35,
+ "task": "lift_red_block_table"
+}

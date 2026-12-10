@@ -1,0 +1,1 @@
+{"t": 1796798315.8831222, "path": "/v1/chat/completions", "model": "deepseek-flash", "usage": {"prompt_tokens": 2071, "completion_tokens": 2657, "total_tokens": 4728, "prompt_tokens_details": {"cached_tokens": 1920}, "completion_tokens_details": {"reasoning_tokens": 2500}, "prompt_cache_hit_tokens": 1920, "prompt_cache_miss_tokens": 151}}

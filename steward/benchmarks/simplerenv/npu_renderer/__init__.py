@@ -47,34 +47,39 @@ def _intrinsics(camera):
 
 
 class Renderer:
-    """One renderer for a live environment: every official camera of ``sim`` is served."""
+    """One renderer for a live SAPIEN 2 environment: serves T2 (``npu_tex``) and T3 (``tex_lit``)."""
 
-    def __init__(self, sim, *, cull=1.0):
+    def __init__(self, sim, *, mode="npu_tex", benchmark="simplerenv", cull=1.0, cameras=None):
         self.sim = sim
+        self.mode = mode
+        self.benchmark = benchmark
         scene = sim._scene
         root = Path(tempfile.mkdtemp(prefix="sx_npu_render_", dir=os.environ.get("SX_NPU_RENDER_WORK")))
         self.root = root
         # the loader checks that meta.json names this episode, and keeps the pack format tag
         task, name = "live", "live_000"
-        self.episode_id = f"live/{task}/{name}"
+        self.episode_id = f"live/{task}/{name}" if benchmark == "simplerenv" else f"{task}/{name}"
         pairs, scenes = root / "pairs", root / "scenes"
         src, dst = pairs / self.episode_id, scenes / self.episode_id
         src.mkdir(parents=True)
-        self.geometry = Geometry(scene)
-        cameras = {uid: handle.camera for uid, handle in sim._cameras.items()}
-        first_uid, first = next(iter(cameras.items()))
-        # one native capture at setup: the albedo of the textured parts (SAPIEN cannot read a texture back)
-        scene.update_render()
-        first.take_picture()
-        segmentation = first.get_uint32_texture("Segmentation")[..., 1].astype(np.uint16)
-        albedo = first.get_albedo_rgba()[..., :3].astype(np.float64)
-        self.geometry.accumulate_albedo(segmentation, albedo)
+        self.geometry = Geometry(scene, benchmark=benchmark)
+        cam_handles = cameras if cameras is not None else sim._cameras
+        self._cam_handles = cam_handles
+        cam_objs = {uid: handle.camera for uid, handle in cam_handles.items()}
+        first_uid, first = next(iter(cam_objs.items()))
+        if benchmark == "simplerenv":
+            # one native capture at setup: the albedo of the textured parts (SAPIEN cannot read a texture back)
+            scene.update_render()
+            first.take_picture()
+            segmentation = first.get_uint32_texture("Segmentation")[..., 1].astype(np.uint16)
+            albedo = first.get_albedo_rgba()[..., :3].astype(np.float64)
+            self.geometry.accumulate_albedo(segmentation, albedo)
         pack = self.geometry.finish(first.near)
         np.savez_compressed(src / "pack.npz", **pack)
         np.save(src / "ent_pose.npy", self.geometry.poses()[None].astype(np.float32))
         K = np.asarray(first.get_intrinsic_matrix(), np.float64)
-        meta = dict(format="bench_pairs-simplerenv-1", task=task, mode="live", ep=0, name=name,
-                    num_frames=1, robot=sim.robot_uid,
+        meta = dict(format=f"bench_pairs-{benchmark}-1", task=task, mode="live", ep=0, name=name,
+                    num_frames=1, robot=getattr(sim, "robot_uid", "panda"),
                     cam=dict(name=first_uid, width=int(first.width), height=int(first.height), K=K.tolist(),
                              near=float(first.near), far=float(first.far)),
                     entities=self.geometry.ents, tris=int(len(pack["F"])), verts=int(len(pack["V"])),
@@ -82,29 +87,46 @@ class Renderer:
                                  K=K.tolist(), sim_step=0)])
         (src / "meta.json").write_text(json.dumps(meta))
         dst.mkdir(parents=True)
-        checks = _materials.export(sim, str(src), str(dst), meta)
+        checks = _materials.export(sim, str(src), str(dst), meta, benchmark=benchmark)
         if not checks.get("ok"):
             raise RuntimeError(f"scene export does not match the geometry pack: {checks}")
-        asset_dir, description_dir = _asset_dirs()
-        _textures.resolve(str(dst), str(asset_dir), str(description_dir), str(scenes / "_textures"))
+        if benchmark == "simplerenv":
+            asset_dir, description_dir = _asset_dirs()
+            _textures.resolve(str(dst), str(asset_dir), str(description_dir), str(scenes / "_textures"))
+        else:
+            _textures.resolve_maniskill2(str(dst), str(scenes / "_textures"))
         self.actor_ids = np.concatenate([[0], [int(e["sim_id"]) for e in self.geometry.ents]]).astype(np.int32)
-        self.intrinsics = {uid: _intrinsics(camera) for uid, camera in cameras.items()}
+        self.intrinsics = {uid: _intrinsics(camera) for uid, camera in cam_objs.items()}
         # one worker per image size: a worker renders a single resolution
         sizes = {}
-        for uid, camera in cameras.items():
+        for uid, camera in cam_objs.items():
             sizes.setdefault((int(camera.height), int(camera.width)), []).append(uid)
 
-        import steward_npu
-        from steward_npu.renderer_tex import paths
+        npu_src = os.environ.get("STEWARD_NPU_SRC")
+        vendor = os.environ.get("STEWARD_NPU_TEX_VENDOR")
+        if not npu_src:
+            cand = Path(__file__).resolve().parents[3] / "npu" / "src"
+            if cand.is_dir():
+                npu_src = str(cand)
+        if not npu_src or not vendor:
+            if npu_src and npu_src not in sys.path:
+                sys.path.insert(0, npu_src)
+            import steward_npu
+            from steward_npu.renderer_tex import paths
+
+            npu_src = npu_src or str(Path(steward_npu.__file__).resolve().parents[1])
+            vendor = vendor or str(paths.vendor_dir())
 
         # the sidecar starts under its own python, so it is told where steward_npu is
-        os.environ.setdefault("STEWARD_NPU_SRC", str(Path(steward_npu.__file__).resolve().parents[1]))
+        os.environ.setdefault("STEWARD_NPU_SRC", npu_src)
         os.environ.setdefault("STEWARD_NPU_PYTHON", sys.executable)
+        far_clip = float(first.far) if benchmark == "maniskill2" else 0.0
         self.bridges, self.runtime = {}, {}
         for (height, width), uids in sizes.items():
             init = {"pairs_root": str(pairs), "scenes_root": str(scenes), "episode_id": self.episode_id,
+                    "benchmark": benchmark, "mode": mode, "far": far_clip,
                     "cameras": uids, "height": height, "width": width, "cull": cull,
-                    "texture_map": None, "vendor": str(paths.vendor_dir()),
+                    "texture_map": None, "vendor": vendor,
                     "intrinsics": {uid: self.intrinsics[uid] for uid in uids}}
             bridge = Bridge(str(Path(__file__).with_name("run_worker.sh")), init)
             for uid in uids:
@@ -120,7 +142,7 @@ class Renderer:
         poses = self.geometry.poses()
         views = {}
         for name in bridge.cameras:
-            camera = self.sim._cameras[name].camera
+            camera = self._cam_handles[name].camera
             views[name] = {"intrinsics": _intrinsics(camera),
                            "world_from_camera": (np.asarray(camera.get_model_matrix(), np.float64)
                                                  @ GL_TO_CV).tolist()}

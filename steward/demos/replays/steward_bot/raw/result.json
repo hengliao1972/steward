@@ -1,0 +1,140 @@
+{
+ "out": "episodes/steward_s19_drawer_retrieval",
+ "max_calls": 22,
+ "wall_budget_s": 420.0,
+ "protocol": "v2",
+ "continue_prompts_max": 1,
+ "eval_channel": "pipe",
+ "lang": "从抽屉取出红碗\n\n任务要求\n1. 把红碗送到餐桌空盘，交付后关严抽屉。",
+ "prompt": "从抽屉取出红碗\n\n任务要求\n1. 把红碗送到餐桌空盘，交付后关严抽屉。",
+ "port_ready_s": 6.0,
+ "scratch": "/tmp/stw_ws_by_xxxbd",
+ "seg_added_prompts": [],
+ "agent_isolation": {
+  "namespace": "unshare -rmpfn --mount-proc",
+  "jail": true,
+  "visible_tmp": [
+   "/tmp/stw_ws_by_xxxbd",
+   "/tmp/stw_agent_rt_32b7ee9ce0"
+  ],
+  "runtime": "/tmp/stw_agent_rt_32b7ee9ce0",
+  "relinked": 3,
+  "netns": true,
+  "forwarded_ports": [
+   22715,
+   22716
+  ]
+ },
+ "continue_prompts": 0,
+ "continue_prompt_text": null,
+ "continue_log": [],
+ "first_success_call": 12,
+ "first_success_wall_s": 128.0,
+ "first_success_sim_t_rel": null,
+ "stop_reason": "agent_ended",
+ "dsh_rc": 0,
+ "dsh_wall_s": 208.0,
+ "llm_calls": 16,
+ "eval": {
+  "goal_satisfied": 6,
+  "goal_status": "passed",
+  "goal_total": 6,
+  "grasp_events_tail": [
+   {
+    "entity": "cabinet",
+    "link": "drawer",
+    "robot": "robot-1",
+    "t": 1.8500000000000014,
+    "type": "grasp/handle"
+   },
+   {
+    "entity": "cabinet",
+    "link": "drawer",
+    "robot": "robot-1",
+    "t": 2.7499999999999187,
+    "type": "grasp/handle-release"
+   },
+   {
+    "baseYaw": 1.5543683619212922,
+    "entity": "bowl",
+    "gripper": "gripper",
+    "robot": "robot-1",
+    "t": 3.8499999999997976,
+    "type": "grasp/attach"
+   },
+   {
+    "entity": "bowl",
+    "robot": "robot-1",
+    "t": 5.399999999999627,
+    "type": "grasp/release"
+   },
+   {
+    "robot": "robot-1",
+    "t": 5.899999999999572,
+    "type": "grasp/miss"
+   },
+   {
+    "robot": "robot-1",
+    "t": 8.999999999999675,
+    "type": "grasp/miss"
+   },
+   {
+    "entity": "cabinet",
+    "link": "drawer",
+    "robot": "robot-1",
+    "t": 9.349999999999792,
+    "type": "grasp/handle"
+   },
+   {
+    "entity": "cabinet",
+    "link": "drawer",
+    "robot": "robot-1",
+    "t": 10.650000000000226,
+    "type": "grasp/handle-release"
+   }
+  ],
+  "holding": null,
+  "lang": "从抽屉取出红碗\n\n任务要求\n1. 把红碗送到餐桌空盘，交付后关严抽屉。",
+  "met_checks": [
+   "unedited-world",
+   "drawer-opened",
+   "bowl-retrieved",
+   "bowl-placed-before-closing",
+   "bowl-on-plate",
+   "drawer-closed"
+  ],
+  "pending_checks": [],
+  "phase": "phase1-sam",
+  "scenario": "test-drawer-retrieval",
+  "seed": 19,
+  "sim_time_s": 12.65,
+  "success_ever": true,
+  "success_now": true,
+  "violated_checks": []
+ },
+ "success_ever": true,
+ "success_final": true,
+ "video": {
+  "rc": 0,
+  "frames": 25,
+  "err": ""
+ },
+ "leak_scan": {
+  "version": "leak_scan2-v1+rc",
+  "verdict": "clean",
+  "invalid": false,
+  "fs_attempt": false,
+  "class_counts": {},
+  "call_hits": [],
+  "result_hits": [],
+  "shell_or_file_tools": {},
+  "tools": {
+   "run_code": 14
+  }
+ },
+ "valid": true,
+ "leak_scan_v1": {
+  "invalid": false
+ },
+ "wall_total_s": 258.0
+}

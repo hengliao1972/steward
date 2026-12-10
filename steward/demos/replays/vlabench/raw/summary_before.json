@@ -1,0 +1,259 @@
+{
+ "version": 4,
+ "t": 2.0,
+ "self": {
+  "base": "fixed in place: this robot cannot move its base (navigate is refused); it turns its arm about where it stands and works only within the arm's reach from here; its cameras do not turn with the arm, so there is no look_around",
+  "x": 0.0,
+  "y": 0.0,
+  "yawDeg": 0.0,
+  "holding": null,
+  "holdingByGripper": {},
+  "joints": {
+   "lift": 0.432,
+   "reach": 0.23,
+   "wrist_yaw": 0.0,
+   "wrist_roll": -0.007,
+   "wrist_pitch": -0.057
+  }
+ },
+ "objects": [
+  {
+   "id": "e:1",
+   "category": "counter",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "counter": 0.92,
+    "table": 0.404
+   },
+   "position": [
+    0.433,
+    -0.0,
+    -0.02
+   ],
+   "yawDeg": -0.0,
+   "uncertaintyM": 0.0116,
+   "sizeM": [
+    1.111,
+    1.098,
+    0.004
+   ],
+   "extentM": [
+    1.111,
+    1.098,
+    0.004
+   ],
+   "topM": -0.02,
+   "bottomM": -0.02,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "support-surface"
+   ],
+   "color": "tan",
+   "prompts": [
+    "desk",
+    "table",
+    "counter"
+   ],
+   "notes": "clipped edge counter",
+   "vlmVerified": true,
+   "role": "counter",
+   "roleConfidence": 0.695
+  },
+  {
+   "id": "e:2",
+   "category": "giftbox",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "box": 0.68,
+    "giftbox_seen": 0.32,
+    "giftbox": 0.92
+   },
+   "position": [
+    0.559,
+    -0.066,
+    0.062
+   ],
+   "yawDeg": 82.8,
+   "uncertaintyM": 0.0118,
+   "sizeM": [
+    0.183,
+    0.183,
+    0.146
+   ],
+   "extentM": [
+    0.183,
+    0.183,
+    0.146
+   ],
+   "topM": 0.136,
+   "bottomM": -0.011,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "red",
+   "interiorZM": -0.011,
+   "rimM": 0.136,
+   "prompts": [
+    "box",
+    "giftbox seen",
+    "giftbox"
+   ],
+   "notes": "patterned gift box",
+   "vlmVerified": true,
+   "role": "giftbox",
+   "roleConfidence": 0.92
+  },
+  {
+   "id": "e:3",
+   "category": "warrior_figure",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "figure": 1.0,
+    "warrior_figure": 0.92
+   },
+   "position": [
+    0.559,
+    0.291,
+    0.132
+   ],
+   "yawDeg": 65.1,
+   "uncertaintyM": 0.0106,
+   "sizeM": [
+    0.114,
+    0.06,
+    0.266
+   ],
+   "extentM": [
+    0.114,
+    0.06,
+    0.266
+   ],
+   "topM": 0.265,
+   "bottomM": -0.001,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "black",
+   "prompts": [
+    "figure",
+    "warrior figure"
+   ],
+   "notes": "largest action figure",
+   "vlmVerified": true,
+   "role": "figure",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:4",
+   "category": "ironman",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "figure": 1.0,
+    "ironman": 0.92
+   },
+   "position": [
+    0.241,
+    0.288,
+    0.101
+   ],
+   "yawDeg": -53.1,
+   "uncertaintyM": 0.0093,
+   "sizeM": [
+    0.074,
+    0.058,
+    0.21
+   ],
+   "extentM": [
+    0.074,
+    0.058,
+    0.21
+   ],
+   "topM": 0.206,
+   "bottomM": -0.004,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "red",
+   "prompts": [
+    "figure",
+    "ironman"
+   ],
+   "notes": "middle armored figure",
+   "vlmVerified": true,
+   "role": "figure",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:5",
+   "category": "cheetah_figure",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "figure": 1.0,
+    "cheetah_figure": 0.92
+   },
+   "position": [
+    0.243,
+    -0.203,
+    0.052
+   ],
+   "yawDeg": 27.3,
+   "uncertaintyM": 0.0114,
+   "sizeM": [
+    0.061,
+    0.035,
+    0.111
+   ],
+   "extentM": [
+    0.061,
+    0.035,
+    0.111
+   ],
+   "topM": 0.107,
+   "bottomM": -0.004,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "orange",
+   "prompts": [
+    "figure",
+    "cheetah figure"
+   ],
+   "notes": "smallest animal figure",
+   "vlmVerified": true,
+   "role": "figure",
+   "roleConfidence": 1.0
+  }
+ ],
+ "dropped": [],
+ "currentSkill": null,
+ "perception": "rgbd-segmenter",
+ "runtimeError": null,
+ "faceCaptureError": null,
+ "segmentation": {
+  "frames": 3,
+  "cached": 0,
+  "skipped": 0,
+  "failures": 0,
+  "lastSeconds": 0.17,
+  "lastError": null
+ }
+}

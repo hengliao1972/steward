@@ -1,0 +1,24 @@
+{
+ "key": "coke_h",
+ "idx": 0,
+ "env_name": "GraspSingleOpenedCokeCanInScene-v0",
+ "kw": {
+  "lr_switch": true,
+  "urdf_version": null
+ },
+ "lang": "pick coke can",
+ "max_steps": 80,
+ "control_hz": 3,
+ "steps": 28,
+ "sim_steps": 28,
+ "step_count": "motion",
+ "sim_t": 9.333,
+ "n_frames": 29,
+ "telemetry_frames": 0,
+ "body": "simplerenv-google-robot",
+ "renderer": "npu_tex",
+ "official_comparable": false,
+ "wall": 1796798108.5179858,
+ "success": true,
+ "final": true
+}

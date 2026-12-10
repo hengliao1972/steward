@@ -121,3 +121,38 @@ def test_place_keeps_its_load_unless_release_position_is_measured(monkeypatch, f
         with pytest.raises(SkillFailed, match='release'):
             executor._place(Job('j', 'place', 'r'), plan)
         assert {'gripper': 'open'} not in commands
+
+
+def test_place_reports_the_posterior_look_before_the_placement_evidence(monkeypatch):
+    """The look taken after the release precedes the evidence report, and its observed pose
+    replaces the unverified-release wording on the job."""
+    state = {'stamp': 0., 'joints': {'lift': .85, 'reach': .3}, 'odometry': {'x': 0., 'y': 0., 'yaw': 0.}}
+    commands, order = [], []
+
+    def tick():
+        state['stamp'] += .04
+        state['joints']['lift'] = .85
+        return state
+
+    executor = SkillExecutor(commands.append, lambda: state, lambda eid: eid,
+                             MotionConfig(release_settle_s=.12),
+                             posterior=lambda oid, plan: (order.append('posterior'),
+                                 {'observed': True, 'p': [.6, 0., .78], 'predictedSpot': None})[1],
+                             placement_evidence=lambda eid: (order.append('placement'),
+                                 {'ok': None, 'status': 'unknown', 'entity': eid,
+                                  'reason': 'no independent post-release observation'})[1])
+    executor._setpoints = {'lift': .85, 'reach': .3}
+    monkeypatch.setattr(executor, '_tick', tick)
+    for name in ('_dock', '_restore_planned_reach', '_align_lateral', '_reach_out', '_reach_over',
+                 '_wait', '_exit_long_reach', '_backoff', '_translate_to', '_set_joint', '_ramp_joint'):
+        monkeypatch.setattr(executor, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(executor, '_over_support', lambda plan: True)
+    plan = {'spot': [.6, 0, .85], 'lift': .85, 'object': 'piece', 'support': 'table',
+            'turnLift': .6, 'wristRoll': 0.0}
+    job = Job('j', 'place', 'r')
+    executor._place(job, plan)
+    assert order == ['posterior', 'placement']  # the look precedes the evidence report
+    assert {'gripper': 'open'} in commands  # the release itself is untouched
+    assert job.posterior['observed'] is True and job.posterior['p'][2] == pytest.approx(.78)
+    assert 'unverified' not in job.message
+    assert 'observed at' in job.message

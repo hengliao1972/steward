@@ -1,0 +1,9 @@
+{
+ "horizon_steps": 50,
+ "lang": "pick up the red cube and stack it on the green cube",
+ "steps": 32,
+ "success_ever": true,
+ "success_now": true,
+ "success_step": 32,
+ "task": null
+}

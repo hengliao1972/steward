@@ -1,0 +1,493 @@
+{
+ "version": 3,
+ "t": 0.25,
+ "self": {
+  "base": "fixed in place: this robot cannot move its base (navigate is refused); it turns its arm about where it stands and works only within the arm's reach from here; its cameras do not turn with the arm, so there is no look_around",
+  "x": 0.0,
+  "y": 0.0,
+  "yawDeg": 0.0,
+  "holding": null,
+  "holdingByGripper": {},
+  "joints": {
+   "lift": 0.262,
+   "reach": 0.449,
+   "wrist_yaw": 0.0,
+   "wrist_roll": 0.003,
+   "wrist_pitch": -0.053
+  }
+ },
+ "objects": [
+  {
+   "id": "e:1",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    0.695,
+    -0.241,
+    0.117
+   ],
+   "yawDeg": 11.3,
+   "uncertaintyM": 0.0088,
+   "sizeM": [
+    0.263,
+    0.186,
+    0.195
+   ],
+   "extentM": [
+    0.263,
+    0.186,
+    0.195
+   ],
+   "topM": 0.215,
+   "bottomM": 0.02,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "dark brown",
+   "prompts": [
+    "cabinet",
+    "drawer",
+    "box"
+   ],
+   "notes": "large dark cabinet",
+   "vlmVerified": true,
+   "role": "cabinet",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:2",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    0.734,
+    -0.192,
+    0.062
+   ],
+   "yawDeg": -25.3,
+   "uncertaintyM": 0.009,
+   "sizeM": [
+    0.226,
+    0.032,
+    0.099
+   ],
+   "extentM": [
+    0.226,
+    0.032,
+    0.099
+   ],
+   "topM": 0.112,
+   "bottomM": 0.013,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "gray",
+   "prompts": [
+    "drawer"
+   ],
+   "notes": "larger drawer",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:3",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    0.736,
+    -0.194,
+    0.175
+   ],
+   "yawDeg": -25.3,
+   "uncertaintyM": 0.0088,
+   "sizeM": [
+    0.226,
+    0.031,
+    0.077
+   ],
+   "extentM": [
+    0.226,
+    0.031,
+    0.077
+   ],
+   "topM": 0.213,
+   "bottomM": 0.136,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "gray",
+   "prompts": [
+    "drawer"
+   ],
+   "notes": "smaller drawer",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:4",
+   "category": "bowl",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "plate": 1.0,
+    "bowl": 0.92,
+    "black_bowl": 0.88
+   },
+   "position": [
+    0.472,
+    0.318,
+    0.016
+   ],
+   "yawDeg": -16.0,
+   "uncertaintyM": 0.0106,
+   "sizeM": [
+    0.103,
+    0.096,
+    0.043
+   ],
+   "extentM": [
+    0.103,
+    0.096,
+    0.043
+   ],
+   "topM": 0.038,
+   "bottomM": -0.005,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "black",
+   "interiorZM": -0.006,
+   "rimM": 0.038,
+   "prompts": [
+    "plate",
+    "black bowl"
+   ],
+   "notes": "dark speckled bowl",
+   "vlmVerified": true,
+   "role": "plate",
+   "roleConfidence": 0.521
+  },
+  {
+   "id": "e:5",
+   "category": "bowl",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "plate": 1.0,
+    "bowl": 0.92
+   },
+   "position": [
+    0.599,
+    0.201,
+    0.016
+   ],
+   "yawDeg": 2.9,
+   "uncertaintyM": 0.0101,
+   "sizeM": [
+    0.099,
+    0.084,
+    0.043
+   ],
+   "extentM": [
+    0.099,
+    0.084,
+    0.043
+   ],
+   "topM": 0.037,
+   "bottomM": -0.006,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "dark gray",
+   "interiorZM": -0.006,
+   "rimM": 0.037,
+   "prompts": [
+    "plate",
+    "bowl"
+   ],
+   "notes": "speckled bowl",
+   "vlmVerified": true,
+   "role": "plate",
+   "roleConfidence": 0.521
+  },
+  {
+   "id": "e:7",
+   "category": "ramekin",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "plate": 1.0,
+    "ramekin": 0.92
+   },
+   "position": [
+    0.464,
+    0.19,
+    0.012
+   ],
+   "yawDeg": -3.2,
+   "uncertaintyM": 0.0107,
+   "sizeM": [
+    0.082,
+    0.077,
+    0.036
+   ],
+   "extentM": [
+    0.082,
+    0.077,
+    0.036
+   ],
+   "topM": 0.03,
+   "bottomM": -0.006,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "white",
+   "interiorZM": -0.005,
+   "rimM": 0.03,
+   "prompts": [
+    "plate",
+    "ramekin"
+   ],
+   "notes": "white fluted ramekin",
+   "vlmVerified": true,
+   "role": "plate",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:8",
+   "category": "burner",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "picture": 0.6316,
+    "wall": 0.3684,
+    "burner": 0.92
+   },
+   "position": [
+    0.399,
+    -0.13,
+    0.016
+   ],
+   "yawDeg": 89.3,
+   "uncertaintyM": 0.0061,
+   "sizeM": [
+    0.186,
+    0.174,
+    0.006
+   ],
+   "extentM": [
+    0.186,
+    0.174,
+    0.006
+   ],
+   "topM": 0.019,
+   "bottomM": 0.013,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "photo",
+    "wall",
+    "burner"
+   ],
+   "notes": "perforated metal disk",
+   "vlmVerified": true,
+   "role": "burner",
+   "roleConfidence": 0.92
+  },
+  {
+   "id": "e:9",
+   "category": "plate",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "plate": 1.0
+   },
+   "position": [
+    0.709,
+    0.198,
+    -0.002
+   ],
+   "yawDeg": 85.7,
+   "uncertaintyM": 0.0095,
+   "sizeM": [
+    0.104,
+    0.086,
+    0.008
+   ],
+   "extentM": [
+    0.104,
+    0.086,
+    0.008
+   ],
+   "topM": 0.002,
+   "bottomM": -0.006,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "white",
+   "prompts": [
+    "plate"
+   ],
+   "notes": "white scalloped plate",
+   "vlmVerified": true,
+   "role": "plate",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:10",
+   "category": "packet",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "box": 1.0,
+    "packet": 0.92
+   },
+   "position": [
+    0.709,
+    0.025,
+    0.003
+   ],
+   "yawDeg": -0.9,
+   "uncertaintyM": 0.0094,
+   "sizeM": [
+    0.067,
+    0.057,
+    0.01
+   ],
+   "extentM": [
+    0.067,
+    0.057,
+    0.01
+   ],
+   "topM": 0.008,
+   "bottomM": -0.002,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "orange",
+   "prompts": [
+    "box",
+    "packet"
+   ],
+   "notes": "orange yellow packet",
+   "vlmVerified": true,
+   "role": "box",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:11",
+   "category": "box",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "toy_screw": 1.0,
+    "box": 0.92
+   },
+   "position": [
+    0.713,
+    -0.182,
+    0.036
+   ],
+   "yawDeg": -37.3,
+   "uncertaintyM": 0.0058,
+   "sizeM": [
+    0.038,
+    0.027,
+    0.014
+   ],
+   "extentM": [
+    0.038,
+    0.027,
+    0.014
+   ],
+   "topM": 0.043,
+   "bottomM": 0.029,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "gray",
+   "prompts": [
+    "screw",
+    "box"
+   ],
+   "notes": "tiny occluded box",
+   "vlmVerified": true,
+   "role": "toy_screw",
+   "roleConfidence": 1.0
+  }
+ ],
+ "dropped": [
+  {
+   "id": "e:6",
+   "category": "car_wheel",
+   "reason": "vlm_robot_part:robot_base",
+   "t": 0.25
+  }
+ ],
+ "currentSkill": null,
+ "perception": "rgbd-segmenter",
+ "runtimeError": null,
+ "faceCaptureError": null,
+ "segmentation": {
+  "frames": 2,
+  "cached": 0,
+  "skipped": 0,
+  "failures": 0,
+  "lastSeconds": 0.48,
+  "lastError": null
+ }
+}

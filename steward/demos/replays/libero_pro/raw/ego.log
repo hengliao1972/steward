@@ -1,0 +1,10 @@
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2/aarch64-linux/ascend_toolkit_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2/aarch64-linux/ascend_toolkit_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+[vlm_grounder] cam=agentview boxes=7 ptok=2071 tries=1 grounded={'e:2': 'carton(orange/yellow/green)', 'e:3': 'box(red/brown)', 'e:1': 'basket(pink/red)', 'e:5': 'box(red/white)', 'e:4': 'can(green/red)', 'e:6': 'cream cheese(white/red)', 'e:7': 'packet(blue/red/white)'} missing=[]
+{"egoApi": "http://127.0.0.1:22715", "robot": "http://127.0.0.1:22710"}

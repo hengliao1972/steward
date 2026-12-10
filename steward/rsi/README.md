@@ -186,6 +186,25 @@ The task texts ship inside the package, in `steward/rsi/src/steward_rsi/tasks/`.
 - Interference with the other kit is judged from the final snapshot and the samples taken every `[run].sample_every_s`; a part picked up and put back between two samples does not appear in them.
 - Each episode's `dsh/robot-1/` is a copy of the robot Harness home, including its credential files. Relative symbolic links that point outside the Harness home are stored as absolute links in the copy.
 
+## Universal RSI extensions (model-agnostic controller, multi-benchmark, verifier gate & SFT export)
+
+Without modifying `steward/dsh/` or changing the default `toy-assembly` behavior, `steward_rsi` also supports:
+
+- **Model-agnostic OpenAI-compatible controller (`[controller]`, `proxy`)**: set `[controller].provider = "openai_compat"` with `base_url` and `model` (local 4B/180B `sglang`/`vllm` on NPU/GPU or any OpenAI-compatible API). The Harness already speaks OpenAI Chat Completions through its `llm-pi-ai` provider (`api: openai-completions`), so no protocol translation is involved. For each episode `steward_rsi` starts a recording proxy (`openai_bridge.py`) in front of `base_url` and points the Harness at it: in `toy-assembly` rounds it writes a home-level `cordis.patch.yml` into the episode's Harness copy (requires `[run].isolate_harness = true`); benchmark jobs receive the same rows in the file named by `STEWARD_RSI_MODEL_PATCH`, plus `STEWARD_RSI_BRIDGE_URL`. The upstream key stays in the proxy; the Harness gets a placeholder. With `record_traces = true` the proxy writes `trace.jsonl` with one incremental row per call (only the messages added since the previous call, including thinking text and tool calls). Run it standalone via `python -m steward_rsi proxy --upstream http://127.0.0.1:8396/v1 --model local-4b --print-patch`.
+- **Generic multi-benchmark rounds (`[task].backend = "benchmark"`)**: schedule any `[[benchmark.jobs]]` list across GPU/NPU cards (`STEWARD_BENCH_RENDERER=native|npu_tex|tex_lit`), score official `eval.json` outputs into unified `score.json` / `funnel.md`, and feed directly into `review`.
+- **Verifier & paired A/B acceptance gate (`gate`)**:
+  ```sh
+  python -m steward_rsi gate --diff-base origin/main --diff-head HEAD \
+    --baseline steward/rsi/runs/base --candidate steward/rsi/runs/cand
+  ```
+  Checks candidate diffs for edits, deletions, and renames under protected paths (`steward/dsh/`, `steward/benchmarks/`, world/scene/authoring code; `[gate].protected_paths` can add more but not remove these), ground-truth reads (`w:`, `world_state.json`), and task/seed branching. It then pairs every valid baseline episode with the candidate episode of the same `(benchmark, task, seed, renderer)`; a missing or invalid candidate episode counts as a failure. It enforces holdout-seed isolation, minimum net gain, and maximum single-group drop. Scoring takes the port's own `success` (`success_ever` only when `success` is absent) and treats a record without `official_comparable` as comparable only for the native renderer.
+- **Teacher trajectory SFT export (`export-sft`)**:
+  ```sh
+  python -m steward_rsi export-sft steward/rsi/runs/r1 --out steward/rsi/runs/sft_r1.jsonl
+  ```
+  Exports verified passing episodes (preserving multi-turn `reasoning_content` and `tool_calls`, excluding holdout seeds, deduplicated by digest) to OpenAI SFT JSONL.
+- **8-card Ascend NPU templates**: see [`SERVING_NPU.md`](SERVING_NPU.md) and `profiles/npu_8card_{4b,180b_quant,api}.toml`. `check` also probes `npu-smi info` on NPU hosts and flags any configured card reporting `Alarm`.
+
 ## Tests
 
 ```sh

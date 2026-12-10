@@ -335,6 +335,13 @@ def prepare_body(body: str, base: RuntimeConfig | None = None, base_footprint: d
     ``base_footprint`` is a robot port's declared base (``declared_base``) and ``arm_envelope`` its declared arm
     envelope (``declared_arm``); None keeps the body's own."""
     profile = generated_profile(body)
+    if profile is not None and profile["arms"][0].get("mounts"):
+        from steward.ego.generated_piper import prepare_generated_piper
+
+        model, arm, config = prepare_generated_piper(profile, base or RuntimeConfig())
+        config = dataclasses.replace(config, near_range_m=None)
+        return BodySetup(with_base_footprint(model, base_footprint), with_arm_geometry(arm, arm_envelope),
+                         with_arm_envelope(config, arm_envelope))
     if body == "agilex-usd" or (profile is not None and profile["arms"][0].get("model") == "piper"):
         from steward.ego.agilex import prepare_agilex
 

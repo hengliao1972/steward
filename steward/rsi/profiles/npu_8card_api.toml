@@ -1,0 +1,60 @@
+# 8-Card Ascend 910B3 topology: external OpenAI-compatible API + SAM 3 + 6-card NPU rendering.
+# Recommended card split:
+#   Cards 0-1: SAM 3 perception service (steward_npu.perception.sam3_api_srv)
+#   Cards 2-7: parallel benchmark NPU rendering & episode runners (listed below)
+
+[advisor]
+provider = "deepseek"
+language = "English"
+
+[deepseek]
+model = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+api_key = ""
+effort = "high"
+send_images = true
+max_images = 6
+max_tokens = 32000
+
+[controller]
+provider = "openai_compat"
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-flash"
+api_key_env = "DEEPSEEK_API_KEY"
+api_key = ""
+reasoning_effort = "low"
+timeout_s = 300
+record_traces = true
+
+[machine]
+backend = "npu"
+devices = [2, 3, 4, 5, 6, 7]
+episodes_per_device = 1
+wall_minutes = 30
+python = ""
+base_port = 31000
+env = { STEWARD_NPU_TEX_MEMORY_FRACTION = "0.25", OMP_NUM_THREADS = "4" }
+
+[task]
+backend = "benchmark"
+name = "multi-bench-api"
+renderer = "npu_tex"
+seeds = [0, 1, 2, 3]
+
+[[benchmark.jobs]]
+benchmark = "simplerenv"
+task = "coke_h"
+seeds = [0, 1, 2, 3]
+renderer = "npu_tex"
+command = "{python} /path/to/your_episode_driver.py --bench {benchmark} --task {task} --seed {seed} --out {out} --port {port}"
+
+[gate]
+min_net_gain = 1
+max_group_drop = 1
+max_infra_fail_rate = 0.25
+holdout_seeds = [10, 11, 12, 13]
+
+[paths]
+repo_root = "../../.."
+output_dir = "../runs"

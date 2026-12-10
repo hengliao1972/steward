@@ -1,0 +1,71 @@
+# 8-Card Ascend 910B3 topology: quantized 180B Teacher (TP=4) + SAM 3 + 3-card NPU rendering.
+# Recommended card split (64 GiB HBM per card):
+#   Cards 0-3: quantized 180B OpenAI-compatible server (W4A16/W8A8 TP=4 on :8398)
+#   Card  4  : SAM 3 perception service (steward_npu.perception.sam3_api_srv)
+#   Cards 5-7: parallel benchmark NPU rendering & episode runners (listed below)
+#
+# For full-precision BF16 180B (~360 GiB weights, TP=8), host the model on a dedicated
+# 8-card server and point [controller].base_url at its /v1 endpoint.
+
+[advisor]
+provider = "claude"
+language = "English"
+
+[claude]
+model = "claude-opus-5-5"
+base_url = "https://api.anthropic.com"
+api_key_env = "ANTHROPIC_API_KEY"
+api_key = ""
+effort = "high"
+send_images = true
+max_images = 6
+max_tokens = 16000
+
+[controller]
+provider = "openai_compat"
+base_url = "http://127.0.0.1:8398/v1"
+model = "local-180b"
+api_key_env = ""
+api_key = ""
+reasoning_effort = "high"
+timeout_s = 600
+record_traces = true
+
+[machine]
+backend = "npu"
+devices = [5, 6, 7]
+episodes_per_device = 1
+wall_minutes = 45
+python = ""
+base_port = 31000
+env = { STEWARD_NPU_TEX_MEMORY_FRACTION = "0.25", OMP_NUM_THREADS = "4" }
+
+[task]
+backend = "benchmark"
+name = "multi-bench-180b"
+renderer = "tex_lit"
+seeds = [0, 1, 2, 3, 4]
+
+[[benchmark.jobs]]
+benchmark = "vlabench"
+task = "select_toy"
+seeds = [0, 1, 2, 3, 4]
+renderer = "tex_lit"
+command = "{python} /path/to/your_episode_driver.py --bench {benchmark} --task {task} --seed {seed} --out {out} --port {port}"
+
+[[benchmark.jobs]]
+benchmark = "calvin"
+task = "task_D_D"
+seeds = [0, 1, 2, 3, 4]
+renderer = "tex_lit"
+command = "{python} /path/to/your_episode_driver.py --bench {benchmark} --task {task} --seed {seed} --out {out} --port {port}"
+
+[gate]
+min_net_gain = 2
+max_group_drop = 1
+max_infra_fail_rate = 0.20
+holdout_seeds = [10, 11, 12, 13, 14]
+
+[paths]
+repo_root = "../../.."
+output_dir = "../runs"

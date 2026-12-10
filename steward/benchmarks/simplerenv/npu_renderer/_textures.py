@@ -90,3 +90,26 @@ def resolve(scene_dir, data, desc, texdir):
     M["resolve"] = dict(tool="npu_renderer (the single image of the reported size in the glb)", urdf=want, filled=notes)
     json.dump(M, open(os.path.join(scene_dir, "materials_resolved.json"), "w"))
     return notes
+
+
+def resolve_maniskill2(scene_dir, texdir):
+    """Write ``materials_resolved.json`` for a ManiSkill2 scene (most tabletop assets carry explicit files or none)."""
+    os.makedirs(texdir, exist_ok=True)
+    M = json.load(open(os.path.join(scene_dir, "materials.json")))
+    notes = []
+    for m in M["materials"]:
+        for slot in ("diffuse", "emis_tex", "rough_tex", "metal_tex", "normal_tex"):
+            t = m.get(slot)
+            if t is None:
+                continue
+            fn = t.get("file") or ""
+            if fn and os.path.isfile(fn):
+                continue
+            if slot in ("diffuse", "emis_tex") and not fn:
+                # ManiSkill2 tabletop primitives rarely have embedded textures; drop unresolvable empty slot cleanly
+                m[slot] = None
+                notes.append(dict(entity=m.get("first_entity", ""), slot=slot, dropped=True))
+    M["resolve"] = dict(tool="npu_renderer (maniskill2)", filled=notes)
+    with open(os.path.join(scene_dir, "materials_resolved.json"), "w") as f:
+        json.dump(M, f)
+    return notes

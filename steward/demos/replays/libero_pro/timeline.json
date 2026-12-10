@@ -1,0 +1,819 @@
+{
+  "bench_key": "libero_pro",
+  "bench_name": "LIBERO-PRO (Object)",
+  "bench_short": "LIBERO-PRO",
+  "engine": "MuJoCo 2.3.7",
+  "renderer": "AscendSim NPU T2",
+  "body_profile": "libero-mounted-panda.yaml",
+  "resolution": "128×128 ×2 cam",
+  "split_tag": "OOD Perturbed · t1_i0 · 10fps",
+  "camera_labels": [
+    "agentview",
+    "eye_in_hand"
+  ],
+  "episode_id": "libero_pro_obj_t1_i0",
+  "source_host": "ascend-npu",
+  "model": "deepseek-flash",
+  "models_observed": [
+    "deepseek-flash"
+  ],
+  "task_goal": "Pick the cream cheese and place it in the basket",
+  "task_goal_full": "Pick the cream cheese and place it in the basket",
+  "final_summary": "任务已完成：已拾取奶油奶酪（e:6），并将其放入篮子（e:1）。验证结果显示，奶油奶酪现在位于 [0.616, 0.268, 0.041]，`on` = e:1，并且释放后没有夹持任何物品。",
+  "vlm_grounding": [
+    "[vlm_grounder] cam=agentview boxes=7 ptok=2071 tries=1 grounded={'e:2': 'carton(orange/yellow/green)', 'e:3': 'box(red/brown)', 'e:1': 'basket(pink/red)', 'e:5': 'box(red/white)', 'e:4': 'can(green/red)', 'e:6': 'cream cheese(white/red)', 'e:7': 'packet(blue/red/white)'} missing=[]"
+  ],
+  "verdict": {
+    "status": "PASS",
+    "valid": true,
+    "stop_reason": "agent_ended",
+    "calls": 9,
+    "timeline_steps": 8,
+    "sim_steps": 141,
+    "horizon_steps": 600,
+    "sim_time_s": 7.42,
+    "wall_total_s": 112.8,
+    "first_success_call": 7,
+    "checks_passed": 1,
+    "checks_total": 1,
+    "met_checks": [
+      "task_success (pick_up_the_cream_cheese_and_place_it_in_the_basket)"
+    ],
+    "violated_checks": [],
+    "total_input_tokens": 4804,
+    "total_output_tokens": 1097,
+    "total_cached_tokens": 150144,
+    "vlm_grounding_calls": 1
+  },
+  "frames": [
+    {
+      "idx": 0,
+      "url": "replays/libero_pro/frames/00000.jpg",
+      "sim_t": 0.0,
+      "label": "Frame 1/88"
+    },
+    {
+      "idx": 1,
+      "url": "replays/libero_pro/frames/00001.jpg",
+      "sim_t": 0.09,
+      "label": "Frame 2/88"
+    },
+    {
+      "idx": 2,
+      "url": "replays/libero_pro/frames/00002.jpg",
+      "sim_t": 0.17,
+      "label": "Frame 3/88"
+    },
+    {
+      "idx": 3,
+      "url": "replays/libero_pro/frames/00003.jpg",
+      "sim_t": 0.26,
+      "label": "Frame 4/88"
+    },
+    {
+      "idx": 4,
+      "url": "replays/libero_pro/frames/00004.jpg",
+      "sim_t": 0.34,
+      "label": "Frame 5/88"
+    },
+    {
+      "idx": 5,
+      "url": "replays/libero_pro/frames/00005.jpg",
+      "sim_t": 0.43,
+      "label": "Frame 6/88"
+    },
+    {
+      "idx": 6,
+      "url": "replays/libero_pro/frames/00006.jpg",
+      "sim_t": 0.51,
+      "label": "Frame 7/88"
+    },
+    {
+      "idx": 7,
+      "url": "replays/libero_pro/frames/00007.jpg",
+      "sim_t": 0.6,
+      "label": "Frame 8/88"
+    },
+    {
+      "idx": 8,
+      "url": "replays/libero_pro/frames/00008.jpg",
+      "sim_t": 0.68,
+      "label": "Frame 9/88"
+    },
+    {
+      "idx": 9,
+      "url": "replays/libero_pro/frames/00009.jpg",
+      "sim_t": 0.77,
+      "label": "Frame 10/88"
+    },
+    {
+      "idx": 10,
+      "url": "replays/libero_pro/frames/00010.jpg",
+      "sim_t": 0.85,
+      "label": "Frame 11/88"
+    },
+    {
+      "idx": 11,
+      "url": "replays/libero_pro/frames/00011.jpg",
+      "sim_t": 0.94,
+      "label": "Frame 12/88"
+    },
+    {
+      "idx": 12,
+      "url": "replays/libero_pro/frames/00012.jpg",
+      "sim_t": 1.02,
+      "label": "Frame 13/88"
+    },
+    {
+      "idx": 13,
+      "url": "replays/libero_pro/frames/00013.jpg",
+      "sim_t": 1.11,
+      "label": "Frame 14/88"
+    },
+    {
+      "idx": 14,
+      "url": "replays/libero_pro/frames/00014.jpg",
+      "sim_t": 1.19,
+      "label": "Frame 15/88"
+    },
+    {
+      "idx": 15,
+      "url": "replays/libero_pro/frames/00015.jpg",
+      "sim_t": 1.28,
+      "label": "Frame 16/88"
+    },
+    {
+      "idx": 16,
+      "url": "replays/libero_pro/frames/00016.jpg",
+      "sim_t": 1.36,
+      "label": "Frame 17/88"
+    },
+    {
+      "idx": 17,
+      "url": "replays/libero_pro/frames/00017.jpg",
+      "sim_t": 1.45,
+      "label": "Frame 18/88"
+    },
+    {
+      "idx": 18,
+      "url": "replays/libero_pro/frames/00018.jpg",
+      "sim_t": 1.54,
+      "label": "Frame 19/88"
+    },
+    {
+      "idx": 19,
+      "url": "replays/libero_pro/frames/00019.jpg",
+      "sim_t": 1.62,
+      "label": "Frame 20/88"
+    },
+    {
+      "idx": 20,
+      "url": "replays/libero_pro/frames/00020.jpg",
+      "sim_t": 1.71,
+      "label": "Frame 21/88"
+    },
+    {
+      "idx": 21,
+      "url": "replays/libero_pro/frames/00021.jpg",
+      "sim_t": 1.79,
+      "label": "Frame 22/88"
+    },
+    {
+      "idx": 22,
+      "url": "replays/libero_pro/frames/00022.jpg",
+      "sim_t": 1.88,
+      "label": "Frame 23/88"
+    },
+    {
+      "idx": 23,
+      "url": "replays/libero_pro/frames/00023.jpg",
+      "sim_t": 1.96,
+      "label": "Frame 24/88"
+    },
+    {
+      "idx": 24,
+      "url": "replays/libero_pro/frames/00024.jpg",
+      "sim_t": 2.05,
+      "label": "Frame 25/88"
+    },
+    {
+      "idx": 25,
+      "url": "replays/libero_pro/frames/00025.jpg",
+      "sim_t": 2.13,
+      "label": "Frame 26/88"
+    },
+    {
+      "idx": 26,
+      "url": "replays/libero_pro/frames/00026.jpg",
+      "sim_t": 2.22,
+      "label": "Frame 27/88"
+    },
+    {
+      "idx": 27,
+      "url": "replays/libero_pro/frames/00027.jpg",
+      "sim_t": 2.3,
+      "label": "Frame 28/88"
+    },
+    {
+      "idx": 28,
+      "url": "replays/libero_pro/frames/00028.jpg",
+      "sim_t": 2.39,
+      "label": "Frame 29/88"
+    },
+    {
+      "idx": 29,
+      "url": "replays/libero_pro/frames/00029.jpg",
+      "sim_t": 2.47,
+      "label": "Frame 30/88"
+    },
+    {
+      "idx": 30,
+      "url": "replays/libero_pro/frames/00030.jpg",
+      "sim_t": 2.56,
+      "label": "Frame 31/88"
+    },
+    {
+      "idx": 31,
+      "url": "replays/libero_pro/frames/00031.jpg",
+      "sim_t": 2.64,
+      "label": "Frame 32/88"
+    },
+    {
+      "idx": 32,
+      "url": "replays/libero_pro/frames/00032.jpg",
+      "sim_t": 2.73,
+      "label": "Frame 33/88"
+    },
+    {
+      "idx": 33,
+      "url": "replays/libero_pro/frames/00033.jpg",
+      "sim_t": 2.81,
+      "label": "Frame 34/88"
+    },
+    {
+      "idx": 34,
+      "url": "replays/libero_pro/frames/00034.jpg",
+      "sim_t": 2.9,
+      "label": "Frame 35/88"
+    },
+    {
+      "idx": 35,
+      "url": "replays/libero_pro/frames/00035.jpg",
+      "sim_t": 2.99,
+      "label": "Frame 36/88"
+    },
+    {
+      "idx": 36,
+      "url": "replays/libero_pro/frames/00036.jpg",
+      "sim_t": 3.07,
+      "label": "Frame 37/88"
+    },
+    {
+      "idx": 37,
+      "url": "replays/libero_pro/frames/00037.jpg",
+      "sim_t": 3.16,
+      "label": "Frame 38/88"
+    },
+    {
+      "idx": 38,
+      "url": "replays/libero_pro/frames/00038.jpg",
+      "sim_t": 3.24,
+      "label": "Frame 39/88"
+    },
+    {
+      "idx": 39,
+      "url": "replays/libero_pro/frames/00039.jpg",
+      "sim_t": 3.33,
+      "label": "Frame 40/88"
+    },
+    {
+      "idx": 40,
+      "url": "replays/libero_pro/frames/00040.jpg",
+      "sim_t": 3.41,
+      "label": "Frame 41/88"
+    },
+    {
+      "idx": 41,
+      "url": "replays/libero_pro/frames/00041.jpg",
+      "sim_t": 3.5,
+      "label": "Frame 42/88"
+    },
+    {
+      "idx": 42,
+      "url": "replays/libero_pro/frames/00042.jpg",
+      "sim_t": 3.58,
+      "label": "Frame 43/88"
+    },
+    {
+      "idx": 43,
+      "url": "replays/libero_pro/frames/00043.jpg",
+      "sim_t": 3.67,
+      "label": "Frame 44/88"
+    },
+    {
+      "idx": 44,
+      "url": "replays/libero_pro/frames/00044.jpg",
+      "sim_t": 3.75,
+      "label": "Frame 45/88"
+    },
+    {
+      "idx": 45,
+      "url": "replays/libero_pro/frames/00045.jpg",
+      "sim_t": 3.84,
+      "label": "Frame 46/88"
+    },
+    {
+      "idx": 46,
+      "url": "replays/libero_pro/frames/00046.jpg",
+      "sim_t": 3.92,
+      "label": "Frame 47/88"
+    },
+    {
+      "idx": 47,
+      "url": "replays/libero_pro/frames/00047.jpg",
+      "sim_t": 4.01,
+      "label": "Frame 48/88"
+    },
+    {
+      "idx": 48,
+      "url": "replays/libero_pro/frames/00048.jpg",
+      "sim_t": 4.09,
+      "label": "Frame 49/88"
+    },
+    {
+      "idx": 49,
+      "url": "replays/libero_pro/frames/00049.jpg",
+      "sim_t": 4.18,
+      "label": "Frame 50/88"
+    },
+    {
+      "idx": 50,
+      "url": "replays/libero_pro/frames/00050.jpg",
+      "sim_t": 4.26,
+      "label": "Frame 51/88"
+    },
+    {
+      "idx": 51,
+      "url": "replays/libero_pro/frames/00051.jpg",
+      "sim_t": 4.35,
+      "label": "Frame 52/88"
+    },
+    {
+      "idx": 52,
+      "url": "replays/libero_pro/frames/00052.jpg",
+      "sim_t": 4.43,
+      "label": "Frame 53/88"
+    },
+    {
+      "idx": 53,
+      "url": "replays/libero_pro/frames/00053.jpg",
+      "sim_t": 4.52,
+      "label": "Frame 54/88"
+    },
+    {
+      "idx": 54,
+      "url": "replays/libero_pro/frames/00054.jpg",
+      "sim_t": 4.61,
+      "label": "Frame 55/88"
+    },
+    {
+      "idx": 55,
+      "url": "replays/libero_pro/frames/00055.jpg",
+      "sim_t": 4.69,
+      "label": "Frame 56/88"
+    },
+    {
+      "idx": 56,
+      "url": "replays/libero_pro/frames/00056.jpg",
+      "sim_t": 4.78,
+      "label": "Frame 57/88"
+    },
+    {
+      "idx": 57,
+      "url": "replays/libero_pro/frames/00057.jpg",
+      "sim_t": 4.86,
+      "label": "Frame 58/88"
+    },
+    {
+      "idx": 58,
+      "url": "replays/libero_pro/frames/00058.jpg",
+      "sim_t": 4.95,
+      "label": "Frame 59/88"
+    },
+    {
+      "idx": 59,
+      "url": "replays/libero_pro/frames/00059.jpg",
+      "sim_t": 5.03,
+      "label": "Frame 60/88"
+    },
+    {
+      "idx": 60,
+      "url": "replays/libero_pro/frames/00060.jpg",
+      "sim_t": 5.12,
+      "label": "Frame 61/88"
+    },
+    {
+      "idx": 61,
+      "url": "replays/libero_pro/frames/00061.jpg",
+      "sim_t": 5.2,
+      "label": "Frame 62/88"
+    },
+    {
+      "idx": 62,
+      "url": "replays/libero_pro/frames/00062.jpg",
+      "sim_t": 5.29,
+      "label": "Frame 63/88"
+    },
+    {
+      "idx": 63,
+      "url": "replays/libero_pro/frames/00063.jpg",
+      "sim_t": 5.37,
+      "label": "Frame 64/88"
+    },
+    {
+      "idx": 64,
+      "url": "replays/libero_pro/frames/00064.jpg",
+      "sim_t": 5.46,
+      "label": "Frame 65/88"
+    },
+    {
+      "idx": 65,
+      "url": "replays/libero_pro/frames/00065.jpg",
+      "sim_t": 5.54,
+      "label": "Frame 66/88"
+    },
+    {
+      "idx": 66,
+      "url": "replays/libero_pro/frames/00066.jpg",
+      "sim_t": 5.63,
+      "label": "Frame 67/88"
+    },
+    {
+      "idx": 67,
+      "url": "replays/libero_pro/frames/00067.jpg",
+      "sim_t": 5.71,
+      "label": "Frame 68/88"
+    },
+    {
+      "idx": 68,
+      "url": "replays/libero_pro/frames/00068.jpg",
+      "sim_t": 5.8,
+      "label": "Frame 69/88"
+    },
+    {
+      "idx": 69,
+      "url": "replays/libero_pro/frames/00069.jpg",
+      "sim_t": 5.88,
+      "label": "Frame 70/88"
+    },
+    {
+      "idx": 70,
+      "url": "replays/libero_pro/frames/00070.jpg",
+      "sim_t": 5.97,
+      "label": "Frame 71/88"
+    },
+    {
+      "idx": 71,
+      "url": "replays/libero_pro/frames/00071.jpg",
+      "sim_t": 6.06,
+      "label": "Frame 72/88"
+    },
+    {
+      "idx": 72,
+      "url": "replays/libero_pro/frames/00072.jpg",
+      "sim_t": 6.14,
+      "label": "Frame 73/88"
+    },
+    {
+      "idx": 73,
+      "url": "replays/libero_pro/frames/00073.jpg",
+      "sim_t": 6.23,
+      "label": "Frame 74/88"
+    },
+    {
+      "idx": 74,
+      "url": "replays/libero_pro/frames/00074.jpg",
+      "sim_t": 6.31,
+      "label": "Frame 75/88"
+    },
+    {
+      "idx": 75,
+      "url": "replays/libero_pro/frames/00075.jpg",
+      "sim_t": 6.4,
+      "label": "Frame 76/88"
+    },
+    {
+      "idx": 76,
+      "url": "replays/libero_pro/frames/00076.jpg",
+      "sim_t": 6.48,
+      "label": "Frame 77/88"
+    },
+    {
+      "idx": 77,
+      "url": "replays/libero_pro/frames/00077.jpg",
+      "sim_t": 6.57,
+      "label": "Frame 78/88"
+    },
+    {
+      "idx": 78,
+      "url": "replays/libero_pro/frames/00078.jpg",
+      "sim_t": 6.65,
+      "label": "Frame 79/88"
+    },
+    {
+      "idx": 79,
+      "url": "replays/libero_pro/frames/00079.jpg",
+      "sim_t": 6.74,
+      "label": "Frame 80/88"
+    },
+    {
+      "idx": 80,
+      "url": "replays/libero_pro/frames/00080.jpg",
+      "sim_t": 6.82,
+      "label": "Frame 81/88"
+    },
+    {
+      "idx": 81,
+      "url": "replays/libero_pro/frames/00081.jpg",
+      "sim_t": 6.91,
+      "label": "Frame 82/88"
+    },
+    {
+      "idx": 82,
+      "url": "replays/libero_pro/frames/00082.jpg",
+      "sim_t": 6.99,
+      "label": "Frame 83/88"
+    },
+    {
+      "idx": 83,
+      "url": "replays/libero_pro/frames/00083.jpg",
+      "sim_t": 7.08,
+      "label": "Frame 84/88"
+    },
+    {
+      "idx": 84,
+      "url": "replays/libero_pro/frames/00084.jpg",
+      "sim_t": 7.16,
+      "label": "Frame 85/88"
+    },
+    {
+      "idx": 85,
+      "url": "replays/libero_pro/frames/00085.jpg",
+      "sim_t": 7.25,
+      "label": "Frame 86/88"
+    },
+    {
+      "idx": 86,
+      "url": "replays/libero_pro/frames/00086.jpg",
+      "sim_t": 7.33,
+      "label": "Frame 87/88"
+    },
+    {
+      "idx": 87,
+      "url": "replays/libero_pro/frames/00087.jpg",
+      "sim_t": 7.42,
+      "label": "Frame 88/88"
+    }
+  ],
+  "observations": [],
+  "steps": [
+    {
+      "step_idx": 1,
+      "turn": 1,
+      "step_in_turn": 1,
+      "timestamp": "t=0.25s · +0.0s wall",
+      "sim_t": 0.25,
+      "wall_s": 0.0,
+      "thinking": "Let me start by exploring the scene. I need to find cream cheese and a basket.",
+      "assistant_text": "",
+      "code_or_tool": "ego_state() — Read current world state",
+      "tool": "run_code",
+      "apis": [
+        "ego_state"
+      ],
+      "code": "// [run_code] Read current world state\nconst s = await tools.ego_state({});\nconsole.log(JSON.stringify(s, null, 2));\n",
+      "execution_result": "ego_state: 7 objects · holding=none",
+      "execution_kind": "state",
+      "execution_status": "completed",
+      "execution_raw": "landlock-run: partial enforcement (older Landlock ABI)\n\n{\n  \"version\": 2,\n  \"t\": 0.25,\n  \"self\": {\n    \"base\": \"fixed in place: this robot cannot move its base (navigate is refused); it turns its arm about where it stands and works only within the arm's reach from here; its cameras do not turn with the arm, so there is no look_around\",\n    \"x\": 0,\n    \"y\": 0,\n    \"yawDeg\": 0,\n    \"holding\": null,\n    \"holdingByGripper\": {},\n    \"joints\": {\n      \"lift\": 0.261,\n      \"reach\": 0.452,\n      \"wrist_yaw\": 0,\n      \"wrist_roll\": 0,\n      \"wrist_pitch\": -0.057\n    }\n  },\n  \"objects\": [\n    {\n      \"id\": \"e:1\",\n      \"category\": \"basket\",\n      \"categoryConfidence\": 0.92,\n      \"categories\": {\n        \"basket\": 0.92,\n        \"box\": 0.2857\n      },\n      \"position\": [\n        0.617,\n        0.266,\n        0.075\n      ],\n      \"yawDeg\": 88.8,\n      \"uncertaintyM\": 0.0101,\n      \"sizeM\": [\n        0.162,\n        0.156,\n        0.13\n      ],\n      \"extentM\": [\n        0.162,\n        0.156,\n        0.13\n      ],\n      \"topM\": 0.14,\n      \"bottomM\": 0.01,\n      \"on\": null,\n      \"existence\": 1,\n      \"lastSeenAgoS\": 0,\n      \"affordances\": [\n        \"graspable\",\n        \"support-surface\",\n        \"container\"\n      ],\n      \"color\": \"pink/red\",\n      \"interiorZM\": 0.01,\n      \"rimM\": 0.14,\n      \"prompts\": [\n        \"basket\",\n        \"box\"\n      ],\n      \"notes\": \"woven basket\",\n      \"vlmVerified\": true,\n      \"role\": \"basket\",\n      \"roleConfidence\": 0.92\n    },\n    {\n      \"id\": \"e:2\",\n      \"category\": \"carton\",\n      \"categoryConfidence\": 0.92,\n      \"categories\": {\n        \"box\": 1,\n        \"carton\": 0.92\n      },\n      \"position\": [\n        0.405,\n        -0.079,\n        0.07\n      ],\n      \"yawDeg\": -89.8,\n      \"uncertaintyM\": 0.0055,\n      \"sizeM\": [\n        0.051,\n        0.044,\n        0.12\n      ],\n      \"extentM\": [\n        0.051,\n        0.044,\n        0.12\n      ],\n      \"topM\": 0.13,\n      \"bottomM\": 0.01,\n      \"on\": null,\n      \"existence\": 1,\n      \"lastSeenAgoS\": 0,\n      \"affordances\": [\n        \"graspable\",\n        \"support-surface\",\n        \"container\"\n      ],\n      \"color\": \"orange/yellow/green\",\n      \"prompts\": [\n        \"box\",\n        \"carton\"\n      ],\n      \"notes\": \"tall orange carton\",\n      \"vlmVerified\": true,\n      \"role\": \"box\",\n      \"roleConfidence\": 1\n    },\n    {\n      \"id\": \"e:3\",\n      \"category\": \"box\",\n      \"categoryConfidence\": 1,\n      \"categories\": {\n        \"box\": 1\n      },\n      \"position\": [\n        0.448,\n        0.056,\n        0.092\n      ],\n      \"yawDeg\": -90,\n      \"uncertaintyM\": 0.0055,\n      \"sizeM\": [\n        0.052,\n        0.051,\n        0.082\n      ],\n      \"extentM\": [\n        0.052,\n        0.051,\n        0.082\n      ],\n      \"topM\": 0.132,\n      \"bottomM\": 0.051,\n      \"on\": \"e:5\",\n      \"existence\": 1,\n      \"lastSeenAgoS\": 0,\n      \"affordances\": [\n        \"graspable\",\n        \"support-surface\",\n        \"container\"\n      ],\n      \"color\": \"red/brown\",\n      \"prompts\": [\n        \"box\"\n      ],\n      \"notes\": \"size=larger (2/2), footprint=0.05x0.05m, extent=0.05x0.05x0.08m; red rectangular box\",\n      \"vlmVerified\": true,\n      \"role\": \"box\",\n      \"roleConfidence\": 1,\n      \"sizeRank\": \"2/2 (larger)\",\n      \"sizeOrder\": 2,\n      \"sameCategoryCount\": 2\n    },\n    {\n      \"id\": \"e:4\",\n      \"category\": \"can\",\n      \"categoryConfidence\": 0.92,\n      \"categories\": {\n        \"bottle\": 1,\n        \"can\": 0.92\n      },\n      \"position\": [\n        0.687,\n        -0.19,\n        0.041\n      ],\n  ",
+      "cerebellum_log": [],
+      "holding": null,
+      "frame_idx": 0,
+      "frame_url": "replays/libero_pro/frames/00000.jpg",
+      "tokens": {
+        "input": 487,
+        "output": 96,
+        "cached": 15744
+      }
+    },
+    {
+      "step_idx": 2,
+      "turn": 1,
+      "step_in_turn": 2,
+      "timestamp": "t=0.25s · +0.3s wall",
+      "sim_t": 0.25,
+      "wall_s": 0.3,
+      "thinking": "Cream cheese is e:6 at (0.654,-0.104,0.01), a flat packet. Basket e:1 at (0.617,0.266,0.075), top at 0.14, interior. Need to pick cream cheese and place in basket.\n\nLet me predict pick e:6.",
+      "assistant_text": "",
+      "code_or_tool": "ego_predict(pick, e:6) — Predict pick of cream cheese",
+      "tool": "run_code",
+      "apis": [
+        "ego_predict"
+      ],
+      "code": "// [run_code] Predict pick of cream cheese\nconst p = await tools.ego_predict({ skill: \"pick\", target: \"e:6\" });\nconsole.log(JSON.stringify(p, null, 2));\n",
+      "execution_result": "ego_predict(pick): feasible=True · risk=0.05/0.6",
+      "execution_kind": "predict_ok",
+      "execution_status": "completed",
+      "execution_raw": "{\n  \"receipt\": \"rcpt-1\",\n  \"skill\": \"pick\",\n  \"feasible\": true,\n  \"risk\": 0.05,\n  \"maxRisk\": 0.6,\n  \"withinRiskLimit\": true,\n  \"issues\": [],\n  \"expiresAt\": 300.25,\n  \"plan\": {\n    \"arm\": null,\n    \"target\": \"e:6\",\n    \"dock\": [\n      0,\n      0\n    ],\n    \"reach\": 0.6624,\n    \"lift\": 0.0109,\n    \"wristYaw\": 0\n  }\n}\nFile sandbox enforcement is partial on this host.",
+      "cerebellum_log": [],
+      "holding": null,
+      "frame_idx": 0,
+      "frame_url": "replays/libero_pro/frames/00000.jpg",
+      "tokens": {
+        "input": 2502,
+        "output": 162,
+        "cached": 16256
+      }
+    },
+    {
+      "step_idx": 3,
+      "turn": 1,
+      "step_in_turn": 3,
+      "timestamp": "t=3.75s · +3.0s wall",
+      "sim_t": 3.75,
+      "wall_s": 3.0,
+      "thinking": "任务已完成：已拾取奶油奶酪（e:6），并将其放入篮子（e:1）。验证结果显示，奶油奶酪现在位于 [0.616, 0.268, 0.041]，`on` = e:1，并且释放后没有夹持任何物品。",
+      "assistant_text": "",
+      "code_or_tool": "skill_run(pick) — Execute pick of cream cheese",
+      "tool": "run_code",
+      "apis": [
+        "skill_run"
+      ],
+      "code": "// [run_code] Execute pick of cream cheese\nconst r = await tools.skill_run({ receipt: \"rcpt-1\", wait: true, timeoutS: 120 });\nconsole.log(JSON.stringify(r, null, 2));\n",
+      "execution_result": "[pick:succeeded] picked e:6 (holding=True, lifted_dz_m=0.086m, target_pos_after=[0.6533, -0.1038, 0.0962])",
+      "execution_kind": "skill_ok",
+      "execution_status": "completed",
+      "execution_raw": "{\n  \"job\": \"job-1\",\n  \"skill\": \"pick\",\n  \"state\": \"succeeded\",\n  \"message\": \"picked e:6 (holding=True, lifted_dz_m=0.086m, target_pos_after=[0.6533, -0.1038, 0.0962])\",\n  \"timing\": [\n    {\n      \"phase\": \"pick\",\n      \"wallS\": 3.893\n    }\n  ],\n  \"log\": [\n    \"open gripper & approach e:6 at (0.654, -0.104, 0.099) wy=0.00\",\n    \"attempt 1: descend to z=0.011m, close, lift to z=0.111m\"\n  ],\n  \"postcondition\": {\n    \"held\": \"e:6\",\n    \"holding\": true,\n    \"rimGrasp\": false,\n    \"lifted_dz_m\": 0.0858,\n    \"target_pos_after\": [\n      0.6533,\n      -0.1038,\n      0.0962\n    ]\n  }\n}\nFile sandbox enforcement is partial on this host.",
+      "cerebellum_log": [
+        "open gripper & approach e:6 at (0.654, -0.104, 0.099) wy=0.00",
+        "attempt 1: descend to z=0.011m, close, lift to z=0.111m"
+      ],
+      "holding": null,
+      "frame_idx": 44,
+      "frame_url": "replays/libero_pro/frames/00044.jpg",
+      "tokens": {
+        "input": 261,
+        "output": 96,
+        "cached": 18816
+      }
+    },
+    {
+      "step_idx": 4,
+      "turn": 1,
+      "step_in_turn": 4,
+      "timestamp": "t=3.75s · +5.6s wall",
+      "sim_t": 3.75,
+      "wall_s": 5.6,
+      "thinking": "Now place into basket e:1. Basket top 0.14, interior at 0.01, rim 0.14. Basket is container, place with on=e:1, offset maybe center. Predict.",
+      "assistant_text": "",
+      "code_or_tool": "ego_predict(place) — Predict place into basket",
+      "tool": "run_code",
+      "apis": [
+        "ego_predict"
+      ],
+      "code": "// [run_code] Predict place into basket\nconst p = await tools.ego_predict({ skill: \"place\", on: \"e:1\" });\nconsole.log(JSON.stringify(p, null, 2));\n",
+      "execution_result": "Error: code run failed (exception): Uncaught SyntaxError: Identifier 'p' has already been declared",
+      "execution_kind": "error",
+      "execution_status": "error",
+      "execution_raw": "Error: code run failed (exception): Uncaught SyntaxError: Identifier 'p' has already been declared\nFile sandbox: workspace-write; enforcement: partial.",
+      "cerebellum_log": [],
+      "holding": null,
+      "frame_idx": 44,
+      "frame_url": "replays/libero_pro/frames/00044.jpg",
+      "tokens": {
+        "input": 364,
+        "output": 136,
+        "cached": 19072
+      }
+    },
+    {
+      "step_idx": 5,
+      "turn": 1,
+      "step_in_turn": 5,
+      "timestamp": "t=3.75s · +11.5s wall",
+      "sim_t": 3.75,
+      "wall_s": 11.5,
+      "thinking": "The error is a duplicate variable declaration `p` in the retained REPL state. Fix by using a new variable name.",
+      "assistant_text": "错误：这段程序重复声明了已经存在的变量 `p`，所以抛出 `SyntaxError`；这不是机器人动作失败。\n修正：改用新的变量名（例如 `pred2`）重新预测把物品放入篮子的动作，再执行，不要原样提交。",
+      "code_or_tool": "ego_predict(place) — Predict place into basket with new variable name",
+      "tool": "run_code",
+      "apis": [
+        "ego_predict"
+      ],
+      "code": "// [run_code] Predict place into basket with new variable name\nconst placePred = await tools.ego_predict({ skill: \"place\", on: \"e:1\" });\nconsole.log(JSON.stringify(placePred, null, 2));\n",
+      "execution_result": "ego_predict(place): feasible=True · risk=0.05/0.35",
+      "execution_kind": "predict_ok",
+      "execution_status": "completed",
+      "execution_raw": "{\n  \"receipt\": \"rcpt-2\",\n  \"skill\": \"place\",\n  \"feasible\": true,\n  \"risk\": 0.05,\n  \"maxRisk\": 0.35,\n  \"withinRiskLimit\": true,\n  \"issues\": [],\n  \"expiresAt\": 303,\n  \"plan\": {\n    \"arm\": null,\n    \"object\": \"e:6\",\n    \"support\": \"e:1\",\n    \"spot\": [\n      0.6163,\n      0.2678,\n      0.041\n    ],\n    \"dock\": [\n      0,\n      0\n    ],\n    \"reach\": 0.672,\n    \"lift\": 0.041,\n    \"wristYaw\": 0,\n    \"roll\": 0\n  }\n}\nFile sandbox enforcement is partial on this host.",
+      "cerebellum_log": [],
+      "holding": null,
+      "frame_idx": 44,
+      "frame_url": "replays/libero_pro/frames/00044.jpg",
+      "tokens": {
+        "input": 283,
+        "output": 178,
+        "cached": 19456
+      }
+    },
+    {
+      "step_idx": 6,
+      "turn": 1,
+      "step_in_turn": 6,
+      "timestamp": "t=7.42s · +13.8s wall",
+      "sim_t": 7.42,
+      "wall_s": 13.8,
+      "thinking": "Spot z=0.041 inside basket? Basket interior bottom 0.01, rim 0.14. Wait spot z 0.041 seems low, maybe the basket's interior floor is higher? Actually basket bottom 0.01, interiorZM 0.01. Placing at z 0.041 would be below rim 0.14 but could collide with basket wall? Basket size 0.162 x 0.156, so interior wide. Cream cheese 0.081x0.04 fits. Predict says feasible, risk 0.05. Execute.",
+      "assistant_text": "",
+      "code_or_tool": "skill_run(place) — Execute place cream cheese into basket",
+      "tool": "run_code",
+      "apis": [
+        "skill_run"
+      ],
+      "code": "// [run_code] Execute place cream cheese into basket\nconst placeRun = await tools.skill_run({ receipt: \"rcpt-2\", wait: true, timeoutS: 120 });\nconsole.log(JSON.stringify(placeRun, null, 2));\n",
+      "execution_result": "[place:succeeded] placed e:6 on e:1 (holding_after=False, placed_pos=[0.6163, 0.2678, 0.041], off_target_m=0.006m, actual_on='e:1')",
+      "execution_kind": "skill_ok",
+      "execution_status": "completed",
+      "execution_raw": "{\n  \"job\": \"job-2\",\n  \"skill\": \"place\",\n  \"state\": \"succeeded\",\n  \"message\": \"placed e:6 on e:1 (holding_after=False, placed_pos=[0.6163, 0.2678, 0.041], off_target_m=0.006m, actual_on='e:1')\",\n  \"timing\": [\n    {\n      \"phase\": \"place\",\n      \"wallS\": 5.775\n    }\n  ],\n  \"log\": [\n    \"lift clear to z=0.287m before transit\",\n    \"move above place spot (0.616, 0.268, 0.287)\",\n    \"descend to z=0.041m with contact-stop guard\",\n    \"retract cleanly to z=0.207m\"\n  ],\n  \"postcondition\": {\n    \"released\": \"e:6\",\n    \"on\": \"e:1\",\n    \"into\": true,\n    \"spot\": [\n      0.6163,\n      0.2678,\n      0.041\n    ],\n    \"gripSpot\": [\n      0.6163,\n      0.2678,\n      0.041\n    ],\n    \"contactStop\": false,\n    \"holding_after\": false,\n    \"placed_pos\": [\n      0.6163,\n      0.2678,\n      0.041\n    ],\n    \"off_target_m\": 0.0058,\n    \"actual_on\": \"e:1\",\n    \"on_target\": true\n  }\n}\nFile sandbox enforcement is partial on this host.",
+      "cerebellum_log": [
+        "lift clear to z=0.287m before transit",
+        "move above place spot (0.616, 0.268, 0.287)",
+        "descend to z=0.041m with contact-stop guard",
+        "retract cleanly to z=0.207m"
+      ],
+      "holding": null,
+      "frame_idx": 87,
+      "frame_url": "replays/libero_pro/frames/00087.jpg",
+      "tokens": {
+        "input": 270,
+        "output": 220,
+        "cached": 19840
+      }
+    },
+    {
+      "step_idx": 7,
+      "turn": 1,
+      "step_in_turn": 7,
+      "timestamp": "t=7.42s · +16.6s wall",
+      "sim_t": 7.42,
+      "wall_s": 16.6,
+      "thinking": "Verify via ego_state that e:6 is on e:1 and holding null.",
+      "assistant_text": "",
+      "code_or_tool": "ego_state() — Verify cream cheese is in basket",
+      "tool": "run_code",
+      "apis": [
+        "ego_state"
+      ],
+      "code": "// [run_code] Verify cream cheese is in basket\nconst st2 = await tools.ego_state({});\nconst cc = st2.objects.find(o => o.id === \"e:6\");\nconsole.log(JSON.stringify({ holding: st2.self.holding, creamCheese: cc && { pos: cc.position, on: cc.on, topM: cc.topM } }, null, 2));\n",
+      "execution_result": "{ \"holding\": null, \"creamCheese\": { \"pos\": [",
+      "execution_kind": "info",
+      "execution_status": "completed",
+      "execution_raw": "{\n  \"holding\": null,\n  \"creamCheese\": {\n    \"pos\": [\n      0.616,\n      0.268,\n      0.041\n    ],\n    \"on\": \"e:1\",\n    \"topM\": 0.049\n  }\n}\nFile sandbox enforcement is partial on this host.",
+      "cerebellum_log": [],
+      "holding": null,
+      "frame_idx": 87,
+      "frame_url": "replays/libero_pro/frames/00087.jpg",
+      "tokens": {
+        "input": 461,
+        "output": 148,
+        "cached": 20224
+      }
+    },
+    {
+      "step_idx": 8,
+      "turn": 1,
+      "step_in_turn": 8,
+      "timestamp": "t=7.42s · +24.6s wall",
+      "sim_t": 7.42,
+      "wall_s": 24.6,
+      "thinking": "任务已完成：已拾取奶油奶酪（e:6），并将其放入篮子（e:1）。验证结果显示，奶油奶酪现在位于 [0.616, 0.268, 0.041]，`on` = e:1，并且释放后没有夹持任何物品。",
+      "assistant_text": "任务已完成：已拾取奶油奶酪（e:6），并将其放入篮子（e:1）。验证结果显示，奶油奶酪现在位于 [0.616, 0.268, 0.041]，`on` = e:1，并且释放后没有夹持任何物品。",
+      "code_or_tool": "final_response",
+      "tool": "assistant",
+      "apis": [],
+      "code": "任务已完成：已拾取奶油奶酪（e:6），并将其放入篮子（e:1）。验证结果显示，奶油奶酪现在位于 [0.616, 0.268, 0.041]，`on` = e:1，并且释放后没有夹持任何物品。",
+      "execution_result": "Episode complete · Agent concluded with verified goal",
+      "execution_kind": "final",
+      "execution_status": "completed",
+      "execution_raw": "任务已完成：已拾取奶油奶酪（e:6），并将其放入篮子（e:1）。验证结果显示，奶油奶酪现在位于 [0.616, 0.268, 0.041]，`on` = e:1，并且释放后没有夹持任何物品。",
+      "cerebellum_log": [],
+      "holding": null,
+      "frame_idx": 87,
+      "frame_url": "replays/libero_pro/frames/00087.jpg",
+      "tokens": {
+        "input": 176,
+        "output": 61,
+        "cached": 20736
+      }
+    }
+  ]
+}

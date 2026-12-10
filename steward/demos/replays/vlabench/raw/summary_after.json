@@ -1,0 +1,377 @@
+{
+ "version": 10,
+ "t": 7.5,
+ "self": {
+  "base": "fixed in place: this robot cannot move its base (navigate is refused); it turns its arm about where it stands and works only within the arm's reach from here; its cameras do not turn with the arm, so there is no look_around",
+  "x": 0.0,
+  "y": 0.0,
+  "yawDeg": -6.5,
+  "holding": "e:6",
+  "holdingByGripper": {
+   "gripper": "e:6"
+  },
+  "joints": {
+   "lift": 0.258,
+   "reach": 0.629,
+   "wrist_yaw": 0.002,
+   "wrist_roll": 0.003,
+   "wrist_pitch": -0.029
+  }
+ },
+ "objects": [
+  {
+   "id": "e:1",
+   "category": "counter",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "counter": 0.92,
+    "table": 0.3423
+   },
+   "position": [
+    0.437,
+    0.0,
+    -0.02
+   ],
+   "yawDeg": 0.1,
+   "uncertaintyM": 0.0116,
+   "sizeM": [
+    1.102,
+    1.1,
+    0.004
+   ],
+   "extentM": [
+    1.102,
+    1.1,
+    0.004
+   ],
+   "topM": -0.02,
+   "bottomM": -0.02,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "support-surface"
+   ],
+   "color": "beige",
+   "prompts": [
+    "desk",
+    "table",
+    "counter"
+   ],
+   "notes": "flat counter surface",
+   "vlmVerified": true,
+   "role": "counter",
+   "roleConfidence": 0.729
+  },
+  {
+   "id": "e:2",
+   "category": "giftbox",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "box": 0.5676,
+    "giftbox_seen": 0.4324,
+    "giftbox": 0.92
+   },
+   "position": [
+    0.559,
+    -0.066,
+    0.062
+   ],
+   "yawDeg": -7.2,
+   "uncertaintyM": 0.0118,
+   "sizeM": [
+    0.184,
+    0.183,
+    0.147
+   ],
+   "extentM": [
+    0.184,
+    0.183,
+    0.147
+   ],
+   "topM": 0.135,
+   "bottomM": -0.012,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "red",
+   "interiorZM": -0.012,
+   "rimM": 0.135,
+   "prompts": [
+    "box",
+    "giftbox seen",
+    "giftbox"
+   ],
+   "notes": "patterned gift box",
+   "vlmVerified": true,
+   "role": "giftbox",
+   "roleConfidence": 0.92
+  },
+  {
+   "id": "e:3",
+   "category": "warrior_figure",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "figure": 1.0,
+    "warrior_figure": 0.92
+   },
+   "position": [
+    0.575,
+    0.284,
+    0.135
+   ],
+   "yawDeg": 83.5,
+   "uncertaintyM": 0.0114,
+   "sizeM": [
+    0.128,
+    0.058,
+    0.271
+   ],
+   "extentM": [
+    0.128,
+    0.058,
+    0.271
+   ],
+   "topM": 0.271,
+   "bottomM": -0.0,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "beige",
+   "prompts": [
+    "figure",
+    "warrior figure"
+   ],
+   "notes": "largest action figure",
+   "vlmVerified": true,
+   "role": "figure",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:4",
+   "category": "ironman",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "figure": 1.0,
+    "ironman": 0.92
+   },
+   "position": [
+    0.177,
+    0.316,
+    0.099
+   ],
+   "yawDeg": -24.4,
+   "uncertaintyM": 0.0133,
+   "sizeM": [
+    0.208,
+    0.087,
+    0.218
+   ],
+   "extentM": [
+    0.208,
+    0.087,
+    0.218
+   ],
+   "topM": 0.208,
+   "bottomM": -0.01,
+   "on": "e:7",
+   "existence": 1.0,
+   "lastSeenAgoS": 5.5,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "brown",
+   "interiorZM": -0.02,
+   "rimM": 0.208,
+   "prompts": [
+    "figure",
+    "ironman"
+   ],
+   "notes": "size=larger (2/2), footprint=0.21x0.09m, extent=0.21x0.09x0.22m; armored figure",
+   "vlmVerified": true,
+   "role": "figure",
+   "roleConfidence": 1.0,
+   "sizeRank": "2/2 (larger)",
+   "sizeOrder": 2,
+   "sameCategoryCount": 2
+  },
+  {
+   "id": "e:5",
+   "category": "cheetah_figure",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "figure": 1.0,
+    "cheetah_figure": 0.92
+   },
+   "position": [
+    0.257,
+    -0.219,
+    0.027
+   ],
+   "yawDeg": -67.5,
+   "uncertaintyM": 0.0136,
+   "sizeM": [
+    0.063,
+    0.061,
+    0.074
+   ],
+   "extentM": [
+    0.063,
+    0.061,
+    0.074
+   ],
+   "topM": 0.064,
+   "bottomM": -0.01,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "brown",
+   "interiorZM": 0.015,
+   "rimM": 0.064,
+   "prompts": [
+    "figure",
+    "cheetah figure"
+   ],
+   "notes": "smallest animal figure",
+   "vlmVerified": true,
+   "role": "figure",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:6",
+   "category": "ironman",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "figure": 1.0,
+    "ironman": 0.92
+   },
+   "position": [
+    0.235,
+    0.285,
+    0.283
+   ],
+   "yawDeg": -53.1,
+   "uncertaintyM": 0.0093,
+   "sizeM": [
+    0.074,
+    0.058,
+    0.21
+   ],
+   "extentM": [
+    0.074,
+    0.058,
+    0.21
+   ],
+   "topM": 0.388,
+   "bottomM": 0.178,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 5.5,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "red",
+   "prompts": [
+    "figure",
+    "ironman"
+   ],
+   "notes": "size=smaller (1/2), footprint=0.07x0.06m, extent=0.07x0.06x0.21m; red/gold figure",
+   "vlmVerified": true,
+   "role": "figure",
+   "roleConfidence": 1.0,
+   "sizeRank": "1/2 (smaller)",
+   "sizeOrder": 1,
+   "sameCategoryCount": 2
+  },
+  {
+   "id": "e:7",
+   "category": "figure",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "figure": 1.0
+   },
+   "position": [
+    -0.788,
+    0.471,
+    0.147
+   ],
+   "yawDeg": -11.6,
+   "uncertaintyM": 0.013,
+   "sizeM": [
+    2.147,
+    0.113,
+    0.334
+   ],
+   "extentM": [
+    2.147,
+    0.113,
+    0.334
+   ],
+   "topM": 0.314,
+   "bottomM": -0.02,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 1.9,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "brown",
+   "interiorZM": -0.02,
+   "rimM": 0.314,
+   "prompts": [
+    "figure"
+   ],
+   "role": "figure",
+   "roleConfidence": 1.0
+  }
+ ],
+ "dropped": [],
+ "currentSkill": {
+  "id": "job-2",
+  "skill": "place",
+  "receipt": "rcpt-2",
+  "state": "succeeded",
+  "message": "episode over at step 55 (horizon 200, success True)",
+  "log": [
+   "lift clear to z=0.574m before transit",
+   "move above place spot (0.629, -0.072, 0.574)",
+   "descend to z=0.088m with contact-stop guard"
+  ],
+  "timing": [
+   {
+    "phase": "place",
+    "wallS": 2.842
+   }
+  ]
+ },
+ "perception": "rgbd-segmenter",
+ "runtimeError": null,
+ "faceCaptureError": null,
+ "segmentation": {
+  "frames": 9,
+  "cached": 0,
+  "skipped": 0,
+  "failures": 0,
+  "lastSeconds": 1.134,
+  "lastError": null
+ }
+}

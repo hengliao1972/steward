@@ -21,7 +21,8 @@ def pmat(p):
 class Geometry:
     """Every actor and link with a visible mesh: entity table plus a triangle pack."""
 
-    def __init__(self, scene):
+    def __init__(self, scene, *, benchmark="simplerenv"):
+        is_ms2 = benchmark == "maniskill2"
         ents = []
         for a in scene.get_all_actors():
             ents.append((a, "actor", ""))
@@ -35,7 +36,7 @@ class Geometry:
             vbs = a.get_visual_bodies()
             parts = []
             for vb in vbs:
-                L = pmat(vb.local_pose); sc = np.asarray(vb.scale, np.float64)
+                L = pmat(vb.local_pose); sc = np.asarray(vb.scale, np.float64) if vb.type == "mesh" else None
                 for sh in vb.get_render_shapes():
                     v = np.asarray(sh.mesh.vertices, np.float64); f = np.asarray(sh.mesh.indices, np.int64).reshape(-1, 3)
                     if len(f) == 0:
@@ -57,12 +58,26 @@ class Geometry:
             if not parts:
                 continue
             k = len(self.ents)
+            vis_types = sorted(set(p[4] for p in parts))
+            is_plane = is_ms2 and [vb.type for vb in vbs] == ["plane"]
+            hidden = is_ms2 and "goal" in a.name
+            ntri = 0
             for v, f, bc, ht, _ in parts:
+                if is_plane:
+                    v = v * 10.0
+                if hidden:
+                    f = f[:0]
                 V.append(v); F.append(f + nv); nv += len(v)
                 vobj.append(np.full(len(v), k)); tobj.append(np.full(len(f), k))
                 tbase.append(np.repeat(bc[None], len(f), 0)); ttex.append(np.full(len(f), ht))
-            self.ents.append(dict(name=a.name, kind=kind, articulation=art, sim_id=int(a.id), tris=int(sum(len(p[1]) for p in parts)),
-                                  vis_types=sorted(set(p[4] for p in parts)), textured=bool(any(p[3] for p in parts))))
+                ntri += len(f)
+            ent = dict(name=a.name, kind=kind, articulation=art, sim_id=int(a.id), tris=int(ntri),
+                       vis_types=vis_types, textured=bool(any(p[3] for p in parts)))
+            if is_plane:
+                ent["plane_scaled"] = 10.0
+            if hidden:
+                ent["hidden"] = True
+            self.ents.append(ent)
             self.handles.append(a)
         self.V = np.concatenate(V); self.F = np.concatenate(F).astype(np.int32)
         self.vobj = np.concatenate(vobj).astype(np.int32); self.tobj = np.concatenate(tobj).astype(np.int32)

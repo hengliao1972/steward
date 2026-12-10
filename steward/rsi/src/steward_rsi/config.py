@@ -12,8 +12,11 @@ import tomllib
 from pathlib import Path
 
 PROVIDERS = ("claude", "openai", "deepseek")
+CONTROLLER_PROVIDERS = ("deepseek_env", "openai_compat")
 BACKENDS = ("gpu", "npu")
+TASK_BACKENDS = ("toy_assembly", "benchmark")
 TASKS = ("car", "airplane")
+RENDERERS = ("native", "npu_tex", "tex_lit", "torch_render")
 
 PROVIDER_DEFAULTS = {
     "claude": {"model": "claude-opus-5-5", "base_url": "https://api.anthropic.com",
@@ -80,6 +83,43 @@ class MachineConfig:
 
 
 @dataclasses.dataclass
+class ControllerConfig:
+    provider: str = "deepseek_env"  # "deepseek_env" (legacy steward/.env) or "openai_compat"
+    model: str = ""
+    base_url: str = ""
+    api_key_env: str = ""
+    api_key: Secret = dataclasses.field(default_factory=lambda: Secret(""))
+    reasoning_effort: str = ""
+    timeout_s: float = 300.0
+    record_traces: bool = True
+
+
+@dataclasses.dataclass
+class BenchmarkJobConfig:
+    benchmark: str
+    task: str
+    seeds: list[int]
+    command: str
+    renderer: str = "native"
+    env: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass
+class GateConfig:
+    min_net_gain: int = 1
+    max_group_drop: int = 1
+    max_infra_fail_rate: float = 0.25
+    holdout_seeds: list[int] = dataclasses.field(default_factory=list)
+    protected_paths: list[str] = dataclasses.field(default_factory=lambda: [
+        "steward/dsh/",
+        "steward/benchmarks/",
+        "steward/src/steward/world/",
+        "steward/src/steward/scene/",
+        "steward/src/steward/authoring/",
+    ])
+
+
+@dataclasses.dataclass
 class TaskConfig:
     name: str
     task_file: Path
@@ -89,6 +129,9 @@ class TaskConfig:
     start_state_dir: Path | None
     kit_body: str
     phase: str
+    backend: str = "toy_assembly"
+    renderer: str = "native"
+    jobs: list[BenchmarkJobConfig] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -112,6 +155,8 @@ class Config:
     repo_root: Path
     output_dir: Path
     language: str
+    controller: ControllerConfig = dataclasses.field(default_factory=ControllerConfig)
+    gate: GateConfig = dataclasses.field(default_factory=GateConfig)
 
     @property
     def steward_dir(self) -> Path:
@@ -214,9 +259,15 @@ def parse(data: dict, path: Path) -> Config:
                             base_port=base_port, segmentation_configs=[str(_path(base, s)) for s in seg], env=env)
 
     t = _section(data, "task")
-    name = _get(t, "name", str, "airplane", "[task]")
-    if name not in TASKS:
+    task_backend = _get(t, "backend", str, "toy_assembly", "[task]")
+    if task_backend not in TASK_BACKENDS:
+        raise ConfigError(f"[task].backend must be one of {', '.join(TASK_BACKENDS)}; got {task_backend!r}")
+    name = _get(t, "name", str, "airplane" if task_backend == "toy_assembly" else "benchmark", "[task]")
+    if task_backend == "toy_assembly" and name not in TASKS:
         raise ConfigError(f"[task].name must be car or airplane; got {name!r}")
+    renderer = _get(t, "renderer", str, "native", "[task]")
+    if renderer not in RENDERERS and ":" not in renderer:
+        raise ConfigError(f"[task].renderer must be one of {', '.join(RENDERERS)} or module:factory; got {renderer!r}")
     default_task_file = str(Path(__file__).resolve().parent / "tasks" / f"{name}.md")
     seeds = _get(t, "seeds", list, [0, 1, 2, 3], "[task]")
     if not seeds or not all(isinstance(s, int) and not isinstance(s, bool) for s in seeds):
@@ -225,11 +276,75 @@ def parse(data: dict, path: Path) -> Config:
     strict = _get(t, "strict_mm", float, 6.0, "[task]")
     if threshold <= 0 or strict <= 0:
         raise ConfigError("[task].threshold_mm and strict_mm must be > 0")
-    task = TaskConfig(name=name, task_file=_path(base, _get(t, "task_file", str, "", "[task]") or default_task_file),
+
+    jobs: list[BenchmarkJobConfig] = []
+    raw_jobs = _section(data, "benchmark").get("jobs", []) if isinstance(data.get("benchmark"), dict) else []
+    if raw_jobs:
+        if not isinstance(raw_jobs, list):
+            raise ConfigError("[benchmark].jobs must be a list of tables")
+        for idx, item in enumerate(raw_jobs):
+            if not isinstance(item, dict):
+                raise ConfigError(f"benchmark.jobs[{idx}] must be a table")
+            where = f"benchmark.jobs[{idx}]"
+            j_bench = _get(item, "benchmark", str, "", where).strip()
+            j_task = _get(item, "task", str, "default", where).strip()
+            j_cmd = _get(item, "command", str, "", where).strip()
+            if not j_bench or not j_cmd:
+                raise ConfigError(f"{where} requires non-empty benchmark and command")
+            j_seeds = _get(item, "seeds", list, list(seeds), where)
+            if not j_seeds or not all(isinstance(s, int) and not isinstance(s, bool) for s in j_seeds):
+                raise ConfigError(f"{where}.seeds must be a non-empty list of integers")
+            j_renderer = _get(item, "renderer", str, renderer, where)
+            j_env = _get(item, "env", dict, {}, where)
+            if not all(isinstance(k, str) and isinstance(v, str) for k, v in j_env.items()):
+                raise ConfigError(f"{where}.env values must be strings")
+            jobs.append(BenchmarkJobConfig(benchmark=j_bench, task=j_task, seeds=j_seeds,
+                                           command=j_cmd, renderer=j_renderer, env=j_env))
+    if task_backend == "benchmark" and not jobs:
+        raise ConfigError('[task].backend = "benchmark" requires at least one [[benchmark.jobs]] entry')
+
+    task_file_raw = _get(t, "task_file", str, "", "[task]")
+    task_file = _path(base, task_file_raw or default_task_file)
+    task = TaskConfig(name=name, task_file=task_file,
                       seeds=seeds, threshold_mm=threshold, strict_mm=strict,
                       start_state_dir=_path(base, _get(t, "start_state_dir", str, "", "[task]")),
                       kit_body=_get(t, "kit_body", str, "", "[task]"),
-                      phase=_get(t, "phase", str, "phase1-sam", "[task]"))
+                      phase=_get(t, "phase", str, "phase1-sam", "[task]"),
+                      backend=task_backend, renderer=renderer, jobs=jobs)
+
+    c = _section(data, "controller")
+    c_provider = _get(c, "provider", str, "deepseek_env", "[controller]")
+    if c_provider not in CONTROLLER_PROVIDERS:
+        raise ConfigError(f"[controller].provider must be one of {', '.join(CONTROLLER_PROVIDERS)}; got {c_provider!r}")
+    c_base = _get(c, "base_url", str, "", "[controller]").rstrip("/")
+    if c_provider == "openai_compat" and not c_base:
+        raise ConfigError('[controller].base_url is required when [controller].provider = "openai_compat"')
+    controller = ControllerConfig(
+        provider=c_provider,
+        model=_get(c, "model", str, "", "[controller]"),
+        base_url=c_base,
+        api_key_env=_get(c, "api_key_env", str, "", "[controller]"),
+        api_key=Secret(_get(c, "api_key", str, "", "[controller]")),
+        reasoning_effort=_get(c, "reasoning_effort", str, "", "[controller]"),
+        timeout_s=_get(c, "timeout_s", float, 300.0, "[controller]"),
+        record_traces=_get(c, "record_traces", bool, True, "[controller]"),
+    )
+
+    g = _section(data, "gate")
+    holdout = _get(g, "holdout_seeds", list, [], "[gate]")
+    if not all(isinstance(s, int) and not isinstance(s, bool) for s in holdout):
+        raise ConfigError("[gate].holdout_seeds must be a list of integers")
+    default_protected = GateConfig().protected_paths
+    protected = _get(g, "protected_paths", list, default_protected, "[gate]")
+    if not all(isinstance(p, str) for p in protected):
+        raise ConfigError("[gate].protected_paths must be a list of strings")
+    gate = GateConfig(
+        min_net_gain=_get(g, "min_net_gain", int, 1, "[gate]"),
+        max_group_drop=_get(g, "max_group_drop", int, 1, "[gate]"),
+        max_infra_fail_rate=_get(g, "max_infra_fail_rate", float, 0.25, "[gate]"),
+        holdout_seeds=holdout,
+        protected_paths=protected,
+    )
 
     r = _section(data, "run")
     template = _get(r, "robot_harness_template", str, "", "[run]")
@@ -242,8 +357,12 @@ def parse(data: dict, path: Path) -> Config:
                     else repo_root / "steward" / "var" / "dsh" / "robot-1",
                     pause_on_perception_fault=_get(r, "pause_on_perception_fault", bool, False, "[run]"))
 
+    if controller.provider == "openai_compat" and task.backend != "benchmark" and not run.isolate_harness:
+        raise ConfigError('[controller].provider = "openai_compat" writes the model into each episode\'s '
+                          'Harness copy and needs [run].isolate_harness = true')
     return Config(path=path, advisor=provider_config(data, provider), machine=machine, task=task, run=run,
-                  repo_root=repo_root, output_dir=output_dir, language=language)
+                  repo_root=repo_root, output_dir=output_dir, language=language,
+                  controller=controller, gate=gate)
 
 
 def load(path: str | os.PathLike) -> Config:
@@ -273,3 +392,16 @@ def resolve_api_key(provider: ProviderConfig, environ: dict | None = None) -> tu
         return Secret(value), f"env:{provider.api_key_env}"
     raise ConfigError(f"no API key for advisor {provider.name}: set [{provider.name}].api_key in rsi.toml "
                       f"or export {provider.api_key_env or '<api_key_env>'}")
+
+
+def resolve_controller_key(controller: ControllerConfig, environ: dict | None = None) -> tuple[Secret, str]:
+    """Resolve an optional controller API key without failing for local unauthenticated servers."""
+    environ = os.environ if environ is None else environ
+    if controller.api_key:
+        return controller.api_key, "rsi.toml"
+    if controller.api_key_env:
+        value = environ.get(controller.api_key_env, "")
+        if value:
+            return Secret(value), f"env:{controller.api_key_env}"
+        return Secret(""), f"unset:{controller.api_key_env}"
+    return Secret(""), "none"

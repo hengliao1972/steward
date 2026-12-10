@@ -1,0 +1,9 @@
+{
+ "horizon_steps": 600,
+ "lang": "pick the alphabet soup and place it in the basket",
+ "steps": 147,
+ "success_ever": true,
+ "success_now": true,
+ "success_step": 113,
+ "task": "pick_up_the_alphabet_soup_and_place_it_in_the_basket_table_13"
+}

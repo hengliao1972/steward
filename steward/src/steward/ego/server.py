@@ -16,10 +16,14 @@ from __future__ import annotations
 from steward.assembly_profile import enabled as _assembly_enabled
 
 
+import os
 from concurrent.futures import CancelledError
 
 from steward.ego.identity import EgoIdentity
-from steward.ego.runtime import EgoRuntime
+if os.environ.get("STEWARD_EGO_ENGINE", "stock").strip().lower() in {"universal", "direct_macro"}:
+    from steward.ego.universal_runtime import UniversalEgoRuntime as EgoRuntime
+else:
+    from steward.ego.runtime import EgoRuntime
 from steward.ego.skill_catalog import PUBLIC_SKILLS
 if _assembly_enabled():
     from steward.ego.public import public_json
@@ -74,6 +78,12 @@ def ego_api(runtime: EgoRuntime, port: int = 0, bind_wait_s: float = 0.0, *,
         runtime.body_controls = BodyControls(runtime, robot_identity, _body_joints(runtime))
         runtime.executor.run_work_block = runtime.body_controls.execute
     routes = _routes(runtime)
+    if getattr(runtime, "_is_universal", False) or getattr(runtime, "_is_direct_macro", False):
+        routes[("POST", "/ego/observe")] = lambda q, b: runtime.observe(b)
+        routes[("POST", "/ego/capture-cameras")] = lambda q, b: runtime.capture_cameras()
+        routes[("GET", "/ego/camera-calibration")] = lambda q, b: runtime.camera_calibration()
+        routes[("GET", "/ego/gripper-pose")] = lambda q, b: runtime.gripper_pose()
+        routes[("GET", "/sensors/cameras")] = lambda q, b: runtime.capture_cameras()
     handlers = {k: guarded(k, recorded(k, v)) for k, v in routes.items()}
     match_route = ("POST", "/ego/match-face")
 

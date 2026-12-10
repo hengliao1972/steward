@@ -1,0 +1,9 @@
+{
+ "horizon_steps": 600,
+ "lang": "Pick the cream cheese and place it in the basket",
+ "steps": 141,
+ "success_ever": true,
+ "success_now": true,
+ "success_step": 109,
+ "task": "pick_up_the_cream_cheese_and_place_it_in_the_basket"
+}

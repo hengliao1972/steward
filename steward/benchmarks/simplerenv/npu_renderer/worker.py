@@ -34,6 +34,9 @@ def run(stdout):
     cameras = tuple(init["cameras"])
     height, width = int(init["height"]), int(init["width"])
     cull = float(init.get("cull", 0.0))
+    benchmark = str(init.get("benchmark", "simplerenv"))
+    mode = str(init.get("mode", "npu_tex"))
+    far = float(init.get("far", 0.0) or 0.0)
     vendor = Path(init["vendor"])
     if not (vendor / "op_api" / "lib" / "libcust_opapi.so").is_file():
         raise RuntimeError(f"Compiled operators not found in {vendor}")
@@ -44,17 +47,25 @@ def run(stdout):
     load_started = perf_counter()
     texture_map = init.get("texture_map")
     episode = Episode(Path(init["pairs_root"]), Path(init["scenes_root"]), init["episode_id"],
-                      benchmark="simplerenv",
+                      benchmark=benchmark,
                       texture_map=Path(texture_map) if texture_map else None)
     loaded = perf_counter()
     renderer = Renderer(episode, vendor)
+    lit_shader = None
+    if mode == "tex_lit":
+        from _sapien2_lit import Sapien2LitShader
+
+        lit_shader = Sapien2LitShader(episode.geometry.parent, episode.scene.parent,
+                                      torch.device("npu:0"), far=far)
     prepared = perf_counter()
     with np.load(episode.geometry, allow_pickle=False) as geometry:
         owners = np.asarray(geometry["tri_obj"])
     send_message(stdout, {
-        "ready": True, "device": "npu:0", "render_mode": episode.render_mode,
+        "ready": True, "device": "npu:0",
+        "render_mode": f"{episode.render_mode}_{mode.upper()}" if mode != "npu_tex" else episode.render_mode,
+        "mode": mode, "benchmark": benchmark,
         "cameras": list(cameras), "resolution": [height, width],
-        "episode_id": episode.id, "precision": "fp32", "cull": cull,
+        "episode_id": episode.id, "precision": "fp32", "cull": cull, "far": far,
         "physical_card": os.environ.get("NPU_DEVICE"),
         "vendor": str(vendor), "scene_pack": str(episode.scene), "geometry_pack": str(episode.geometry),
         "episode_load_s": loaded - load_started, "scene_prep_s": prepared - loaded,
@@ -87,10 +98,35 @@ def run(stdout):
                 for name, image in zip(chunk, images, strict=True):
                     if image.rgb.device.type != "npu":
                         raise RuntimeError("Non-NPU render output")
-                    rgb = image.rgb.cpu().numpy().reshape(height, width, 3)
-                    depth = image.depth_raw_bits.cpu().numpy().astype(np.int32, copy=False)
-                    depth = depth.view(np.float32).reshape(height, width)
-                    triangle = image.triangle_raw.cpu().numpy().reshape(height, width)
+                    if lit_shader is not None:
+                        tri_dev = image.triangle_raw.reshape(-1)
+                        hit_dev = tri_dev != np.iinfo(np.int32).max
+                        zbuf_np = image.depth_raw_bits.cpu().numpy().astype(np.int32, copy=False).view(np.float32)
+                        zbuf_dev = torch.as_tensor(np.ascontiguousarray(zbuf_np), device=tri_dev.device,
+                                                   dtype=torch.float32)
+                        view = views[name]
+                        lit_rgb, lit_depth, lit_hit = lit_shader.shade(
+                            zbuf_dev, tri_dev, hit_dev, matrices, view.world_from_camera,
+                            view.intrinsics, height, width,
+                        )
+                        renderer.synchronize()
+                        rgb = lit_rgb.cpu().numpy().reshape(height, width, 3)
+                        depth = lit_depth.cpu().numpy().reshape(height, width)
+                        triangle = image.triangle_raw.cpu().numpy().reshape(height, width)
+                        if far > 0.0:
+                            triangle = np.where(lit_hit.cpu().numpy().reshape(height, width),
+                                                triangle, np.iinfo(np.int32).max)
+                    else:
+                        rgb = image.rgb.cpu().numpy().reshape(height, width, 3)
+                        depth = image.depth_raw_bits.cpu().numpy().astype(np.int32, copy=False)
+                        depth = depth.view(np.float32).reshape(height, width)
+                        triangle = image.triangle_raw.cpu().numpy().reshape(height, width)
+                        if far > 0.0:
+                            clip = (triangle != np.iinfo(np.int32).max) & (depth > far)
+                            if clip.any():
+                                rgb = rgb.copy()
+                                rgb[clip] = 0
+                                triangle = np.where(clip, np.iinfo(np.int32).max, triangle)
                     outputs[name] = (rgb, depth, triangle)
                 copied = perf_counter()
                 readback_s += copied - synced

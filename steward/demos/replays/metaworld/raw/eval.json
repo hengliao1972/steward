@@ -1,0 +1,9 @@
+{
+ "horizon_steps": 500,
+ "lang": "pick up the green cube and place it in the blue bin",
+ "steps": 178,
+ "success_ever": true,
+ "success_now": true,
+ "success_step": 155,
+ "task": "bin-picking-v3"
+}

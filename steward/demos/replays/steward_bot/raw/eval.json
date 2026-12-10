@@ -1,0 +1,77 @@
+{
+ "goal_satisfied": 6,
+ "goal_status": "passed",
+ "goal_total": 6,
+ "grasp_events_tail": [
+  {
+   "entity": "cabinet",
+   "link": "drawer",
+   "robot": "robot-1",
+   "t": 1.8500000000000014,
+   "type": "grasp/handle"
+  },
+  {
+   "entity": "cabinet",
+   "link": "drawer",
+   "robot": "robot-1",
+   "t": 2.7499999999999187,
+   "type": "grasp/handle-release"
+  },
+  {
+   "baseYaw": 1.5543683619212922,
+   "entity": "bowl",
+   "gripper": "gripper",
+   "robot": "robot-1",
+   "t": 3.8499999999997976,
+   "type": "grasp/attach"
+  },
+  {
+   "entity": "bowl",
+   "robot": "robot-1",
+   "t": 5.399999999999627,
+   "type": "grasp/release"
+  },
+  {
+   "robot": "robot-1",
+   "t": 5.899999999999572,
+   "type": "grasp/miss"
+  },
+  {
+   "robot": "robot-1",
+   "t": 8.999999999999675,
+   "type": "grasp/miss"
+  },
+  {
+   "entity": "cabinet",
+   "link": "drawer",
+   "robot": "robot-1",
+   "t": 9.349999999999792,
+   "type": "grasp/handle"
+  },
+  {
+   "entity": "cabinet",
+   "link": "drawer",
+   "robot": "robot-1",
+   "t": 10.650000000000226,
+   "type": "grasp/handle-release"
+  }
+ ],
+ "holding": null,
+ "lang": "从抽屉取出红碗\n\n任务要求\n1. 把红碗送到餐桌空盘，交付后关严抽屉。",
+ "met_checks": [
+  "unedited-world",
+  "drawer-opened",
+  "bowl-retrieved",
+  "bowl-placed-before-closing",
+  "bowl-on-plate",
+  "drawer-closed"
+ ],
+ "pending_checks": [],
+ "phase": "phase1-sam",
+ "scenario": "test-drawer-retrieval",
+ "seed": 19,
+ "sim_time_s": 12.65,
+ "success_ever": true,
+ "success_now": true,
+ "violated_checks": []
+}

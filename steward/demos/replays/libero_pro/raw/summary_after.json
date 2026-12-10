@@ -1,0 +1,446 @@
+{
+ "version": 6,
+ "t": 7.42,
+ "self": {
+  "base": "fixed in place: this robot cannot move its base (navigate is refused); it turns its arm about where it stands and works only within the arm's reach from here; its cameras do not turn with the arm, so there is no look_around",
+  "x": 0.0,
+  "y": 0.0,
+  "yawDeg": 23.5,
+  "holding": null,
+  "holdingByGripper": {},
+  "joints": {
+   "lift": 0.192,
+   "reach": 0.672,
+   "wrist_yaw": -0.001,
+   "wrist_roll": -0.001,
+   "wrist_pitch": 0.001
+  }
+ },
+ "objects": [
+  {
+   "id": "e:1",
+   "category": "basket",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "basket": 0.92,
+    "box": 0.4017
+   },
+   "position": [
+    0.622,
+    0.268,
+    0.076
+   ],
+   "yawDeg": -90.0,
+   "uncertaintyM": 0.0101,
+   "sizeM": [
+    0.168,
+    0.149,
+    0.128
+   ],
+   "extentM": [
+    0.168,
+    0.149,
+    0.128
+   ],
+   "topM": 0.14,
+   "bottomM": 0.011,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "pink",
+   "interiorZM": 0.011,
+   "rimM": 0.14,
+   "prompts": [
+    "basket",
+    "box"
+   ],
+   "notes": "woven basket",
+   "vlmVerified": true,
+   "role": "basket",
+   "roleConfidence": 0.92
+  },
+  {
+   "id": "e:2",
+   "category": "carton",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "box": 1.0,
+    "carton": 0.92
+   },
+   "position": [
+    0.405,
+    -0.079,
+    0.07
+   ],
+   "yawDeg": -89.8,
+   "uncertaintyM": 0.0055,
+   "sizeM": [
+    0.051,
+    0.044,
+    0.12
+   ],
+   "extentM": [
+    0.051,
+    0.044,
+    0.12
+   ],
+   "topM": 0.13,
+   "bottomM": 0.01,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 7.17,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "brown",
+   "prompts": [
+    "box",
+    "carton"
+   ],
+   "notes": "tall orange carton",
+   "vlmVerified": true,
+   "role": "box",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:3",
+   "category": "box",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "box": 1.0
+   },
+   "position": [
+    0.46,
+    0.057,
+    0.071
+   ],
+   "yawDeg": -90.0,
+   "uncertaintyM": 0.011,
+   "sizeM": [
+    0.047,
+    0.027,
+    0.126
+   ],
+   "extentM": [
+    0.047,
+    0.027,
+    0.126
+   ],
+   "topM": 0.134,
+   "bottomM": 0.008,
+   "on": "e:5",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "pink",
+   "prompts": [
+    "box"
+   ],
+   "notes": "size=largest (3/3), footprint=0.05x0.03m, extent=0.05x0.03x0.13m; red rectangular box",
+   "vlmVerified": true,
+   "role": "box",
+   "roleConfidence": 1.0,
+   "sizeRank": "3/3 (largest)",
+   "sizeOrder": 3,
+   "sameCategoryCount": 3
+  },
+  {
+   "id": "e:4",
+   "category": "can",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "basket": 1.0,
+    "can": 0.92
+   },
+   "position": [
+    0.703,
+    -0.2,
+    0.042
+   ],
+   "yawDeg": -90.0,
+   "uncertaintyM": 0.0099,
+   "sizeM": [
+    0.06,
+    0.06,
+    0.076
+   ],
+   "extentM": [
+    0.06,
+    0.06,
+    0.076
+   ],
+   "topM": 0.079,
+   "bottomM": 0.004,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.42,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "beige",
+   "prompts": [
+    "bottle",
+    "can",
+    "basket",
+    "cup"
+   ],
+   "notes": "green red can",
+   "vlmVerified": true,
+   "role": "basket",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:5",
+   "category": "box",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "box": 1.0
+   },
+   "position": [
+    0.458,
+    0.041,
+    0.031
+   ],
+   "yawDeg": 41.8,
+   "uncertaintyM": 0.006,
+   "sizeM": [
+    0.07,
+    0.033,
+    0.053
+   ],
+   "extentM": [
+    0.07,
+    0.033,
+    0.053
+   ],
+   "topM": 0.058,
+   "bottomM": 0.005,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 7.17,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "gray",
+   "prompts": [
+    "box"
+   ],
+   "notes": "size=middle (2/3), footprint=0.07x0.03m, extent=0.07x0.03x0.05m; flat red box",
+   "vlmVerified": true,
+   "role": "box",
+   "roleConfidence": 1.0,
+   "sizeRank": "2/3 (middle)",
+   "sizeOrder": 2,
+   "sameCategoryCount": 3
+  },
+  {
+   "id": "e:6",
+   "category": "cream_cheese",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "box": 0.631,
+    "picture": 0.369,
+    "cream_cheese": 0.92
+   },
+   "position": [
+    0.616,
+    0.268,
+    0.041
+   ],
+   "yawDeg": 0.7,
+   "uncertaintyM": 0.006,
+   "sizeM": [
+    0.081,
+    0.04,
+    0.017
+   ],
+   "extentM": [
+    0.081,
+    0.04,
+    0.017
+   ],
+   "topM": 0.049,
+   "bottomM": 0.033,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 7.17,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "pink",
+   "prompts": [
+    "box",
+    "photo",
+    "cream cheese"
+   ],
+   "notes": "smallest flat packet",
+   "vlmVerified": true,
+   "role": "cream_cheese",
+   "roleConfidence": 0.92
+  },
+  {
+   "id": "e:7",
+   "category": "packet",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "picture": 0.5091,
+    "box": 0.4909,
+    "packet": 0.92
+   },
+   "position": [
+    0.722,
+    0.028,
+    0.011
+   ],
+   "yawDeg": -90.0,
+   "uncertaintyM": 0.006,
+   "sizeM": [
+    0.035,
+    0.026,
+    0.015
+   ],
+   "extentM": [
+    0.035,
+    0.026,
+    0.015
+   ],
+   "topM": 0.018,
+   "bottomM": 0.003,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 7.17,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "photo",
+    "box",
+    "packet"
+   ],
+   "notes": "tiny blue packet",
+   "vlmVerified": true,
+   "role": "packet",
+   "roleConfidence": 0.92
+  },
+  {
+   "id": "e:8",
+   "category": "box",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "box": 1.0
+   },
+   "position": [
+    0.746,
+    0.015,
+    0.01
+   ],
+   "yawDeg": 0.6,
+   "uncertaintyM": 0.0051,
+   "sizeM": [
+    0.072,
+    0.014,
+    0.015
+   ],
+   "extentM": [
+    0.072,
+    0.014,
+    0.015
+   ],
+   "topM": 0.018,
+   "bottomM": 0.003,
+   "on": "e:7",
+   "existence": 1.0,
+   "lastSeenAgoS": 4.42,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "brown",
+   "prompts": [
+    "box"
+   ],
+   "role": "box",
+   "roleConfidence": 1.0,
+   "sizeRank": "1/3 (smallest)",
+   "sizeOrder": 1,
+   "sameCategoryCount": 3,
+   "notes": "size=smallest (1/3), footprint=0.07x0.01m, extent=0.07x0.01x0.02m"
+  }
+ ],
+ "dropped": [],
+ "currentSkill": {
+  "id": "job-2",
+  "skill": "place",
+  "receipt": "rcpt-2",
+  "state": "succeeded",
+  "message": "placed e:6 on e:1 (holding_after=False, placed_pos=[0.6163, 0.2678, 0.041], off_target_m=0.006m, actual_on='e:1')",
+  "log": [
+   "lift clear to z=0.287m before transit",
+   "move above place spot (0.616, 0.268, 0.287)",
+   "descend to z=0.041m with contact-stop guard",
+   "retract cleanly to z=0.207m"
+  ],
+  "timing": [
+   {
+    "phase": "place",
+    "wallS": 5.775
+   }
+  ],
+  "postcondition": {
+   "released": "e:6",
+   "on": "e:1",
+   "into": true,
+   "spot": [
+    0.6163,
+    0.2678,
+    0.041
+   ],
+   "gripSpot": [
+    0.6163,
+    0.2678,
+    0.041
+   ],
+   "contactStop": false,
+   "holding_after": false,
+   "placed_pos": [
+    0.6163,
+    0.2678,
+    0.041
+   ],
+   "off_target_m": 0.0058,
+   "actual_on": "e:1",
+   "on_target": true
+  }
+ },
+ "perception": "rgbd-segmenter",
+ "runtimeError": null,
+ "faceCaptureError": null,
+ "segmentation": {
+  "frames": 6,
+  "cached": 0,
+  "skipped": 0,
+  "failures": 0,
+  "lastSeconds": 0.471,
+  "lastError": null
+ }
+}

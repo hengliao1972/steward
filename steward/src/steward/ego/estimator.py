@@ -6442,7 +6442,9 @@ class EgoEstimator:
             from steward.ego import grasp_binding
             if grasp_binding.release(self, track_id, spot, body):
                 return True
-            track = self.tracks.get(track_id)
+            # Perception during the skill may have merged the id away; the release still lands
+            # on the object, which the survivor now names.
+            track = self.tracks.get(self.canonical_id(track_id))
             if track is None:
                 return False
             # Capture before clearing held_offset or accepting a new segmentation.
@@ -6546,7 +6548,9 @@ class EgoEstimator:
             ``tip_roll`` records a place ``wristRoll`` so screw-hole facing stays correct before the
             next detection refreshes tip from the measured orientation.
             """
-            track = self.tracks.get(track_id)
+            # Perception during the skill may have merged the id away; the release still lands
+            # on the object, which the survivor now names.
+            track = self.tracks.get(self.canonical_id(track_id))
             if track is None:
                 return False
             # Capture before clearing held_offset or accepting a new segmentation.
@@ -6627,11 +6631,14 @@ class EgoEstimator:
 
         A single view's bounding centre is a measurement of visible surfaces, not proof of
         support, orientation, mating or fastening. Without a task-supplied acceptance criterion
-        it cannot certify completion, even when its XY residual is zero.
+        it cannot certify completion, even when its XY residual is zero. An id the belief merged
+        away still names the object: it resolves to the surviving track, and the result reports
+        both names (``entity`` as asked, ``resolvedEntity`` as believed).
         """
-        track = self.tracks.get(track_id)
+        resolved = self.canonical_id(track_id)
+        track = self.tracks.get(resolved)
         record = track.placement if track is not None else None
-        result = {"ok": None, "status": "unknown", "entity": track_id,
+        result = {"ok": None, "status": "unknown", "entity": track_id, "resolvedEntity": resolved,
                   "reason": "no independent post-release observation; observe from a clear view before continuing"}
         if record is None:
             result["reason"] = "release track unavailable or identity changed; re-identify before continuing"

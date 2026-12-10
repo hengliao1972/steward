@@ -1,0 +1,9 @@
+{
+ "horizon_steps": 600,
+ "lang": "pick up the black bowl between the plate and the ramekin and place it on the plate",
+ "steps": 162,
+ "success_ever": true,
+ "success_now": true,
+ "success_step": 135,
+ "task": "pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate"
+}

@@ -592,6 +592,7 @@ class EgoRuntime:
                                           self._mark_held, self.config.motion,
                                           shift=self._shift_track, on_error=lambda msg: self.alert(msg, "skill"),
                                           on_finish=self._skill_finished, on_release=self._released,
+                                          posterior=self._posterior_look,
                                           placement_evidence=self._placement_evidence,
                                           on_release_target=self._released,
                                           assemble_onto=self._assemble_onto,
@@ -1823,7 +1824,8 @@ class EgoRuntime:
         at is still the release plan's prediction rather than an observation."""
         self._fresh_look(object_id)  # the raw look, not the pick's throttle: this one is the evidence
         with self._lock:
-            track = self.estimator.tracks.get(object_id)
+            # A merge mid-skill can have replaced the id; the old name still names the object.
+            track = self.estimator.tracks.get(self.estimator.canonical_id(object_id))
             if track is None:
                 return {"observed": False, "note": f"{object_id} is no longer believed"}
             return {"observed": track.predicted_spot is None, "settled": bool(track.settled),
@@ -2802,12 +2804,28 @@ class EgoRuntime:
                     out["imagePaths"][camera] = str(path)
             return out
 
+    def _canonical_params(self, params: dict) -> dict:
+        """Ids the belief merged away still name the same thing: resolve them at the door.
+
+        A merge during a skill replaces a track's id with the survivor's (:meth:`EgoEstimator
+        .canonical_id`); callers holding the old name would miss everywhere the plan looks it up.
+        """
+        with self._lock:
+            canon = self.estimator.canonical_id
+            out = dict(params)
+            for key in ("target", "object", "on", "part", "body", "seatBody", "support"):
+                v = out.get(key)
+                if isinstance(v, str):
+                    out[key] = canon(v)
+            return out
+
     if _assembly_enabled():
         @timed("prediction")
         def predict(self, skill: str, params: dict) -> dict:
             self._observe_decision('prediction', skill)
             self.observation_audit.consume(skill, reason='prediction')
             params = {k:v for k,v in params.items() if k != 'preconditionContext'}
+            params = self._canonical_params(params)
             es = self.ego_state()
             from steward.ego import placement_support_margin
             protected = placement_support_margin.guard(self.estimator.stationary_assemblies.records, skill, params)
@@ -2866,6 +2884,7 @@ class EgoRuntime:
             return receipt
     else:
         def predict(self, skill: str, params: dict) -> dict:
+            params = self._canonical_params(params)
             planner = self._planner_for(params)
             if isinstance(planner.arm, PiperArm):
                 params = {**params, "arm": planner.arm.config.arm}
@@ -3223,6 +3242,8 @@ class EgoRuntime:
         returned instance is the one meant. The track keeps its identity; only where it stands is
         restated."""
         url = os.environ.get("STEWARD_SEGMENTER_URL")
+        # The belief may have merged this id away mid-skill; the old name still names the object.
+        target_id = self.estimator.canonical_id(target_id)
         track = self.estimator.tracks.get(target_id)
         if track is None or not body_ok(track.category):
             print(f"ego: fresh look for {target_id} skipped (track={'known' if track else 'unknown'})",
@@ -3489,6 +3510,9 @@ class EgoRuntime:
             issue = self._arm_load_issue(planner)
             if issue is not None:
                 raise PermissionError(issue)
+            # Perception may have merged an id away between predict and run; the receipt's
+            # names are resolved against the current belief before the skill consumes them.
+            receipt["params"] = self._canonical_params(receipt.get("params") or {})
             self._consume_receipt(receipt)
             if planner.arm is not self.arm and isinstance(planner.arm, PiperArm):
                 planner.arm.invalidate_target()

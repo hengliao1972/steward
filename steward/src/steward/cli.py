@@ -299,6 +299,16 @@ def _segmenter(config: str, root: str):
 def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float = 0.0, segmenter=None,
                body: str = "steward-bot", localization_config: str | None = None, localization_apply: bool = False,
                action_cameras: bool = False, body_controls: bool = False):
+    if not (body_controls or action_cameras) and os.environ.get("STEWARD_EGO_ENGINE", "stock").strip().lower() in {"universal", "direct_macro"}:
+        from steward.ego.server import ego_api
+        from steward.ego.universal_runtime import DirectRobotLink, UniversalEgoRuntime
+
+        link = DirectRobotLink(robot_url)
+        identity = link.require_body(body)
+        runtime = UniversalEgoRuntime(link, body=body, identity=identity, out_dir=out_dir, segmenter=segmenter)
+        runtime.start()
+        api = ego_api(runtime, port=api_port, bind_wait_s=bind_wait_s, robot_identity=identity).start()
+        return runtime, api
     from steward.ego.bodies import declared_arm, declared_base, prepare_body
     from steward.ego.runtime import EgoRuntime, RobotLink
     from steward.ego.server import ego_api

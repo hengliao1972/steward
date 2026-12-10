@@ -1,0 +1,11 @@
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2/aarch64-linux/ascend_toolkit_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2/aarch64-linux/ascend_toolkit_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+[vlm_grounder] cam=overhead_camera boxes=8 ptok=1752 tries=1 grounded={'e:3': 'table(brown)', 'e:9': 'packet(red green)', 'e:6': 'table side panel(black)', 'e:5': 'table leg(black)', 'e:2': 'table side(brown)', 'e:7': 'top drawer(beige)', 'e:8': 'middle drawer(beige)', 'e:4': 'bottom drawer(beige)'} missing=[]
+{"egoApi": "http://127.0.0.1:22615", "robot": "http://127.0.0.1:22610"}
+[vlm_grounder] cam=overhead_camera boxes=10 ptok=1826 tries=1 grounded={'e:3': 'table(brown)', 'e:9': 'table edge(gray)', 'e:6': 'table leg(black)', 'e:5': 'table leg(black)', 'e:2': 'robot gripper(yellow)', 'e:11': 'can(red)', 'e:10': 'tabletop(brown)', 'e:7': 'drawer(brown)', 'e:8': 'table apron(brown)', 'e:4': 'lower cabinet(brown)'} missing=[]

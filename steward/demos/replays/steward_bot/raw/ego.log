@@ -1,0 +1,5 @@
+[vlm_grounder] cam=wide_camera boxes=4 ptok=1555 tries=1 grounded={'e:1': 'table(yellow)', 'e:4': 'plate(white)', 'e:2': 'cabinet(brown)', 'e:3': 'drawer(brown)'} missing=[]
+{"egoApi": "http://127.0.0.1:22715", "robot": "http://127.0.0.1:22710"}
+[vlm_grounder] cam=wide_camera boxes=3 ptok=1521 tries=1 grounded={'e:2': 'cabinet(blue)', 'e:3': 'tray(wooden tan)', 'e:5': 'bowl(red)'} missing=[]
+[vlm_grounder] cam=head_camera boxes=3 ptok=2363 tries=1 grounded={'e:2': 'cabinet(brown)', 'e:8': 'drawer(blue)', 'e:6': 'drawer front(brown)'} missing=[]
+[vlm_grounder] cam=wide_camera boxes=1 ptok=1471 tries=1 grounded={'e:2': 'cabinet(blue)'} missing=[]

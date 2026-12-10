@@ -46,7 +46,7 @@ Environment (defaults in brackets):
   STEWARD_EVAL_FD [unset]                  evaluator pipe; unset = <out>/eval.json
   SIMPLER_OVERLAY_DIR [<ManiSkill2_real2sim ASSET_DIR>/real_inpainting]   official real-image overlays
   SX_FRAME_DT [0.25]                       sim seconds between evaluation video frames; 0 = no frames
-  STEWARD_BENCH_RENDERER [native]          native | npu_tex
+  STEWARD_BENCH_RENDERER [native]          native | npu_tex | tex_lit | torch_render | module:factory
 """
 from __future__ import annotations
 
@@ -129,16 +129,56 @@ def build_env(ep: dict):
 
 
 # ---- renderer --------------------------------------------------------------------------------------------------
+def _parse_renderer_spec(raw: str | None = None) -> tuple[str, str]:
+    """Return ``(canonical_mode, raw_spec)``. Lazily uses ``robot_ports.renderer_factory`` if present."""
+    spec = (raw if raw is not None else os.environ.get("STEWARD_BENCH_RENDERER", "native")).strip() or "native"
+    try:
+        import sys
+
+        rp_dir = os.path.join(os.path.dirname(HERE), "robot_ports")
+        if rp_dir not in sys.path:
+            sys.path.append(rp_dir)
+        from renderer_factory import parse_renderer  # type: ignore[import-not-found]
+        parsed = parse_renderer(spec)
+        if isinstance(parsed, tuple) and len(parsed) == 2:
+            kind, canon = parsed
+            return ("tex_lit" if kind == "torch_render" else kind), canon
+    except Exception:
+        pass
+    low = spec.lower()
+    if low == "native":
+        return "native", "native"
+    if low in ("npu_tex", "t2", "npu"):
+        return "npu_tex", spec
+    if low in ("tex_lit", "t3", "lit", "torch_render"):
+        return "tex_lit", spec
+    if ":" in spec:
+        return "plugin", spec
+    raise SystemExit(f"STEWARD_BENCH_RENDERER={spec!r}: expected native, npu_tex, tex_lit, torch_render, or module:factory")
+
+
+def _load_plugin(spec: str, env):
+    import importlib
+    import inspect
+
+    mod_name, fn_name = spec.split(":", 1)
+    fn = getattr(importlib.import_module(mod_name), fn_name)
+    sig = inspect.signature(fn)
+    params = [p for p in sig.parameters.values()
+              if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    if len(params) >= 2:
+        return fn(env, list(env.unwrapped._cameras))
+    return fn(env)
+
+
 def renderer_name() -> str:
-    name = os.environ.get("STEWARD_BENCH_RENDERER", "native") or "native"
-    if name not in ("native", "npu_tex"):
-        raise SystemExit("STEWARD_BENCH_RENDERER must be native or npu_tex")
-    return name
+    mode, spec = _parse_renderer_spec()
+    return spec if mode == "plugin" else mode
 
 
 class NpuRenderCamera:
     """Stands in for one official ManiSkill2 camera (same uid, SAPIEN camera, pose, intrinsics and size); only the
-    textures come from ``npu_renderer``. ``get_params`` is the official camera's."""
+    textures come from the selected renderer. ``get_params`` is the official camera's."""
 
     def __init__(self, official, renderer):
         self._official, self._renderer = official, renderer
@@ -148,13 +188,19 @@ class NpuRenderCamera:
         pass  # drawn on get_images, from the poses of that moment
 
     def get_images(self, take_picture=False):
-        rgb, depth, actor = self._renderer.render(self.uid)
+        out = self._renderer.render(self.uid) if hasattr(self._renderer, "render") else self._renderer(self.uid)
+        if len(out) == 3:
+            rgb, depth, actor = out
+        else:
+            rgb, depth = out
+            actor = np.zeros(depth.shape, dtype=np.int32)
+        depth = np.asarray(depth, dtype=np.float32)
         h, w = depth.shape
         hit = depth > 0
         images = {}
         if "Color" in self.texture_names:
             color = np.ones((h, w, 4), np.float32)
-            color[..., :3] = rgb.astype(np.float32) / 255.0
+            color[..., :3] = np.asarray(rgb, dtype=np.float32) / 255.0
             images["Color"] = color
         if "Position" in self.texture_names:
             # SAPIEN's Position texture: camera-space point (OpenGL axes); depth = -z; w = 1 where nothing is hit
@@ -168,7 +214,7 @@ class NpuRenderCamera:
             images["Position"] = pos
         if "Segmentation" in self.texture_names:
             seg = np.zeros((h, w, 4), np.uint32)
-            seg[..., 0] = seg[..., 1] = actor.astype(np.uint32)  # actor-level ids in both channels
+            seg[..., 0] = seg[..., 1] = np.asarray(actor, dtype=np.uint32)  # actor-level ids in both channels
             images["Segmentation"] = seg
         return images
 
@@ -179,14 +225,10 @@ class NpuRenderCamera:
         return getattr(self._official, name)
 
 
-def use_npu_renderer(env):
-    """Swap every official camera for its NPU stand-in and return the official observation again."""
+def _refresh_obs(env):
     import gymnasium as gym
-    from npu_renderer import Renderer
 
     U = env.unwrapped
-    renderer = Renderer(U)
-    U._cameras = {uid: NpuRenderCamera(cam, renderer) for uid, cam in U._cameras.items()}
     chain, e = [], env
     while isinstance(e, gym.Wrapper):
         chain.append(e)
@@ -195,7 +237,25 @@ def use_npu_renderer(env):
     for w in reversed(chain):
         if isinstance(w, gym.ObservationWrapper):
             obs = w.observation(obs)
-    return renderer, obs
+    return obs
+
+
+def use_npu_renderer(env, *, mode: str = "npu_tex"):
+    """Swap every official camera for its NPU stand-in (``npu_tex`` T2 or ``tex_lit`` T3) and refresh obs."""
+    from npu_renderer import Renderer
+
+    U = env.unwrapped
+    renderer = Renderer(U, mode=mode, benchmark="simplerenv")
+    U._cameras = {uid: NpuRenderCamera(cam, renderer) for uid, cam in U._cameras.items()}
+    return renderer, _refresh_obs(env)
+
+
+def use_plugin_renderer(env, spec: str):
+    """Swap every official camera for a ``module:factory`` plugin renderer and refresh obs."""
+    U = env.unwrapped
+    renderer = _load_plugin(spec, env)
+    U._cameras = {uid: NpuRenderCamera(cam, renderer) for uid, cam in U._cameras.items()}
+    return renderer, _refresh_obs(env)
 
 
 # ---- body profile ---------------------------------------------------------------------------------------------
@@ -320,9 +380,13 @@ class SimplerPort:
         self.sink = EvalSink(out)
         self.ep = episodes(key)[idx]
         self.env, self.obs = build_env(self.ep)
-        self.renderer = renderer_name()
-        if self.renderer == "npu_tex":
-            self.npu_render, self.obs = use_npu_renderer(self.env)
+        self.renderer_mode, self.renderer_spec = _parse_renderer_spec()
+        self.renderer = self.renderer_spec if self.renderer_mode == "plugin" else self.renderer_mode
+        self.npu_render = None
+        if self.renderer_mode in ("npu_tex", "tex_lit"):
+            self.npu_render, self.obs = use_npu_renderer(self.env, mode=self.renderer_mode)
+        elif self.renderer_mode == "plugin":
+            self.npu_render, self.obs = use_plugin_renderer(self.env, self.renderer_spec)
         U = self.U = self.env.unwrapped
         self.S = U._scene
         self.instruction = U.get_language_instruction()
@@ -685,6 +749,11 @@ def main() -> None:
 
     def _final(signum, frame):
         bot._dump(final=True)
+        if getattr(bot, "npu_render", None) is not None and hasattr(bot.npu_render, "close"):
+            try:
+                bot.npu_render.close()
+            except Exception:
+                pass
         os._exit(0)
 
     signal.signal(signal.SIGTERM, _final)

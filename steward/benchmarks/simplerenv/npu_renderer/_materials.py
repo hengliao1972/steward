@@ -37,9 +37,10 @@ def tolist(x):
         return None
 
 
-def export(u, src, dst, meta):
+def export(u, src, dst, meta, *, benchmark="simplerenv"):
     """``u``: the live unwrapped environment. ``src``: the pack directory. ``dst``: where to write."""
     t0 = time.time()
+    is_ms2 = benchmark == "maniskill2"
     scene = u._scene
 
     ents = [(a, "actor", "") for a in scene.get_all_actors()]
@@ -87,18 +88,27 @@ def export(u, src, dst, meta):
                           diffuse=texinfo(m.diffuse_texture, g(m, "diffuse_texture_filename")), rough_tex=texinfo(g(m, "roughness_texture"), g(m, "roughness_texture_filename")),
                           metal_tex=texinfo(g(m, "metallic_texture"), g(m, "metallic_texture_filename")), normal_tex=texinfo(g(m, "normal_texture"), g(m, "normal_texture_filename")),
                           emis_tex=texinfo(g(m, "emission_texture"), g(m, "emission_texture_filename")), trans_tex=texinfo(g(m, "transmission_texture"), g(m, "transmission_texture_filename")))
-                key = json.dumps(md, sort_keys=True)
+                has_embedded_tex = any(
+                    md[slot] is not None and not md[slot]["file"]
+                    for slot in ("diffuse", "rough_tex", "metal_tex", "normal_tex", "emis_tex", "trans_tex")
+                )
+                # Embedded (.glb) textures carry an empty filename in SAPIEN 2, so distinct
+                # entities with same-sized embedded atlases would otherwise collapse into one
+                # material and inherit ``first_entity``'s image during ``_textures.resolve``.
+                key = (a.name if has_embedded_tex else None, json.dumps(md, sort_keys=True))
                 if key not in matkey:
                     matkey[key] = len(mats); md["first_entity"] = a.name; md["first_vb"] = str(g(vb, "name", "")); md["vb_type"] = vb.type; md["shape_idx"] = si
                     md["uv_range"] = [uv.min(0).tolist(), uv.max(0).tolist()]; mats.append(md)
                 parts.append((v, f, uv, n, matkey[key], bool(g(vb, "shade_flat", False))))
         if not parts:
             continue
-        is_plane = [vb.type for vb in a.get_visual_bodies()] == ["plane"]; hidden = False and "goal" in a.name
-        if False and is_plane:      # ms2_export.py: plane primitive is drawn with render_half_size 10 m
+        is_plane = [vb.type for vb in a.get_visual_bodies()] == ["plane"]
+        hidden = is_ms2 and "goal" in a.name
+        if is_ms2 and is_plane:      # ManiSkill2 ground plane is drawn with render_half_size 10 m
             parts = [(v * 10.0, f, uv, n, mi, fl) for v, f, uv, n, mi, fl in parts]
         for v, f, uv, n, mi, fl in parts:
-            if hidden: f = f[:0]              # ms2_export.py: goal markers are hidden in the observation -> triangles dropped, vertices kept
+            if hidden:
+                f = f[:0]            # ManiSkill2 goal markers are hidden in the observation
             V.append(v); F.append(f + nv); nv += len(v); UV.append(uv); VN.append(n)
             TM.append(np.full(len(f), mi)); TF.append(np.full(len(f), fl)); TP.append(np.full(len(f), npart)); npart += 1
         ent_names.append(a.name); k += 1

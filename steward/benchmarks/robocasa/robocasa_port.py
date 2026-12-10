@@ -25,9 +25,12 @@ Rendering (``STEWARD_BENCH_RENDERER``):
   native (default)  the env's own MuJoCo renderer (``MUJOCO_GL=egl`` on GPU hosts, ``MUJOCO_GL=osmesa`` on CPU-only
                     and NPU hosts).
   npu_tex           the official cameras rendered by ``steward_npu.renderer_tex`` on an Ascend NPU (optional,
-                    already part of this repository);
-                    robosuite's offscreen renderer is not created (see RENDERER_INTERFACE.md). Not comparable with
-                    official RoboCasa numbers.
+                    already part of this repository); robosuite's offscreen renderer is not created (see
+                    RENDERER_INTERFACE.md). Not comparable with official RoboCasa numbers.
+  tex_lit           PyTorch lit rasterizer via ``render_sidecar.py --mode tex_lit`` (lighting, textures, shadows,
+                    and metric depth). Not official-comparable.
+  torch_render      backward-compatible sidecar alias via ``render_sidecar.py --mode torch_render``.
+  module:factory    pluggable renderer callback (``module.path:factory_fn``).
 
 Run:  python robocasa_port.py --task PickPlaceCounterToCabinet --split target --seed 0 --port 20941 --out OUT
 Environment (defaults in brackets):
@@ -35,7 +38,7 @@ Environment (defaults in brackets):
   STEWARD_PROFILE_DIR [auto]              directory holding <id>.yaml; auto = the first
                                           ``steward/embodiments/generated`` or ``embodiments/generated``
                                           found walking up from this file
-  STEWARD_BENCH_RENDERER [native]         native | npu_tex
+  STEWARD_BENCH_RENDERER [native]         native | npu_tex | tex_lit | torch_render | module:factory
   STEWARD_EVAL_FD [unset]                 file descriptor of the evaluator pipe; unset = <out>/eval.json
   --replay DIR                            rebuild a recorded episode from DIR/{ep_meta.json,model.xml,state0.npy}, as
                                           RoboCasa's playback_dataset.reset_to does
@@ -48,6 +51,7 @@ import io
 import json
 import math
 import os
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -56,6 +60,10 @@ import mujoco
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+_ROBOT_PORTS = os.path.join(os.path.dirname(HERE), "robot_ports")
+if os.path.isdir(_ROBOT_PORTS) and _ROBOT_PORTS not in sys.path:
+    sys.path.insert(0, _ROBOT_PORTS)
+import renderer_factory as rf  # noqa: E402
 SPLITS = ("pretrain", "target")  # RoboCasa's evaluation splits (docs/benchmarking/benchmarking_overview.md)
 
 
@@ -147,7 +155,7 @@ def _rot_x(a):
 
 
 def renderer_choice() -> str:
-    return os.environ.get("STEWARD_BENCH_RENDERER", "native") or "native"
+    return rf.renderer_choice()
 
 
 class NpuTexCameras:
@@ -176,12 +184,7 @@ class NpuTexCameras:
 
 
 def load_renderer(port):
-    spec = renderer_choice()
-    if spec == "native":
-        return None
-    if spec == "npu_tex":
-        return NpuTexCameras(port)
-    raise SystemExit("STEWARD_BENCH_RENDERER must be native or npu_tex")
+    return rf.load_mujoco_renderer(port, hide_groups=(0,), hide_sites=False)
 
 
 def make_env(task: str, split: str, seed: int):
@@ -241,6 +244,7 @@ class RoboCasaPort:
             self.obs = self._reset_to(replay)
         else:
             self.obs = self.env.reset()
+        self.sim = self.env.sim
         self.m, self.d = self.env.sim.model._model, self.env.sim.data._data
         m = self.m
         self.episode = f"robocasa-{task}-{split}-s{seed}"

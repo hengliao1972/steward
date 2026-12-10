@@ -1,0 +1,240 @@
+{
+ "version": 5,
+ "t": 2.8,
+ "self": {
+  "base": "fixed in place: this robot cannot move its base (navigate is refused); it turns its arm about where it stands and works only within the arm's reach from here; its cameras do not turn with the arm, so there is no look_around",
+  "x": 0.0,
+  "y": 0.0,
+  "yawDeg": -13.6,
+  "holding": null,
+  "holdingByGripper": {},
+  "joints": {
+   "lift": 0.058,
+   "reach": 0.106,
+   "wrist_yaw": 0.197,
+   "wrist_roll": 0.001,
+   "wrist_pitch": 0.006
+  }
+ },
+ "objects": [
+  {
+   "id": "e:1",
+   "category": "counter",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "counter": 0.92,
+    "table": 0.4305
+   },
+   "position": [
+    -0.033,
+    -0.11,
+    0.044
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0113,
+   "sizeM": [
+    1.335,
+    0.78,
+    0.147
+   ],
+   "extentM": [
+    1.335,
+    0.78,
+    0.147
+   ],
+   "topM": 0.117,
+   "bottomM": -0.03,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 1.15,
+   "affordances": [
+    "support-surface"
+   ],
+   "color": "beige",
+   "prompts": [
+    "desk",
+    "table",
+    "kitchen counter",
+    "counter"
+   ],
+   "notes": "large gray countertop",
+   "vlmVerified": true,
+   "role": "counter",
+   "roleConfidence": 0.681
+  },
+  {
+   "id": "e:2",
+   "category": "bin",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "box": 0.6233,
+    "tray": 0.3767,
+    "bin": 0.92
+   },
+   "position": [
+    -0.124,
+    -0.004,
+    0.032
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0133,
+   "sizeM": [
+    0.193,
+    0.193,
+    0.056
+   ],
+   "extentM": [
+    0.193,
+    0.193,
+    0.056
+   ],
+   "topM": 0.06,
+   "bottomM": 0.004,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 1.15,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "red",
+   "interiorZM": 0.009,
+   "rimM": 0.06,
+   "prompts": [
+    "box",
+    "tray",
+    "red bin"
+   ],
+   "notes": "red square bin",
+   "vlmVerified": true,
+   "role": "bin",
+   "roleConfidence": 0.92
+  },
+  {
+   "id": "e:3",
+   "category": "bin",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "box": 0.3876,
+    "blue_bin": 0.3809,
+    "tray": 0.2315,
+    "bin": 0.92
+   },
+   "position": [
+    0.12,
+    -0.001,
+    0.032
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0143,
+   "sizeM": [
+    0.2,
+    0.199,
+    0.056
+   ],
+   "extentM": [
+    0.2,
+    0.199,
+    0.056
+   ],
+   "topM": 0.06,
+   "bottomM": 0.004,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 1.15,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "interiorZM": 0.009,
+   "rimM": 0.06,
+   "prompts": [
+    "box",
+    "blue bin",
+    "tray"
+   ],
+   "notes": "blue square bin",
+   "vlmVerified": true,
+   "role": "bin",
+   "roleConfidence": 0.92
+  },
+  {
+   "id": "e:4",
+   "category": "green_cube",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "green_cube": 0.92,
+    "box": 0.3333
+   },
+   "position": [
+    0.112,
+    0.002,
+    0.044
+   ],
+   "yawDeg": 80.3,
+   "uncertaintyM": 0.0133,
+   "sizeM": [
+    0.092,
+    0.045,
+    0.028
+   ],
+   "extentM": [
+    0.092,
+    0.045,
+    0.028
+   ],
+   "topM": 0.058,
+   "bottomM": 0.03,
+   "on": "e:3",
+   "existence": 1.0,
+   "lastSeenAgoS": 2.17,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "green",
+   "prompts": [
+    "green cube",
+    "box"
+   ],
+   "notes": "small green cube",
+   "vlmVerified": true,
+   "role": "green_cube",
+   "roleConfidence": 0.92
+  }
+ ],
+ "dropped": [],
+ "currentSkill": {
+  "id": "job-2",
+  "skill": "place",
+  "receipt": "rcpt-2",
+  "state": "succeeded",
+  "message": "episode over at step 178 (horizon 500, success True)",
+  "log": [
+   "lift clear to z=0.218m before transit",
+   "move above place spot (0.105, -0.025, 0.218)",
+   "descend to z=0.044m with contact-stop guard",
+   "retract cleanly to z=0.138m"
+  ],
+  "timing": [
+   {
+    "phase": "place",
+    "wallS": 0.914
+   }
+  ]
+ },
+ "perception": "rgbd-segmenter",
+ "runtimeError": null,
+ "faceCaptureError": null,
+ "segmentation": {
+  "frames": 2,
+  "cached": 0,
+  "skipped": 0,
+  "failures": 0,
+  "lastSeconds": 1.268,
+  "lastError": null
+ }
+}

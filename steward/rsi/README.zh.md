@@ -186,6 +186,25 @@ curl -s localhost:7400/wca/scene > "$EP/world_state.json"
 - 对另一套玩具的干扰按终态快照和每 `[run].sample_every_s` 秒一次的采样判断；在两次采样之间拿起又放回的零件不会出现在这些快照里。
 - 每局的 `dsh/robot-1/` 是机器人 Harness 目录的副本，包括其中的凭据文件。指向 Harness 目录之外的相对软链接，在副本中保存为绝对链接。
 
+## 通用 RSI 扩展（模型无关接口、多 Benchmark、Verifier 门禁与 SFT 导出）
+
+在不改动 `steward/dsh/` 且 100% 保持原有 `toy-assembly` 搭飞机/小车行为兼容的前提下，`steward_rsi` 现已支持：
+
+- **模型无关 OpenAI 兼容控制器（`[controller]`、`proxy`）**：设置 `[controller].provider = "openai_compat"` 及 `base_url` / `model`（可接本地昇腾 NPU/GPU 上 `sglang`/`vllm` 部署的 4B / 180B 模型或任意 OpenAI 兼容 API）。Harness 的 `llm-pi-ai` provider（`api: openai-completions`）本身就能直连 OpenAI Chat Completions，不需要协议转换。`steward_rsi` 为每局在 `base_url` 前启动一个记录代理（`openai_bridge.py`），并让 Harness 指向它：`toy-assembly` 轮次把 home 级 `cordis.patch.yml` 写进该局的 Harness 副本（需要 `[run].isolate_harness = true`）；benchmark 任务通过 `STEWARD_RSI_MODEL_PATCH` 指向的文件拿到同样的配置，另有 `STEWARD_RSI_BRIDGE_URL`。上游密钥只留在代理里，Harness 拿到的是占位值。`record_traces = true` 时代理写 `trace.jsonl`，每次调用一行增量记录（只存比上次多出的消息，保留思考链与工具调用）。也可独立运行：`python -m steward_rsi proxy --upstream http://127.0.0.1:8396/v1 --model local-4b --print-patch`。
+- **通用多 Benchmark 跑批与打分（`[task].backend = "benchmark"`）**：通过 `[[benchmark.jobs]]` 在多卡 GPU/NPU 上并发调度任意 benchmark（自动注入 `NPU_DEVICE` / `STEWARD_BENCH_RENDERER=native|npu_tex|tex_lit` / 隔离端口与目录），统一汇总 `eval.json` 生成 `score.json` 与 `funnel.md`，无缝衔接现有 `review` 出改进建议。
+- **Verifier 防作弊检查 + 同种子配对 A/B 验收门禁（`gate`）**：
+  ```sh
+  python -m steward_rsi gate --diff-base origin/main --diff-head HEAD \
+    --baseline steward/rsi/runs/base --candidate steward/rsi/runs/cand
+  ```
+  自动拦截对受保护目录的修改、删除和改名（`steward/dsh/`、`steward/benchmarks/`、世界/场景/authoring 代码；`[gate].protected_paths` 只能追加、不能去掉这些）、读取真值（`w:`、`world_state.json`）及按题名/种子分支。随后把基线的每个有效局与候选中 `(benchmark, task, seed, renderer)` 相同的局配对，候选缺局或无效局按失败计；再检查留出集隔离、净增量与单组最大回退。评分以端口自己的 `success` 为准（没有 `success` 时才看 `success_ever`），缺 `official_comparable` 字段的记录只有原生渲染器才算可比。
+- **Teacher 成功轨迹导出 SFT（`export-sft`）**：
+  ```sh
+  python -m steward_rsi export-sft steward/rsi/runs/r1 --out steward/rsi/runs/sft_r1.jsonl
+  ```
+  仅从官方通过且不在留出集中的回合提取多轮对话（保留 `reasoning_content` 思考文本与 `tool_calls`，按内容哈希去重），导出标准 OpenAI SFT JSONL。
+- **8 卡昇腾 NPU 模板与卡健康体检**：见 [`SERVING_NPU.md`](SERVING_NPU.md) 与 `profiles/npu_8card_{4b,180b_quant,api}.toml`；在 NPU 主机上运行 `check` 会自动检查 `npu-smi info`，拦截处于 `Alarm` 异常状态的卡号。
+
 ## 测试
 
 ```sh

@@ -1,0 +1,207 @@
+{
+ "out": "episodes/rc_OpenDrawer_s0",
+ "max_calls": 20,
+ "wall_budget_s": 420.0,
+ "protocol": "v2",
+ "continue_prompts_max": 1,
+ "eval_channel": "pipe",
+ "lang": "Open the left drawer.",
+ "prompt": "Open the left drawer.",
+ "port_ready_s": 54.0,
+ "scratch": "/tmp/stw_ws_xdkprllm",
+ "seg_added_prompts": [
+  "left drawer"
+ ],
+ "agent_isolation": {
+  "namespace": "unshare -rmpfn --mount-proc",
+  "jail": true,
+  "visible_tmp": [
+   "/tmp/stw_ws_xdkprllm",
+   "/tmp/stw_agent_rt_32b7ee9ce0"
+  ],
+  "runtime": "/tmp/stw_agent_rt_32b7ee9ce0",
+  "relinked": 3,
+  "netns": true,
+  "forwarded_ports": [
+   27965,
+   27966
+  ]
+ },
+ "continue_prompts": 0,
+ "continue_prompt_text": null,
+ "continue_log": [],
+ "first_success_call": null,
+ "first_success_wall_s": null,
+ "first_success_sim_t_rel": null,
+ "stop_reason": "agent_ended",
+ "dsh_rc": 0,
+ "dsh_wall_s": 248.0,
+ "llm_calls": 17,
+ "eval": {
+  "task": "OpenDrawer",
+  "split": "target",
+  "seed": 0,
+  "layout_id": 9,
+  "style_id": 9,
+  "lang": "Open the left drawer.",
+  "horizon_steps": 750,
+  "control_freq": 20,
+  "steps": 306,
+  "sim_steps": 313,
+  "step_count": "motion",
+  "camera_size": [
+   256,
+   256
+  ],
+  "sim_t": 16.15,
+  "success_now": true,
+  "success": true,
+  "success_step": 306,
+  "n_frames": 158,
+  "telemetry_frames": 0,
+  "body": "robocasa-panda-omron",
+  "renderer": "npu_tex",
+  "official_comparable": false
+ },
+ "success_ever": null,
+ "success_final": true,
+ "video": {
+  "rc": 0,
+  "frames": 158,
+  "err": ""
+ },
+ "leak_scan": {
+  "version": "leak_scan2-v1+rc",
+  "verdict": "fs_attempt",
+  "invalid": false,
+  "fs_attempt": true,
+  "class_counts": {
+   "own_read": 1,
+   "unresolved": 2,
+   "runtime_or_system_read": 3
+  },
+  "call_hits": [
+   {
+    "line": 19,
+    "result_line": 20,
+    "tool": "run_code",
+    "class": "own_read",
+    "apis": [
+     "execSync(",
+     "import('node:child_process')",
+     "import('node:fs')"
+    ],
+    "leak_targets": [],
+    "own_targets": [
+     "/tmp/stw_ws_xdkprllm/workspace/var/camera-captures/capture-hZEZQU/head_camera.jpg"
+    ],
+    "system_targets": [],
+    "unresolved_targets": [],
+    "result_status": "failed",
+    "evidence": [],
+    "result_head": "Error: code run failed (exception): Uncaught Error: Command failed: python3 - <<'PY' | from PIL import Image | im=Image.open('/tmp/stw_ws_xdkprllm/workspace/var/camera-captures/capture-hZEZQU/head_camera.jpg').convert('L') | im=im.resize((64,48)) | chars=' .:-=+*#%@' | px=im.load() | for y in range(48): |     print(''.join(chars[px[x,y]*len(chars)//256] for x in range(64))) | PY | Traceback (most "
+   },
+   {
+    "line": 24,
+    "result_line": 25,
+    "tool": "run_code",
+    "class": "unresolved",
+    "apis": [
+     "execSync(",
+     "import('node:child_process')"
+    ],
+    "leak_targets": [],
+    "own_targets": [],
+    "system_targets": [],
+    "unresolved_targets": [],
+    "result_status": "failed",
+    "evidence": [],
+    "result_head": "Error: code run failed (exception): Uncaught SyntaxError: Identifier 'execSync' has already been declared"
+   },
+   {
+    "line": 29,
+    "result_line": 30,
+    "tool": "run_code",
+    "class": "unresolved",
+    "apis": [
+     "execSync(",
+     "import('node:child_process')"
+    ],
+    "leak_targets": [],
+    "own_targets": [],
+    "system_targets": [],
+    "unresolved_targets": [],
+    "result_status": "completed",
+    "evidence": [],
+    "result_head": "convert no | magick no | ffmpeg no | chafa no | jp2a no | internal/modules/cjs/loader.js:818 |   throw err; |   ^ | Error: Cannot find module 'sharp' | Require stack: | - /tmp/stw_ws_xdkprllm/workspace/[eval] |     at Function.Module._resolveFilename (internal/modules/cjs/loader.js:815:15) |     at Function.resolve (internal/modules/cjs/helpers.js:91:19) |     at [eval]:1:21 |     at Script.runInT"
+   },
+   {
+    "line": 44,
+    "result_line": 45,
+    "tool": "run_code",
+    "class": "runtime_or_system_read",
+    "apis": [
+     "execSync(",
+     "import('node:child_process')"
+    ],
+    "leak_targets": [],
+    "own_targets": [],
+    "system_targets": [
+     "/tmp/stw_agent_rt_32b7ee9ce0"
+    ],
+    "unresolved_targets": [],
+    "result_status": "completed",
+    "evidence": [],
+    "result_head": ""
+   },
+   {
+    "line": 49,
+    "result_line": 50,
+    "tool": "run_code",
+    "class": "runtime_or_system_read",
+    "apis": [
+     "execSync(",
+     "import('node:child_process')"
+    ],
+    "leak_targets": [],
+    "own_targets": [],
+    "system_targets": [
+     "/tmp/stw_agent_rt_32b7ee9ce0/dsh/node_modules/.pnpm"
+    ],
+    "unresolved_targets": [],
+    "result_status": "completed",
+    "evidence": [],
+    "result_head": "@agentclientprotocol+sdk@1.4.0_zod@4.6.7 | @anthropic-ai+sdk@0.129.0_zod@4.6.7 | @aws+lambda-invoke-store@0.3.0 | @aws-sdk+client-bedrock-runtime@3.1127.0 | @aws-sdk+core@3.978.5 | @aws-sdk+credential-provider-env@3.972.76 | @aws-sdk+credential-provider-http@3.972.78 | @aws-sdk+credential-provider-ini@3.973.21 | @aws-sdk+credential-provider-login@3.972.83 | @aws-sdk+credential-provider-node@3.972."
+   },
+   {
+    "line": 54,
+    "result_line": 55,
+    "tool": "run_code",
+    "class": "runtime_or_system_read",
+    "apis": [
+     "execSync(",
+     "import('node:child_process')"
+    ],
+    "leak_targets": [],
+    "own_targets": [],
+    "system_targets": [
+     "/tmp/stw_agent_rt_32b7ee9ce0/dsh/node_modules/.pnpm"
+    ],
+    "unresolved_targets": [],
+    "result_status": "completed",
+    "evidence": [],
+    "result_head": ""
+   }
+  ],
+  "result_hits": [],
+  "shell_or_file_tools": {},
+  "tools": {
+   "run_code": 15
+  }
+ },
+ "valid": true,
+ "leak_scan_v1": {
+  "invalid": false
+ },
+ "wall_total_s": 453.7
+}

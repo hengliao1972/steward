@@ -1,0 +1,2 @@
+[vlm_grounder] cam=corner boxes=4 ptok=1589 tries=1 grounded={'e:1': 'counter(gray)', 'e:3': 'blue bin(blue)', 'e:2': 'red bin(red)', 'e:4': 'green cube(green)'} missing=[]
+{"egoApi": "http://127.0.0.1:21675", "robot": "http://127.0.0.1:21670"}

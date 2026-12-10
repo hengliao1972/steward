@@ -1,0 +1,26 @@
+{
+ "task": "OpenDrawer",
+ "split": "target",
+ "seed": 0,
+ "layout_id": 9,
+ "style_id": 9,
+ "lang": "Open the left drawer.",
+ "horizon_steps": 750,
+ "control_freq": 20,
+ "steps": 306,
+ "sim_steps": 313,
+ "step_count": "motion",
+ "camera_size": [
+  256,
+  256
+ ],
+ "sim_t": 16.15,
+ "success_now": true,
+ "success": true,
+ "success_step": 306,
+ "n_frames": 158,
+ "telemetry_frames": 0,
+ "body": "robocasa-panda-omron",
+ "renderer": "npu_tex",
+ "official_comparable": false
+}

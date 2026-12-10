@@ -29,6 +29,15 @@ Answer these four questions, each under its own heading, in {language}:
 4. Verify from an intermediate state - Say how to test the change without whole episodes: which episode and elapsed time to export with `python -m steward_rsi save-start` (just before the worst stage), how many episodes to start from that state, which counts must improve, and which whole-episode regression check must still pass before the change is kept.
 """
 
+BENCHMARK_QUESTIONS = """\
+Answer these four questions, each under its own heading, in {language}:
+
+1. Worst failure mode - Which benchmark/task group or failure stage loses the most episodes? Cite the counts.
+2. Most likely cause - What most likely causes those failures? Cite events, numbers or images. Rank competing causes and note what evidence separates them.
+3. One general change - Name exactly one general change (no task/seed hardcoding, no ground-truth reads, no edits to steward/dsh/) to try next and where it is made. Be concrete enough to apply directly.
+4. Verification & regression check - State which small subset of failing seeds to fast-check first, which counts must improve, and the paired full-batch acceptance check (`python -m steward_rsi gate`) required before keeping the change.
+"""
+
 MAX_EXITS = 8
 MAX_FAILURES = 6
 
@@ -81,8 +90,10 @@ def receipt_digest(receipts_dir: Path) -> dict:
 def _progress(result: dict) -> tuple:
     if not result.get("valid"):
         return (-1, -1, -1)
-    c = result["counts"]
-    return (c["seated"], c["aligned"], c["placed"])
+    if "counts" in result:
+        c = result["counts"]
+        return (c["seated"], c["aligned"], c["placed"])
+    return (int(bool(result.get("success"))), int(result.get("steps") or 0), 0)
 
 
 def choose_episodes(results: list[dict], limit: int = 4) -> list[dict]:
@@ -111,6 +122,24 @@ def collect_images(run_dirs: dict[str, Path], chosen: list[dict], limit: int) ->
 
 def build_prompt(summary: dict, results: list[dict], digests: dict[str, dict], task_text: str,
                  funnel_md: str, language: str, image_labels: list[str]) -> str:
+    is_bench = summary.get("backend") == "benchmark"
+    if is_bench:
+        chosen = [{k: r.get(k) for k in ("run", "benchmark", "task", "seed", "renderer", "lang",
+                                         "steps", "horizonSteps", "wallS", "endReason", "stage", "success")}
+                  | {"events": digests.get(r["run"], {"available": False})}
+                  for r in results]
+        parts = [
+            "## Task / harness notes", "", task_text.strip()[:6000], "",
+            "## Benchmark Funnel", "", funnel_md.strip(), "",
+            f"Dominant failure stage: {summary.get('worstStage')}", "",
+            "## Selected episodes (failures / least progress first)", "", "```json",
+            json.dumps(chosen, indent=1)[:40000], "```", "",
+        ]
+        if image_labels:
+            parts += ["## Images", "", "Attached in order: " + "; ".join(image_labels), ""]
+        parts += ["## Questions", "", BENCHMARK_QUESTIONS.format(language=language)]
+        return "\n".join(parts)
+
     chosen = [{k: r.get(k) for k in ("run", "seed", "endReason", "wallS", "counts", "maxLateralMm",
                                      "seatedMilestonesWallS", "holeFirstSeatedWallS", "supportedByKitTable", "kitHeldByRobot",
                                      "foreignMoved", "foreignGrasped", "foreignScrewsUsed", "complete",

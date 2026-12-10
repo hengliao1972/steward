@@ -1,0 +1,416 @@
+{
+ "version": 20,
+ "t": 12.3,
+ "self": {
+  "x": -0.561,
+  "y": 0.263,
+  "yawDeg": 89.0,
+  "holding": null,
+  "holdingByGripper": {},
+  "joints": {
+   "lift": 0.677,
+   "reach": 0.228,
+   "wrist_yaw": 1.571,
+   "wrist_roll": -0.0,
+   "wrist_pitch": 0.0
+  }
+ },
+ "objects": [
+  {
+   "id": "e:1",
+   "category": "table",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "table": 0.92,
+    "counter": 0.4637
+   },
+   "position": [
+    0.838,
+    0.016,
+    0.474
+   ],
+   "yawDeg": -0.7,
+   "uncertaintyM": 0.0127,
+   "sizeM": [
+    1.191,
+    0.827,
+    0.556
+   ],
+   "extentM": [
+    1.191,
+    0.827,
+    0.556
+   ],
+   "topM": 0.752,
+   "bottomM": 0.197,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 6.4,
+   "affordances": [
+    "support-surface"
+   ],
+   "color": "beige",
+   "prompts": [
+    "table",
+    "desk"
+   ],
+   "notes": "yellow wooden table",
+   "vlmVerified": true,
+   "role": "table",
+   "roleConfidence": 0.665
+  },
+  {
+   "id": "e:2",
+   "category": "cabinet",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "counter": 0.3724,
+    "cabinet": 0.92,
+    "table": 0.2942
+   },
+   "position": [
+    -0.548,
+    1.031,
+    0.48
+   ],
+   "yawDeg": -0.4,
+   "uncertaintyM": 0.0089,
+   "sizeM": [
+    0.575,
+    0.478,
+    0.644
+   ],
+   "extentM": [
+    0.575,
+    0.478,
+    0.644
+   ],
+   "topM": 0.802,
+   "bottomM": 0.158,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "support-surface",
+    "pullable",
+    "container"
+   ],
+   "color": "beige",
+   "prompts": [
+    "table",
+    "desk",
+    "cabinet"
+   ],
+   "notes": "blue cabinet top",
+   "vlmVerified": true,
+   "role": "cabinet",
+   "roleConfidence": 0.775
+  },
+  {
+   "id": "e:3",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    -0.552,
+    0.746,
+    0.652
+   ],
+   "yawDeg": 6.8,
+   "uncertaintyM": 0.0098,
+   "sizeM": [
+    0.543,
+    0.408,
+    0.119
+   ],
+   "extentM": [
+    0.543,
+    0.408,
+    0.119
+   ],
+   "topM": 0.711,
+   "bottomM": 0.592,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.05,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "beige",
+   "interiorZM": 0.595,
+   "rimM": 0.711,
+   "prompts": [
+    "drawer",
+    "box",
+    "tray"
+   ],
+   "notes": "drawer with silver handle",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:4",
+   "category": "plate",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "plate": 1.0
+   },
+   "position": [
+    0.579,
+    -0.006,
+    0.764
+   ],
+   "yawDeg": -72.3,
+   "uncertaintyM": 0.0097,
+   "sizeM": [
+    0.28,
+    0.237,
+    0.018
+   ],
+   "extentM": [
+    0.28,
+    0.237,
+    0.018
+   ],
+   "topM": 0.773,
+   "bottomM": 0.755,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 6.4,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "white",
+   "prompts": [
+    "plate",
+    "table"
+   ],
+   "notes": "white round plate",
+   "vlmVerified": true,
+   "role": "plate",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:5",
+   "category": "bowl",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "bowl": 1.0
+   },
+   "position": [
+    0.587,
+    -0.003,
+    0.803
+   ],
+   "yawDeg": 29.6,
+   "uncertaintyM": 0.0091,
+   "sizeM": [
+    0.118,
+    0.114,
+    0.057
+   ],
+   "extentM": [
+    0.118,
+    0.114,
+    0.057
+   ],
+   "topM": 0.831,
+   "bottomM": 0.774,
+   "on": "e:4",
+   "existence": 1.0,
+   "lastSeenAgoS": 6.4,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "red",
+   "interiorZM": 0.776,
+   "rimM": 0.831,
+   "prompts": [
+    "bowl"
+   ],
+   "notes": "red round bowl",
+   "vlmVerified": true,
+   "role": "bowl",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:6",
+   "category": "drawer_front",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "drawer": 1.0,
+    "drawer_front": 0.92
+   },
+   "position": [
+    -0.55,
+    0.798,
+    0.68
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0085,
+   "sizeM": [
+    0.542,
+    0.012,
+    0.176
+   ],
+   "extentM": [
+    0.542,
+    0.012,
+    0.176
+   ],
+   "topM": 0.768,
+   "bottomM": 0.592,
+   "on": "e:8",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "beige",
+   "interiorZM": 0.595,
+   "rimM": 0.712,
+   "prompts": [
+    "drawer",
+    "drawer front"
+   ],
+   "notes": "thin wooden panel",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 0.521
+  },
+  {
+   "id": "e:7",
+   "category": "table",
+   "categoryConfidence": 0.518,
+   "categories": {
+    "table": 0.5182,
+    "counter": 0.4818
+   },
+   "position": [
+    0.29,
+    0.344,
+    0.435
+   ],
+   "yawDeg": 42.3,
+   "uncertaintyM": 0.0077,
+   "sizeM": [
+    0.215,
+    0.116,
+    0.634
+   ],
+   "extentM": [
+    0.215,
+    0.116,
+    0.634
+   ],
+   "topM": 0.752,
+   "bottomM": 0.118,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.05,
+   "affordances": [
+    "support-surface"
+   ],
+   "color": "beige",
+   "prompts": [
+    "desk",
+    "table"
+   ],
+   "role": "counter",
+   "roleConfidence": 0.482
+  },
+  {
+   "id": "e:8",
+   "category": "drawer",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "drawer": 0.92,
+    "box": 0.4693
+   },
+   "position": [
+    -0.549,
+    0.964,
+    0.651
+   ],
+   "yawDeg": -0.4,
+   "uncertaintyM": 0.0087,
+   "sizeM": [
+    0.576,
+    0.343,
+    0.303
+   ],
+   "extentM": [
+    0.576,
+    0.343,
+    0.303
+   ],
+   "topM": 0.802,
+   "bottomM": 0.499,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 0.0,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container",
+    "pullable"
+   ],
+   "color": "beige",
+   "interiorZM": 0.596,
+   "rimM": 0.802,
+   "prompts": [
+    "box",
+    "drawer"
+   ],
+   "notes": "open blue drawer",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 0.92
+  }
+ ],
+ "dropped": [],
+ "currentSkill": {
+  "id": "job-4",
+  "skill": "close",
+  "receipt": "rcpt-4",
+  "state": "succeeded",
+  "message": "close completed on e:3 (handle_displacement_m=0.006m) (partial_warning=True) [no movement observed; door may already be closed]",
+  "log": [
+   "close e:3: poke standoff at (-0.549, 0.625, 0.646) wp=0.00",
+   "close e:3: first push disp=0.006m < 0.08m; grasping handle to push inward"
+  ],
+  "timing": [
+   {
+    "phase": "close",
+    "wallS": 30.443
+   }
+  ],
+  "postcondition": {
+   "target": "e:3",
+   "handle_displacement_m": 0.0056,
+   "partial_warning": true
+  }
+ },
+ "perception": "rgbd-segmenter",
+ "runtimeError": null,
+ "faceCaptureError": null,
+ "segmentation": {
+  "frames": 30,
+  "cached": 0,
+  "skipped": 0,
+  "failures": 0,
+  "lastSeconds": 0.533,
+  "lastError": null
+ }
+}

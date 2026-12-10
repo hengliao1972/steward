@@ -1,0 +1,13 @@
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2/aarch64-linux/ascend_toolkit_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/conda/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-8.5.2/aarch64-linux/ascend_toolkit_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+[vlm_grounder] cam=left boxes=2 ptok=1490 tries=1 grounded={'e:2': 'giftbox(red)', 'e:1': 'counter(tan)'} missing=['Ironman figure']
+[vlm_grounder] cam=left boxes=5 ptok=1624 tries=1 grounded={'e:3': 'warrior figure(black)', 'e:2': 'giftbox(red)', 'e:1': 'counter(tan)', 'e:4': 'ironman(red)', 'e:5': 'cheetah figure(orange)'} missing=[]
+{"egoApi": "http://127.0.0.1:27975", "robot": "http://127.0.0.1:27970"}
+[vlm_grounder] cam=left boxes=6 ptok=1869 tries=1 grounded={'e:3': 'figure(black)', 'e:2': 'giftbox seen(red)', 'e:1': 'counter(gray)', 'e:4': 'ironman figure(red)', 'e:6': 'ironman(red)', 'e:5': 'animal figure(orange)'} missing=[]
+[vlm_grounder] cam=left boxes=4 ptok=1578 tries=1 grounded={'e:3': 'figure(black)', 'e:2': 'giftbox seen(red)', 'e:1': 'counter(beige)', 'e:5': 'ironman figure(orange)'} missing=[]

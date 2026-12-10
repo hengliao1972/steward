@@ -1,0 +1,177 @@
+{
+ "version": 5,
+ "t": 1.6,
+ "self": {
+  "base": "fixed in place: this robot cannot move its base (navigate is refused); it turns its arm about where it stands and works only within the arm's reach from here; its cameras do not turn with the arm, so there is no look_around",
+  "x": 0.0,
+  "y": 0.0,
+  "yawDeg": 10.1,
+  "holding": null,
+  "holdingByGripper": {},
+  "joints": {
+   "lift": 0.072,
+   "reach": 0.575,
+   "wrist_yaw": -0.009,
+   "wrist_roll": 0.0,
+   "wrist_pitch": -0.005
+  }
+ },
+ "objects": [
+  {
+   "id": "e:1",
+   "category": "counter",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "counter": 1.0
+   },
+   "position": [
+    0.464,
+    0.0,
+    -0.0
+   ],
+   "yawDeg": -90.0,
+   "uncertaintyM": 0.0076,
+   "sizeM": [
+    1.58,
+    1.021,
+    0.004
+   ],
+   "extentM": [
+    1.58,
+    1.021,
+    0.004
+   ],
+   "topM": 0.0,
+   "bottomM": -0.0,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 1.6,
+   "affordances": [
+    "support-surface"
+   ],
+   "color": "brown",
+   "prompts": [
+    "desk",
+    "counter"
+   ],
+   "notes": "wooden tabletop surface",
+   "vlmVerified": true,
+   "role": "counter",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:2",
+   "category": "red_cube",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "red_cube": 1.0
+   },
+   "position": [
+    0.54,
+    -0.093,
+    0.115
+   ],
+   "yawDeg": -16.0,
+   "uncertaintyM": 0.0081,
+   "sizeM": [
+    0.04,
+    0.038,
+    0.038
+   ],
+   "extentM": [
+    0.04,
+    0.038,
+    0.038
+   ],
+   "topM": 0.134,
+   "bottomM": 0.096,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 1.6,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "red",
+   "prompts": [
+    "red cube"
+   ],
+   "notes": "small red block",
+   "vlmVerified": true,
+   "role": "red_cube",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:3",
+   "category": "green_cube",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "green_cube": 1.0
+   },
+   "position": [
+    0.568,
+    0.101,
+    0.02
+   ],
+   "yawDeg": 23.1,
+   "uncertaintyM": 0.0079,
+   "sizeM": [
+    0.07,
+    0.041,
+    0.041
+   ],
+   "extentM": [
+    0.07,
+    0.041,
+    0.041
+   ],
+   "topM": 0.04,
+   "bottomM": -0.0,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 0.65,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "green",
+   "prompts": [
+    "green cube"
+   ],
+   "notes": "small green block",
+   "vlmVerified": true,
+   "role": "green_cube",
+   "roleConfidence": 1.0
+  }
+ ],
+ "dropped": [],
+ "currentSkill": {
+  "id": "job-2",
+  "skill": "place",
+  "receipt": "rcpt-2",
+  "state": "succeeded",
+  "message": "episode over at step 32 (horizon 50, success True)",
+  "log": [
+   "lift clear to z=0.152m before transit",
+   "move above place spot (0.568, 0.101, 0.152)",
+   "descend to z=0.072m with contact-stop guard"
+  ],
+  "timing": [
+   {
+    "phase": "place",
+    "wallS": 9.158
+   }
+  ]
+ },
+ "perception": "rgbd-segmenter",
+ "runtimeError": null,
+ "faceCaptureError": null,
+ "segmentation": {
+  "frames": 4,
+  "cached": 0,
+  "skipped": 0,
+  "failures": 0,
+  "lastSeconds": 1.248,
+  "lastError": null
+ }
+}

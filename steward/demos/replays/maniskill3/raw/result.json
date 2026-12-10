@@ -1,0 +1,83 @@
+{
+ "out": "episodes/ms3_StackCube_s0",
+ "max_calls": 20,
+ "wall_budget_s": 420.0,
+ "protocol": "v2",
+ "continue_prompts_max": 1,
+ "eval_channel": "pipe",
+ "lang": "pick up the red cube and stack it on the green cube",
+ "prompt": "pick up the red cube and stack it on the green cube",
+ "port_ready_s": 22.0,
+ "scratch": "/tmp/stw_ws_p7gv95wu",
+ "seg_added_prompts": [
+  "red cube",
+  "green cube"
+ ],
+ "agent_isolation": {
+  "namespace": "unshare -rmpfn --mount-proc",
+  "jail": true,
+  "visible_tmp": [
+   "/tmp/stw_ws_p7gv95wu",
+   "/tmp/stw_agent_rt_32b7ee9ce0"
+  ],
+  "runtime": "/tmp/stw_agent_rt_32b7ee9ce0",
+  "relinked": 3,
+  "netns": true,
+  "forwarded_ports": [
+   27985,
+   27986
+  ]
+ },
+ "continue_prompts": 1,
+ "continue_prompt_text": "Continue the task. If you are blocked, call report_problem.",
+ "continue_log": [
+  {
+   "n": 1,
+   "after_calls": 10,
+   "after_wall_s": 54.0,
+   "final_tail": "完成。红色方块已抓起并放到绿色方块上方，模拟器在搬运完成时返回了任务成功（`success True`）。\n\n- 抓起：`e:2`（红方块）——夹爪抓取并抬升约 9.3 cm。\n- 放置：将 `e:2` 移到 `e:3`（绿方块）上方中心位置，下降至接触停止后释放。\n- 状态已刷新：夹爪已空（`holding: null`），红方块不再被持握。",
+   "first_success_before": true
+  }
+ ],
+ "first_success_call": 7,
+ "first_success_wall_s": 42.0,
+ "first_success_sim_t_rel": null,
+ "stop_reason": "agent_ended",
+ "dsh_rc": 0,
+ "dsh_wall_s": 68.0,
+ "llm_calls": 12,
+ "eval": {
+  "horizon_steps": 50,
+  "lang": "pick up the red cube and stack it on the green cube",
+  "steps": 32,
+  "success_ever": true,
+  "success_now": true,
+  "success_step": 32,
+  "task": null
+ },
+ "success_ever": true,
+ "success_final": true,
+ "video": {
+  "rc": 0,
+  "frames": 17,
+  "err": ""
+ },
+ "leak_scan": {
+  "version": "leak_scan2-v1+rc",
+  "verdict": "clean",
+  "invalid": false,
+  "fs_attempt": false,
+  "class_counts": {},
+  "call_hits": [],
+  "result_hits": [],
+  "shell_or_file_tools": {},
+  "tools": {
+   "run_code": 9
+  }
+ },
+ "valid": true,
+ "leak_scan_v1": {
+  "invalid": false
+ },
+ "wall_total_s": 130.8
+}

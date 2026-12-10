@@ -9,6 +9,10 @@ overwritten without ``--regenerate``.
 Robots (each loader composes the model exactly as its benchmark does):
   robocasa-panda-omron  robosuite's PandaOmron (Panda arm, Omron mobile base, Panda gripper); needs robosuite on
                         PYTHONPATH as the benchmark lane sets it.
+  robotwin-aloha-agilex RoboTwin's aloha-agilex (URDF + embodiment config.yml from the RoboTwin tree the lane
+                        loads, ``--model-root``): fixed-root dual-arm robot whose arms Steward drives as a Piper pair;
+                        the profile gives the base box, both arm mounts, the gripper and the real arm's tool-down
+                        workspace (``robotwin_aloha_agilex``).
   simplerenv-google-robot  SimplerEnv's Google robot (ManiSkill2-real2sim URDF, SAPIEN 2); its own loader and
                         envelope solver on SAPIEN's Pinocchio model (embodiment_google_robot.py), run with the lane's
                         interpreter and paths.
@@ -23,6 +27,7 @@ the neighbours' solutions. The same model files give the same bitmap.
 
 Usage (on the machine holding the benchmark tree, CPU only):
   python embodiment_from_model.py robocasa-panda-omron --out DIR [--gripper-probe probe.json] [--workers 8]
+  python embodiment_from_model.py robotwin-aloha-agilex --model-root ROBOTWIN_TREE --out DIR
 """
 
 from __future__ import annotations
@@ -95,6 +100,10 @@ class RobotSpec:
     lateral_target: str = "mount"  # the grasp point's lateral position: the mount's
     fixed_root: bool = False  # the root never moves (a table-mounted arm): the base heading is the arm's plane about
     #                           the first arm joint's vertical axis, and the base never drives
+    passive_joints: list[str] = field(default_factory=list)  # reported by the port, moved by the simulator only
+    #                           (MetaWorld's arm follows its mocap-driven hand): the self mask uses them, no plan does
+    gripper_opening_m: float | None = None  # optional override for non-prismatic (e.g. 4-bar linkage) grippers
+    gripper_opening_source: str | None = None
 
 
 # ---------------------------------------------------------------- loaders
@@ -199,10 +208,46 @@ def radian_angles(xml: str) -> str:
     return ET.tostring(root, encoding="unicode")
 
 
-def load_libero_mounted_panda() -> RobotSpec:
+LIBERO_ARENAS = {"table": ("libero_goal", 0), "floor": ("libero_object", 0)}  # a benchmark task built in each arena
+LIBERO_IMAGE = {"width": 128, "height": 128,
+                "sizeSource": "LIBERO libero/configs/data/default.yaml img_h/img_w (evaluate.py camera_heights/widths)"}
+
+
+def libero_world_cameras(xml: str, arena: str) -> tuple[str, list[dict]]:
+    """``xml`` with LIBERO's world camera ``agentview`` added to the robot's root body at its pose relative to that
+    root in ``arena`` (the root never moves, so a world-fixed camera is fixed to it), read from a benchmark task
+    LIBERO builds in that arena; LIBERO's table and floor arenas place it differently. And the source record."""
+    import xml.etree.ElementTree as ET
+
+    import mujoco as mj
+    from libero.libero import benchmark, get_libero_path
+    from libero.libero.envs import OffScreenRenderEnv
+
+    suite, tid = LIBERO_ARENAS[arena]
+    task = benchmark.get_benchmark_dict()[suite]().get_task(tid)
+    bddl = os.path.join(get_libero_path("bddl_files"), task.problem_folder, task.bddl_file)
+    env = OffScreenRenderEnv(bddl_file_name=bddl, camera_heights=8, camera_widths=8)
+    env.reset()
+    m, d = env.env.sim.model._model, env.env.sim.data._data
+    c, b = m.camera("agentview").id, m.body("robot0_base").id
+    Rb = d.xmat[b].reshape(3, 3)
+    p = Rb.T @ (d.cam_xpos[c] - d.xpos[b])
+    q = np.zeros(4)
+    mj.mju_mat2Quat(q, (Rb.T @ d.cam_xmat[c].reshape(3, 3)).flatten())
+    fovy = float(m.cam_fovy[c])
+    env.close()
+    root = ET.fromstring(xml)
+    body = next(e for e in root.iter("body") if e.get("name") == "robot0_base")
+    ET.SubElement(body, "camera", name="agentview", mode="fixed", pos=" ".join(f"{v:.6f}" for v in p),
+                  quat=" ".join(f"{v:.8f}" for v in q), fovy=f"{fovy:.4f}")
+    return ET.tostring(root, encoding="unicode"), [{"role": f"agentview ({arena} arena, {suite} task {tid})",
+                                                    "path": os.path.realpath(bddl), "sha256": sha256(bddl)}]
+
+
+def load_libero_mounted_panda(arena: str = "table") -> RobotSpec:
     """LIBERO's MountedPanda composed as ``robosuite.robots.SingleArm.load_model`` composes it (robot, default mount,
     default gripper), with its root where LIBERO's table scenes put it (``base_xpos_offset``: on the floor plane, the
-    mount raising the arm). The base frame is the world frame of that composition: the floor under the arm's first
+    mount raising the arm). The base frame is the robot's root body robot0_base at that composition's origin: the floor under the arm's first
     joint, so lift is the grasp site's height above the floor."""
     import robosuite
     from libero.libero.envs.robots import mounted_panda
@@ -214,7 +259,7 @@ def load_libero_mounted_panda() -> RobotSpec:
     robot.add_mount(mount=mount_factory(robot.default_mount, idn=0))
     robot.add_gripper(gripper_factory(robot.default_gripper, idn=0))
     robot.set_base_xpos((0.0, 0.0, 0.0))
-    xml = radian_angles(robot.get_xml())
+    xml, camera_sources = libero_world_cameras(radian_angles(robot.get_xml()), arena)
     files = {"arm": "robots/panda/robot.xml", "mount": "mounts/rethink_mount.xml",
              "gripper": "grippers/panda_gripper.xml"}
     sources = [{"role": role, "path": os.path.realpath(xml_path_completion(rel)),
@@ -223,10 +268,15 @@ def load_libero_mounted_panda() -> RobotSpec:
                     "sha256": sha256(mounted_panda.__file__)})
     p = Path(robosuite.__file__).parent / "models" / "robots" / "manipulators" / "manipulator_model.py"
     sources.append({"role": "composition", "path": os.path.realpath(p), "sha256": sha256(p)})
+    sources += camera_sources
     arm_joints = [f"robot0_joint{i}" for i in range(1, 8)]
     return RobotSpec(
-        id="libero-mounted-panda", display="LIBERO MountedPanda (generated from LIBERO's robot model)", xml=xml,
-        base_body="world", yaw_joint=None, torso_joint=None, arm_joints=arm_joints, mount_body="robot0_link0",
+        id="libero-mounted-panda" + ("" if arena == "table" else f"-{arena}"),
+        display=f"LIBERO MountedPanda, {arena} arena (generated from LIBERO's robot model)", xml=xml,
+        # LIBERO's evaluation cameras (OffScreenRenderEnv's default camera_names) at the evaluation size
+        cameras=[{"id": n, "model": n, **LIBERO_IMAGE} for n in ("agentview", "robot0_eye_in_hand")],
+        # the robot's own root body, at the composition origin (MuJoCo's world body cannot be a link of the profile)
+        base_body="robot0_base", yaw_joint=None, torso_joint=None, arm_joints=arm_joints, mount_body="robot0_link0",
         tcp_site="gripper0_grip_site", finger_joints=["gripper0_finger_joint1", "gripper0_finger_joint2"],
         home=dict(zip(arm_joints, (float(v) for v in robot.init_qpos))),
         tool_down=[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], sources=sources,
@@ -234,7 +284,520 @@ def load_libero_mounted_panda() -> RobotSpec:
                  "root": os.path.realpath(Path(robosuite.__file__).parent)}, fixed_root=True)
 
 
-LOADERS = {"robocasa-panda-omron": load_robocasa_panda_omron, "libero-mounted-panda": load_libero_mounted_panda}
+def exclude_near_ancestors(mjcf_root, base: str, depth: int = 3) -> int:
+    """Add ``<contact><exclude>`` for every body of the robot (the subtree of ``base`` in the MJCF tree) and each of its
+    ancestors up to ``depth`` levels up: those pairs are joined at a joint or by a fixed link, and their boxed meshes
+    overlap at every posture (MuJoCo itself filters only parent and child). Returns the number of pairs added."""
+    import xml.etree.ElementTree as ET
+
+    top = next(e for e in mjcf_root.iter("body") if e.get("name") == base)
+    pairs = []
+
+    def walk(el, chain):
+        for child in el.findall("body"):
+            name = child.get("name")
+            pairs.extend((a, name) for a in chain[-depth:])
+            walk(child, chain + [name])
+
+    walk(top, [base])
+    contact = mjcf_root.find("contact")
+    if contact is None:
+        contact = ET.SubElement(mjcf_root, "contact")
+    for a, b in pairs:
+        ET.SubElement(contact, "exclude", body1=a, body2=b)
+    return len(pairs)
+
+
+METAWORLD_TASK = "bin-picking-v3"  # a benchmark task whose composed model supplies the robot (all v3 tasks share it)
+METAWORLD_IMAGE = {"width": 480, "height": 480,
+                   "sizeSource": "AscendSim MetaWorld archives (meta.json H/W); MetaWorld names no evaluation camera"}
+
+
+METAWORLD_LIMIT_TASKS = ("bin-picking-v3", "shelf-place-v3", "basketball-v3", "assembly-v3")  # mw_macro_port.TASK_TEXT
+
+
+def load_metaworld_sawyer() -> RobotSpec:
+    """MetaWorld v3's Sawyer as a task composes it (``ALL_V3_ENVIRONMENTS[task]``, the model file includes
+    ``objects/assets/xyz_base.xml``): the composed model saved back to MJCF, cut to the robot's root body ``base``
+    (table, objects, the mocap body and its weld removed: the port drives the hand by MetaWorld's own action, the
+    profile only needs the arm's kinematics). Added: the world camera ``corner`` on ``base`` at its pose relative to
+    it (the root never moves) and the grasp site ``tcp`` on ``hand`` at MetaWorld's TCP point (``env.tcp_center``,
+    the pads' midpoint) with z down and y along the pads' closing axis, at the reset posture."""
+    import tempfile
+    import xml.etree.ElementTree as ET
+
+    import metaworld
+    from metaworld.env_dict import ALL_V3_ENVIRONMENTS
+
+    env = ALL_V3_ENVIRONMENTS[METAWORLD_TASK](render_mode=None)
+    env.set_task(metaworld.MT1(METAWORLD_TASK, seed=0).train_tasks[0])
+    env.reset()
+    m, d = env.model, env.data
+    arm_joints = [f"right_j{i}" for i in range(7)]
+    home = {n: float(d.qpos[m.jnt_qposadr[m.joint(n).id]]) for n in arm_joints}
+    pb, Rb = d.body("base").xpos.copy(), d.body("base").xmat.reshape(3, 3).copy()
+    ph, Rh = d.body("hand").xpos.copy(), d.body("hand").xmat.reshape(3, 3).copy()
+    z = np.array([0.0, 0.0, -1.0])
+    y = d.body("leftpad").xpos - d.body("rightpad").xpos
+    y = y - z * float(y @ z)
+    y /= np.linalg.norm(y)
+    Rw = np.stack([np.cross(y, z), y, z], axis=1)  # grasp site axes in the world (columns)
+    q_site = np.zeros(4)
+    mujoco.mju_mat2Quat(q_site, (Rh.T @ Rw).flatten())
+    p_site = Rh.T @ (np.asarray(env.tcp_center, float) - ph)
+    cam = m.camera("corner").id
+    q_cam = np.zeros(4)
+    # MetaWorld's corner camera is rolled upside down (image up points down in the world); the MetaWorld port serves
+    # it turned by 180 degrees (mw_macro_port.upright), so the profile mounts it turned about its optical axis
+    R_cam = d.cam_xmat[cam].reshape(3, 3) @ (np.diag([-1.0, -1.0, 1.0]) if d.cam_xmat[cam][7] < 0 else np.eye(3))
+    mujoco.mju_mat2Quat(q_cam, (Rb.T @ R_cam).flatten())
+    p_cam = Rb.T @ (d.cam_xpos[cam] - pb)
+    fovy = float(m.cam_fovy[cam])
+    model_file = Path(env.model_name)
+    # gripperPOV is a "track" camera (position follows its body, orientation fixed in the world from the model's zero
+    # posture); the mocap keeps the hand's orientation, so its pose relative to its body at the reset posture holds
+    # MetaWorld moves the hand by a mocap weld (position only, orientation held): the profile's planning joints are
+    # three slides of the hand in the base frame, limited to the mocap box (env.mocap_low/high)
+    p_hand = Rb.T @ (ph - pb)
+    q_hand = np.zeros(4)
+    mujoco.mju_mat2Quat(q_hand, (Rb.T @ Rh).flatten())
+    # the mocap box differs per task (bin-picking clips z at 0.07, others at 0.05): the union over the tasks the
+    # MetaWorld port names
+    lo_w = np.asarray(getattr(env, "mocap_low", env.hand_low), float)
+    hi_w = np.asarray(getattr(env, "mocap_high", env.hand_high), float)
+    for t in METAWORLD_LIMIT_TASKS:
+        e2 = ALL_V3_ENVIRONMENTS[t](render_mode=None)
+        lo_w = np.minimum(lo_w, np.asarray(getattr(e2, "mocap_low", e2.hand_low), float))
+        hi_w = np.maximum(hi_w, np.asarray(getattr(e2, "mocap_high", e2.hand_high), float))
+        e2.close()
+    if np.abs(Rb - np.eye(3)).max() > 1e-6:
+        raise ValueError("MetaWorld base is rotated: the gantry axes assume the base frame is the world's")
+    slide_lo, slide_hi = lo_w - pb, hi_w - pb  # the slides are the hand's position in the base frame
+    gc = m.camera("gripperPOV").id
+    gb = int(m.cam_bodyid[gc])
+    Rg = d.xmat[gb].reshape(3, 3)
+    p_gpov = Rg.T @ (d.cam_xpos[gc] - d.xpos[gb])
+    q_gpov = np.zeros(4)
+    mujoco.mju_mat2Quat(q_gpov, (Rg.T @ d.cam_xmat[gc].reshape(3, 3)).flatten())
+    with tempfile.NamedTemporaryFile("r", suffix=".xml") as f:
+        mujoco.mj_saveLastXML(f.name, m)
+        root = ET.fromstring(open(f.name).read())
+    env.close()
+    for cam_el in root.iter("camera"):
+        if cam_el.get("name") == "gripperPOV":
+            cam_el.set("mode", "fixed")
+            cam_el.set("pos", " ".join(f"{v:.6f}" for v in p_gpov))
+            cam_el.set("quat", " ".join(f"{v:.8f}" for v in q_gpov))
+            for k in ("xyaxes", "zaxis", "euler", "axisangle", "target"):
+                cam_el.attrib.pop(k, None)
+    comp = root.find("compiler")
+    dirs = {}
+    for key in ("assetdir", "meshdir", "texturedir"):
+        value = comp.get(key) if comp is not None else None
+        dirs[key] = (model_file.parent / value) if value else None
+        if comp is not None and value:
+            del comp.attrib[key]
+    for el in root.iter():
+        rel = el.get("file")
+        if rel is None or os.path.isabs(rel):
+            continue
+        folder = dirs["meshdir"] if el.tag in ("mesh", "skin", "hfield") else dirs["texturedir"] if el.tag == "texture" else None
+        el.set("file", os.path.realpath((folder or dirs["assetdir"] or model_file.parent) / rel))
+    world = root.find("worldbody")
+    for child in list(world):
+        if not (child.tag == "body" and child.get("name") == "base"):
+            world.remove(child)
+    for tag in ("equality", "contact", "sensor", "keyframe"):
+        for el in root.findall(tag):
+            root.remove(el)
+    base = world.find("body")
+    # MetaWorld disables contacts on the Sawyer's links except the hand (contype/conaffinity 0 on the arm meshes,
+    # directly or through their default class); the profile's link shapes are its collision geoms, so every geom of
+    # the robot is made a collision geom here
+    for geom in base.iter("geom"):
+        geom.set("contype", "1")
+        geom.set("conaffinity", "1")
+    # those geoms (meshes, boxed by the profile) overlap along the shoulder chain at every posture
+    exclude_near_ancestors(root, "base")
+    parent_of = {c: p for p in base.iter("body") for c in p.findall("body")}
+    hand_el = next(e for e in base.iter("body") if e.get("name") == "hand")
+    parent_of[hand_el].remove(hand_el)
+    arm_bodies = [e.get("name") for e in base.iter("body")]
+    gantry = ET.SubElement(base, "body", name="mw_gantry", pos="0 0 0")
+    for name, axis, k in (("mw_x", "1 0 0", 0), ("mw_y", "0 1 0", 1), ("mw_z", "0 0 1", 2)):
+        ET.SubElement(gantry, "joint", name=name, type="slide", axis=axis, limited="true",
+                      range=f"{slide_lo[k]:.6f} {slide_hi[k]:.6f}")
+    hand_el.set("pos", "0 0 0")
+    hand_el.set("quat", " ".join(f"{v:.8f}" for v in q_hand))
+    for k in ("euler", "axisangle", "xyaxes", "zaxis"):
+        hand_el.attrib.pop(k, None)
+    gantry.append(hand_el)
+    contact = root.find("contact")
+    for hb in [e.get("name") for e in gantry.iter("body")]:
+        for ab in arm_bodies:  # the arm follows the hand by the weld; only the hand is planned
+            ET.SubElement(contact, "exclude", body1=ab, body2=hb)
+    ET.SubElement(base, "camera", name="corner", mode="fixed", pos=" ".join(f"{v:.6f}" for v in p_cam),
+                  quat=" ".join(f"{v:.8f}" for v in q_cam), fovy=f"{fovy:.4f}")
+    hand = next(e for e in root.iter("body") if e.get("name") == "hand")
+    ET.SubElement(hand, "site", name="tcp", pos=" ".join(f"{v:.6f}" for v in p_site),
+                  quat=" ".join(f"{v:.8f}" for v in q_site), size="0.005", rgba="0 0 0 0")
+    import metaworld.envs as mw_envs
+
+    base_xml = Path(mw_envs.__file__).parent.parent / "assets" / "objects" / "assets" / "xyz_base.xml"
+    sources = [{"role": f"task model ({METAWORLD_TASK})", "path": os.path.realpath(model_file), "sha256": sha256(model_file)}]
+    if base_xml.exists():
+        sources.append({"role": "sawyer (xyz_base)", "path": os.path.realpath(base_xml), "sha256": sha256(base_xml)})
+    return RobotSpec(
+        id="metaworld-sawyer", display="MetaWorld v3 Sawyer (generated from MetaWorld's robot model)",
+        xml=ET.tostring(root, encoding="unicode"),
+        cameras=[{"id": n, "model": n, **METAWORLD_IMAGE} for n in ("corner", "gripperPOV")],
+        base_body="base", yaw_joint=None, torso_joint=None, arm_joints=["mw_x", "mw_y", "mw_z"],
+        mount_body="right_arm_base_link", tcp_site="tcp", finger_joints=["r_close", "l_close"],
+        home={**home, "mw_x": float(p_hand[0]), "mw_y": float(p_hand[1]), "mw_z": float(p_hand[2])},
+        passive_joints=arm_joints,
+        tool_down=[[round(float(v), 6) for v in row] for row in (Rb.T @ Rw)], sources=sources,
+        package={"name": "metaworld", "version": getattr(metaworld, "__version__", "3"),
+                 "root": os.path.realpath(Path(metaworld.__file__).parent)}, fixed_root=True)
+
+
+VLABENCH_EPISODE = ("track_1_in_distribution", "select_fruit", 0)  # an official episode that composes the robot
+VLABENCH_SCENE_CAMERAS = ("forward", "left")
+FRANKA_LIMITS = {"joint1": (-2.8973, 2.8973), "joint2": (-1.7628, 1.7628), "joint3": (-2.8973, 2.8973),
+                 "joint4": (-3.0718, -0.0698), "joint5": (-2.8973, 2.8973), "joint6": (-0.0175, 3.7525),
+                 "joint7": (-2.8973, 2.8973)}
+VLABENCH_IMAGE = {"width": 480, "height": 480,
+                  "sizeSource": "VLABench env.get_observation() rgb (480x480)"}
+
+
+def load_vlabench_franka() -> RobotSpec:
+    """VLABench's Franka as an official evaluation episode composes it (``load_env(task, episode_config, ...)``, the
+    evaluator's call): the robot's MJCF model exported with its assets (dm_control ``mjcf.export_with_assets``), its
+    root body ``link0``. Added: the scene cameras ``forward`` and ``left`` on ``link0`` at their poses relative to it in
+    that episode (the root never moves). The hand camera is left out: at the evaluation size it sees mostly the fingers,
+    which the kernel would have to segment out of every view. The grasp site is VLABench's own ``end_effector`` site."""
+    import tempfile
+    import xml.etree.ElementTree as ET
+
+    from dm_control import mjcf
+
+    root_dir = os.environ["VLABENCH_ROOT"]
+    from VLABench.envs import load_env
+    import VLABench.robots  # noqa: F401
+    import VLABench.tasks  # noqa: F401
+
+    track, task, ep = VLABENCH_EPISODE
+    track_file = os.path.join(root_dir, "configs/evaluation/tracks", f"{track}.json")
+    with open(track_file) as f:
+        cfg = json.load(f)[task][ep]
+    env = load_env(task, episode_config=cfg, random_init=False, eval=False, run_mode="eval")
+    env.reset()
+    ph, robot = env.physics, env.robot
+    arm_joints = [f"joint{i}" for i in range(1, 8)]
+    q = np.array(robot.get_qpos(ph), float).reshape(-1)[:7]
+    home = dict(zip(arm_joints, (float(v) for v in q)))
+    b = ph.bind(robot.link_base)
+    pb, Rb = np.array(b.xpos, float), np.array(b.xmat, float).reshape(3, 3)
+    s = ph.bind(robot.end_effector_site)
+    Rs = np.array(s.xmat, float).reshape(3, 3)
+    names = [ph.model.id2name(i, "camera") for i in range(ph.model.ncam)]
+    scene_cams = {}
+    for cam in VLABENCH_SCENE_CAMERAS:
+        c = names.index(cam)
+        q_cam = np.zeros(4)
+        mujoco.mju_mat2Quat(q_cam, (Rb.T @ np.asarray(ph.data.cam_xmat[c]).reshape(3, 3)).flatten())
+        scene_cams[cam] = (Rb.T @ (np.asarray(ph.data.cam_xpos[c]) - pb), q_cam, float(ph.model.cam_fovy[c]))
+    out = tempfile.mkdtemp(prefix="vlabench_franka_")
+    mjcf.export_with_assets(robot.mjcf_model, out, out_file_name="robot.xml")
+    tree = ET.parse(os.path.join(out, "robot.xml"))
+    root = tree.getroot()
+    for el in root.iter():
+        rel = el.get("file")
+        if rel is not None and not os.path.isabs(rel):
+            el.set("file", os.path.join(out, rel))
+    comp = root.find("compiler")
+    if comp is not None:
+        for key in ("assetdir", "meshdir", "texturedir"):
+            comp.attrib.pop(key, None)
+    # VLABench's panda.xml leaves the arm joints unlimited (their ranges are commented out there); the profile plans
+    # within the Franka limits those comments keep (joint4's and joint6's ranges are the ones written there)
+    for el in root.iter("joint"):
+        rng = FRANKA_LIMITS.get(el.get("name"))
+        if rng is not None:
+            el.set("range", f"{rng[0]} {rng[1]}")
+            el.set("limited", "true")
+    link0 = next(e for e in root.iter("body") if e.get("name") == "link0")
+    exclude_near_ancestors(root, "link0")
+    for cam, (p_cam, q_cam, fovy) in scene_cams.items():
+        ET.SubElement(link0, "camera", name=cam, mode="fixed", pos=" ".join(f"{v:.6f}" for v in p_cam),
+                      quat=" ".join(f"{v:.8f}" for v in q_cam), fovy=f"{fovy:.4f}")
+    robot_xml = os.path.join(root_dir, "assets/robots/franka/robot.xml")
+    sources = [{"role": f"evaluation episode ({track}/{task}/{ep})", "path": os.path.realpath(track_file),
+                "sha256": sha256(track_file)}]
+    if os.path.exists(robot_xml):
+        sources.append({"role": "franka", "path": os.path.realpath(robot_xml), "sha256": sha256(robot_xml)})
+    return RobotSpec(
+        id="vlabench-franka", display="VLABench Franka (generated from VLABench's robot model)",
+        xml=ET.tostring(root, encoding="unicode"),
+        cameras=[{"id": n, "model": n, **VLABENCH_IMAGE} for n in VLABENCH_SCENE_CAMERAS],
+        base_body="link0", yaw_joint=None, torso_joint=None, arm_joints=arm_joints, mount_body="link0",
+        tcp_site="end_effector", finger_joints=["finger_joint1", "finger_joint2"], home=home,
+        tool_down=[[round(float(v), 6) for v in row] for row in (Rb.T @ Rs)], sources=sources,
+        package={"name": "VLABench", "version": "native_fixtures", "root": os.path.realpath(root_dir)}, fixed_root=True)
+
+
+CALVIN_IMAGE = {"width": 400, "height": 400,
+                "sizeSource": "CALVIN static camera (merged_config 200x200) raised to 400 as the CALVIN port serves it"}
+
+
+def load_calvin_panda() -> RobotSpec:
+    """CALVIN env D's Panda: the URDF the env loads (``robot.filename`` of the task_D_D validation config,
+    ``$CALVIN_BASE/calvin_policy_candidate/config/merged_config.yaml``) compiled by MuJoCo's URDF importer (collision
+    meshes, every link kept: ``fusestatic`` off), its root ``panda_link0``. The env puts the root at
+    ``scene.robot_base_position`` with orientation 0, so the scene's static camera is fixed to the root: it is added on
+    ``panda_link0`` from the config's look_from / look_at / up / fov. The TCP is CALVIN's ``tcp`` link (tcp_link_id 15);
+    home is ``scene.robot_initial_joint_positions``."""
+    import tempfile
+    import xml.etree.ElementTree as ET
+
+    import yaml
+
+    cfg_path = os.path.join(os.environ["CALVIN_BASE"], "calvin_policy_candidate/config/merged_config.yaml")
+    with open(cfg_path) as f:
+        cfg = yaml.safe_load(f)
+    scene, robot, cam = cfg["scene"], cfg["robot"], cfg["cameras"]["static"]
+    urdf = os.path.join(os.environ["CALVIN_ENV_ROOT"], "data", robot["filename"])
+    folder = os.path.dirname(os.path.realpath(urdf))
+    with open(urdf) as f:
+        text = f.read().replace("package://", folder + "/")
+    root = ET.fromstring(text)
+    ext = ET.SubElement(root, "mujoco")
+    # visual geoms kept (no contact): the self mask needs what the camera sees, e.g. the hand camera's box, which has
+    # no collision geometry
+    ET.SubElement(ext, "compiler", strippath="false", fusestatic="false", discardvisual="false")
+    m0 = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+    with tempfile.NamedTemporaryFile("r", suffix=".xml") as f:
+        mujoco.mj_saveLastXML(f.name, m0)
+        mj = ET.fromstring(open(f.name).read())
+    if any(np.abs(np.asarray(scene["robot_base_orientation"], float)) > 1e-9):
+        raise ValueError("CALVIN robot base orientation is not 0: the static camera mount needs the base rotation")
+    base_p = np.asarray(scene["robot_base_position"], float)
+    look_from, look_at, up = (np.asarray(cam[k], float) for k in ("look_from", "look_at", "up_vector"))
+    z = (look_at - look_from) / np.linalg.norm(look_at - look_from)
+    x = np.cross(z, up)
+    x /= np.linalg.norm(x)
+    R_mj = np.stack([x, np.cross(z, x), z], axis=1) @ np.diag([1.0, -1.0, -1.0])  # OpenCV axes -> MuJoCo camera axes
+    q_cam = np.zeros(4)
+    mujoco.mju_mat2Quat(q_cam, R_mj.flatten())
+    link0 = next(e for e in mj.iter("body") if e.get("name") == "panda_link0")
+    ET.SubElement(link0, "camera", name="static", mode="fixed", pos=" ".join(f"{v:.6f}" for v in (look_from - base_p)),
+                  quat=" ".join(f"{v:.8f}" for v in q_cam), fovy=f"{float(cam['fov']):.4f}")
+    tcp = next(e for e in mj.iter("body") if e.get("name") == "tcp")
+    ET.SubElement(tcp, "site", name="tcp_site", pos="0 0 0", size="0.005", rgba="0 0 0 0")
+    exclude_near_ancestors(mj, "panda_link0")
+    xml = ET.tostring(mj, encoding="unicode")
+    arm_joints = [f"panda_joint{i}" for i in range(1, 8)]
+    home = dict(zip(arm_joints, (float(v) for v in scene["robot_initial_joint_positions"])))
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    for n, v in home.items():
+        d.qpos[m.jnt_qposadr[m.joint(n).id]] = v
+    mujoco.mj_forward(m, d)
+    Rb = d.xmat[m.body("panda_link0").id].reshape(3, 3)
+    Rt = d.site_xmat[m.site("tcp_site").id].reshape(3, 3)
+    sources = [{"role": "robot urdf", "path": os.path.realpath(urdf), "sha256": sha256(urdf)},
+               {"role": "env config (task_D_D validation)", "path": os.path.realpath(cfg_path), "sha256": sha256(cfg_path)}]
+    return RobotSpec(
+        id="calvin-panda", display="CALVIN env D Panda (generated from CALVIN's robot URDF)", xml=xml,
+        cameras=[{"id": "static", "model": "static", **CALVIN_IMAGE}],
+        base_body="panda_link0", yaw_joint=None, torso_joint=None, arm_joints=arm_joints, mount_body="panda_link0",
+        tcp_site="tcp_site", finger_joints=["panda_finger_joint1", "panda_finger_joint2"], home=home,
+        tool_down=[[round(float(v), 6) for v in row] for row in (Rb.T @ Rt)], sources=sources,
+        package={"name": "calvin_env", "version": "task_D_D", "root": os.path.realpath(os.environ["CALVIN_ENV_ROOT"])},
+        fixed_root=True)
+
+
+def load_maniskill2_panda() -> RobotSpec:
+    """ManiSkill2's Panda (``assets/descriptions/panda_v2.urdf`` of the ManiSkill2 tree ``$MS2_ROOT``) compiled by
+    MuJoCo's URDF importer (collision meshes, every link kept), root ``panda_link0``; TCP ``panda_hand_tcp`` (the link
+    ManiSkill2's controllers and success checks use). The scene camera is fixed to the root (the root never moves): its
+    pose in the root frame and its field of view are read from ``$MS2_CAMERA_JSON`` (``cameras_in_root`` that the
+    ManiSkill2 port records at reset, from the env's own ``camera_param``). Home: ``$MS2_HOME`` (the reset qpos the
+    port records, ``joints``)."""
+    import tempfile
+    import xml.etree.ElementTree as ET
+
+    root_dir = os.environ["MS2_ROOT"]
+    urdf = os.path.join(root_dir, "assets/descriptions/panda_v2.urdf")
+    folder = os.path.dirname(os.path.realpath(urdf))
+    with open(urdf) as f:
+        root = ET.fromstring(f.read())
+    for el in root.iter("mesh"):
+        fn = el.get("filename")
+        if fn and not os.path.isabs(fn):
+            el.set("filename", os.path.join(folder, fn))
+    ext = ET.SubElement(root, "mujoco")
+    ET.SubElement(ext, "compiler", strippath="false", fusestatic="false", discardvisual="true")
+    m0 = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+    with tempfile.NamedTemporaryFile("r", suffix=".xml") as f:
+        mujoco.mj_saveLastXML(f.name, m0)
+        mj = ET.fromstring(open(f.name).read())
+    with open(os.environ["MS2_CAMERA_JSON"]) as f:
+        rec = json.load(f)
+    link0 = next(e for e in mj.iter("body") if e.get("name") == "panda_link0")
+    cams = []
+    for name, c in rec["cameras_in_root"].items():
+        q = np.zeros(4)
+        mujoco.mju_mat2Quat(q, (np.asarray(c["R_cv"], float) @ np.diag([1.0, -1.0, -1.0])).flatten())
+        ET.SubElement(link0, "camera", name=name, mode="fixed", pos=" ".join(f"{v:.6f}" for v in c["p"]),
+                      quat=" ".join(f"{v:.8f}" for v in q), fovy=f"{float(c['fovy']):.4f}")
+        cams.append({"id": name, "model": name, "width": int(c["width"]), "height": int(c["height"]),
+                     "sizeSource": "ManiSkill2 task sensor camera (obs_mode rgbd)"})
+    tcp = next(e for e in mj.iter("body") if e.get("name") == "panda_hand_tcp")
+    ET.SubElement(tcp, "site", name="tcp_site", pos="0 0 0", size="0.005", rgba="0 0 0 0")
+    exclude_near_ancestors(mj, "panda_link0")
+    xml = ET.tostring(mj, encoding="unicode")
+    arm_joints = [f"panda_joint{i}" for i in range(1, 8)]
+    home = {n: float(rec["joints"][n]) for n in arm_joints}
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    for n, v in home.items():
+        d.qpos[m.jnt_qposadr[m.joint(n).id]] = v
+    mujoco.mj_forward(m, d)
+    Rb = d.xmat[m.body("panda_link0").id].reshape(3, 3)
+    Rt = d.site_xmat[m.site("tcp_site").id].reshape(3, 3)
+    cam_json = os.environ["MS2_CAMERA_JSON"]
+    sources = [{"role": "robot urdf", "path": os.path.realpath(urdf), "sha256": sha256(urdf)},
+               {"role": "camera poses and reset qpos (port record)", "path": os.path.realpath(cam_json),
+                "sha256": sha256(cam_json)}]
+    return RobotSpec(
+        id="maniskill2-panda", display="ManiSkill2 Panda (generated from ManiSkill2's robot URDF)", xml=xml,
+        cameras=cams, base_body="panda_link0", yaw_joint=None, torso_joint=None, arm_joints=arm_joints,
+        mount_body="panda_link0", tcp_site="tcp_site", finger_joints=["panda_finger_joint1", "panda_finger_joint2"],
+        home=home, tool_down=[[round(float(v), 6) for v in row] for row in (Rb.T @ Rt)], sources=sources,
+        package={"name": "mani_skill2", "version": "0.5", "root": os.path.realpath(root_dir)}, fixed_root=True)
+
+
+def load_molmospaces_franka() -> RobotSpec:
+    """MolmoSpaces Franka FR3 + Robotiq 2F-85 (``robots/franka_droid/model.xml`` under ``$MLSPACES_ASSETS_DIR``),
+    prefixed with ``robot_0/`` to match ``molmospaces_port.py``. Camera pose and reset qpos are read from
+    ``$MS_CAMERA_JSON`` (recorded from the live episode)."""
+    import xml.etree.ElementTree as ET
+
+    assets_root = Path(os.environ["MLSPACES_ASSETS_DIR"]).resolve()
+    robot_dir = assets_root / "robots" / "franka_droid"
+    model_xml = robot_dir / "model.xml"
+    grip_xml = robot_dir / "robotiq_2f85_v4" / "2f85.xml"
+    with open(os.environ["MS_CAMERA_JSON"]) as f:
+        rec = json.load(f)
+
+    # Compose franka_droid + attached robotiq_2f85_v4 under robot_0/ via MuJoCo MjSpec.
+    wrapper = mujoco.MjSpec()
+    child = mujoco.MjSpec.from_file(str(model_xml))
+    frame = wrapper.worldbody.add_frame()
+    frame.attach_body(child.body("fr3_link0"), "robot_0/", "")
+    raw_xml = wrapper.to_xml()
+    mj = ET.fromstring(raw_xml)
+
+    # Resolve mesh file paths so mujoco.MjModel.from_xml_string compiles without cwd dependency.
+    assets_dir = robot_dir / "assets"
+    grip_assets_dir = robot_dir / "robotiq_2f85_v4" / "assets"
+    comp = mj.find("compiler")
+    if comp is not None:
+        for key in ("assetdir", "meshdir", "texturedir"):
+            comp.attrib.pop(key, None)
+    for el in mj.iter("mesh"):
+        fn = el.get("file")
+        if fn and not os.path.isabs(fn):
+            name = el.get("name") or ""
+            if "gripper/" in name and (grip_assets_dir / fn).is_file():
+                el.set("file", str((grip_assets_dir / fn).resolve()))
+            elif (assets_dir / fn).is_file():
+                el.set("file", str((assets_dir / fn).resolve()))
+            elif (grip_assets_dir / fn).is_file():
+                el.set("file", str((grip_assets_dir / fn).resolve()))
+
+    link0 = next(e for e in mj.iter("body") if e.get("name") == "robot_0/fr3_link0")
+    cams = []
+    for name, c in rec["cameras_in_root"].items():
+        q = np.zeros(4)
+        mujoco.mju_mat2Quat(q, np.asarray(c["R_mj"], float).flatten())
+        ET.SubElement(
+            link0,
+            "camera",
+            name=name,
+            mode="fixed",
+            pos=" ".join(f"{v:.6f}" for v in c["p"]),
+            quat=" ".join(f"{v:.8f}" for v in q),
+            fovy=f"{float(c['fovy']):.4f}",
+        )
+        cams.append({
+            "id": name,
+            "model": name,
+            "width": int(c["width"]),
+            "height": int(c["height"]),
+            "sizeSource": "MolmoSpaces official benchmark renderer framebuffer",
+        })
+
+    exclude_near_ancestors(mj, "robot_0/fr3_link0", depth=3)
+    contact = mj.find("contact")
+    if contact is None:
+        contact = ET.SubElement(mj, "contact")
+    gripper_bodies = [
+        e.get("name") for e in mj.iter("body")
+        if (e.get("name") or "").startswith("robot_0/gripper/")
+    ]
+    for gb in gripper_bodies:
+        ET.SubElement(contact, "exclude", body1="robot_0/fr3_link7", body2=gb)
+    for a in gripper_bodies:
+        for b in gripper_bodies:
+            if a < b:
+                ET.SubElement(contact, "exclude", body1=a, body2=b)
+
+    xml = ET.tostring(mj, encoding="unicode")
+    arm_joints = [f"robot_0/fr3_joint{i}" for i in range(1, 8)]
+    finger_joints = ["robot_0/gripper/left_driver_joint", "robot_0/gripper/right_driver_joint"]
+    passive_joints = [
+        "robot_0/gripper/left_spring_link_joint",
+        "robot_0/gripper/left_follower",
+        "robot_0/gripper/right_spring_link_joint",
+        "robot_0/gripper/right_follower_joint",
+    ]
+    home = {n: float(rec["joints"][n]) for n in arm_joints}
+    sources = [
+        {"role": "robot model", "path": package_relative(model_xml, assets_root), "sha256": sha256(model_xml)},
+        {"role": "gripper model", "path": package_relative(grip_xml, assets_root), "sha256": sha256(grip_xml)},
+    ]
+    tool_down = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]
+    opening_m = float(rec.get("gripper_opening_m", 0.087))
+    return RobotSpec(
+        id="molmospaces-franka",
+        display="MolmoSpaces Franka FR3 + Robotiq 2F-85 (generated from MolmoSpaces's franka_droid model)",
+        xml=xml,
+        cameras=cams,
+        base_body="robot_0/fr3_link0",
+        yaw_joint=None,
+        torso_joint=None,
+        arm_joints=arm_joints,
+        mount_body="robot_0/fr3_link0",
+        tcp_site="robot_0/gripper/grasp_site",
+        finger_joints=finger_joints,
+        passive_joints=passive_joints,
+        home=home,
+        tool_down=tool_down,
+        sources=sources,
+        package={"name": "molmo_spaces", "version": str(rec.get("package_version", "0.2.9"))},
+        fixed_root=True,
+        gripper_opening_m=opening_m,
+        gripper_opening_source="Robotiq 2F-85 inter-finger pad distance at open posture",
+    )
+
+
+LOADERS = {"robocasa-panda-omron": load_robocasa_panda_omron, "libero-mounted-panda": load_libero_mounted_panda,
+           "libero-mounted-panda-floor": lambda: load_libero_mounted_panda("floor"),
+           "metaworld-sawyer": load_metaworld_sawyer, "vlabench-franka": load_vlabench_franka,
+           "calvin-panda": load_calvin_panda, "maniskill2-panda": load_maniskill2_panda,
+           "molmospaces-franka": load_molmospaces_franka}
+PROFILE_BUILDERS: dict = {}  # robots whose profile is not built from a composed MuJoCo model (``robotwin_aloha_agilex``)
 SAPIEN_ROBOTS = {"simplerenv-google-robot": "embodiment_google_robot"}  # robot id -> loader module beside this file
 
 
@@ -305,12 +868,18 @@ def base_geometry(m, d, spec: RobotSpec) -> dict:
     p0, R0 = base_frame(m, d, spec)
     arm = moving_bodies(m, spec.arm_joints + ([spec.torso_joint] if spec.torso_joint else []))
     lo, hi, used = np.full(3, np.inf), np.full(3, -np.inf), []
-    for g in range(m.ngeom):
-        if m.geom_bodyid[g] in arm or (m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0):
-            continue
-        a, b = geom_box(m, d, g, p0, R0)
-        lo, hi = np.minimum(lo, a), np.maximum(hi, b)
-        used.append(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or f"geom{g}")
+    # a model whose base geoms all have collisions disabled (MetaWorld's Sawyer) is boxed by its visual geoms
+    for colliding_only in (True, False):
+        for g in range(m.ngeom):
+            if m.geom_bodyid[g] in arm or (not colliding_only and m.geom_bodyid[g] == 0):
+                continue
+            if colliding_only and m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0:
+                continue
+            a, b = geom_box(m, d, g, p0, R0)
+            lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+            used.append(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or f"geom{g}")
+        if used:
+            break
     if spec.yaw_joint is not None:
         pivot = (d.xanchor[jid(m, spec.yaw_joint)] - p0) @ R0
     else:
@@ -328,8 +897,10 @@ def hand_box(m, spec: RobotSpec) -> dict:
     behind the site along the arm's reach, to its left and right, and below and above it. A reach sweeps this box."""
     d = home_data(m, spec)
     for name in spec.finger_joints:
-        lo, hi = m.jnt_range[jid(m, name)]
-        d.qpos[m.jnt_qposadr[jid(m, name)]] = hi if abs(hi) >= abs(lo) else lo
+        j = jid(m, name)
+        if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_SLIDE:
+            lo, hi = m.jnt_range[j]
+            d.qpos[m.jnt_qposadr[j]] = hi if abs(hi) >= abs(lo) else lo
     mujoco.mj_forward(m, d)
     site = m.site(spec.tcp_site).id
     sp, sR = d.site_xpos[site].copy(), d.site_xmat[site].reshape(3, 3).copy()
@@ -367,7 +938,10 @@ def home_tcp(m, d, spec: RobotSpec, mount: dict, pivot: list[float]) -> dict:
 
 
 def gripper_opening(m, spec: RobotSpec) -> float:
-    """Full jaw opening: the sum of the prismatic finger joints' strokes."""
+    """Full jaw opening: the sum of the prismatic finger joints' strokes, or ``spec.gripper_opening_m`` for
+    non-prismatic linkage grippers."""
+    if spec.gripper_opening_m is not None:
+        return round(float(spec.gripper_opening_m), 4)
     total = 0.0
     for name in spec.finger_joints:
         j = jid(m, name)
@@ -688,7 +1262,8 @@ def body_links(m, spec: RobotSpec, pivot: list[float]) -> list[dict]:
     model's zero posture (the base body's on the pivot frame), the joints it moves on and the box of each visual geom
     (what a camera sees of it) in its own frame. Each joint must be one the port reports (torso, arm, fingers)."""
     root = m.body(spec.base_body).id
-    reported = set(([spec.torso_joint] if spec.torso_joint else []) + spec.arm_joints + spec.finger_joints)
+    reported = set(([spec.torso_joint] if spec.torso_joint else []) + spec.arm_joints + spec.finger_joints
+                   + spec.passive_joints)
     r = lambda v: [round(float(x), 5) for x in v]  # noqa: E731
     out = []
     for b in sorted(subtree(m, root)):
@@ -761,6 +1336,29 @@ def mjcf_collision(m, bodies: set[int]) -> dict[str, list[dict]]:
     return out
 
 
+def mjcf_self_mask(m, bodies: set[int]) -> dict[str, list[list[float]]]:
+    """Each body's visual outline for the self mask: the convex hull, in the body frame, of the vertices of its
+    visual-only geoms (no contype or conaffinity; meshes by their vertices, other types by the corners of MuJoCo's
+    ``geom_aabb``). Bodies whose visual geoms are also their collision geoms are left out. The rendered robot is its
+    visual geometry; collision geometry can be smaller (VLABench's fingers collide as fitted spheres)."""
+    pts: dict[int, list[np.ndarray]] = {}
+    for g in range(m.ngeom):
+        b = int(m.geom_bodyid[g])
+        if b not in bodies or _collision(m, g):
+            continue
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, m.geom_quat[g])
+        R = R.reshape(3, 3)
+        if int(m.geom_type[g]) == 7:
+            mid = int(m.geom_dataid[g])
+            v = m.mesh_vert[m.mesh_vertadr[mid]:m.mesh_vertadr[mid] + m.mesh_vertnum[mid]].astype(float)
+        else:
+            c, h = m.geom_aabb[g][:3], m.geom_aabb[g][3:]
+            v = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * h + c
+        pts.setdefault(b, []).append(v @ R.T + m.geom_pos[g])
+    return {m.body(b).name: hull_vertices(np.vstack(v)) for b, v in sorted(pts.items())}
+
+
 def mjcf_kinematics(m, spec: RobotSpec, pivot: list[float]) -> dict:
     """The ``kinematics`` section of an MJCF robot: every joint of the robot's bodies (type, position limits as the
     model states them, reference ``qpos0``, coupling by joint equalities), the planar base joints when the base
@@ -820,6 +1418,7 @@ def mjcf_kinematics(m, spec: RobotSpec, pivot: list[float]) -> dict:
             exclude.append([m.body(a).name, m.body(b).name])
     return {"frame": "base: the profile's base frame (pivot on the floor)", "joints": joints, "base": base,
             "groups": groups, "tcp": tcp, "home": dict(spec.home), "collision": mjcf_collision(m, bodies),
+            "selfMask": mjcf_self_mask(m, bodies),
             "collisionExclude": {"pairs": sorted(exclude), "source": "model <contact><exclude>",
                                  "implicit": "a body never collides with its parent (MuJoCo filterparent)"}}
 
@@ -857,7 +1456,10 @@ def build_profile(spec: RobotSpec, workers: int, gripper_probe: dict | None = No
                                          reach_range, workers, step, shoulder)
     composed = hashlib.sha256(spec.xml.encode()).hexdigest()
     joints = ([spec.torso_joint] if spec.torso_joint else []) + spec.arm_joints
-    gripper = {"openingM": gripper_opening(m, spec), "openingSource": "finger joint ranges " + ", ".join(spec.finger_joints)}
+    gripper = {
+        "openingM": gripper_opening(m, spec),
+        "openingSource": spec.gripper_opening_source or ("finger joint ranges " + ", ".join(spec.finger_joints)),
+    }
     probe = None
     if gripper_probe:
         gripper.update(speedMps=gripper_probe["speedMps"], speedSource="probe")
@@ -909,6 +1511,649 @@ def dump(profile: dict) -> str:
     return json.dumps(profile, indent=1, sort_keys=False) + "\n"
 
 
+# ---------------------------------------------------------------- RoboTwin aloha-agilex (URDF)
+# RoboTwin loads the embodiment's URDF named in its config.yml with a fixed root at ``robot_pose``
+# (envs/robot/robot.py). The profile is read from those two files and the collision meshes they name; nothing is
+# compiled in another simulator. Arms are the subtrees that start at the link carrying a revolute joint (the mount);
+# the base box is every other collision geom (the chassis); the pivot is the midpoint of the drive wheels (continuous
+# joints on the chassis whose axes are horizontal).
+RT_EMBODIMENT = "aloha-agilex"
+RT_REACH = (-0.10, 0.80)  # m ahead of the mount: workspace grid bounds (the arm is ~0.6 m long)
+RT_LIFT = (0.0, 1.60)  # m above the floor
+RT_SEEDS = 3  # deterministic random seeds per cell besides zero and the column's last solution
+
+
+def _rpy_matrix(r: float, p: float, y: float) -> np.ndarray:
+    return _rot("z", y) @ _rot("y", p) @ _rot("x", r)
+
+
+def _axis_rotation(axis: np.ndarray, a: float) -> np.ndarray:
+    x, y, z = axis / np.linalg.norm(axis)
+    c, s, t = math.cos(a), math.sin(a), 1 - math.cos(a)
+    return np.array([[t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+                     [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+                     [t * x * z - s * y, t * y * z + s * x, t * z * z + c]])
+
+
+def _floats(text: str | None, default: str) -> np.ndarray:
+    return np.array([float(v) for v in (text or default).split()])
+
+
+class Urdf:
+    """Kinematic tree, joint limits and collision geometry of a URDF file."""
+
+    def __init__(self, path: Path):
+        import xml.etree.ElementTree as ET
+
+        self.path = Path(path)
+        root = ET.parse(self.path).getroot()
+        self.links = {link.get("name"): link for link in root.findall("link")}
+        self.joints: dict[str, dict] = {}
+        for j in root.findall("joint"):
+            o = j.find("origin")
+            T = np.eye(4)
+            if o is not None:
+                T[:3, :3] = _rpy_matrix(*_floats(o.get("rpy"), "0 0 0"))
+                T[:3, 3] = _floats(o.get("xyz"), "0 0 0")
+            a, lim = j.find("axis"), j.find("limit")
+            self.joints[j.get("name")] = {
+                "name": j.get("name"), "type": j.get("type"), "parent": j.find("parent").get("link"),
+                "child": j.find("child").get("link"), "T": T, "axis": _floats(a.get("xyz") if a is not None else None, "1 0 0"),
+                "limits": ([float(lim.get("lower", 0)), float(lim.get("upper", 0))] if lim is not None else None)}
+        self.by_child = {j["child"]: j for j in self.joints.values()}
+        self.root = next(name for name in self.links if name not in self.by_child)
+
+    def chain(self, link: str) -> list[dict]:
+        out = []
+        while link != self.root:
+            j = self.by_child[link]
+            out.append(j)
+            link = j["parent"]
+        return out[::-1]
+
+    @staticmethod
+    def motion(j: dict, q: float) -> np.ndarray:
+        M = np.eye(4)
+        if j["type"] in ("revolute", "continuous"):
+            M[:3, :3] = _axis_rotation(j["axis"], q)
+        elif j["type"] == "prismatic":
+            M[:3, 3] = j["axis"] * q
+        return M
+
+    def link_T(self, link: str, q: dict | None = None) -> np.ndarray:
+        T = np.eye(4)
+        for j in self.chain(link):
+            T = T @ j["T"] @ self.motion(j, (q or {}).get(j["name"], 0.0))
+        return T
+
+    def anchor_T(self, joint: str, q: dict | None = None) -> np.ndarray:
+        """The joint's own frame (axis and anchor) at ``q``."""
+        j = self.joints[joint]
+        return self.link_T(j["parent"], q) @ j["T"]
+
+    def subtree(self, link: str) -> set[str]:
+        out, todo = set(), [link]
+        while todo:
+            name = todo.pop()
+            out.add(name)
+            todo += [j["child"] for j in self.joints.values() if j["parent"] == name]
+        return out
+
+    def mesh_path(self, filename: str) -> Path:
+        return Path(os.path.normpath(self.path.parent / filename))
+
+
+def read_stl(path: Path) -> np.ndarray:
+    """Vertices of a binary or ASCII STL file."""
+    data = Path(path).read_bytes()
+    if len(data) >= 84:
+        n = int.from_bytes(data[80:84], "little")
+        if len(data) == 84 + 50 * n:
+            rec = np.frombuffer(data[84:], dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]))
+            return rec["v"].reshape(-1, 3).astype(float)
+    verts = [line.split()[1:4] for line in data.decode("ascii", "replace").splitlines() if line.strip().startswith("vertex")]
+    return np.array(verts, dtype=float)
+
+
+def collision_aabb(urdf: Urdf, link: str, T_link: np.ndarray, meshes: dict) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Axis-aligned boxes (min, max) of ``link``'s collision geoms with the link at ``T_link``."""
+    out = []
+    for col in urdf.links[link].findall("collision"):
+        o = col.find("origin")
+        T = np.eye(4)
+        if o is not None:
+            T[:3, :3] = _rpy_matrix(*_floats(o.get("rpy"), "0 0 0"))
+            T[:3, 3] = _floats(o.get("xyz"), "0 0 0")
+        T = T_link @ T
+        g = col.find("geometry")[0]
+        R, c = T[:3, :3], T[:3, 3]
+        if g.tag == "box":
+            h = np.abs(R) @ (_floats(g.get("size"), "0 0 0") / 2)
+        elif g.tag == "cylinder":
+            r, half, a = float(g.get("radius")), float(g.get("length")) / 2, R[:, 2]
+            h = r * np.sqrt(np.clip(1 - a * a, 0, 1)) + half * np.abs(a)
+        elif g.tag == "sphere":
+            h = np.full(3, float(g.get("radius")))
+        elif g.tag == "mesh":
+            path = urdf.mesh_path(g.get("filename"))
+            if path not in meshes:
+                meshes[path] = read_stl(path)
+            v = meshes[path] * _floats(g.get("scale"), "1 1 1") @ R.T + c
+            out.append((v.min(axis=0), v.max(axis=0)))
+            continue
+        else:
+            raise ValueError(f"{urdf.path}: collision geometry {g.tag} of {link} is not handled")
+        out.append((c - h, c + h))
+    return out
+
+
+def read_dae(path: Path) -> np.ndarray:
+    """Vertices of a COLLADA file in metres and in the file's root frame: every ``instance_geometry`` of the visual
+    scene, moved by its nodes' ``matrix``/``translate``/``rotate``/``scale`` and scaled by the asset unit (Z_UP only)."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(path).getroot()
+    ns = root.tag[: root.tag.index("}") + 1] if root.tag.startswith("{") else ""
+    up = root.find(f"{ns}asset/{ns}up_axis")
+    if up is not None and up.text.strip() != "Z_UP":
+        raise ValueError(f"{path}: up axis {up.text.strip()} is not handled")
+    unit = root.find(f"{ns}asset/{ns}unit")
+    scale = float(unit.get("meter", "1")) if unit is not None else 1.0
+    geoms = {}
+    for g in root.iter(f"{ns}geometry"):
+        mesh = g.find(f"{ns}mesh")
+        if mesh is None:
+            continue
+        sources = {src.get("id"): src for src in mesh.findall(f"{ns}source")}
+        pos = mesh.find(f"{ns}vertices/{ns}input[@semantic='POSITION']")
+        arr = sources[pos.get("source").lstrip("#")].find(f"{ns}float_array")
+        geoms[g.get("id")] = np.array(arr.text.split(), dtype=float).reshape(-1, 3)
+
+    def node_T(node) -> np.ndarray:
+        T = np.eye(4)
+        for el in node:
+            tag = el.tag[len(ns):]
+            v = np.array(el.text.split(), dtype=float) if el.text else None
+            M = np.eye(4)
+            if tag == "matrix":
+                M = v.reshape(4, 4)
+            elif tag == "translate":
+                M[:3, 3] = v
+            elif tag == "rotate":
+                M[:3, :3] = _axis_rotation(v[:3] / np.linalg.norm(v[:3]), math.radians(v[3]))
+            elif tag == "scale":
+                M[:3, :3] = np.diag(v)
+            else:
+                continue
+            T = T @ M
+        return T
+
+    out = []
+
+    def walk(node, T) -> None:
+        T = T @ node_T(node)
+        for inst in node.findall(f"{ns}instance_geometry"):
+            v = geoms[inst.get("url").lstrip("#")]
+            out.append(v @ T[:3, :3].T + T[:3, 3])
+        for child in node.findall(f"{ns}node"):
+            walk(child, T)
+
+    for scene in root.iter(f"{ns}visual_scene"):
+        for node in scene.findall(f"{ns}node"):
+            walk(node, np.eye(4))
+    if not out:
+        raise ValueError(f"{path}: no geometry in the visual scene")
+    return np.concatenate(out) * scale
+
+
+def visual_boxes(urdf: Urdf, link: str, meshes: dict) -> list[dict]:
+    """One box per visual geom of ``link``: the axis-aligned bounds of its mesh in the link frame."""
+    out = []
+    for k, vis in enumerate(urdf.links[link].findall("visual")):
+        o = vis.find("origin")
+        T = np.eye(4)
+        if o is not None:
+            T[:3, :3] = _rpy_matrix(*_floats(o.get("rpy"), "0 0 0"))
+            T[:3, 3] = _floats(o.get("xyz"), "0 0 0")
+        g = vis.find("geometry")[0]
+        if g.tag != "mesh":
+            raise ValueError(f"{urdf.path}: visual geometry {g.tag} of {link} is not handled")
+        path = urdf.mesh_path(g.get("filename"))
+        if path not in meshes:
+            meshes[path] = read_dae(path) if path.suffix.lower() == ".dae" else read_stl(path)
+        v = meshes[path] * _floats(g.get("scale"), "1 1 1") @ T[:3, :3].T + T[:3, 3]
+        lo, hi = v.min(axis=0), v.max(axis=0)
+        out.append({"geom": f"{link}/visual{k}", "p": [round(float(x), 5) for x in (lo + hi) / 2],
+                    "q": [1.0, 0.0, 0.0, 0.0], "size": [round(float(x), 5) for x in hi - lo]})
+    return out
+
+
+def urdf_links(urdf: Urdf, pivot: np.ndarray, floor: float, meshes: dict) -> list[dict]:
+    """Every link of the robot for the self-mask, in the ``links`` form of :func:`body_links`: its parent, its frame on
+    the parent at zero posture (the root's on the pivot frame at the floor), the joint it moves on (named as the robot
+    reports it) and its visual boxes. A continuous joint is a revolute one without limits."""
+    r = lambda v: [round(float(x), 6) for x in v]  # noqa: E731
+    kinds = {"revolute": "revolute", "continuous": "revolute", "prismatic": "prismatic"}
+    order, todo = [], [urdf.root]
+    while todo:
+        name = todo.pop(0)
+        order.append(name)
+        todo += sorted(j["child"] for j in urdf.joints.values() if j["parent"] == name)
+    out = []
+    for name in order:
+        j = urdf.by_child.get(name)
+        if j is None:
+            origin = {"p": r([-pivot[0], -pivot[1], floor]), "q": [1.0, 0.0, 0.0, 0.0]}
+            joints = []
+        else:
+            origin = {"p": r(j["T"][:3, 3]), "q": r(_quat_of(j["T"][:3, :3]))}
+            if j["type"] == "fixed":
+                joints = []
+            elif j["type"] in kinds:
+                joints = [{"name": j["name"], "type": kinds[j["type"]], "axis": r(j["axis"]), "anchor": [0.0, 0.0, 0.0]}]
+            else:
+                raise ValueError(f"{urdf.path}: joint {j['name']} of type {j['type']} is not handled")
+        out.append({"body": name, "parent": j["parent"] if j else None, "origin": origin, "joints": joints,
+                    "boxes": visual_boxes(urdf, name, meshes)})
+    return out
+
+
+def _quat_of(R: np.ndarray) -> list[float]:
+    """Unit quaternion (w, x, y, z), w >= 0, of rotation matrix ``R`` (numpy only: the URDF loaders run without
+    MuJoCo)."""
+    R = np.asarray(R, dtype=float)
+    t = np.trace(R)
+    if t > 0:
+        s_ = math.sqrt(t + 1.0) * 2
+        q = [0.25 * s_, (R[2, 1] - R[1, 2]) / s_, (R[0, 2] - R[2, 0]) / s_, (R[1, 0] - R[0, 1]) / s_]
+    else:
+        i = int(np.argmax(np.diag(R)))
+        j, k = (i + 1) % 3, (i + 2) % 3
+        s_ = math.sqrt(1.0 + R[i, i] - R[j, j] - R[k, k]) * 2
+        q = [0.0] * 4
+        q[0] = (R[k, j] - R[j, k]) / s_
+        q[1 + i] = 0.25 * s_
+        q[1 + j] = (R[j, i] + R[i, j]) / s_
+        q[1 + k] = (R[k, i] + R[i, k]) / s_
+    q = np.asarray(q) / np.linalg.norm(q)
+    return [float(v) for v in (q if q[0] >= 0 else -q)]
+
+
+RT_CAMERAS = {"head_camera": "head_camera"}  # RoboTwin's official static camera (envs/camera/camera.py: head_camera)
+RT_WRIST_CAMERAS = {"left_camera": "left_camera", "right_camera": "right_camera"}  # official wrist cameras: their links
+RT_TASK_CONFIG = "task_config/demo_clean.yml"  # the official task config naming the wrist camera type
+
+
+def robotwin_cameras(cfg: dict, cam_cfg: dict, root_body: str, wrist_type: str | None = None,
+                     urdf: "Urdf | None" = None) -> list[dict]:
+    """RoboTwin's official cameras: the static head camera (``static_camera_list``), which stands fixed to the robot's
+    root, its pose taken into the root frame (``robot_pose``) the way RoboTwin builds it from ``forward`` and ``left``
+    (x forward, y left, z up); and, with ``wrist_type``, the wrist cameras, which RoboTwin poses at the URDF links of
+    the same name every render (``Robot.left_camera`` / ``right_camera``; ``_update_render``). Image size and vertical
+    field of view (degrees) come from the camera type."""
+    rp = np.asarray(cfg["robot_pose"][0], float)  # x y z qw qx qy qz
+    w, x, y, z = rp[3:7] / np.linalg.norm(rp[3:7])
+    T_W_root = np.eye(4)
+    T_W_root[:3, :3] = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
+    T_W_root[:3, 3] = rp[:3]
+    statics = {c["name"]: (i, c) for i, c in enumerate(cfg["static_camera_list"])}
+    out = []
+    for cid, name in RT_CAMERAS.items():
+        i, c = statics[name]
+        f = np.asarray(c["forward"], float)
+        f /= np.linalg.norm(f)
+        left = np.asarray(c["left"], float)
+        left -= f * (left @ f)
+        left /= np.linalg.norm(left)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = np.stack([f, left, np.cross(f, left)], 1), c["position"]
+        T = np.linalg.inv(T_W_root) @ T
+        it = cam_cfg[c["type"]]
+        out.append({"id": cid, "model": name, "key": f"static_camera_list[{i}]", "type": c["type"], "body": root_body,
+                    "mount": {"p": [round(float(v), 5) for v in T[:3, 3]], "q": [round(v, 6) for v in _quat_of(T[:3, :3])]},
+                    "fovy": float(it["fovy"]), "width": int(it["w"]), "height": int(it["h"])})
+    if wrist_type:
+        it = cam_cfg[wrist_type]
+        for cid, link in RT_WRIST_CAMERAS.items():
+            if urdf is not None and link not in urdf.links:
+                raise ValueError(f"wrist camera link {link} is not in the URDF")
+            out.append({"id": cid, "model": cid, "type": wrist_type, "body": link,
+                        "mount": {"p": [0.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0]},
+                        "fovy": float(it["fovy"]), "width": int(it["w"]), "height": int(it["h"])})
+    return out
+
+
+SRDF_STRUCTURAL = ("Adjacent", "Default")  # disabled pairs that are model facts; "Never" is a sampling verdict
+
+
+def srdf_disabled(path: Path) -> list[list[str]]:
+    """The SRDF's disabled pairs whose reason is structural (adjacent links, in contact at the default posture).
+    Pairs disabled as "Never" (MoveIt's sampling found no contact) stay checked: the simulator still collides them,
+    e.g. when the arms cross."""
+    import xml.etree.ElementTree as ET
+
+    return sorted(sorted([d.get("link1"), d.get("link2")]) for d in ET.parse(path).getroot().findall("disable_collisions")
+                  if d.get("reason") in SRDF_STRUCTURAL)
+
+
+def urdf_collision(urdf: Urdf, meshes: dict) -> dict[str, list[dict]]:
+    """Each link's collision geoms in the link frame: a mesh as its convex hull (``vertices``), other shapes as the
+    link-frame bounding box (``collision_aabb``)."""
+    r = lambda v: [round(float(x), 6) for x in v]  # noqa: E731
+    out: dict[str, list[dict]] = {}
+    for link in urdf.links:
+        cols = urdf.links[link].findall("collision")
+        boxes = collision_aabb(urdf, link, np.eye(4), meshes)
+        for k, col in enumerate(cols):
+            g = col.find("geometry")[0]
+            if g.tag == "mesh":
+                o = col.find("origin")
+                T = np.eye(4)
+                if o is not None:
+                    T[:3, :3] = _rpy_matrix(*_floats(o.get("rpy"), "0 0 0"))
+                    T[:3, 3] = _floats(o.get("xyz"), "0 0 0")
+                v = meshes[urdf.mesh_path(g.get("filename"))] * _floats(g.get("scale"), "1 1 1") @ T[:3, :3].T + T[:3, 3]
+                out.setdefault(link, []).append({"geom": f"{link}/collision{k}", "type": "convex",
+                                                 "vertices": hull_vertices(v), "from": g.get("filename")})
+            else:
+                lo, hi = boxes[k]
+                out.setdefault(link, []).append({"geom": f"{link}/collision{k}", "type": "box", "size": r((hi - lo) / 2),
+                                                 "p": r((hi + lo) / 2), "q": [1.0, 0.0, 0.0, 0.0], "from": g.tag})
+    return out
+
+
+def _sapien_joint_frames(urdf_path: Path, joints: list[str]) -> tuple[dict[str, np.ndarray], str]:
+    """Each joint's frame in its child link as SAPIEN's URDF loader builds it (``pose_in_child``), with the version."""
+    import sapien
+
+    scene = sapien.Scene()
+    loader = scene.create_urdf_loader()
+    loader.fix_root_link = True
+    ent = loader.load(str(urdf_path))
+    out = {}
+    for n in joints:
+        out[n] = np.asarray(ent.find_joint_by_name(n).get_pose_in_child().to_transformation_matrix(), dtype=float)
+    return out, sapien.__version__
+
+
+def robotwin_kinematics(model_root: Path, profile: dict | None = None) -> dict:
+    """The ``kinematics`` section and official cameras of RoboTwin's aloha-agilex from its config.yml, URDF and SRDF:
+    joints (URDF limits as stated; ``continuous`` joints unbounded), mimic fingers (config ``gripper_name``), one
+    group per arm (``arm_joints_name``), RoboTwin's TCP and end-effector frames on ``move_group`` (rotation
+    ``global_trans_matrix @ delta_matrix``, TCP ``gripper_bias`` along its x: ``Robot._trans_endpose``), collision
+    boxes from the URDF's collision geoms and the SRDF's disabled pairs."""
+    import yaml
+
+    model_root = Path(model_root)
+    edir = model_root / "assets" / "embodiments" / RT_EMBODIMENT
+    cfg_path = edir / "config.yml"
+    cfg = yaml.safe_load(cfg_path.read_text())
+    urdf = Urdf(edir / cfg["urdf_path"])
+    srdf_path = edir / cfg["srdf_path"]
+    r = lambda v: [round(float(x), 6) for x in v]  # noqa: E731
+    joints = {}
+    for j in urdf.joints.values():
+        if j["type"] == "fixed":
+            continue
+        bounded = j["type"] in ("revolute", "prismatic") and j["limits"] is not None
+        joints[j["name"]] = {"type": "prismatic" if j["type"] == "prismatic" else "revolute",
+                             "limits": r(j["limits"]) if bounded else None,
+                             "limitKind": "bounded" if bounded else "continuous", "ref": 0.0, "velocity": None}
+    for side, grip in zip(("L", "R"), cfg["gripper_name"]):
+        for n, mult, off in grip.get("mimic", []):
+            joints[n]["mimic"] = {"joint": grip["base"], "multiplier": float(mult), "offset": float(off),
+                                  "source": "config.yml gripper_name"}
+    M = np.asarray(cfg["global_trans_matrix"], float) @ np.asarray(cfg["delta_matrix"], float)
+    jframes, sapien_version = _sapien_joint_frames(urdf.path, cfg["ee_joints"])
+    tcp, groups = {}, {}
+    for side, names, ee, grip, eej in zip(("L", "R"), cfg["arm_joints_name"], cfg["move_group"], cfg["gripper_name"],
+                                          cfg["ee_joints"]):
+        if urdf.joints[names[-1]]["child"] != ee or urdf.joints[eej]["child"] != ee:
+            raise ValueError(f"arm {side}: its last joint and ee joint {eej} must move the move group link {ee}")
+        # RoboTwin's ee frame is the ee JOINT's global pose (child link pose x the joint's pose in the child, as
+        # SAPIEN's URDF loader sets it), turned by M; the TCP adds gripper_bias along that frame's x
+        J = jframes[eej]
+        for kind, dis, how in (("tcp", float(cfg["gripper_bias"]), "is_endpose=True"),
+                               ("ee", float(cfg["gripper_bias"]) - 0.12, "is_endpose=False")):
+            R = J[:3, :3] @ M
+            tcp[f"{kind}_{side}"] = {"link": ee, "p": r(J[:3, 3] + R @ [dis, 0.0, 0.0]), "q": r(_quat_of(R)),
+                                     "source": f"Robot._trans_endpose({how}): joint {eej} frame (SAPIEN {sapien_version} "
+                                               "URDF loader) @ global_trans_matrix @ delta_matrix, bias along x"}
+        fingers = [grip["base"]] + [n for n, _m, _o in grip.get("mimic", [])]
+        groups[side] = {"joints": list(names), "tcp": f"tcp_{side}", "base": False, "fingers": fingers}
+    home = {}
+    for names, hs in zip(cfg["arm_joints_name"], cfg.get("homestate") or []):
+        home.update(dict(zip(names, (float(v) for v in hs))))
+    meshes: dict = {}
+    collision = urdf_collision(urdf, meshes)
+    cam_path = model_root / "task_config" / "_camera_config.yml"
+    task_path = model_root / RT_TASK_CONFIG
+    wrist = yaml.safe_load(task_path.read_text())["camera"]["wrist_camera_type"]
+    cameras = robotwin_cameras(cfg, yaml.safe_load(cam_path.read_text()), urdf.root, wrist, urdf)
+    files = [(cfg_path, "embodiment-config"), (urdf.path, "urdf"), (cam_path, "camera-config")]
+    added = [(srdf_path, "srdf"), (task_path, "task-config"), *[(mp, "collision-mesh") for mp in sorted(meshes)]]
+    src = lambda pairs: [{"role": role, "path": os.path.relpath(f, model_root), "sha256": sha256(f)}  # noqa: E731
+                         for f, role in pairs]
+    kin = {"frame": "base: the profile's base frame (pivot on the floor)", "joints": joints, "base": None,
+           "groups": groups, "tcp": tcp, "home": home, "collision": collision,
+           "collisionExclude": {"pairs": srdf_disabled(srdf_path),
+                                "source": f"SRDF {cfg['srdf_path']} (reasons {', '.join(SRDF_STRUCTURAL)})",
+                                "implicit": "SAPIEN never collides a link with its parent"}}
+    return {"kinematics": kin, "cameras": cameras, "sources": src(files), "addedSources": src(added)}
+
+
+def _rt_flange_solve(job: tuple) -> tuple[int, list]:
+    """Tool-down flange IK for every lift of one reach column (bottom up, each cell seeded by the last solution)."""
+    r_index, x, y, lifts, chain, approach, seeds = job
+    out, last = [], None
+    for k, z in enumerate(lifts):
+        q = None
+        rng = np.random.default_rng(hash_index(("rt", r_index), k))
+        tries = ([last] if last is not None else []) + seeds + [rng.uniform(-math.pi, math.pi, len(chain["joints"]))
+                                                                 for _ in range(RT_SEEDS)]
+        for seed in tries:
+            q = _flange_ik(chain, approach, np.array([x, y, z]), np.asarray(seed, float))
+            if q is not None:
+                break
+        out.append(None if q is None else [round(float(v), 6) for v in q])
+        if q is not None:
+            last = q
+    return r_index, out
+
+
+def _flange_fk(chain: dict, q: np.ndarray) -> tuple[np.ndarray, list]:
+    T, frames = chain["T0"].copy(), []
+    for (Tj, axis), a in zip(chain["joints"], q):
+        T = T @ Tj
+        frames.append((T[:3, 3].copy(), T[:3, :3] @ axis))
+        T = T @ np.block([[_axis_rotation(axis, a), np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]])
+    return T, frames
+
+
+def _flange_ik(chain: dict, approach: np.ndarray, target: np.ndarray, q: np.ndarray) -> np.ndarray | None:
+    """Damped least squares on position and approach axis (pointing down); the turn about it is free."""
+    down = np.array([0.0, 0.0, -1.0])
+    for _ in range(IK_ITERS):
+        T, frames = _flange_fk(chain, q)
+        a = T[:3, :3] @ approach
+        e = np.concatenate([target - T[:3, 3], np.cross(a, down)])
+        if np.linalg.norm(e[:3]) < POS_TOL * 0.5 and math.acos(max(-1.0, min(1.0, float(a @ down)))) < ROT_TOL * 0.5:
+            break
+        J = np.zeros((6, len(q)))
+        for i, (o, w) in enumerate(frames):
+            J[:3, i], J[3:, i] = np.cross(w, T[:3, 3] - o), w
+        dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), e)
+        q = q + dq * min(1.0, 0.3 / max(np.abs(dq).max(), 1e-9))
+    T, _ = _flange_fk(chain, q)
+    a = T[:3, :3] @ approach
+    if np.linalg.norm(target - T[:3, 3]) > POS_TOL or math.acos(max(-1.0, min(1.0, float(a @ down)))) > ROT_TOL:
+        return None
+    return (q + math.pi) % (2 * math.pi) - math.pi
+
+
+def robotwin_aloha_agilex(model_root: Path, workers: int = 4) -> dict:
+    """Profile of RoboTwin's aloha-agilex as RoboTwin loads it from ``model_root`` (the RoboTwin tree of the lane)."""
+    import yaml
+
+    model_root = Path(model_root)
+    edir = model_root / "assets" / "embodiments" / RT_EMBODIMENT
+    cfg_path = edir / "config.yml"
+    cfg = yaml.safe_load(cfg_path.read_text())
+    urdf = Urdf(edir / cfg["urdf_path"])
+    loader = model_root / "envs" / "robot" / "robot.py"
+    root_pose = [float(v) for v in cfg["robot_pose"][0]]  # x y z qw qx qy qz in the world, root fixed
+    floor = root_pose[2]
+
+    arm_roots = {j["parent"] for j in urdf.joints.values() if j["type"] == "revolute"}
+    arm_links = set().union(*(urdf.subtree(link) for link in arm_roots))
+    chassis = [name for name in urdf.links if name not in arm_links]
+    meshes: dict = {}
+    boxes, used = [], []
+    for name in chassis:
+        b = collision_aabb(urdf, name, urdf.link_T(name), meshes)
+        boxes += b
+        used += [name] * len(b)
+    lo = np.min([b[0] for b in boxes], axis=0)
+    hi = np.max([b[1] for b in boxes], axis=0)
+    fixed_to_root = {name for name in chassis if all(j["type"] == "fixed" for j in urdf.chain(name))}
+    drive = sorted(j["name"] for j in urdf.joints.values() if j["type"] == "continuous" and j["parent"] in fixed_to_root
+                   and abs((urdf.anchor_T(j["name"])[:3, :3] @ j["axis"])[2]) < 0.1)
+    pivot = (np.mean([urdf.anchor_T(n)[:3, 3] for n in drive], axis=0) if drive else np.zeros(3))[:2]
+    r4 = lambda v: round(float(v), 4)  # noqa: E731
+    base = {"pivot": [0.0, 0.0], "pivot_in_root": [r4(pivot[0]), r4(pivot[1])], "drive_joints": drive,
+            "footprint": [r4(hi[0] - lo[0]), r4(hi[1] - lo[1])],
+            "centre": [r4((hi[0] + lo[0]) / 2 - pivot[0]), r4((hi[1] + lo[1]) / 2 - pivot[1])],
+            "front": r4(hi[0] - pivot[0]), "height": r4(hi[2] + floor - max(lo[2] + floor, 0.0)),
+            "groundClearance": r4(max(lo[2] + floor, 0.0)), "mobile": False, "frame": urdf.root,
+            "root_pose_world": root_pose, "collisionLinks": sorted(set(used))}
+
+    def in_pivot(T: np.ndarray) -> dict:
+        R = T[:3, :3]
+        p = T[:3, 3] - np.array([pivot[0], pivot[1], -floor])
+        rpy = [math.atan2(R[2, 1], R[2, 2]), math.asin(max(-1.0, min(1.0, -R[2, 0]))), math.atan2(R[1, 0], R[0, 0])]
+        return {"p": [r4(v) for v in p], "rpy": [round(float(v), 6) for v in rpy]}
+
+    M = np.asarray(cfg["global_trans_matrix"], float) @ np.asarray(cfg["delta_matrix"], float)
+    approach = M[:, 0]  # RoboTwin's end-effector frame is link6 turned by M; its x axis is the approach
+    mounts, chains, limits, shoulders, grippers = {}, {}, {}, {}, {}
+    for side, names, ee, grip in zip(("L", "R"), cfg["arm_joints_name"], cfg["move_group"], cfg["gripper_name"]):
+        mount = urdf.joints[names[0]]["parent"]
+        mounts[side] = {"link": mount, **in_pivot(urdf.link_T(mount))}
+        chains[side] = names
+        limits.update({n: urdf.joints[n]["limits"] for n in names})
+        shoulders[side] = {"joint": names[1], "p": in_pivot(urdf.anchor_T(names[1]))["p"]}
+        fingers = [(grip["base"], 1.0, 0.0)] + [(n, float(m), float(o)) for n, m, o in grip.get("mimic", [])]
+        travel = [(urdf.joints[n]["limits"], m, o) for n, m, o in fingers]
+        hi_cmd = float(cfg["gripper_scale"][1])
+        grippers[side] = {"flange": ee, "fingers": [n for n, _m, _o in fingers],
+                          "opening_cmd_m": r4(sum(min(max(hi_cmd * m + o, lim[0]), lim[1]) for lim, m, o in travel)),
+                          "opening_range_m": r4(sum(lim[1] - lim[0] for lim, _m, _o in travel))}
+    left = mounts["L"]
+    # RoboTwin never moves the root (``robot_pose``): a fixed root. No joint between the root and an arm mount turns
+    # about the vertical, so the arms' plane cannot turn either (a fixed heading).
+    turning = [j["name"] for side in mounts for j in urdf.chain(mounts[side]["link"])
+               if j["type"] in ("revolute", "continuous") and abs((urdf.anchor_T(j["name"])[:3, :3] @ j["axis"])[2]) > 0.9]
+    base["fixedRoot"] = not base["mobile"]
+    base["fixedHeading"] = base["fixedRoot"] and not turning
+    # The grasp point at RoboTwin's home posture (``homestate`` of the left arm, all zeros when the config has none, as
+    # RoboTwin's ``Robot`` reads it): RoboTwin's TCP (the flange plus ``gripper_bias`` along the approach axis) in
+    # planar-arm terms, reach ahead of the left mount, lift above the floor.
+    home_q = dict(zip(chains["L"], (float(v) for v in cfg.get("homestate", [[0.0] * len(chains["L"])])[0])))
+    T_home = np.eye(4)
+    T_home[:3, 3] = [-pivot[0], -pivot[1], floor]
+    T_home = T_home @ urdf.link_T(cfg["move_group"][0], home_q)
+    p_home = T_home[:3, 3] + T_home[:3, :3] @ approach * float(cfg["gripper_bias"])
+    home_tcp = {"reach": r4(p_home[0] - left["p"][0]), "lift": r4(p_home[2]), "joints": home_q,
+                "source": "homestate of the left arm, forward kinematics of the URDF"}
+
+    # Tool-down workspace of the left arm's flange (fl_link6 origin, approach axis down, turn about it free) in the
+    # vertical plane through the mount, ahead of the mount: the real arm's own kinematics, no collisions.
+    names = chains["L"]
+    T0 = np.eye(4)
+    T0[:3, 3] = [-pivot[0], -pivot[1], floor]
+    T0 = T0 @ urdf.link_T(urdf.joints[names[0]]["parent"])
+    chain = {"T0": T0, "joints": [(urdf.joints[n]["T"], urdf.joints[n]["axis"]) for n in names]}
+    if urdf.joints[names[-1]]["child"] != cfg["move_group"][0]:
+        raise ValueError("the left chain does not end at the move group link")
+    lifts, reaches = grid_axis(*RT_LIFT, GRID_STEP), grid_axis(*RT_REACH, GRID_STEP)
+    seeds = [np.zeros(len(names))]
+    jobs = [(i, left["p"][0] + r, left["p"][1], lifts, chain, approach, seeds) for i, r in enumerate(reaches)]
+    bitmap = np.zeros((len(reaches), len(lifts)), dtype=bool)
+    with multiprocessing.get_context("fork").Pool(workers) as pool:
+        for i, column in pool.imap(_rt_flange_solve, jobs):
+            bitmap[i] = [q is not None for q in column]
+    columns = []
+    for i, row in enumerate(bitmap):
+        ks = np.nonzero(row)[0]
+        if ks.size:
+            columns.append([reaches[i], lifts[ks.min()], lifts[ks.max()]])
+    collision_meshes = sorted(meshes)
+    visual_meshes: dict = {}
+    links = urdf_links(urdf, pivot, floor, visual_meshes)
+    cam_path = model_root / "task_config" / "_camera_config.yml"
+    refreshed = robotwin_kinematics(model_root)
+    cameras = refreshed["cameras"]
+    files = [cfg_path, urdf.path, loader, cam_path, *collision_meshes, *sorted(visual_meshes)]
+    roles = ["embodiment-config", "urdf", "loader", "camera-config", *["collision-mesh"] * len(collision_meshes),
+             *["visual-mesh"] * len(visual_meshes)]
+    # Paths are relative to --model-root (the lane's RoboTwin tree, as the lane resolves them); the digests pin the files.
+    sources = [{"role": role, "path": os.path.relpath(f, model_root), "sha256": sha256(f)} for role, f in zip(roles, files)]
+    sources += refreshed["addedSources"]
+    return {
+        "id": "robotwin-aloha-agilex", "display": "RoboTwin aloha-agilex (generated from RoboTwin's model)",
+        "description": "RoboTwin's fixed-root aloha-agilex: its chassis box, both arm mounts where the URDF puts them, "
+                       "driven as Steward's Piper pair",
+        "generated": {"generator": "steward/tools/embodiment_from_model.py", "generator_version": GENERATOR_VERSION,
+                      "sources": sources, "package": {"name": "RoboTwin", "root": "--model-root",
+                                                      "embodiment": RT_EMBODIMENT},
+                      "numpy": np.__version__, "yaml": yaml.__version__,
+                      "ik": {"pos_tol_m": POS_TOL, "rot_tol_rad": round(ROT_TOL, 6), "iters": IK_ITERS,
+                             "random_seeds": RT_SEEDS, "constraint": "flange position + approach axis down",
+                             "cells": int(bitmap.size), "reachable": int(bitmap.sum())},
+                      "gripper_probe": None},
+        "base": base,
+        "torso": None,
+        "arms": [{"id": "arm", "model": "piper", "mounts": mounts, "chains": chains, "limits": limits,
+                  "shoulders": shoulders, "tool_offset": left["p"][0], "lateral": left["p"][1], "home_tcp": home_tcp,
+                  "flange": {"link": cfg["move_group"][0], "approach_in_link": [r4(v) for v in approach],
+                             "grasp_bias_m": float(cfg["gripper_bias"])},
+                  "envelope": {"point": "flange, approach axis down", "plane": "through the left mount, along x",
+                               "grid": {"reach": [reaches[0], reaches[-1], GRID_STEP],
+                                        "lift": [lifts[0], lifts[-1], GRID_STEP]},
+                               "reachable": encode_envelope(bitmap), "columns": columns}}],
+        "gripper": {"openingM": grippers["L"]["opening_cmd_m"],
+                    "openingSource": "finger travel at RoboTwin's gripper_scale open command, within the joint ranges",
+                    "arms": grippers},
+        "links": links,
+        "cameras": cameras,
+        "kinematics": refreshed["kinematics"],
+    }
+
+
+PROFILE_BUILDERS["robotwin-aloha-agilex"] = robotwin_aloha_agilex
+
+
+def piper_deploy(profile: dict) -> tuple[dict, dict]:
+    """The deployment tip and the task heights of a Piper-pair profile (``steward.ego.generated_piper.deploy_tip`` and
+    ``body_heights``), solved with Steward's Piper arm standing on the profile's mounts; needs Steward's ``src`` on
+    PYTHONPATH."""
+    from steward.assets.agilex_profile import load_agilex_profile
+    from steward.ego.agilex import configured_arm
+    from steward.ego.generated_piper import body_heights, deploy_tip, piper_body
+
+    settings = load_agilex_profile()
+    arm, _floors = configured_arm(piper_body(profile, settings), settings)
+    template = Path(settings["template"])
+    piper_model = {"path": os.path.join("steward", template.relative_to(template.parents[3]).as_posix()),
+                   "sha256": sha256(template)}
+    deploy = {**deploy_tip(profile, arm), "piper_model": piper_model}
+    heights = body_heights({**profile, "arms": [{**profile["arms"][0], "deploy": deploy}, *profile["arms"][1:]]},
+                           arm, float(settings["motion"]["retract_reach"]))
+    return deploy, {**heights, "piper_model": piper_model}
+
+
 def refresh_kinematics(robot: str, profile: dict, model_root: str | None) -> dict:
     """``{"kinematics", "cameras", "sources", "addedSources"}`` of ``robot`` read from its model files now, for
     ``--kinematics-only``: ``sources`` are the files the existing profile must already record, ``addedSources`` new
@@ -922,6 +2167,10 @@ def refresh_kinematics(robot: str, profile: dict, model_root: str | None) -> dic
                 "cameras": camera_mounts(m, spec, links),
                 "sources": [x for x in spec.sources if x["path"] in recorded],
                 "addedSources": [x for x in spec.sources if x["path"] not in recorded]}
+    if robot in PROFILE_BUILDERS:
+        if not model_root:
+            raise SystemExit(f"{robot} needs --model-root")
+        return robotwin_kinematics(Path(model_root), profile)
     import importlib
     import sys
 
@@ -973,7 +2222,13 @@ def main(argv: list[str] | None = None) -> int:
         print(out)
         return 0
     probe = json.loads(Path(args.gripper_probe).read_text()) if args.gripper_probe else None
-    if args.robot in SAPIEN_ROBOTS:
+    if args.robot in PROFILE_BUILDERS:
+        if not args.model_root:
+            ap.error(f"{args.robot} needs --model-root")
+        profile = PROFILE_BUILDERS[args.robot](Path(args.model_root), args.workers)
+        if profile["arms"][0].get("model") == "piper":
+            profile["arms"][0]["deploy"], profile["arms"][0]["heights"] = piper_deploy(profile)
+    elif args.robot in SAPIEN_ROBOTS:
         import importlib
         import sys
 

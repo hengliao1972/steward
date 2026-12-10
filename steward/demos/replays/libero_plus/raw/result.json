@@ -1,0 +1,74 @@
+{
+ "out": "episodes/lbplus_obj_t3_i2",
+ "max_calls": 22,
+ "wall_budget_s": 420.0,
+ "protocol": "v2",
+ "continue_prompts_max": 1,
+ "eval_channel": "pipe",
+ "lang": "pick the alphabet soup and place it in the basket",
+ "prompt": "pick the alphabet soup and place it in the basket",
+ "port_ready_s": 30.0,
+ "scratch": "/tmp/stw_ws_o253id29",
+ "seg_added_prompts": [
+  "alphabet soup"
+ ],
+ "agent_isolation": {
+  "namespace": "unshare -rmpfn --mount-proc",
+  "jail": true,
+  "visible_tmp": [
+   "/tmp/stw_ws_o253id29",
+   "/tmp/stw_agent_rt_32b7ee9ce0"
+  ],
+  "runtime": "/tmp/stw_agent_rt_32b7ee9ce0",
+  "relinked": 3,
+  "netns": true,
+  "forwarded_ports": [
+   22615,
+   22616
+  ]
+ },
+ "continue_prompts": 0,
+ "continue_prompt_text": null,
+ "continue_log": [],
+ "first_success_call": 8,
+ "first_success_wall_s": 70.0,
+ "first_success_sim_t_rel": null,
+ "stop_reason": "agent_ended",
+ "dsh_rc": 0,
+ "dsh_wall_s": 78.0,
+ "llm_calls": 10,
+ "eval": {
+  "horizon_steps": 600,
+  "lang": "pick the alphabet soup and place it in the basket",
+  "steps": 147,
+  "success_ever": true,
+  "success_now": true,
+  "success_step": 113,
+  "task": "pick_up_the_alphabet_soup_and_place_it_in_the_basket_table_13"
+ },
+ "success_ever": true,
+ "success_final": true,
+ "video": {
+  "rc": 0,
+  "frames": 92,
+  "err": ""
+ },
+ "leak_scan": {
+  "version": "leak_scan2-v1+rc",
+  "verdict": "clean",
+  "invalid": false,
+  "fs_attempt": false,
+  "class_counts": {},
+  "call_hits": [],
+  "result_hits": [],
+  "shell_or_file_tools": {},
+  "tools": {
+   "run_code": 8
+  }
+ },
+ "valid": true,
+ "leak_scan_v1": {
+  "invalid": false
+ },
+ "wall_total_s": 212.9
+}

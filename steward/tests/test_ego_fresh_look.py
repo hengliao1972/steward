@@ -8,9 +8,10 @@ import numpy as np
 import pytest
 
 from steward.assets.generators import steward_bot
-from steward.ego.estimator import EgoEstimator
+from steward.ego.estimator import EgoEstimator, Track
 from steward.ego.perception import decode_rgbd
 from steward.ego.runtime import RuntimeConfig, _anonymous_reading, _detection_reading
+from steward.ego.skills import Job, SkillExecutor
 from steward.world.sim import PerceptionConfig, WorldSim
 
 CUP = "w:cup-1"
@@ -161,3 +162,46 @@ def test_the_runtime_fresh_look_relocates_from_detections_without_a_segmenter_ur
     assert EgoRuntime._fresh_look(rig, track.id) is True
     assert float(np.linalg.norm(est.tracks[track.id].pos - gt.center)) < 0.05, "re-anchored at the object"
     assert "fresh look placed" in capsys.readouterr().err
+
+
+def _belief_track(id_, pos):
+    return Track(id=id_, category_counts={"box": 1}, pos=np.array(pos, float),
+                 var=np.full(3, .01**2), yaw=0, yaw_var=.01, size=np.array([.08, .06, .04]),
+                 observations=5, first_seen=0, last_seen=1)
+
+
+def test_a_posterior_look_resolves_a_merged_id_instead_of_dropping_the_object():
+    """A merge mid-skill replaced the track's id; the posterior look taken under the old name
+    still finds the object instead of reporting it gone, and an unknown id still says so."""
+    from steward.ego.runtime import EgoRuntime
+
+    est = EgoEstimator(robot_model=steward_bot().to_dict())
+    survivor = _belief_track("e:90", [.5, .5, .8])
+    est.tracks[survivor.id] = survivor
+    gone = _belief_track("e:10", [.5, .5, .8])
+    est.tracks[gone.id] = gone
+    est._drop(gone, "merged: part of a larger object", into=survivor)
+    survivor.predicted_spot = survivor.pos.copy()  # the release plan's prediction still stands
+
+    rig = Rig()
+    rig.estimator = est
+    rig._lock = threading.Lock()
+    rig._fresh_look = lambda oid: True
+    out = EgoRuntime._posterior_look(rig, "e:10", {})
+    assert out["observed"] is False  # belief still carries the prediction, honestly reported
+    assert out["p"] == pytest.approx([.5, .5, .8])
+
+    missing = EgoRuntime._posterior_look(rig, "e:404", {})
+    assert missing == {"observed": False, "note": "e:404 is no longer believed"}
+
+
+def test_a_failed_posterior_look_does_not_fail_a_finished_skill():
+    """The posterior look is evidence, not a step: an exception is logged, the job survives."""
+    def broken(object_id, plan):
+        raise RuntimeError("camera gone")
+
+    executor = SkillExecutor(lambda cmd: None, lambda: {}, lambda eid: eid, posterior=broken)
+    job = Job('j', 'place', 'r')
+    executor._report_posterior(job, 'piece', {})
+    assert job.state == 'running' and job.posterior is None
+    assert any('posterior look failed: RuntimeError: camera gone' in line for line in job.log)

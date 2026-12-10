@@ -1,0 +1,3041 @@
+{
+ "version": 14,
+ "t": 16.15,
+ "self": {
+  "x": 2.955,
+  "y": -1.691,
+  "yawDeg": 90.1,
+  "holding": null,
+  "holdingByGripper": {},
+  "joints": {
+   "lift": 0.787,
+   "reach": 0.541,
+   "wrist_yaw": 1.475,
+   "wrist_roll": -1.579,
+   "wrist_pitch": -0.005
+  }
+ },
+ "objects": [
+  {
+   "id": "e:1",
+   "category": "counter",
+   "categoryConfidence": 0.934,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    3.457,
+    -0.495,
+    0.543
+   ],
+   "yawDeg": 21.2,
+   "uncertaintyM": 0.012,
+   "sizeM": [
+    1.704,
+    0.456,
+    0.753
+   ],
+   "extentM": [
+    1.704,
+    0.456,
+    0.753
+   ],
+   "topM": 0.919,
+   "bottomM": 0.166,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "purple",
+   "prompts": [
+    "cabinet",
+    "kitchen counter"
+   ],
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:2",
+   "category": "left_drawer",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "left_drawer": 0.92
+   },
+   "position": [
+    3.395,
+    -0.334,
+    1.097
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0126,
+   "sizeM": [
+    0.45,
+    0.3,
+    0.263
+   ],
+   "extentM": [
+    0.45,
+    0.3,
+    0.263
+   ],
+   "topM": 1.229,
+   "bottomM": 0.965,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container",
+    "pullable"
+   ],
+   "color": "gray",
+   "prompts": [
+    "box",
+    "toy car",
+    "car",
+    "drawer",
+    "cabinet",
+    "screw",
+    "lower cabinet",
+    "left drawer"
+   ],
+   "notes": "lower cabinet drawer",
+   "vlmVerified": true,
+   "role": "left_drawer",
+   "roleConfidence": 0.269
+  },
+  {
+   "id": "e:3",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    2.788,
+    -0.377,
+    1.532
+   ],
+   "yawDeg": 19.2,
+   "uncertaintyM": 0.0134,
+   "sizeM": [
+    0.859,
+    0.268,
+    0.261
+   ],
+   "extentM": [
+    0.859,
+    0.268,
+    0.261
+   ],
+   "topM": 1.663,
+   "bottomM": 1.402,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 5.1,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet"
+   ],
+   "notes": "upper dark cabinet",
+   "vlmVerified": true,
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:4",
+   "category": "toaster",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "box": 1.0,
+    "toaster": 0.92
+   },
+   "position": [
+    2.759,
+    -0.227,
+    1.051
+   ],
+   "yawDeg": 87.2,
+   "uncertaintyM": 0.0115,
+   "sizeM": [
+    0.261,
+    0.159,
+    0.202
+   ],
+   "extentM": [
+    0.261,
+    0.159,
+    0.202
+   ],
+   "topM": 1.152,
+   "bottomM": 0.95,
+   "on": "e:38",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container",
+    "pullable"
+   ],
+   "color": "gray",
+   "interiorZM": 1.117,
+   "rimM": 1.152,
+   "prompts": [
+    "toy car",
+    "wheel",
+    "box",
+    "toy airplane",
+    "car",
+    "toaster"
+   ],
+   "notes": "white toaster",
+   "vlmVerified": true,
+   "role": "box",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:5",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    3.453,
+    -0.598,
+    0.763
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0133,
+   "sizeM": [
+    0.467,
+    0.021,
+    0.168
+   ],
+   "extentM": [
+    0.467,
+    0.021,
+    0.168
+   ],
+   "topM": 0.847,
+   "bottomM": 0.679,
+   "on": "e:14",
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "interiorZM": 0.712,
+   "rimM": 0.899,
+   "prompts": [
+    "drawer",
+    "left drawer"
+   ],
+   "notes": "center drawer front",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:6",
+   "category": "counter",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "counter": 1.0
+   },
+   "position": [
+    3.402,
+    -0.209,
+    1.407
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0126,
+   "sizeM": [
+    0.477,
+    0.383,
+    0.027
+   ],
+   "extentM": [
+    0.477,
+    0.383,
+    0.027
+   ],
+   "topM": 1.42,
+   "bottomM": 1.393,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "support-surface"
+   ],
+   "color": "beige",
+   "prompts": [
+    "kitchen counter",
+    "desk",
+    "cabinet",
+    "counter"
+   ],
+   "notes": "white countertop",
+   "vlmVerified": true,
+   "role": "counter",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:7",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    3.372,
+    -0.46,
+    1.091
+   ],
+   "yawDeg": 0.1,
+   "uncertaintyM": 0.0084,
+   "sizeM": [
+    0.466,
+    0.049,
+    0.198
+   ],
+   "extentM": [
+    0.466,
+    0.049,
+    0.198
+   ],
+   "topM": 1.19,
+   "bottomM": 0.992,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "black",
+   "prompts": [
+    "drawer",
+    "cabinet"
+   ],
+   "vlmVerified": true,
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:8",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    3.414,
+    -0.614,
+    0.769
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0129,
+   "sizeM": [
+    0.399,
+    0.053,
+    0.136
+   ],
+   "extentM": [
+    0.399,
+    0.053,
+    0.136
+   ],
+   "topM": 0.837,
+   "bottomM": 0.701,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "purple",
+   "prompts": [
+    "cabinet",
+    "drawer"
+   ],
+   "notes": "right drawer",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:9",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    4.287,
+    -0.613,
+    0.586
+   ],
+   "yawDeg": 6.9,
+   "uncertaintyM": 0.0114,
+   "sizeM": [
+    0.154,
+    0.046,
+    0.443
+   ],
+   "extentM": [
+    0.154,
+    0.046,
+    0.443
+   ],
+   "topM": 0.807,
+   "bottomM": 0.364,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet"
+   ],
+   "notes": "gold door handles",
+   "vlmVerified": true,
+   "role": "cabinet",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:10",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    3.769,
+    -0.295,
+    1.683
+   ],
+   "yawDeg": 89.9,
+   "uncertaintyM": 0.0109,
+   "sizeM": [
+    0.589,
+    0.1,
+    0.027
+   ],
+   "extentM": [
+    0.589,
+    0.1,
+    0.027
+   ],
+   "topM": 1.697,
+   "bottomM": 1.67,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "black",
+   "prompts": [
+    "cabinet"
+   ],
+   "notes": "upper cabinet edge",
+   "vlmVerified": true,
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:11",
+   "category": "cutting_board",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "cutting_board": 0.92
+   },
+   "position": [
+    3.812,
+    -0.54,
+    1.682
+   ],
+   "yawDeg": -39.0,
+   "uncertaintyM": 0.0121,
+   "sizeM": [
+    0.378,
+    0.182,
+    0.018
+   ],
+   "extentM": [
+    0.378,
+    0.182,
+    0.018
+   ],
+   "topM": 1.691,
+   "bottomM": 1.673,
+   "on": "e:10",
+   "existence": 1.0,
+   "lastSeenAgoS": 5.1,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container",
+    "graspable"
+   ],
+   "color": "black",
+   "prompts": [
+    "cabinet",
+    "cabinet shelf",
+    "drawer",
+    "cutting board"
+   ],
+   "notes": "light wood board",
+   "vlmVerified": true,
+   "role": "cutting_board",
+   "roleConfidence": 0.269
+  },
+  {
+   "id": "e:12",
+   "category": "countertop",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "countertop": 0.92
+   },
+   "position": [
+    3.193,
+    -0.601,
+    0.452
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0138,
+   "sizeM": [
+    0.969,
+    0.027,
+    0.698
+   ],
+   "extentM": [
+    0.969,
+    0.027,
+    0.698
+   ],
+   "topM": 0.801,
+   "bottomM": 0.103,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "countertop"
+   ],
+   "notes": "flat counter surface",
+   "vlmVerified": true,
+   "role": "countertop",
+   "roleConfidence": 0.269
+  },
+  {
+   "id": "e:13",
+   "category": "left_drawer",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "left_drawer": 0.92
+   },
+   "position": [
+    3.437,
+    -0.597,
+    0.457
+   ],
+   "yawDeg": 2.0,
+   "uncertaintyM": 0.015,
+   "sizeM": [
+    0.496,
+    0.027,
+    0.737
+   ],
+   "extentM": [
+    0.496,
+    0.027,
+    0.737
+   ],
+   "topM": 0.825,
+   "bottomM": 0.088,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 5.1,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "left drawer"
+   ],
+   "notes": "leftmost drawer front",
+   "vlmVerified": true,
+   "role": "left_drawer",
+   "roleConfidence": 0.269
+  },
+  {
+   "id": "e:14",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    3.451,
+    -0.597,
+    0.39
+   ],
+   "yawDeg": 0.4,
+   "uncertaintyM": 0.0139,
+   "sizeM": [
+    0.48,
+    0.021,
+    0.619
+   ],
+   "extentM": [
+    0.48,
+    0.021,
+    0.619
+   ],
+   "topM": 0.699,
+   "bottomM": 0.08,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 14.85,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:15",
+   "category": "left_drawer",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "left_drawer": 0.92
+   },
+   "position": [
+    3.095,
+    -0.596,
+    0.457
+   ],
+   "yawDeg": -3.0,
+   "uncertaintyM": 0.0122,
+   "sizeM": [
+    0.206,
+    0.018,
+    0.732
+   ],
+   "extentM": [
+    0.206,
+    0.018,
+    0.732
+   ],
+   "topM": 0.823,
+   "bottomM": 0.091,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "left drawer"
+   ],
+   "notes": "left drawer front",
+   "vlmVerified": true,
+   "role": "left_drawer",
+   "roleConfidence": 0.269
+  },
+  {
+   "id": "e:16",
+   "category": "lower_cabinet",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "lower_cabinet": 0.92
+   },
+   "position": [
+    2.612,
+    -0.596,
+    0.579
+   ],
+   "yawDeg": -0.9,
+   "uncertaintyM": 0.0115,
+   "sizeM": [
+    0.173,
+    0.017,
+    0.458
+   ],
+   "extentM": [
+    0.173,
+    0.017,
+    0.458
+   ],
+   "topM": 0.808,
+   "bottomM": 0.35,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "lower cabinet"
+   ],
+   "notes": "left cabinet door",
+   "vlmVerified": true,
+   "role": "lower_cabinet",
+   "roleConfidence": 0.269
+  },
+  {
+   "id": "e:17",
+   "category": "cabinet_door",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "drawer": 1.0,
+    "cabinet_door": 0.92
+   },
+   "position": [
+    3.839,
+    -0.595,
+    0.68
+   ],
+   "yawDeg": 4.4,
+   "uncertaintyM": 0.0122,
+   "sizeM": [
+    0.27,
+    0.015,
+    0.298
+   ],
+   "extentM": [
+    0.27,
+    0.015,
+    0.298
+   ],
+   "topM": 0.829,
+   "bottomM": 0.531,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer",
+    "cabinet door"
+   ],
+   "notes": "thin vertical panel",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 0.521
+  },
+  {
+   "id": "e:18",
+   "category": "drawer",
+   "categoryConfidence": 0.619,
+   "categories": {
+    "drawer": 0.6188,
+    "left_drawer": 0.3812
+   },
+   "position": [
+    2.967,
+    -0.616,
+    0.771
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0134,
+   "sizeM": [
+    0.307,
+    0.056,
+    0.133
+   ],
+   "extentM": [
+    0.307,
+    0.056,
+    0.133
+   ],
+   "topM": 0.837,
+   "bottomM": 0.705,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "beige",
+   "prompts": [
+    "drawer",
+    "left drawer"
+   ],
+   "notes": "rank 3 drawer panel",
+   "role": "drawer",
+   "roleConfidence": 0.619
+  },
+  {
+   "id": "e:19",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    4.134,
+    -0.163,
+    0.934
+   ],
+   "yawDeg": 52.6,
+   "uncertaintyM": 0.014,
+   "sizeM": [
+    0.512,
+    0.394,
+    0.03
+   ],
+   "extentM": [
+    0.512,
+    0.394,
+    0.03
+   ],
+   "topM": 0.949,
+   "bottomM": 0.919,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "gray",
+   "interiorZM": 0.919,
+   "rimM": 0.949,
+   "prompts": [
+    "drawer"
+   ],
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:20",
+   "category": "left_drawer",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "drawer": 1.0,
+    "left_drawer": 0.92
+   },
+   "position": [
+    2.886,
+    -0.615,
+    0.769
+   ],
+   "yawDeg": -0.1,
+   "uncertaintyM": 0.0137,
+   "sizeM": [
+    0.213,
+    0.056,
+    0.144
+   ],
+   "extentM": [
+    0.213,
+    0.056,
+    0.144
+   ],
+   "topM": 0.842,
+   "bottomM": 0.697,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "purple",
+   "prompts": [
+    "drawer",
+    "left drawer",
+    "cabinet"
+   ],
+   "notes": "left cabinet drawer",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 0.521
+  },
+  {
+   "id": "e:21",
+   "category": "toast",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "car_wheel": 0.5297,
+    "gear": 0.4703,
+    "toast": 0.92
+   },
+   "position": [
+    4.213,
+    -0.143,
+    0.934
+   ],
+   "yawDeg": -81.4,
+   "uncertaintyM": 0.0126,
+   "sizeM": [
+    0.115,
+    0.098,
+    0.03
+   ],
+   "extentM": [
+    0.115,
+    0.098,
+    0.03
+   ],
+   "topM": 0.949,
+   "bottomM": 0.919,
+   "on": "e:19",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "wheel",
+    "gear",
+    "toast"
+   ],
+   "notes": "size=largest (3/3), footprint=0.12x0.10m, extent=0.12x0.10x0.03m; largest toast slice",
+   "vlmVerified": true,
+   "role": "toast",
+   "roleConfidence": 0.479,
+   "sizeRank": "3/3 (largest)",
+   "sizeOrder": 3,
+   "sameCategoryCount": 3
+  },
+  {
+   "id": "e:22",
+   "category": "tray",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "tray": 1.0
+   },
+   "position": [
+    3.882,
+    -0.353,
+    0.933
+   ],
+   "yawDeg": 52.8,
+   "uncertaintyM": 0.0153,
+   "sizeM": [
+    0.446,
+    0.284,
+    0.029
+   ],
+   "extentM": [
+    0.446,
+    0.284,
+    0.029
+   ],
+   "topM": 0.948,
+   "bottomM": 0.919,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "gray",
+   "interiorZM": 0.919,
+   "rimM": 0.948,
+   "prompts": [
+    "wheel",
+    "gear",
+    "tray"
+   ],
+   "role": "tray",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:23",
+   "category": "car",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "car": 1.0
+   },
+   "position": [
+    2.615,
+    -1.035,
+    -0.0
+   ],
+   "yawDeg": 5.8,
+   "uncertaintyM": 0.012,
+   "sizeM": [
+    0.474,
+    0.081,
+    0.004
+   ],
+   "extentM": [
+    0.474,
+    0.081,
+    0.004
+   ],
+   "topM": 0.0,
+   "bottomM": -0.001,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "white",
+   "prompts": [
+    "car"
+   ],
+   "role": "car",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:24",
+   "category": "toast",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "car_wheel": 0.531,
+    "gear": 0.469,
+    "toast": 0.92
+   },
+   "position": [
+    4.214,
+    -0.353,
+    0.929
+   ],
+   "yawDeg": 11.9,
+   "uncertaintyM": 0.0115,
+   "sizeM": [
+    0.085,
+    0.077,
+    0.021
+   ],
+   "extentM": [
+    0.085,
+    0.077,
+    0.021
+   ],
+   "topM": 0.939,
+   "bottomM": 0.919,
+   "on": "e:19",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "wheel",
+    "gear",
+    "toast"
+   ],
+   "notes": "size=middle (2/3), footprint=0.08x0.08m, extent=0.08x0.08x0.02m; toast slice",
+   "vlmVerified": true,
+   "role": "toast",
+   "roleConfidence": 0.479,
+   "sizeRank": "2/3 (middle)",
+   "sizeOrder": 2,
+   "sameCategoryCount": 3
+  },
+  {
+   "id": "e:25",
+   "category": "toast",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "gear": 1.0,
+    "toast": 0.92
+   },
+   "position": [
+    4.204,
+    -0.185,
+    0.934
+   ],
+   "yawDeg": -0.4,
+   "uncertaintyM": 0.0124,
+   "sizeM": [
+    0.072,
+    0.036,
+    0.03
+   ],
+   "extentM": [
+    0.072,
+    0.036,
+    0.03
+   ],
+   "topM": 0.949,
+   "bottomM": 0.919,
+   "on": "e:21",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "gear",
+    "toast"
+   ],
+   "notes": "size=smallest (1/3), footprint=0.07x0.04m, extent=0.07x0.04x0.03m; toast slice",
+   "vlmVerified": true,
+   "role": "gear",
+   "roleConfidence": 0.521,
+   "sizeRank": "1/3 (smallest)",
+   "sizeOrder": 1,
+   "sameCategoryCount": 3
+  },
+  {
+   "id": "e:26",
+   "category": "car_wheel",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "car_wheel": 1.0
+   },
+   "position": [
+    2.537,
+    -1.047,
+    -0.0
+   ],
+   "yawDeg": 5.9,
+   "uncertaintyM": 0.012,
+   "sizeM": [
+    0.236,
+    0.073,
+    0.004
+   ],
+   "extentM": [
+    0.236,
+    0.073,
+    0.004
+   ],
+   "topM": 0.0,
+   "bottomM": -0.001,
+   "on": "e:23",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "wheel"
+   ],
+   "role": "car_wheel",
+   "roleConfidence": 1.0,
+   "sizeRank": "2/2 (larger)",
+   "sizeOrder": 2,
+   "sameCategoryCount": 2,
+   "notes": "size=larger (2/2), footprint=0.24x0.07m, extent=0.24x0.07x0.00m"
+  },
+  {
+   "id": "e:27",
+   "category": "car_wheel",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "car_wheel": 1.0
+   },
+   "position": [
+    4.112,
+    -0.883,
+    0.0
+   ],
+   "yawDeg": 5.6,
+   "uncertaintyM": 0.0116,
+   "sizeM": [
+    0.117,
+    0.077,
+    0.004
+   ],
+   "extentM": [
+    0.117,
+    0.077,
+    0.004
+   ],
+   "topM": 0.001,
+   "bottomM": -0.001,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "white",
+   "prompts": [
+    "wheel"
+   ],
+   "role": "car_wheel",
+   "roleConfidence": 1.0,
+   "sizeRank": "1/2 (smaller)",
+   "sizeOrder": 1,
+   "sameCategoryCount": 2,
+   "notes": "size=smaller (1/2), footprint=0.12x0.08m, extent=0.12x0.08x0.00m"
+  },
+  {
+   "id": "e:28",
+   "category": "toy_screw",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "toy_screw": 1.0
+   },
+   "position": [
+    3.01,
+    -0.383,
+    0.935
+   ],
+   "yawDeg": -8.7,
+   "uncertaintyM": 0.0073,
+   "sizeM": [
+    0.024,
+    0.023,
+    0.025
+   ],
+   "extentM": [
+    0.024,
+    0.023,
+    0.025
+   ],
+   "topM": 0.948,
+   "bottomM": 0.923,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "screw"
+   ],
+   "role": "toy_screw",
+   "roleConfidence": 1.0,
+   "sizeRank": "3/4 (rank 3/4)",
+   "sizeOrder": 3,
+   "sameCategoryCount": 4,
+   "notes": "size=rank 3/4 (3/4), footprint=0.02x0.02m, extent=0.02x0.02x0.03m"
+  },
+  {
+   "id": "e:29",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    2.697,
+    -0.616,
+    0.776
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0139,
+   "sizeM": [
+    0.829,
+    0.057,
+    0.135
+   ],
+   "extentM": [
+    0.829,
+    0.057,
+    0.135
+   ],
+   "topM": 0.844,
+   "bottomM": 0.709,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container",
+    "graspable"
+   ],
+   "color": "beige",
+   "prompts": [
+    "drawer",
+    "drawer handle"
+   ],
+   "notes": "small brass handle",
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:30",
+   "category": "toaster_side",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "box": 1.0,
+    "toaster_side": 0.92
+   },
+   "position": [
+    2.835,
+    -0.192,
+    0.995
+   ],
+   "yawDeg": -89.4,
+   "uncertaintyM": 0.0136,
+   "sizeM": [
+    0.225,
+    0.004,
+    0.109
+   ],
+   "extentM": [
+    0.225,
+    0.004,
+    0.109
+   ],
+   "topM": 1.049,
+   "bottomM": 0.94,
+   "on": "e:38",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "container"
+   ],
+   "color": "gray",
+   "prompts": [
+    "box",
+    "toaster side"
+   ],
+   "notes": "ridged side panel",
+   "vlmVerified": true,
+   "role": "box",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:31",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    3.224,
+    -0.615,
+    0.771
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0142,
+   "sizeM": [
+    0.889,
+    0.054,
+    0.142
+   ],
+   "extentM": [
+    0.889,
+    0.054,
+    0.142
+   ],
+   "topM": 0.842,
+   "bottomM": 0.7,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container",
+    "graspable"
+   ],
+   "color": "purple",
+   "prompts": [
+    "drawer",
+    "drawer handle"
+   ],
+   "notes": "smallest brass handle",
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:32",
+   "category": "drawer_handle",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "drawer": 1.0,
+    "drawer_handle": 0.92
+   },
+   "position": [
+    3.665,
+    -0.599,
+    0.764
+   ],
+   "yawDeg": 2.1,
+   "uncertaintyM": 0.0115,
+   "sizeM": [
+    0.073,
+    0.004,
+    0.138
+   ],
+   "extentM": [
+    0.073,
+    0.004,
+    0.138
+   ],
+   "topM": 0.833,
+   "bottomM": 0.695,
+   "on": "e:5",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container",
+    "graspable"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer",
+    "drawer handle"
+   ],
+   "notes": "size=smallest (1/3), footprint=0.07x0.00m, extent=0.07x0.00x0.14m; smallest brass handle",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 0.521,
+   "sizeRank": "1/3 (smallest)",
+   "sizeOrder": 1,
+   "sameCategoryCount": 3
+  },
+  {
+   "id": "e:33",
+   "category": "drawer_handle",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "drawer": 1.0,
+    "drawer_handle": 0.92
+   },
+   "position": [
+    3.305,
+    -0.597,
+    0.759
+   ],
+   "yawDeg": 0.3,
+   "uncertaintyM": 0.0137,
+   "sizeM": [
+    0.198,
+    0.017,
+    0.168
+   ],
+   "extentM": [
+    0.198,
+    0.017,
+    0.168
+   ],
+   "topM": 0.843,
+   "bottomM": 0.675,
+   "on": "e:14",
+   "existence": 1.0,
+   "lastSeenAgoS": 14.85,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container",
+    "graspable"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer",
+    "drawer handle"
+   ],
+   "notes": "size=largest (3/3), footprint=0.20x0.02m, extent=0.20x0.02x0.17m; brass handle",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 0.521,
+   "sizeRank": "3/3 (largest)",
+   "sizeOrder": 3,
+   "sameCategoryCount": 3
+  },
+  {
+   "id": "e:34",
+   "category": "button",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "toy_screw": 1.0,
+    "button": 0.92
+   },
+   "position": [
+    3.568,
+    -0.455,
+    0.998
+   ],
+   "yawDeg": -0.5,
+   "uncertaintyM": 0.009,
+   "sizeM": [
+    0.035,
+    0.019,
+    0.029
+   ],
+   "extentM": [
+    0.035,
+    0.019,
+    0.029
+   ],
+   "topM": 1.012,
+   "bottomM": 0.983,
+   "on": "e:58",
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "support-surface",
+    "pressable",
+    "graspable"
+   ],
+   "color": "gray",
+   "prompts": [
+    "screw",
+    "button",
+    "wheel"
+   ],
+   "notes": "white robot button; pressable control: invoke skill 'pick' or 'close' on e:34 to press",
+   "vlmVerified": true,
+   "role": "toy_screw",
+   "roleConfidence": 0.521
+  },
+  {
+   "id": "e:35",
+   "category": "handle",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "toy_screw": 1.0,
+    "handle": 0.92
+   },
+   "position": [
+    3.569,
+    -0.455,
+    1.18
+   ],
+   "yawDeg": 3.1,
+   "uncertaintyM": 0.0089,
+   "sizeM": [
+    0.035,
+    0.017,
+    0.03
+   ],
+   "extentM": [
+    0.035,
+    0.017,
+    0.03
+   ],
+   "topM": 1.195,
+   "bottomM": 1.165,
+   "on": "e:2",
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "pressable"
+   ],
+   "color": "gray",
+   "prompts": [
+    "screw",
+    "handle"
+   ],
+   "notes": "size=larger (2/2), footprint=0.04x0.02m, extent=0.04x0.02x0.03m; white knob; pressable control: invoke skill 'pick' or 'close' on e:35 to press",
+   "vlmVerified": true,
+   "role": "toy_screw",
+   "roleConfidence": 0.521,
+   "sizeRank": "2/2 (larger)",
+   "sizeOrder": 2,
+   "sameCategoryCount": 2
+  },
+  {
+   "id": "e:36",
+   "category": "handle",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "toy_screw": 1.0,
+    "handle": 0.92
+   },
+   "position": [
+    4.298,
+    -0.16,
+    0.937
+   ],
+   "yawDeg": -4.8,
+   "uncertaintyM": 0.0124,
+   "sizeM": [
+    0.032,
+    0.004,
+    0.024
+   ],
+   "extentM": [
+    0.032,
+    0.004,
+    0.024
+   ],
+   "topM": 0.949,
+   "bottomM": 0.925,
+   "on": "e:19",
+   "existence": 1.0,
+   "lastSeenAgoS": 15.65,
+   "affordances": [
+    "graspable",
+    "support-surface",
+    "pressable"
+   ],
+   "color": "gray",
+   "prompts": [
+    "screw",
+    "handle"
+   ],
+   "notes": "size=smaller (1/2), footprint=0.03x0.00m, extent=0.03x0.00x0.02m; small front handle; pressable control: invoke skill 'pick' or 'close' on e:36 to press",
+   "vlmVerified": true,
+   "role": "toy_screw",
+   "roleConfidence": 0.521,
+   "sizeRank": "1/2 (smaller)",
+   "sizeOrder": 1,
+   "sameCategoryCount": 2
+  },
+  {
+   "id": "e:37",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    2.646,
+    -0.399,
+    1.535
+   ],
+   "yawDeg": 5.9,
+   "uncertaintyM": 0.0126,
+   "sizeM": [
+    1.025,
+    0.107,
+    0.267
+   ],
+   "extentM": [
+    1.025,
+    0.107,
+    0.267
+   ],
+   "topM": 1.669,
+   "bottomM": 1.402,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet"
+   ],
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:38",
+   "category": "counter",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "counter": 1.0
+   },
+   "position": [
+    2.777,
+    -0.342,
+    0.911
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.014,
+   "sizeM": [
+    1.956,
+    0.616,
+    0.019
+   ],
+   "extentM": [
+    1.956,
+    0.616,
+    0.019
+   ],
+   "topM": 0.92,
+   "bottomM": 0.901,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "support-surface"
+   ],
+   "color": "white",
+   "prompts": [
+    "kitchen counter",
+    "counter"
+   ],
+   "notes": "long white counter",
+   "vlmVerified": true,
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:39",
+   "category": "cabinet_door",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "cabinet_door": 0.92
+   },
+   "position": [
+    2.917,
+    -0.597,
+    0.448
+   ],
+   "yawDeg": 0.2,
+   "uncertaintyM": 0.0145,
+   "sizeM": [
+    2.087,
+    0.025,
+    0.715
+   ],
+   "extentM": [
+    2.087,
+    0.025,
+    0.715
+   ],
+   "topM": 0.805,
+   "bottomM": 0.09,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "cabinet door"
+   ],
+   "notes": "lower cabinet door",
+   "vlmVerified": true,
+   "role": "cabinet_door",
+   "roleConfidence": 0.269
+  },
+  {
+   "id": "e:40",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    3.799,
+    -0.619,
+    0.797
+   ],
+   "yawDeg": 4.0,
+   "uncertaintyM": 0.0141,
+   "sizeM": [
+    0.185,
+    0.053,
+    0.189
+   ],
+   "extentM": [
+    0.185,
+    0.053,
+    0.189
+   ],
+   "topM": 0.892,
+   "bottomM": 0.703,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 14.85,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "drawer"
+   ],
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:41",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    2.429,
+    -0.607,
+    0.771
+   ],
+   "yawDeg": -34.5,
+   "uncertaintyM": 0.0139,
+   "sizeM": [
+    0.103,
+    0.041,
+    0.114
+   ],
+   "extentM": [
+    0.103,
+    0.041,
+    0.114
+   ],
+   "topM": 0.828,
+   "bottomM": 0.713,
+   "on": "e:47",
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "black",
+   "prompts": [
+    "cabinet",
+    "drawer",
+    "left drawer"
+   ],
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:42",
+   "category": "left_drawer",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "left_drawer": 0.92
+   },
+   "position": [
+    2.194,
+    -0.609,
+    0.451
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0155,
+   "sizeM": [
+    0.8,
+    0.044,
+    0.711
+   ],
+   "extentM": [
+    0.8,
+    0.044,
+    0.711
+   ],
+   "topM": 0.806,
+   "bottomM": 0.095,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "left drawer",
+    "drawer",
+    "cabinet door"
+   ],
+   "notes": "left cabinet front",
+   "vlmVerified": true,
+   "role": "left_drawer",
+   "roleConfidence": 0.269
+  },
+  {
+   "id": "e:43",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    2.952,
+    -0.597,
+    0.381
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0145,
+   "sizeM": [
+    0.472,
+    0.019,
+    0.595
+   ],
+   "extentM": [
+    0.472,
+    0.019,
+    0.595
+   ],
+   "topM": 0.678,
+   "bottomM": 0.083,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 14.85,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:44",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    2.044,
+    -0.596,
+    0.445
+   ],
+   "yawDeg": -2.1,
+   "uncertaintyM": 0.0135,
+   "sizeM": [
+    0.299,
+    0.021,
+    0.726
+   ],
+   "extentM": [
+    0.299,
+    0.021,
+    0.726
+   ],
+   "topM": 0.808,
+   "bottomM": 0.082,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 14.85,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet"
+   ],
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:45",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    3.414,
+    -0.596,
+    0.55
+   ],
+   "yawDeg": 0.2,
+   "uncertaintyM": 0.0147,
+   "sizeM": [
+    0.385,
+    0.017,
+    0.525
+   ],
+   "extentM": [
+    0.385,
+    0.017,
+    0.525
+   ],
+   "topM": 0.813,
+   "bottomM": 0.287,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 14.85,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:46",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    3.904,
+    -0.594,
+    0.414
+   ],
+   "yawDeg": 1.4,
+   "uncertaintyM": 0.0149,
+   "sizeM": [
+    0.281,
+    0.017,
+    0.416
+   ],
+   "extentM": [
+    0.281,
+    0.017,
+    0.416
+   ],
+   "topM": 0.622,
+   "bottomM": 0.207,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:47",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    2.488,
+    -0.595,
+    0.479
+   ],
+   "yawDeg": -0.3,
+   "uncertaintyM": 0.0148,
+   "sizeM": [
+    0.375,
+    0.016,
+    0.394
+   ],
+   "extentM": [
+    0.375,
+    0.016,
+    0.394
+   ],
+   "topM": 0.676,
+   "bottomM": 0.282,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 14.85,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:48",
+   "category": "drawer",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "drawer": 0.92
+   },
+   "position": [
+    2.48,
+    -0.396,
+    1.535
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0137,
+   "sizeM": [
+    0.337,
+    0.017,
+    0.269
+   ],
+   "extentM": [
+    0.337,
+    0.017,
+    0.269
+   ],
+   "topM": 1.67,
+   "bottomM": 1.4,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 5.1,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "drawer"
+   ],
+   "notes": "blue drawer front",
+   "vlmVerified": true,
+   "role": "drawer",
+   "roleConfidence": 0.92
+  },
+  {
+   "id": "e:49",
+   "category": "drawer",
+   "categoryConfidence": 0.525,
+   "categories": {
+    "drawer": 0.5253,
+    "left_drawer": 0.4747
+   },
+   "position": [
+    2.231,
+    -0.602,
+    0.249
+   ],
+   "yawDeg": 2.1,
+   "uncertaintyM": 0.0157,
+   "sizeM": [
+    0.113,
+    0.011,
+    0.248
+   ],
+   "extentM": [
+    0.113,
+    0.011,
+    0.248
+   ],
+   "topM": 0.373,
+   "bottomM": 0.126,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 14.85,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer",
+    "left drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 0.525
+  },
+  {
+   "id": "e:50",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    2.449,
+    -0.615,
+    0.776
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0132,
+   "sizeM": [
+    0.334,
+    0.055,
+    0.135
+   ],
+   "extentM": [
+    0.334,
+    0.055,
+    0.135
+   ],
+   "topM": 0.844,
+   "bottomM": 0.709,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "purple",
+   "prompts": [
+    "drawer",
+    "left drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:51",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    2.078,
+    -0.598,
+    0.779
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0147,
+   "sizeM": [
+    0.253,
+    0.021,
+    0.142
+   ],
+   "extentM": [
+    0.253,
+    0.021,
+    0.142
+   ],
+   "topM": 0.85,
+   "bottomM": 0.708,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:52",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    2.023,
+    -0.595,
+    0.696
+   ],
+   "yawDeg": 1.3,
+   "uncertaintyM": 0.0145,
+   "sizeM": [
+    0.031,
+    0.014,
+    0.073
+   ],
+   "extentM": [
+    0.031,
+    0.014,
+    0.073
+   ],
+   "topM": 0.733,
+   "bottomM": 0.66,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 14.85,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "purple",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:53",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    4.351,
+    -0.605,
+    0.444
+   ],
+   "yawDeg": 4.0,
+   "uncertaintyM": 0.0166,
+   "sizeM": [
+    0.403,
+    0.041,
+    0.735
+   ],
+   "extentM": [
+    0.403,
+    0.041,
+    0.735
+   ],
+   "topM": 0.811,
+   "bottomM": 0.076,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 5.1,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet"
+   ],
+   "notes": "blue cabinet panel",
+   "vlmVerified": true,
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:54",
+   "category": "right_drawer",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "right_drawer": 0.92
+   },
+   "position": [
+    3.957,
+    -0.597,
+    0.457
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0145,
+   "sizeM": [
+    0.484,
+    0.019,
+    0.745
+   ],
+   "extentM": [
+    0.484,
+    0.019,
+    0.745
+   ],
+   "topM": 0.83,
+   "bottomM": 0.085,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 5.1,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "right drawer"
+   ],
+   "notes": "right drawer front",
+   "vlmVerified": true,
+   "role": "right_drawer",
+   "roleConfidence": 0.269
+  },
+  {
+   "id": "e:55",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    4.106,
+    -0.599,
+    0.801
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0138,
+   "sizeM": [
+    0.093,
+    0.004,
+    0.09
+   ],
+   "extentM": [
+    0.093,
+    0.004,
+    0.09
+   ],
+   "topM": 0.846,
+   "bottomM": 0.755,
+   "on": "e:54",
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet"
+   ],
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:56",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    3.39,
+    -0.306,
+    1.22
+   ],
+   "yawDeg": -0.1,
+   "uncertaintyM": 0.0127,
+   "sizeM": [
+    0.456,
+    0.28,
+    0.019
+   ],
+   "extentM": [
+    0.456,
+    0.28,
+    0.019
+   ],
+   "topM": 1.229,
+   "bottomM": 1.21,
+   "on": "e:2",
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "gray",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:57",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    3.349,
+    -0.464,
+    1.182
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0123,
+   "sizeM": [
+    0.329,
+    0.041,
+    0.039
+   ],
+   "extentM": [
+    0.329,
+    0.041,
+    0.039
+   ],
+   "topM": 1.201,
+   "bottomM": 1.162,
+   "on": "e:2",
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "gray",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:58",
+   "category": "car_body",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "car_body": 1.0
+   },
+   "position": [
+    3.366,
+    -0.446,
+    0.99
+   ],
+   "yawDeg": -2.3,
+   "uncertaintyM": 0.0071,
+   "sizeM": [
+    0.426,
+    0.018,
+    0.065
+   ],
+   "extentM": [
+    0.426,
+    0.018,
+    0.065
+   ],
+   "topM": 1.022,
+   "bottomM": 0.957,
+   "on": "e:1",
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "toy car"
+   ],
+   "role": "car_body",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:59",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    2.591,
+    -0.591,
+    0.316
+   ],
+   "yawDeg": -14.0,
+   "uncertaintyM": 0.0153,
+   "sizeM": [
+    0.077,
+    0.012,
+    0.185
+   ],
+   "extentM": [
+    0.077,
+    0.012,
+    0.185
+   ],
+   "topM": 0.408,
+   "bottomM": 0.223,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 13.8,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:60",
+   "category": "drawer_handle",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "cabinet": 1.0,
+    "drawer_handle": 0.92
+   },
+   "position": [
+    2.169,
+    -0.599,
+    0.215
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0151,
+   "sizeM": [
+    0.088,
+    0.004,
+    0.294
+   ],
+   "extentM": [
+    0.088,
+    0.004,
+    0.294
+   ],
+   "topM": 0.362,
+   "bottomM": 0.068,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 5.1,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container",
+    "graspable"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet",
+    "drawer handle"
+   ],
+   "notes": "size=middle (2/3), footprint=0.09x0.00m, extent=0.09x0.00x0.29m; gold handle",
+   "vlmVerified": true,
+   "role": "drawer_handle",
+   "roleConfidence": 0.269,
+   "sizeRank": "2/3 (middle)",
+   "sizeOrder": 2,
+   "sameCategoryCount": 3
+  },
+  {
+   "id": "e:61",
+   "category": "outlet",
+   "categoryConfidence": 0.92,
+   "categories": {
+    "toy_screw": 1.0,
+    "outlet": 0.92
+   },
+   "position": [
+    3.001,
+    -0.005,
+    1.178
+   ],
+   "yawDeg": -0.2,
+   "uncertaintyM": 0.0101,
+   "sizeM": [
+    0.044,
+    0.004,
+    0.038
+   ],
+   "extentM": [
+    0.044,
+    0.004,
+    0.038
+   ],
+   "topM": 1.197,
+   "bottomM": 1.159,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "screw",
+    "outlet"
+   ],
+   "notes": "wall outlet",
+   "vlmVerified": true,
+   "role": "toy_screw",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:62",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    2.489,
+    -0.599,
+    0.451
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0151,
+   "sizeM": [
+    1.342,
+    0.023,
+    0.705
+   ],
+   "extentM": [
+    1.342,
+    0.023,
+    0.705
+   ],
+   "topM": 0.803,
+   "bottomM": 0.099,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet"
+   ],
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:63",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    2.379,
+    -0.397,
+    1.539
+   ],
+   "yawDeg": 0.5,
+   "uncertaintyM": 0.0129,
+   "sizeM": [
+    0.528,
+    0.021,
+    0.274
+   ],
+   "extentM": [
+    0.528,
+    0.021,
+    0.274
+   ],
+   "topM": 1.675,
+   "bottomM": 1.402,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "blue",
+   "prompts": [
+    "cabinet"
+   ],
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:64",
+   "category": "cabinet",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "cabinet": 1.0
+   },
+   "position": [
+    2.104,
+    -0.406,
+    1.505
+   ],
+   "yawDeg": 0.4,
+   "uncertaintyM": 0.0133,
+   "sizeM": [
+    0.095,
+    0.016,
+    0.214
+   ],
+   "extentM": [
+    0.095,
+    0.016,
+    0.214
+   ],
+   "topM": 1.613,
+   "bottomM": 1.398,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "beige",
+   "prompts": [
+    "cabinet"
+   ],
+   "role": "unknown",
+   "roleConfidence": 0.0
+  },
+  {
+   "id": "e:65",
+   "category": "drawer",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "drawer": 1.0
+   },
+   "position": [
+    2.39,
+    -0.616,
+    0.777
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0144,
+   "sizeM": [
+    0.256,
+    0.057,
+    0.134
+   ],
+   "extentM": [
+    0.256,
+    0.057,
+    0.134
+   ],
+   "topM": 0.844,
+   "bottomM": 0.709,
+   "on": null,
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "pullable",
+    "support-surface",
+    "container"
+   ],
+   "color": "beige",
+   "prompts": [
+    "drawer"
+   ],
+   "role": "drawer",
+   "roleConfidence": 1.0
+  },
+  {
+   "id": "e:66",
+   "category": "toy_screw",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "toy_screw": 1.0
+   },
+   "position": [
+    3.57,
+    -0.455,
+    1.09
+   ],
+   "yawDeg": 7.1,
+   "uncertaintyM": 0.0089,
+   "sizeM": [
+    0.035,
+    0.018,
+    0.03
+   ],
+   "extentM": [
+    0.035,
+    0.018,
+    0.03
+   ],
+   "topM": 1.106,
+   "bottomM": 1.075,
+   "on": "e:34",
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "screw"
+   ],
+   "role": "toy_screw",
+   "roleConfidence": 1.0,
+   "sizeRank": "4/4 (largest)",
+   "sizeOrder": 4,
+   "sameCategoryCount": 4,
+   "notes": "size=largest (4/4), footprint=0.03x0.02m, extent=0.03x0.02x0.03m"
+  },
+  {
+   "id": "e:67",
+   "category": "toy_screw",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "toy_screw": 1.0
+   },
+   "position": [
+    2.999,
+    -0.005,
+    1.224
+   ],
+   "yawDeg": 0.0,
+   "uncertaintyM": 0.0101,
+   "sizeM": [
+    0.049,
+    0.004,
+    0.039
+   ],
+   "extentM": [
+    0.049,
+    0.004,
+    0.039
+   ],
+   "topM": 1.244,
+   "bottomM": 1.204,
+   "on": "e:61",
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "screw"
+   ],
+   "role": "toy_screw",
+   "roleConfidence": 1.0,
+   "sizeRank": "2/4 (rank 2/4)",
+   "sizeOrder": 2,
+   "sameCategoryCount": 4,
+   "notes": "size=rank 2/4 (2/4), footprint=0.05x0.00m, extent=0.05x0.00x0.04m"
+  },
+  {
+   "id": "e:68",
+   "category": "toy_screw",
+   "categoryConfidence": 1.0,
+   "categories": {
+    "toy_screw": 1.0
+   },
+   "position": [
+    3.496,
+    -0.465,
+    1.167
+   ],
+   "yawDeg": 69.0,
+   "uncertaintyM": 0.0087,
+   "sizeM": [
+    0.03,
+    0.007,
+    0.013
+   ],
+   "extentM": [
+    0.03,
+    0.007,
+    0.013
+   ],
+   "topM": 1.174,
+   "bottomM": 1.161,
+   "on": "e:57",
+   "existence": 1.0,
+   "lastSeenAgoS": 4.3,
+   "affordances": [
+    "graspable",
+    "support-surface"
+   ],
+   "color": "gray",
+   "prompts": [
+    "screw"
+   ],
+   "role": "toy_screw",
+   "roleConfidence": 1.0,
+   "sizeRank": "1/4 (smallest)",
+   "sizeOrder": 1,
+   "sameCategoryCount": 4,
+   "notes": "size=smallest (1/4), footprint=0.03x0.01m, extent=0.03x0.01x0.01m"
+  }
+ ],
+ "dropped": [],
+ "currentSkill": {
+  "id": "job-2",
+  "skill": "open",
+  "receipt": "rcpt-2",
+  "state": "succeeded",
+  "message": "episode over at step 306 (horizon 750, success True)",
+  "log": [
+   "open e:20 (linear): handle (2.952, -0.645, 0.788) wy=1.57 wp=0.00 wr=-1.57"
+  ],
+  "timing": [
+   {
+    "phase": "open",
+    "wallS": 17.384
+   }
+  ]
+ },
+ "perception": "rgbd-segmenter",
+ "runtimeError": null,
+ "faceCaptureError": null,
+ "segmentation": {
+  "frames": 25,
+  "cached": 0,
+  "skipped": 0,
+  "failures": 0,
+  "lastSeconds": 0.226,
+  "lastError": null
+ }
+}

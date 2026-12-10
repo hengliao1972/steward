@@ -47,6 +47,8 @@ class ConfigTest(unittest.TestCase):
             {"task": {"threshold_mm": "20"}},
             {"deepseek": {"send_images": "yes"}},
             {"advisor": {"provider": "claude"}, "claude": {"thinking": "enabled"}},
+            {"controller": {"provider": "openai_compat", "base_url": "http://127.0.0.1:1/v1"},
+             "run": {"isolate_harness": False}},
         ]
         for doc in bad:
             with self.subTest(doc=doc), self.assertRaises(ConfigError):

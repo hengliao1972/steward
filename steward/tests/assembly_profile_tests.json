@@ -25,5 +25,6 @@
   "test_receipt.py",
   "test_stationary_assembly.py",
   "test_support_fixture.py",
+  "test_toy_mount_place.py",
   "test_wrist_hardware.py"
 ]

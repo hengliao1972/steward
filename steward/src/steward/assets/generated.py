@@ -202,6 +202,10 @@ def _kitchen_sensors() -> list[dict]:
 
 
 def _piper_body(profile: dict) -> dict:
+    if profile["arms"][0].get("mounts"):
+        from steward.ego.generated_piper import piper_body
+
+        return piper_body(profile)
     from steward.assets.agilex import agilex_usd
     from steward.ego.bodies import with_base_footprint
 

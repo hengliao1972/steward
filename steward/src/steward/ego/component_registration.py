@@ -802,7 +802,9 @@ def planner_fit(planner, es, held, support, params):
     position = rotation(odom['yaw']) @ reg['basePositionM']+[odom['x'], odom['y']]
     if not correction(dict(reg, position=position), reg['nominalPosition'], reg['nominalYaw'])[0]:
         return None
+    pairs = ", ".join(f"{p['partHole']}->{p['bodyHole']}" for p in reg['holePairs'])
     return support, offset_on(support, position), reg['baseYawRad']+odom['yaw'], [
+        f"aligned screw holes on {support.id}: {pairs}",
         '[COMPONENT_REGISTRATION_COMPONENT_HOLES] recent base-frame fit; single-hole yaw remains nominal']
 
 

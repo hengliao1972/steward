@@ -111,6 +111,10 @@ class PiperIK:
         all_dofs = [int(self.model.jnt_dofadr[j]) for j in range(self.model.njnt)]
         lift = _joint_id(self.model, f"{_ENT}::lift")
         self._lift_qadr, self._lift_dof = int(self.model.jnt_qposadr[lift]), int(self.model.jnt_dofadr[lift])
+        # A lift whose limits are one height is a fixed torso (MuJoCo leaves an empty range unlimited).
+        lift_limits = next(j for j in self.robot["body"]["joints"] if j["id"] == "lift").get("limits") or {}
+        torso = set() if (lift_limits.get("value") or {}).get("lo", 0.0) == (lift_limits.get("value") or {}).get(
+            "hi", 1.0) else {self._lift_dof}
         self._freeze, self._freeze_body = {}, {}
         for arm in ARMS:
             owned = set(self._arms[arm]["dofadr"])
@@ -118,7 +122,7 @@ class PiperIK:
                 self.model, dof_indices=[d for d in all_dofs if d not in owned])
             # The torso joins the arm in a whole-body solve; the chassis and the other arm stay put.
             self._freeze_body[arm] = mink.DofFreezingTask(
-                self.model, dof_indices=[d for d in all_dofs if d not in owned | {self._lift_dof}])
+                self.model, dof_indices=[d for d in all_dofs if d not in owned | torso])
         self._posture = mink.PostureTask(self.model, cost=1e-2)
         self._limit = mink.ConfigurationLimit(self.model)
         for arm in ARMS:

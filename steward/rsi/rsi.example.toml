@@ -84,3 +84,23 @@ pause_on_perception_fault = false
 [paths]
 repo_root = "../.."        # repository root (this file normally lives in <repo>/steward/rsi)
 output_dir = "runs"
+
+# Optional: model-agnostic OpenAI-compatible controller (local 4B/180B sglang/vllm or API).
+# Leave omitted to keep the default steward/.env DEEPSEEK_API_KEY behavior.
+# [controller]
+# provider = "openai_compat"             # "deepseek_env" (default) or "openai_compat"
+# base_url = "http://127.0.0.1:8396/v1"
+# model = "local-4b"
+# api_key_env = ""                       # optional for local unauthenticated servers
+# reasoning_effort = ""
+# record_traces = true                   # writes per-episode trace.jsonl for `export-sft`
+
+# Optional: verifier & paired A/B acceptance thresholds for `python -m steward_rsi gate`.
+# [gate]
+# min_net_gain = 1
+# max_group_drop = 1
+# max_infra_fail_rate = 0.25
+# holdout_seeds = [10, 11, 12, 13]
+# Extra protected paths; these are added to the built-in list (steward/dsh/, steward/benchmarks/,
+# steward/src/steward/{world,scene,authoring}/), which cannot be removed.
+# protected_paths = ["steward/dsh/", "steward/benchmarks/", "steward/src/steward/world/", "steward/src/steward/scene/", "steward/src/steward/authoring/"]

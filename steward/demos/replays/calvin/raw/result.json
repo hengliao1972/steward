@@ -1,0 +1,74 @@
+{
+ "out": "episodes/lift_red_block_table__r00",
+ "max_calls": 20,
+ "wall_budget_s": 420.0,
+ "protocol": "v2",
+ "continue_prompts_max": 1,
+ "eval_channel": "pipe",
+ "lang": "grasp and lift the red block",
+ "prompt": "grasp and lift the red block",
+ "port_ready_s": 4.0,
+ "scratch": "/tmp/stw_ws_qcti1rcs",
+ "seg_added_prompts": [
+  "red block"
+ ],
+ "agent_isolation": {
+  "namespace": "unshare -rmpfn --mount-proc",
+  "jail": true,
+  "visible_tmp": [
+   "/tmp/stw_ws_qcti1rcs",
+   "/tmp/stw_agent_rt_32b7ee9ce0"
+  ],
+  "runtime": "/tmp/stw_agent_rt_32b7ee9ce0",
+  "relinked": 3,
+  "netns": true,
+  "forwarded_ports": [
+   28055,
+   28056
+  ]
+ },
+ "continue_prompts": 0,
+ "continue_prompt_text": null,
+ "continue_log": [],
+ "first_success_call": 4,
+ "first_success_wall_s": 14.0,
+ "first_success_sim_t_rel": null,
+ "stop_reason": "agent_ended",
+ "dsh_rc": 0,
+ "dsh_wall_s": 36.0,
+ "llm_calls": 9,
+ "eval": {
+  "horizon_steps": 360,
+  "lang": "grasp and lift the red block",
+  "steps": 35,
+  "success_ever": true,
+  "success_now": true,
+  "success_step": 35,
+  "task": "lift_red_block_table"
+ },
+ "success_ever": true,
+ "success_final": true,
+ "video": {
+  "rc": 0,
+  "frames": 13,
+  "err": ""
+ },
+ "leak_scan": {
+  "version": "leak_scan2-v1+rc",
+  "verdict": "clean",
+  "invalid": false,
+  "fs_attempt": false,
+  "class_counts": {},
+  "call_hits": [],
+  "result_hits": [],
+  "shell_or_file_tools": {},
+  "tools": {
+   "run_code": 7
+  }
+ },
+ "valid": true,
+ "leak_scan_v1": {
+  "invalid": false
+ },
+ "wall_total_s": 94.6
+}

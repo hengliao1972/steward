@@ -1,0 +1,95 @@
+{
+ "out": "episodes/simplerenv_coke_h_0",
+ "max_calls": 22,
+ "wall_budget_s": 420.0,
+ "protocol": "v2",
+ "continue_prompts_max": 1,
+ "eval_channel": "pipe",
+ "lang": "pick coke can",
+ "prompt": "pick coke can",
+ "port_ready_s": 34.0,
+ "scratch": "/tmp/stw_ws_ddnfuvzx",
+ "seg_added_prompts": [],
+ "agent_isolation": {
+  "namespace": "unshare -rmpfn --mount-proc",
+  "jail": true,
+  "visible_tmp": [
+   "/tmp/stw_ws_ddnfuvzx",
+   "/tmp/stw_agent_rt_32b7ee9ce0"
+  ],
+  "runtime": "/tmp/stw_agent_rt_32b7ee9ce0",
+  "relinked": 3,
+  "netns": true,
+  "forwarded_ports": [
+   22615,
+   22616
+  ]
+ },
+ "continue_prompts": 1,
+ "continue_prompt_text": "Continue the task. If you are blocked, call report_problem.",
+ "continue_log": [
+  {
+   "n": 1,
+   "after_calls": 10,
+   "after_wall_s": 66.0,
+   "final_tail": "已抓取可乐罐。\n\n- 目标确认：`e:11`，红色罐状，位于 `e:1` 桌面上（顶面高度 0.928 m），检查显示未被遮挡或翻面。\n- 预测：`pick` 可行，风险 0.18（上限 0.6），无阻断问题。\n- 执行：`job-1` 成功——抓取高度 z=0.920 m 闭合后抬升 0.056 m。\n- 检验：`ego_state` 显示 `holding = e:11`，罐体移位到 [0.417, 0.126, 0.984]，已离开桌面。\n\n机器人现在手持该可乐罐，可以继续下一步（例如放到指定位置）。",
+   "first_success_before": false
+  }
+ ],
+ "first_success_call": null,
+ "first_success_wall_s": null,
+ "first_success_sim_t_rel": null,
+ "stop_reason": "agent_ended",
+ "dsh_rc": 0,
+ "dsh_wall_s": 78.0,
+ "llm_calls": 12,
+ "eval": {
+  "key": "coke_h",
+  "idx": 0,
+  "env_name": "GraspSingleOpenedCokeCanInScene-v0",
+  "kw": {
+   "lr_switch": true,
+   "urdf_version": null
+  },
+  "lang": "pick coke can",
+  "max_steps": 80,
+  "control_hz": 3,
+  "steps": 28,
+  "sim_steps": 28,
+  "step_count": "motion",
+  "sim_t": 9.333,
+  "n_frames": 29,
+  "telemetry_frames": 0,
+  "body": "simplerenv-google-robot",
+  "renderer": "npu_tex",
+  "official_comparable": false,
+  "wall": 1796798108.5179858,
+  "success": true,
+  "final": true
+ },
+ "success_ever": null,
+ "success_final": null,
+ "video": {
+  "rc": 0,
+  "frames": 29,
+  "err": ""
+ },
+ "leak_scan": {
+  "version": "leak_scan2-v1+rc",
+  "verdict": "clean",
+  "invalid": false,
+  "fs_attempt": false,
+  "class_counts": {},
+  "call_hits": [],
+  "result_hits": [],
+  "shell_or_file_tools": {},
+  "tools": {
+   "run_code": 9
+  }
+ },
+ "valid": true,
+ "leak_scan_v1": {
+  "invalid": false
+ },
+ "wall_total_s": 173.5
+}
