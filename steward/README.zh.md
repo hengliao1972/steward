@@ -152,9 +152,9 @@ PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-round --scenario test-si
 
 在 `/console` 依次选择 Benchmark、数据集划分和场景 ID。任务描述跟随选择变化，只有选中的场景与当前加载的 World 一致时才显示目标进度。每个划分的 ID 从 0 开始。**Steward（内置）** 将所选场景加载到当前 World，未划分的场景单独列出。外部场景独立运行，点击**场景自检**可在不调用模型的情况下检查场景，点击**运行任务**并确认后用 robot-1 执行一次。
 
-Windows 下在 Steward 环境安装 `metaworld==3.1.2` 和 `gymnasium==1.4.0` 后，可用 MuJoCo 预览已发布的 MetaWorld 场景。安装 robot-1 的 Ego 配置后，点击**运行任务**可直接启动新任务或接管当前预览。运行时调用已配置的模型，使用 phase1 的 RGB-D 和 MuJoCo 匿名实例掩码，无需 SAM。已配置机器人时，本机预览并排显示 MuJoCo 场景与机器人自我态，可在四个预设视角间切换。相机面板显示场景和夹爪画面及其 phase1 掩码。运行时还能查看机器人的只读对话、计划、事件和适配器评分。选择 Steward 可返回内置 World 控制台。每次运行的 `result.json` 和适配器的 `eval.json` 保存在页面显示的目录中。
+Windows 用户请参照[本机 benchmark 安装](#windows)。MetaWorld 预览支持四个视角，显示场景和夹爪图像以及 MuJoCo 匿名实例掩码。其他原生仿真器提供各自的相机列表。配置 robot-1 的 Ego profile 后，点击**运行任务**可以启动新任务或接管当前预览。控制台显示机器人只读对话、计划、事件和适配器评分。选择 Steward 可返回内置 World 控制台。
 
-Steward 依次使用 `--bench-root`、`STEWARD_BENCH_ROOT` 和挂载目录 `/mnt/sfs_steward/steward-benchmarks`。适配器以当前用户权限运行，请只指定可信目录。没有本地安装时，原命令会从 `https://linxlab-research.com/steward_data/` 下载固定版本的资源包。列举时只取目录信息，运行时下载选中的内置场景或该外部 benchmark 的共享资源，后者可能有数 GB。外部仿真器需要 Linux、Bash 以及当前 Python 环境中对应的原生依赖。
+Steward 依次使用 `--bench-root`、`STEWARD_BENCH_ROOT` 和挂载目录 `/mnt/sfs_steward/steward-benchmarks`。适配器以当前用户权限运行，请只指定可信目录。没有本地安装时，原命令会从 `https://linxlab-research.com/steward_data/` 下载固定版本的资源包。列举时只取目录信息，运行时下载选中的内置场景或该外部 benchmark 的共享资源，后者可能有数 GB。在 Linux 上，外部适配器需要 Bash 和对应的仿真器原生依赖。
 
 Steward 使用随客户端发布的 SHA-256 校验下载文件，缓存位于 `$XDG_CACHE_HOME/steward/benchmarks`，默认是 `~/.cache/steward/benchmarks`。下载中断后重新执行原命令会复用已完成的包。缓存齐全时可离线运行。可按名称启动开放场景，它们不参与已固定的 v1 划分。
 
@@ -341,6 +341,28 @@ uv sync
 桌面启动器的日志写在 `%LOCALAPPDATA%\Steward\Logs`；macOS 上写在 `~/Library/Logs/Steward`。
 
 `ego` profile 是机器人的 Ego Harness，只能经 Ego API 感知与行动，shell、文件、网页等通用工具已禁用；`world` 与 `world-task` profile 是 World Harness，经世界控制接口构建资产、组合场景、控制 Episode。机器人与世界使用不同的 `DSH_HOME`。
+
+### 本机 benchmark 安装
+
+在 Windows 上使用 64 位 Python 3.11 和已发布的目录。保持 `STEWARD_BENCH_ROOT` 未设置，省略 `--bench-root`。在 `/console` 选择集合，按页面提示在 Steward 终端运行安装命令，完成后刷新目录。命令将所选仿真器的 Python 依赖安装到 `~/.cache/steward/windows` 或 `$XDG_CACHE_HOME/steward/windows` 下的独立环境。LIBERO 和 LIBERO-PRO 共用一个环境。当前解释器已具备所需模块时，适配器也可直接使用它。
+
+```powershell
+steward benchmark install --benchmark libero
+steward up --scenario bench:libero --split train --index 0 --bench-mode smoke
+```
+
+**启动预览**会打开所选仿真器。**场景自检**会独立运行一局，检查机器人身份、RGB-D 画面、机械臂动作和评测记录。两者都不调用模型。首次启动会下载并校验该集合的共享资源。准备期间停止会保留已下载完成的分包。确认运行智能体后，Steward 从适配器读取任务和最终成功标记。感知优先使用仿真器提供的匿名实例掩码，其余 RGB-D 画面使用本机深度聚类。预览和自检不计入任务成功数。
+
+| 集合 ID | Windows 环境要求和限制 |
+|---|---|
+| `metaworld`、`libero`、`libero-pro`、`vlabench` | 使用原生 OpenGL。VLABench 还会从 GitHub 安装经校验的运动规划器。 |
+| `libero-plus` | 安装带 DLL 的 64 位 ImageMagick，在安装依赖和启动前将 `MAGICK_HOME` 指向其安装目录。 |
+| `aloha` | 仅支持预览、自检和机器人端口。 |
+| `calvin` | 从源码编译 PyBullet 需要 MSVC C++ 生成工具和 Windows SDK。 |
+| `maniskill3` | 使用 Vulkan 驱动和 CPU 仿真。SAPIEN 缺少 Pinocchio 时，控制器使用自身的 Torch 逆运动学求解器。 |
+| `robocasa` | 适配器使用厨房资产要求的 MuJoCo 和 NumPy 版本。空闲时间也会消耗仿真步数。 |
+| `molmospaces` | 实验性支持。运行智能体前，请先对已安装的场景执行自检。 |
+| `maniskill2`、`simplerenv`、`robotwin` | Windows 可浏览，请在有对应 SAPIEN 2 或 MPLib 版本的 Linux 主机上启动。 |
 
 ## 目录
 

@@ -152,9 +152,9 @@ Use `PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-compare --baseline-
 
 In `/console`, choose a benchmark, split and scene ID. The description follows the selected task. Only the matching loaded World shows goal progress. IDs start at zero within each split. **Steward** loads built-in scenes in the current World. Unpartitioned scenes are listed separately. External adapters run independently. Use the smoke test to check the scene without a model, or confirm a single robot-1 run.
 
-On Windows, install `metaworld==3.1.2` and `gymnasium==1.4.0` in the Steward environment to preview published MetaWorld scenes with native MuJoCo. With the robot-1 Ego profile installed, choose **运行任务** to start a new episode or continue the selected preview. This uses the configured model and phase1 RGB-D with anonymous MuJoCo instance masks, without SAM. The native preview pairs the MuJoCo scene with the robot’s Ego State when a robot profile is configured. Use the four camera presets to compare views. The camera panel shows the scene and wrist images with their phase1 masks. During a run, the console also displays the robot’s read-only conversation, plan, events and the adapter’s metrics. Select Steward to return to the built-in World controls. Each run saves `result.json` and the adapter’s `eval.json` in the displayed directory.
+On Windows, see [Native benchmark setup](#windows). The MetaWorld preview offers four views and shows the scene and wrist images with anonymous MuJoCo masks. Other native simulators offer their own camera list. With the robot-1 Ego profile configured, choose **运行任务** to start a new episode or continue the selected preview. The console displays the robot’s read-only conversation, plan, events and adapter metrics. Select Steward to return to the built-in World controls.
 
-Steward uses `--bench-root`, then `STEWARD_BENCH_ROOT`, then the mounted catalog at `/mnt/sfs_steward/steward-benchmarks`. Only select trusted installations because adapters run with your permissions. Without an installation, the same commands fetch versioned packages from `https://linxlab-research.com/steward_data/`. Listing loads only catalog metadata. A run downloads the requested World or the selected external benchmark's shared resources, which can span several gigabytes. External simulators require Linux, Bash and their native dependencies in the active Python environment.
+Steward uses `--bench-root`, then `STEWARD_BENCH_ROOT`, then the mounted catalog at `/mnt/sfs_steward/steward-benchmarks`. Only select trusted installations because adapters run with your permissions. Without an installation, the same commands fetch versioned packages from `https://linxlab-research.com/steward_data/`. Listing loads only catalog metadata. A run downloads the requested World or the selected external benchmark's shared resources, which can span several gigabytes. On Linux, external adapters require Bash and the simulator’s native dependencies.
 
 Downloads are checked against SHA-256 values shipped with Steward and cached under `$XDG_CACHE_HOME/steward/benchmarks` (default `~/.cache/steward/benchmarks`). Rerun the command after an interruption to reuse completed packages. A complete cache works offline. The optional open Worlds are available by name outside the frozen v1 split.
 
@@ -341,6 +341,28 @@ uv sync
 The desktop launcher writes its logs to `%LOCALAPPDATA%\Steward\Logs`; on macOS they go to `~/Library/Logs/Steward`.
 
 The robot `ego` profile observes and acts through the Ego API; general shell, file and web tools are disabled. The `world` and `world-task` profiles use the World Control API for assets, scenes and episodes. Robot and World Harnesses use separate `DSH_HOME` directories.
+
+### Native benchmark setup
+
+Use 64-bit Python 3.11 on Windows with the published catalog. Leave `STEWARD_BENCH_ROOT` unset and omit `--bench-root`. Choose a benchmark in `/console` to see its installation command. Run it in the Steward terminal and refresh the catalog. The command installs the selected Python dependencies into a private environment under `~/.cache/steward/windows` or `$XDG_CACHE_HOME/steward/windows`. LIBERO and LIBERO-PRO share an environment. The adapter can also use the active interpreter when the required modules are already present.
+
+```powershell
+steward benchmark install --benchmark libero
+steward up --scenario bench:libero --split train --index 0 --bench-mode smoke
+```
+
+**启动预览** starts the selected simulator. **场景自检** runs an independent episode to check the robot identity, RGB-D frames, arm motion and evaluation record. Neither calls a model. The first launch downloads and verifies the benchmark’s shared assets. Stopping during setup retains completed downloads. A confirmed agent run reads the task and final success flag from the adapter. It uses anonymous simulator masks where available and local depth clusters for other RGB-D frames. Previews and self-checks do not count as successful tasks.
+
+| Benchmark ID | Windows requirements and limits |
+|---|---|
+| `metaworld`, `libero`, `libero-pro`, `vlabench` | Native OpenGL. VLABench setup also installs a checksum-verified copy of the motion planner from GitHub. |
+| `libero-plus` | Install ImageMagick x64 with DLLs and set `MAGICK_HOME` to its installation directory before setup and launch. |
+| `aloha` | Preview, smoke and robot port only. |
+| `calvin` | Building PyBullet from source requires the MSVC C++ build tools and Windows SDK. |
+| `maniskill3` | Vulkan driver and CPU simulation. The controller uses its Torch inverse kinematics solver if SAPIEN omits Pinocchio. |
+| `robocasa` | The adapter uses the MuJoCo and NumPy versions required by the kitchen assets. Its clock counts idle time. |
+| `molmospaces` | Experimental. Check the installed assets with a self-check before running an agent. |
+| `maniskill2`, `simplerenv`, `robotwin` | Browse on Windows. Launch on Linux with the required SAPIEN 2 or MPLib build. |
 
 ## Layout
 

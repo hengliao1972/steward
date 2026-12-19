@@ -1144,8 +1144,8 @@ def main(argv: list[str] | None = None) -> int:
 
     register_batch(sub)
     register_batch_ab(sub)
-    catalog = sub.add_parser("benchmark", help="inspect external benchmark scenarios")
-    catalog.add_argument("action", choices=["list"])
+    catalog = sub.add_parser("benchmark", help="list scenarios or install a Windows benchmark runtime")
+    catalog.add_argument("action", choices=["list", "install"])
     catalog.add_argument("--bench-root", type=Path)
     add_list_options(catalog)
     catalog.set_defaults(fn=list_scenarios)
@@ -1243,7 +1243,7 @@ def main(argv: list[str] | None = None) -> int:
                            help="start the robot's Ego Harness on the scenario's task, in a new conversation, "
                                 "at start and whenever the console loads or resets an episode")
         if name != "world":
-            p.add_argument("--segmentation-config", default=str(SEGMENTATION_CONFIG),
+            p.add_argument("--segmentation-config", default=None if name == "up" else str(SEGMENTATION_CONFIG),
                            help="robot-side segmenter settings, used at phase levels without world masks; '' disables it")
         if name == "up":
             p.add_argument("--localization-experiment", action="store_true",
@@ -1318,6 +1318,8 @@ def main(argv: list[str] | None = None) -> int:
         if (args.bench_set or args.bench_mode or args.bench_timeout is not None
                 or args.split or args.all or args.index is not None):
             parser.error("benchmark options require --scenario bench:NAME")
+    if args.cmd == "up" and args.segmentation_config is None:
+        args.segmentation_config = str(SEGMENTATION_CONFIG)
     if getattr(args, "localization_experiment", False):
         args.odom_drift = args.apply_localization = True
     if getattr(args, "apply_localization", False) and args.localization_config is None:

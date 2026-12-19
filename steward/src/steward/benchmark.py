@@ -100,12 +100,25 @@ def _catalog(args):
 
 
 def _missing(root, spec):
+    if spec.get("install"):
+        return [spec["install"]]
     paths = [spec["python"], *spec.get("requires", [])]
     return [item for item in paths if not (root / item).exists()]
 
 
 def list_scenarios(args) -> int:
-    """Print declared selectors and missing local prerequisites without starting any simulators."""
+    """List selectors or explicitly install a published Windows simulator."""
+    if args.action == "install":
+        from steward.windows_benchmark import install
+
+        try:
+            if args.bench_root or installation() or args.split:
+                raise ValueError("install only supports the published catalog without a split")
+            install(args.benchmark)
+            return 0
+        except (OSError, ValueError, HTTPException, subprocess.CalledProcessError) as exc:
+            print(f"steward benchmark install: {exc}", file=sys.stderr)
+            return 2
     try:
         root, scenes, cache = _catalog(args)
         if args.split:
@@ -207,8 +220,15 @@ def console_catalog():
     if extra:
         worlds = groups.setdefault("steward", {"splits": {}, "portOnly": False, "missing": []})
         worlds["splits"]["open"] = [{"name": name, "params": complete[name].get("params", {})} for name in extra]
-    if cache and "metaworld" in groups:
-        groups["metaworld"]["preview"] = True
+    if cache:
+        for name, group in groups.items():
+            spec = scenes.get(name, {})
+            if spec.get("native"):
+                group["preview"] = True
+                if spec.get("install"):
+                    group["install"] = spec["install"]
+            elif sys.platform == "win32" and name in cache.pins["groups"]:
+                group["linuxDependency"] = "MPLib 0.2.1" if name == "robotwin" else "SAPIEN 2"
     return {"revision": rows[0]["manifestSha256"], "groups": groups, "requiresLinux": os.name != "posix"}
 
 
@@ -253,10 +273,12 @@ def _check_alive(proc):
         raise BenchmarkError(f"robot port exited unexpectedly ({proc.returncode})")
 
 
-def _connect(proc, out, port, body, timeout):
+def _connect(proc, out, port, body, timeout, cancel=None):
     deadline = time.monotonic() + timeout
     with (out / "run.log").open(encoding="utf-8", errors="replace") as log:
         while time.monotonic() < deadline:
+            if cancel and cancel.is_set():
+                raise BenchmarkError("benchmark preparation cancelled")
             _check_alive(proc)
             line = log.readline()
             if line.rstrip().split()[:5] == ["robot", "port", "up", "on", f"127.0.0.1:{port}"]:
@@ -266,7 +288,8 @@ def _connect(proc, out, port, body, timeout):
         else:
             raise BenchmarkError("robot port startup timed out")
     url = f"http://127.0.0.1:{port}"
-    with urlopen(url + "/identity", timeout=max(.01, deadline - time.monotonic())) as response:
+    remaining = max(.01, deadline - time.monotonic())
+    with urlopen(url + "/identity", timeout=min(10, remaining) if cancel else remaining) as response:
         identity = json.load(response)
     if not isinstance(identity, dict) or identity.get("embodiment") != body:
         raise BenchmarkError(f"robot port did not identify as {body}")
@@ -274,13 +297,18 @@ def _connect(proc, out, port, body, timeout):
 
 
 def _drive(args, proc, out, url, body, mode):
-    from steward.cli import _chat_config, _segmenter, _start_ego
+    from steward.cli import SEGMENTATION_CONFIG, _chat_config, _segmenter, _start_ego
 
     with ExitStack() as stack:
         info = {"robot": url, "body": body}
         if mode != "serve":
-            runtime, api = _start_ego(url, args.api_port, out / "ego", args.bind_wait,
-                                      _segmenter(args.segmentation_config, args.root), body=body)
+            if sys.platform == "win32" and body != "metaworld-sawyer" and args.segmentation_config is None:
+                from steward.windows_benchmark import depth_segmenter
+                segmenter = depth_segmenter()
+            else:
+                config = str(SEGMENTATION_CONFIG) if args.segmentation_config is None else args.segmentation_config
+                segmenter = _segmenter(config, args.root)
+            runtime, api = _start_ego(url, args.api_port, out / "ego", args.bind_wait, segmenter, body=body)
             stack.callback(runtime.stop)
             stack.callback(api.stop)
             info["egoApi"] = api.url
@@ -331,6 +359,30 @@ def _drive_agent(proc, out, api, config, stop=None, on_chat=None):
     return {"status": "passed" if score["success"] else "incomplete", "sessionId": session, "eval": score}
 
 
+def _command(root, spec, params, body, port, out, renderer, *, smoke=False):
+    """Resolve a port or a POSIX smoke script using the same isolated environment on both entry points."""
+    interpreter = str(root / spec["python"])
+    values = dict(params, root=str(root), python=interpreter, body=body)
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH", "SYSTEMROOT",
+                                     "USERPROFILE", "TEMP", "TMP", "WINDIR") if k in os.environ}
+    env.update({"PYTHON": interpreter, "PORT": str(port), "OUT": str(out), "STEWARD_BODY": body,
+                "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2", "PYTHONDONTWRITEBYTECODE": "1",
+                "STEWARD_BENCH_RENDERER": renderer})
+    try:
+        env.update({k: v.format_map(values) for k, v in spec.get("env", {}).items()})
+        command = [arg.format_map(values) for arg in spec["smoke" if smoke else "port"]]
+    except (KeyError, IndexError, AttributeError) as exc:
+        raise BenchmarkError(f"invalid manifest placeholder {exc}") from exc
+    if spec.get("native"):
+        from steward.windows_benchmark import command as native_command
+        command = native_command(spec["native"], command)
+        if interpreter == sys.executable and os.getenv("PYTHONPATH"):
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, (env.get("PYTHONPATH"), os.environ["PYTHONPATH"])))
+    if not smoke:
+        command += ["--port", str(port), "--out", str(out)]
+    return command, env
+
+
 def _episode(args, root, spec, out, result):
     mode, params = result["mode"], result["params"]
     body = spec.get("suite_bodies", {}).get(params.get("suite"), spec["body"])
@@ -341,26 +393,20 @@ def _episode(args, root, spec, out, result):
         if body not in EMBODIMENTS:
             raise BenchmarkError(f"install a Steward runtime with the {body} body profile or use serve mode")
     port = _free_port()
-    interpreter = str(root / spec["python"])
-    values = dict(params, root=str(root), python=interpreter, body=body)
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH", "SYSTEMROOT",
-                                     "USERPROFILE", "TEMP", "TMP", "WINDIR") if k in os.environ}
-    env.update({"PYTHON": interpreter, "PORT": str(port), "OUT": str(out), "STEWARD_BODY": body,
-                "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2", "PYTHONDONTWRITEBYTECODE": "1",
-                "STEWARD_BENCH_RENDERER": result["renderer"]})
-    try:
-        env.update({k: v.format_map(values) for k, v in spec.get("env", {}).items()})
-        command = [arg.format_map(values) for arg in spec["smoke" if mode == "smoke" else "port"]]
-    except (KeyError, IndexError, AttributeError) as exc:
-        raise BenchmarkError(f"invalid manifest placeholder {exc}") from exc
-    if mode != "smoke":
-        command += ["--port", str(port), "--out", str(out)]
+    native = spec.get("native")
+    command, env = _command(root, spec, params, body, port, out, result["renderer"], smoke=mode == "smoke" and not native)
     timeout = args.bench_timeout if args.bench_timeout is not None else 900
     if timeout <= 0:
         raise BenchmarkError("--bench-timeout must be positive")
     with _adapter(command, root, env, out / "run.log") as proc:
         if mode == "smoke":
-            if proc.wait(timeout=timeout) != 0:
+            if native:
+                from steward.windows_benchmark import smoke as native_smoke
+
+                deadline = time.monotonic() + timeout
+                url = _connect(proc, out, port, body, timeout)
+                native_smoke(url, out, native, deadline)
+            elif proc.wait(timeout=timeout) != 0:
                 raise BenchmarkError(f"smoke test exited with status {proc.returncode}")
             smoke = json.loads((out / "smoke.json").read_text(encoding="utf-8"))
             if not isinstance(smoke, dict) or smoke.get("pass") is not True:
@@ -407,8 +453,10 @@ def run_scenario(args) -> int:
             if any(pair.partition("=")[0] in row.get("fixed", ()) for pair in args.bench_set or ()):
                 raise BenchmarkError("cannot override a split selector, choose the scene with --index")
             row["params"] = _parameters({"params": row["params"]}, args.bench_set)
-            if os.name != "posix" and (not cache or name in cache.pins["groups"]):
-                raise BenchmarkError("launch external simulator adapters on Linux")
+            if os.name != "posix" and (not cache or name in cache.pins["groups"]) and not spec.get("native"):
+                raise BenchmarkError(f"{name} requires a Linux adapter")
+            if spec.get("install"):
+                raise BenchmarkError(f"install Windows dependencies with: {spec['install']}")
             if not cache and row["scenario"] not in checked:
                 if missing := _missing(root, spec):
                     raise BenchmarkError(f"install prerequisites under {root}: {', '.join(missing)}")

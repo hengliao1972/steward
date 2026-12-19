@@ -116,8 +116,9 @@ def test_native_mask_keeps_visible_bodies_anonymous():
     assert mask[0, 0] and mask[0, 2] and not mask[0, 3:].any()
 
 
+@pytest.mark.parametrize("name, body", [("metaworld", "metaworld-sawyer"), ("libero", "libero-mounted-panda-floor")])
 @pytest.mark.parametrize("cancel", [True, False])
-def test_native_agent_owns_one_preview_until_scored_or_cancelled(panel, monkeypatch, cancel):
+def test_native_agent_owns_one_preview_until_scored_or_cancelled(panel, monkeypatch, cancel, name, body):
     import threading
     from types import SimpleNamespace
 
@@ -127,10 +128,10 @@ def test_native_agent_owns_one_preview_until_scored_or_cancelled(panel, monkeypa
     folder = panel.root
     (folder / "profiles/ego").mkdir(parents=True)
     panel._chat = ChatConfig(folder / "dsh", folder, folder / ".env", robot_home=folder)
-    request = dict(benchmark="metaworld", split="train", index=0, mode="preview", revision="same")
+    request = dict(benchmark=name, split="train", index=0, mode="preview", revision="same")
     group = dict(splits={"train": [{}]}, preview=True, missing=[], portOnly=False)
     monkeypatch.setattr(benchmark, "console_catalog", lambda: dict(
-        groups={"metaworld": group}, revision="same", requiresLinux=True))
+        groups={name: group}, revision="same", requiresLinux=True))
     with pytest.raises(HttpError):
         panel.start(request | {"mode": "agent"})
     (folder / "dsh").touch()
@@ -140,10 +141,15 @@ def test_native_agent_owns_one_preview_until_scored_or_cancelled(panel, monkeypa
     finish = threading.Event()
 
     def preview(selection, entry):
-        calls.append("preview")
-        panel._process = child
-        panel._preview_url = "http://localhost:1"
-        panel._state = dict(selection, directory=str(folder), status="running")
+        with panel._lock:
+            calls.append("preview")
+            panel._process = child
+            panel._preview_url = "http://localhost:1"
+            panel._state = dict(selection, directory=str(folder), status="running", body=body)
+            panel._pending = None
+            if name == "libero":
+                panel._state["cameras"] = ["agentview"]
+                panel._cameras = ("camera-0",)
 
     def drive(proc, out, api, config, stop, on_chat):
         assert proc is child and config is not panel._chat
@@ -159,10 +165,25 @@ def test_native_agent_owns_one_preview_until_scored_or_cancelled(panel, monkeypa
     monkeypatch.setattr(panel, "_terminate", lambda proc: calls.append("terminate"))
     monkeypatch.setattr(benchmark, "_drive_agent", drive)
     view = SimpleNamespace(status=lambda: {"settings": None}, configure=lambda settings: None, latest=lambda: None)
-    monkeypatch.setattr(cli, "_start_ego", lambda *a, **kw: (
-        SimpleNamespace(view=view, stop=lambda: calls.append("runtime")),
-        SimpleNamespace(url="http://localhost:2", stop=lambda: calls.append("api"))))
-    panel.start(request)
+
+    def start_ego(*args, **kw):
+        assert kw["body"] == body
+        return (SimpleNamespace(view=view, stop=lambda: calls.append("runtime")),
+                SimpleNamespace(url="http://localhost:2", stop=lambda: calls.append("api")))
+
+    monkeypatch.setattr(cli, "_start_ego", start_ego)
+    prepared = threading.Event()
+    original = panel._prepare
+
+    def prepare(*args):
+        try:
+            original(*args)
+        finally:
+            prepared.set()
+
+    monkeypatch.setattr(panel, "_prepare", prepare)
+    assert panel.start(request)["status"] == "preparing"
+    assert prepared.wait(5)
     agent = request | {"mode": "agent"}
     panel.start(agent)
     assert entered.wait(5)
@@ -178,7 +199,8 @@ def test_native_agent_owns_one_preview_until_scored_or_cancelled(panel, monkeypa
     assert panel.status()["status"] == ("stopped" if cancel else "incomplete")
     assert panel.status()["snapshots"]
     assert panel.status()["chat"]["messages"] == [{"text": "bin"}]
-    assert panel.frame("top").data == b"top"
+    camera = "top" if name == "metaworld" else "camera-0"
+    assert panel.frame(camera).data == camera.encode()
     with pytest.raises(HttpError):
         panel.frame("http://example.com")
     assert json.loads((folder / "result.json").read_text())["sessionId"] == "one"

@@ -190,6 +190,16 @@
   #benchStop { color: var(--ego); }
   #benchCameras[hidden], #benchFiles[hidden], #benchCameras [hidden] { display: none; }
   #benchCameras .card, #benchCameras .panes > div, #benchCameras .top, #benchCameras .grid3 { min-width: 0; }
+  #benchCameras.single .chat, #benchCameras.single .robot-status, #benchCameras.single > section { display: none; }
+  #benchCameras.single .top { display: contents; }
+  @media (min-width: 920px) {
+    #benchCameras.single { grid-template-columns: minmax(0, 1fr) minmax(320px, 33%); }
+    #benchCameras.single .viewport { max-height: 58vh; margin: auto; }
+  }
+  #benchCameras.single .top .panes, #benchCameras.native .grid3 { grid-template-columns: minmax(0, 1fr); }
+  #benchCamera { max-width: 100%; }
+  #benchCameras.native #benchWorld { object-fit: contain; }
+  #benchCameraPicker { min-width: 0; }
   #benchCameras .viewport { cursor: default; touch-action: auto; }
   #benchCameras .viewport img[src] + .empty { display: none; }
   #benchCameras .pane-title { flex-wrap: wrap; margin-bottom: 7px; }
@@ -247,6 +257,7 @@
     <label id="benchFilterLabel" hidden>筛选<input type="search" id="benchFilter" placeholder="编号或任务名"></label>
     <label class="benchScene">场景 ID<select id="benchScene" disabled></select></label>
     <button id="benchLoad" disabled>加载场景</button>
+    <button id="benchSmoke" hidden>场景自检</button>
     <button id="benchAgent" hidden>运行任务</button>
     <button id="benchStop" hidden>停止任务</button>
     <button id="benchRefresh" title="重新读取场景目录">刷新目录</button>
@@ -261,15 +272,16 @@
   <div class="top">
     <section class="card">
       <h2>主视图 <span class="pill" id="benchTime"></span><span class="spacer"></span>
+        <label id="benchCameraPicker" hidden>相机 <select id="benchCamera"></select></label>
         <button data-angle="south" class="on">正面</button><button data-angle="southeast">斜上方 · 左</button>
         <button data-angle="southwest">斜上方 · 右</button><button data-angle="top">正上方</button>
       </h2>
       <div class="panes">
         <div>
-          <div class="pane-title"><span class="dot" style="background:var(--gt)"></span>World State <span class="sub">MetaWorld · MuJoCo</span></div>
-          <div class="viewport"><img id="benchWorld" alt="MetaWorld 世界真实状态"><div class="empty">等待场景画面</div></div>
+          <div class="pane-title"><span class="dot" style="background:var(--gt)"></span>World State <span class="sub" id="benchSource">MetaWorld · MuJoCo</span></div>
+          <div class="viewport"><img id="benchWorld" alt="仿真场景画面"><div class="empty">等待场景画面</div></div>
         </div>
-        <div>
+        <div id="benchEgoPane">
           <div class="pane-title"><span class="dot" style="background:var(--ego)"></span>Ego State <span class="sub" id="benchVersion">机器人自我态</span></div>
           <div class="viewport"><img id="benchEgo" alt="机器人自我态"><div class="empty" id="benchEgoHint">等待感知更新</div></div>
         </div>
@@ -285,7 +297,7 @@
     </section>
   </div>
   <div class="grid3">
-    <section class="card">
+    <section class="card" id="benchSawyer">
       <h2>机器人相机 <span class="pill">Sawyer</span></h2>
       <div class="panes">
         <div><div class="pane-stats">场景相机</div><img id="benchCorner" alt="MetaWorld 场景相机"></div>
@@ -294,12 +306,12 @@
       <h2>分割结果 <span class="pill">phase1 · 匿名实例</span></h2>
       <div class="panes"><img id="benchMask" alt="场景实例掩码"><img id="benchWrist" alt="夹爪实例掩码"></div>
     </section>
-    <section class="card">
+    <section class="card" id="benchTop">
       <h2>俯视地图 <span class="pill">MuJoCo</span></h2>
       <img id="benchMap" alt="当前工作台俯视图">
     </section>
     <section class="card">
-      <h2>Observer 指标 <span class="pill">MetaWorld</span></h2>
+      <h2>Observer 指标 <span class="pill" id="benchEvaluator">MetaWorld</span></h2>
       <table id="benchMetrics"></table>
       <canvas class="plain" id="benchChart" width="600" height="140" aria-label="奖励随仿真步数的变化"></canvas>
       <h2>事件</h2><ol class="events" id="benchEvents"></ol>
@@ -1939,11 +1951,16 @@ function benchmarkDisplay() {
     for (const button of angles) {
       button.classList.toggle('on', button.dataset.angle === angle);
     }
-    frame('benchWorld', angle);
+    frame('benchWorld', displayed.cameras ? $('benchCamera').value : angle);
+    if (displayed.cameras && !displayed.phase && !displayed.hasEgo) return;
     if (cached || displayed.status === 'running') frame('benchEgo', 'ego-' + angle);
     else $('benchEgo').removeAttribute('src');
     setText($('benchEgoHint'), displayed.status === 'running' ? '等待感知更新' : '此视角没有自我态快照');
   }
+  $('benchCamera').onchange = () => {
+    $('benchWorld').removeAttribute('src');
+    mainViews();
+  };
   for (const button of angles) button.onclick = () => {
     angle = button.dataset.angle;
     for (const id of ['benchEgo', 'benchWorld']) $(id).removeAttribute('src');
@@ -1959,6 +1976,9 @@ function benchmarkDisplay() {
       ['距目标', Number.isFinite(info.obj_to_target) ? (info.obj_to_target * 100).toFixed(1) + ' cm' : '–'],
       ['当前奖励', decimal(info.unscaled_reward)], ['任务达成', job.mode === 'preview' ? '未计分' : verdict(job.success)],
     ];
+    $('benchChart').hidden = !!job.cameras;
+    if (job.cameras) rows.splice(1, 4, ['机器人', job.body], ['数据集划分', job.split], ['场景 ID', job.index],
+      ['相机数', job.cameras.length]);
     setHtml($('benchMetrics'), rows.map(([label, value]) => '<tr><td>' + label + '</td><td>' + esc(value) + '</td></tr>').join(''));
     if (Number.isFinite(info.unscaled_reward) && chart.at(-1)?.[0] !== job.steps) chart.push([job.steps, info.unscaled_reward]);
     const cv = $('benchChart'), ctx = cv.getContext('2d');
@@ -1993,21 +2013,32 @@ function benchmarkDisplay() {
     const notes = chat.messages.filter(m => m.role === 'assistant').map(m => m.text);
     setText($('benchThinking'), notes.at(-1) || '尚无机器人公开输出');
     const recent = events.slice(-8).map(e => '<li>' + describe(e) + '</li>');
-    setHtml($('benchEvents'), recent.join('') || '<li>' + (job.mode === 'preview' ? '已加载场景，等待运行' : '已启动机器人') + '</li>');
+    setHtml($('benchEvents'), recent.join('') || '<li>' + (job.mode === 'preview' ? '已加载场景' : '已启动机器人') + '</li>');
   }
   return job => {
     if (directory !== job.directory) {
       directory = job.directory;
       chart = [];
       angle = 'south';
+      const native = !!job.cameras;
+      $('benchCameras').classList.toggle('native', native);
+      for (const button of angles) button.hidden = native;
+      $('benchCameraPicker').hidden = !native;
+      $('benchSawyer').hidden = $('benchTop').hidden = native;
+      setText($('benchEvaluator'), native ? job.benchmark : 'MetaWorld');
+      setText($('benchSource'), native ? job.benchmark : 'MetaWorld · MuJoCo');
+      if (native) $('benchCamera').replaceChildren(...job.cameras.map((id, i) => new Option(id, 'camera-' + i)));
       for (const img of $('benchCameras').querySelectorAll('img')) img.removeAttribute('src');
     }
     const changed = displayed?.directory !== directory || displayed?.status !== job.status || displayed?.steps !== job.steps;
     displayed = job;
+    const single = !!job.cameras && !job.phase && !job.hasEgo;
+    $('benchEgoPane').hidden = single;
+    $('benchCameras').classList.toggle('single', single);
     setText($('benchTime'), 't = ' + (job.simTime ?? 0).toFixed(2) + ' s');
     setText($('benchVersion'), job.esVersion != null ? 'ES 版本 ' + job.esVersion : '机器人自我态');
     if (changed || !$('benchEgo').hasAttribute('src') || job.mode === 'agent') mainViews();
-    if (changed || job.mode === 'agent') {
+    if (!job.cameras && (changed || job.mode === 'agent')) {
       for (const [id, camera] of [['benchCorner', 'corner'], ['benchGripper', 'gripperPOV'], ['benchMap', 'top'],
         ['benchMask', 'mask-corner'], ['benchWrist', 'mask-gripperPOV']]) frame(id, camera);
     }
@@ -2029,7 +2060,7 @@ function scenePicker() {
   const entries = () => current()?.splits[split.value] || [];
   const selected = () => scene.value === '' ? null : entries()[Number(scene.value)];
   const worldScenario = () => world() && selected() ? catalog.find(s => s.name === selected().name) : null;
-  const running = () => job.status === 'running';
+  const running = () => job.status === 'running' || job.status === 'preparing';
   const matches = () => job.benchmark === group.value && job.split === split.value
     && job.index === selected()?.index && job.revision === data?.revision;
 
@@ -2095,15 +2126,17 @@ function scenePicker() {
     select.replaceChildren(new Option(prompt, ''), ...items.map(([value, text]) => new Option(text, value)));
     select.disabled = !items.length;
   }
-  const continuePreview = () => current()?.nativeAgent && running() && job.mode === 'preview' && matches();
+  const continuePreview = () => current()?.nativeAgent && job.status === 'running' && job.mode === 'preview' && matches();
   function buttons() {
     const blocked = !selected() || busy || running() || (!world() && ((data?.requiresLinux && !preview()) || current()?.missing.length));
     load.hidden = running() && matches();
-    load.disabled = Boolean(blocked);
+    load.disabled = Boolean(blocked || current()?.install);
+    $('benchSmoke').hidden = !preview() || running();
+    $('benchSmoke').disabled = load.disabled;
     load.textContent = !group.value || world() ? '加载场景' : preview() ? '启动预览' : '场景自检';
     agent.hidden = (running() && matches() && !continuePreview()) || !group.value || world()
       || (data?.requiresLinux === true && !current()?.nativeAgent) || current()?.portOnly === true;
-    agent.disabled = Boolean(busy || (blocked && !continuePreview()));
+    agent.disabled = Boolean(busy || current()?.install || (blocked && !continuePreview()));
     refreshButton.disabled = busy;
     $('benchStop').hidden = !running();
     $('benchStop').disabled = busy;
@@ -2135,6 +2168,14 @@ function scenePicker() {
     if (!split.value) return '请选择数据集划分。';
     if (!selected()) return scene.disabled ? '没有匹配的场景，请修改筛选条件。' : '请选择场景 ID。';
     if (world()) return $('worldPanels').hidden ? '加载后将替换当前 World 场景。' : '';
+    if (current().install) return '请在 Steward 环境运行 ' + current().install + '，完成后刷新目录。';
+    if (current().linuxDependency) return '此适配器依赖 ' + current().linuxDependency + '，需要 Linux。当前主机可以浏览任务。';
+    if (preview() && group.value !== 'metaworld') {
+      if (current().portOnly) return '本机支持预览和端口自检，此机器人未配置智能体。';
+      return current().nativeAgent
+        ? '本机预览和自检不调用模型。运行任务将使用 robot-1 和本机 RGB-D 感知。'
+        : '本机预览和自检不调用模型。运行任务还需安装 robot-1 的 Ego 配置。';
+    }
     if (preview() && current()?.nativeAgent) return running() && matches() && job.mode === 'agent'
       ? 'robot-1 · phase1 · MetaWorld 原生评分' : '预览不调用模型。运行任务将调用 robot-1 模型，使用 phase1 本机视觉。';
     if (preview()) return '预览不调用模型，不计分。';
@@ -2142,7 +2183,7 @@ function scenePicker() {
     if (current().missing.length) return '当前服务器缺少 ' + current().missing.join('、');
     return current().portOnly ? '仅支持端口自检。' : '外部场景独立运行，自检不调用模型。';
   }
-  const hasFrames = () => job.snapshots || (running() && (job.mode === 'preview' || job.phase === 'phase1'));
+  const hasFrames = () => job.snapshots || (job.status === 'running' && (job.mode === 'preview' || job.phase));
   function describe() {
     buttons();
     if (world()) renderBodies();
@@ -2228,11 +2269,12 @@ function scenePicker() {
     if (hasFrames() && matches()) displayBenchmark(job);
     $('benchFiles').hidden = running() || !matches() || !job.directory;
     setText($('benchPath'), job.directory || '');
-    const states = { running: live ? '预览中' : '运行中', stopped: '已停止', smoke_passed: '自检通过', passed: '任务成功',
+    const states = { preparing: job.mode === 'smoke' ? '正在准备并自检…' : '正在下载或校验资源并启动仿真器…', running: live ? '预览中' : '运行中', stopped: '已停止', smoke_passed: '自检通过', passed: '任务成功',
       incomplete: '任务未成功', error: '运行出错', unscored: '无评分' };
     if (!running() && !matches()) feedback('');
     else feedback([job.benchmark, job.split, '#' + job.index,
-      job.task, states[job.status] || job.status, job.phase,
+      job.cameras && job.instruction ? '' : job.task, states[job.status] || job.status, job.phase,
+      job.packages && ('资源包 ' + job.prepared + '/' + job.packages),
       job.horizon && (job.steps + '/' + job.horizon + ' 步'), job.elapsed && (job.elapsed + ' 秒'),
       job.error].filter(Boolean).join(' · '));
     if (running()) timer = setTimeout(checkRun, job.phase ? 1000 : 2000);
@@ -2269,6 +2311,7 @@ function scenePicker() {
     } finally { busy = false; buttons(); }
   }
   load.onclick = () => run(preview() ? 'preview' : 'smoke');
+  $('benchSmoke').onclick = () => run('smoke');
   agent.onclick = () => run('agent');
   $('benchStop').onclick = () => run('stop');
   refreshButton.onclick = readCatalog;
