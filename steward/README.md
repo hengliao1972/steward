@@ -150,6 +150,12 @@ Use `PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-compare --baseline-
 
 ## External benchmark scenarios
 
+Universal Ego gives live perception 10.5 seconds. A `perceptionStatus` of `busy` or `budgetExceeded` on `/ego/observe` or `/ego/candidates` means results may be cached or empty. During a motion, `/ego/summary`, `/ego/state` and `/skill/status` can return the last response with `snapshotBusy: true` or HTTP 503 if none is available. Retry before acting on stale data.
+
+Use `operator` and `anchors` to rank candidates by `between`, `beside`, `on` or `in`. Pass two entity IDs for `between` and one for the other relations. Send an array to `POST /ego/candidates` or comma-separated IDs to `GET /ego/query`. Check `spatialContext` for nearby objects and relative heights. If `requiresReobserve` is true, observe again before choosing a target.
+
+For deep containers, `place` can estimate the interior height. Use `into: false` for surface placement. A completed release can return `succeeded` with `verified: false` when the object is out of view. If retraction stalls, the skill reports `failed` unless a fresh observation confirms the placement. Check the gripper and the object’s position before retrying.
+
 In `/console`, choose a benchmark, split and scene ID. The description follows the selected task. Only the matching loaded World shows goal progress. IDs start at zero within each split. **Steward** loads built-in scenes in the current World. Unpartitioned scenes are listed separately. External adapters run independently. Use the smoke test to check the scene without a model, or confirm a single robot-1 run.
 
 On Windows, install `metaworld==3.1.2` and `gymnasium==1.4.0` in the Steward environment to preview published MetaWorld scenes with native MuJoCo. With the robot-1 Ego profile installed, choose **运行任务** to start a new episode or continue the selected preview. This uses the configured model and phase1 RGB-D with anonymous MuJoCo instance masks, without SAM. The native preview pairs the MuJoCo scene with the robot’s Ego State when a robot profile is configured. Use the four camera presets to compare views. The camera panel shows the scene and wrist images with their phase1 masks. During a run, the console also displays the robot’s read-only conversation, plan, events and the adapter’s metrics. Select Steward to return to the built-in World controls. Each run saves `result.json` and the adapter’s `eval.json` in the displayed directory.

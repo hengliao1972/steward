@@ -150,6 +150,12 @@ PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-round --scenario test-si
 
 ## 外部 benchmark 场景
 
+Universal Ego 为实时感知预留 10.5 秒。`/ego/observe` 或 `/ego/candidates` 返回的 `perceptionStatus` 为 `busy` 或 `budgetExceeded` 时，结果可能来自缓存或为空。运动期间，`/ego/summary`、`/ego/state` 和 `/skill/status` 可能返回带有 `snapshotBusy: true` 的上次结果。没有缓存时返回 HTTP 503。请重试并获取最新状态后再执行动作。
+
+通过 `operator` 和 `anchors` 按 `between`、`beside`、`on` 或 `in` 关系对候选物体排序。`between` 需要两个实体 ID，其余关系需要一个。`POST /ego/candidates` 使用数组，`GET /ego/query` 使用逗号分隔的 ID。可通过 `spatialContext` 查看附近物体和相对高度。`requiresReobserve` 为真时，请先重新观测再选择目标。
+
+向深容器放置物体时，`place` 可以估计容器内部高度。要放在表面，可指定 `into: false`。释放动作完成后，如果看不到物体，技能可能返回 `succeeded` 和 `verified: false`。若回撤中断，只有新观测确认放置成功时技能才会报告成功，否则返回 `failed`。重试前请先检查夹爪和物体位置。
+
 在 `/console` 依次选择 Benchmark、数据集划分和场景 ID。任务描述跟随选择变化，只有选中的场景与当前加载的 World 一致时才显示目标进度。每个划分的 ID 从 0 开始。**Steward（内置）** 将所选场景加载到当前 World，未划分的场景单独列出。外部场景独立运行，点击**场景自检**可在不调用模型的情况下检查场景，点击**运行任务**并确认后用 robot-1 执行一次。
 
 Windows 下在 Steward 环境安装 `metaworld==3.1.2` 和 `gymnasium==1.4.0` 后，可用 MuJoCo 预览已发布的 MetaWorld 场景。安装 robot-1 的 Ego 配置后，点击**运行任务**可直接启动新任务或接管当前预览。运行时调用已配置的模型，使用 phase1 的 RGB-D 和 MuJoCo 匿名实例掩码，无需 SAM。已配置机器人时，本机预览并排显示 MuJoCo 场景与机器人自我态，可在四个预设视角间切换。相机面板显示场景和夹爪画面及其 phase1 掩码。运行时还能查看机器人的只读对话、计划、事件和适配器评分。选择 Steward 可返回内置 World 控制台。每次运行的 `result.json` 和适配器的 `eval.json` 保存在页面显示的目录中。

@@ -91,6 +91,7 @@ class VlmConfig:
     timeout_s: float = 12.0
     max_tokens: int = 8192
     reasoning_effort: str = "low"
+    image_detail: str = "high"
 
     @classmethod
     def from_env(cls) -> "VlmConfig":
@@ -825,11 +826,11 @@ class VlmGrounder:
     def __init__(self, transport: Any = None):
         self._lock = threading.Lock()
         self._cache: dict[
-            tuple[str, tuple[str, ...], tuple[tuple[int, int, int, int], ...]],
+            tuple[str, str, str, tuple[str, ...], tuple[tuple[int, int, int, int], ...]],
             VlmGroundResult,
         ] = {}
         self._frame_cache: dict[
-            tuple[str, tuple[tuple[int, int, int, int], ...]],
+            tuple[str, str, str, tuple[tuple[int, int, int, int], ...]],
             tuple[set[str], VlmGroundResult],
         ] = {}
         self._transport = transport
@@ -872,6 +873,7 @@ class VlmGrounder:
         requested_prompts: list[str] | tuple[str, ...],
         *,
         cfg: VlmConfig | None = None,
+        reasoning_effort: str | None = None,
         secondary_views: list[tuple[Any, ...]] | None = None,
         occluded_in_primary: set[str] | None = None,
         primary_rot_deg: int = 0,
@@ -880,8 +882,9 @@ class VlmGrounder:
         max_boxes: int = DEFAULT_MAX_BOXES,
         max_crops: int = DEFAULT_MAX_CROPS,
     ) -> VlmGroundResult:
-        """Ground ``boxes`` visually on ``rgb`` (plus optional close-up views) via cached VLM query."""
+        """Ground boxes via a cached VLM query using the override effort or the configured default."""
         conf = cfg or VlmConfig.from_env()
+        effort = conf.reasoning_effort if reasoning_effort is None else reasoning_effort
         if not conf.enabled or not boxes:
             return VlmGroundResult(annotations={})
 
@@ -915,8 +918,8 @@ class VlmGrounder:
         image_sha256 = hasher.hexdigest()
         sorted_prompts = tuple(sorted({str(p).strip().lower() for p in requested_prompts if str(p).strip()}))
         box_coords = tuple(box.bbox for box in boxes)
-        cache_key = (image_sha256, sorted_prompts, box_coords)
-        frame_key = (image_sha256, box_coords)
+        cache_key = (image_sha256, effort, conf.image_detail, sorted_prompts, box_coords)
+        frame_key = (image_sha256, effort, conf.image_detail, box_coords)
 
         with self._lock:
             cached = self._cache.get(cache_key)
@@ -1016,12 +1019,13 @@ class VlmGrounder:
                 else:
                     combined_panel = primary_panel
 
+                effective_detail = "low" if is_fallback else conf.image_detail
                 image_contents: list[dict[str, Any]] = [
                     {
                         "type": "image_url",
                         "image_url": {
                             "url": _encode_panel_url(combined_panel),
-                            "detail": "low" if is_fallback else "high",
+                            "detail": effective_detail,
                         },
                     }
                 ]
@@ -1091,12 +1095,12 @@ class VlmGrounder:
                         + "Boxes (size_m=[dx,dy,dz] m):\n"
                         + "\n".join(box_lines)
                         + "\n\nRules (be brief in thought <=80 words; output JSON immediately):\n"
-                        "1) Judge from box pixels/crops + 3D size_m & z_m (trust hint= when shown). Report the OBJECT's true color (NEVER box outline color).\n"
-                        "2) Geometry: flat dish (dz<=0.024, xy>=0.09)->'plate' (metal hotplate->'burner'/'tray'); small cup (min_xy<=0.11, dz<=0.085)->'measuring cup'/'cup' (NEVER tall 'knife block' dz>0.12); "
+                        "1) Judge from box pixels/crops + 3D size_m & z_m (trust hint= when shown). Report the OBJECT's true color (NEVER box outline color). Treat geometry as corroboration only; if pixels and geometry remain ambiguous, leave the box unlabeled instead of guessing.\n"
+                        "2) Geometry cues: flat dish (dz<=0.024, xy>=0.09)->'plate' (metal hotplate->'burner'/'tray'); small cup (min_xy<=0.11, dz<=0.085)->'measuring cup'/'cup' (NEVER tall 'knife block' dz>0.12); "
                         "standing can (0.045<=dz<=0.115, xy<0.085)->'can'; tall bottle/carton (dz>=0.115, xy<0.09)->bottle/carton; wide low dish (0.028<=dz<=0.095, xy>=0.07)->'bowl'/'black bowl'; "
                         "under-counter pull (dz<=0.32, z<1.10)->'drawer', upper/tall (dz>=0.38 or z>=1.20)->'cabinet door'/'upper cabinet', open shelf->'cabinet shelf', tall fridge panel->'open fridge door'/'closed fridge door', "
-                        "woven container (xy>=0.13, dz>=0.09)->'basket'; near_robot_base->'robot base'/'robot gripper'.\n"
-                        "3) Match exact Requested prompt when 1 box clearly matches visually & geometrically (never repeat one brand; for 'left ...'/'right ...' peers use extreme img_xy[0]; for unmatched abstract goal/target/marker assign it to an isolated colored sphere/circle/disc/ring/pad). Keep 'note' consistent with 'size_rank'.\n"
+                        "woven container (xy>=0.13, dz>=0.09)->'basket'; near_robot_base->'robot base'/'robot gripper'. Do not infer open/closed state from size alone.\n"
+                        "3) Match exact Requested prompt ONLY when 1 box clearly matches visually & geometrically (never repeat one brand; for 'left ...'/'right ...' peers use extreme img_xy[0]; for unmatched abstract goal/target/marker assign it to an isolated colored sphere/circle/disc/ring/pad). Keep 'note' consistent with 'size_rank'.\n"
                         "4) If any requested object or colored target/goal marker is visible OUTSIDE all boxes, list concise color+shape (e.g. 'red target circle', 'green sphere') in \"_missing_prompts\".\n"
                         "Return ONLY compact JSON: {\"boxes\":{\"1\":{\"label\":\"<noun>\",\"color\":\"<true color>\",\"note\":\"<2-3 word cue>\"}},\"_missing_prompts\":[]}."
                     )
@@ -1115,7 +1119,7 @@ class VlmGrounder:
                     "temperature": 0.0,
                     "max_tokens": min(conf.max_tokens, 1024) if is_fallback else conf.max_tokens,
                     "stream": False,
-                    "reasoning_effort": conf.reasoning_effort,
+                    "reasoning_effort": effort,
                 }
                 raw_req = json.dumps(payload).encode("utf-8")
                 sys_text = str(payload["messages"][0]["content"])
@@ -1141,7 +1145,7 @@ class VlmGrounder:
                         break
                     text, ptok = _parse_chat_completion_response(raw_resp)
                     annotations, missing_prompts = parse_vlm_response(text, req_boxes)
-                    is_lowres = bool(ptok > 0 and ptok <= lowres_max_tok)
+                    is_lowres = bool(effective_detail != "low" and ptok > 0 and ptok <= lowres_max_tok)
                     if annotations or missing_prompts:
                         if (not best_annotations and not best_missing) or not is_lowres:
                             best_annotations = annotations
