@@ -1,20 +1,13 @@
-name: Steward CI
+name: Steward manual CI
 
 on:
-  push:
-    branches: [master]
-  pull_request:
-    branches: [master]
-    types: [opened, synchronize, reopened, ready_for_review]
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: steward-ci-${{ github.event.pull_request.number || github.ref }}
+  group: steward-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -136,7 +129,7 @@ jobs:
         run: uv run --locked --group dev python -m pytest tests/sam_live.py --steward-suite=core -ra
 
   steward-checks-passed:
-    name: steward checks passed
+    name: Steward manual checks passed
     needs: [steward-core, steward-live-sam]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
@@ -159,7 +152,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Steward extensions
+          - name: Steward extensions (manual)
             harness: true
             selection: not (test_cobot_ego.py or test_chores.py or test_puzzle.py)
           - name: Steward extensions (chores and puzzles)

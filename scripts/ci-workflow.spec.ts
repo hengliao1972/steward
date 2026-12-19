@@ -34,10 +34,9 @@ describe('CI workflow', () => {
     }
   })
 
-  it('runs both Steward core suites with Python branch coverage and separate failure reports', () => {
+  it('runs both Steward core suites manually with Python branch coverage and separate failure reports', () => {
     const workflow = loadWorkflow('.github/workflows/ci-steward.yml')
-    expect(workflowEvent(workflow, 'pull_request').branches).toEqual(['master'])
-    expect(workflow.on).toHaveProperty('workflow_dispatch')
+    expect(workflow.on).toEqual({ workflow_dispatch: null })
     const job = workflowJob(workflow, 'steward-core')
     expect(job).toMatchObject({ 'runs-on': 'ubuntu-24.04',
       defaults: { run: { shell: 'bash', 'working-directory': 'steward' } },

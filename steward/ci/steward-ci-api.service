@@ -1,0 +1,28 @@
+[Unit]
+Description=Steward GitHub webhook
+After=steward-ci-worker.service
+Wants=steward-ci-worker.service
+
+[Service]
+User=steward-ci
+Group=steward-ci
+LoadCredential=webhook:/etc/steward-ci/webhook-secret
+WorkingDirectory=/opt/steward-ci
+ExecStart=/opt/steward-ci/venv/bin/python -B -m gunicorn --bind 127.0.0.1:18763 --workers 2 --timeout 30 api:create_app()
+Restart=always
+RestartSec=5
+UMask=0007
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+InaccessiblePaths=/run/docker.sock
+ReadWritePaths=/var/lib/steward-ci
+MemoryMax=384M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

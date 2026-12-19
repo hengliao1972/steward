@@ -1,0 +1,27 @@
+FROM steward-ci:arm64
+USER root
+WORKDIR /opt
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends qemu-user
+RUN echo 'deb [arch=amd64] https://repo.huaweicloud.com/debian bookworm main' > /etc/apt/sources.list.d/x86.list \
+    && apt-get -o Dir::Etc::sourcelist=sources.list.d/x86.list -o Dir::Etc::sourceparts=- -o APT::Architecture=amd64 update -qq \
+    && mkdir -p /opt/x86/debs && cd /opt/x86/debs \
+    && apt-get -o Dir::Etc::sourcelist=sources.list.d/x86.list -o Dir::Etc::sourceparts=- -o APT::Architecture=amd64 download \
+        python3.11-minimal libpython3.11-minimal libpython3.11-stdlib libpython3.11 libc6 libgcc-s1 libstdc++6 libgomp1 \
+        libexpat1 libffi8 zlib1g libbz2-1.0 liblzma5 libssl3 libuuid1 libsqlite3-0 libgl1 libglvnd0 libglx0 libx11-6 libxcb1 libxau6 libxdmcp6 libbsd0 libmd0 \
+    && for archive in *.deb; do dpkg-deb -x "$archive" /opt/x86; done
+ENV QEMU_LD_PREFIX=/opt/x86
+RUN ln -sfn ../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /opt/x86/lib64/ld-linux-x86-64.so.2
+RUN qemu-x86_64 -E PYTHONHOME=/opt/x86/usr /opt/x86/usr/bin/python3.11 -V
+COPY wheels/ /opt/x86/wheels/
+RUN python -m pip install --no-index --no-deps --no-compile --platform manylinux_2_28_x86_64 \
+    --platform manylinux2014_x86_64 --target /opt/x86/site /opt/x86/wheels/*.whl
+# MuJoCo normally creates these links on import. The test filesystem is read-only.
+RUN cd /opt/x86/site/mujoco/_usd && ln -s ../../usd_core.libs/libusd_ms-*.so libusd_ms.so \
+    && ln -s ../../usd_core.libs/libtbb-*.so.2 libtbb.so.2
+COPY sam.py sam_check.py /opt/
+RUN chmod 644 /opt/sam*.py && python -c 'from pathlib import Path; import sam; sam.create_mug(Path("/opt/mug.png"))'
+COPY run.sh /opt/run.sh
+RUN chmod 644 /opt/run.sh /opt/mug.png
+USER 65534:65534
+WORKDIR /tmp
+ENTRYPOINT ["/bin/sh", "/opt/run.sh"]

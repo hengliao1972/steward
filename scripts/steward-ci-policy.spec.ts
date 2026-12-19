@@ -41,7 +41,7 @@ function admitted(condition: unknown, repository: string, event_name: string, ca
 describe('Steward automatic CI policy', () => {
   it('rejects every inherited automatic job in Steward forks, including push and completion events', () => {
     let checked = 0
-    for (const file of readdirSync(directory).filter(file => file.endsWith('.yml') && file !== 'ci-steward.yml')) {
+    for (const file of readdirSync(directory).filter(file => /\.ya?ml$/.test(file))) {
       const { events, jobs } = workflow(file)
       const automatic = Object.keys(events).filter(event => !['workflow_dispatch', 'workflow_call'].includes(event))
       for (const event of automatic) {
@@ -92,12 +92,9 @@ describe('Steward automatic CI policy', () => {
     }
   })
 
-  it('requires core and live SAM success while reporting extensions independently', () => {
+  it('runs Steward suites only on manual dispatch and reports extensions independently', () => {
     const { events, jobs } = workflow('ci-steward.yml')
-    expect(events.push).toEqual({ branches: ['master'] })
-    expect(events.pull_request).toEqual({ branches: ['master'], types: ['opened', 'synchronize', 'reopened', 'ready_for_review'] })
-    expect(events.merge_group).toEqual({ types: ['checks_requested'] })
-    expect(events).toHaveProperty('workflow_dispatch')
+    expect(events).toEqual({ workflow_dispatch: null })
     for (const id of ['steward-core', 'steward-live-sam', 'steward-extensions']) {
       const job = jobs[id]
       if (!isRecord(job)) throw new TypeError(`Missing Steward job ${id}`)
@@ -106,7 +103,7 @@ describe('Steward automatic CI policy', () => {
       expect(job['continue-on-error']).toBeUndefined()
     }
     expect(jobs['steward-checks-passed']).toMatchObject({
-      name: 'steward checks passed',
+      name: 'Steward manual checks passed',
       needs: ['steward-core', 'steward-live-sam'],
       if: '${{ always() }}',
     })
