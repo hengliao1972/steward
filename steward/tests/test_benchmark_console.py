@@ -164,6 +164,8 @@ def test_native_agent_owns_one_preview_until_scored_or_cancelled(panel, monkeypa
         SimpleNamespace(url="http://localhost:2", stop=lambda: calls.append("api"))))
     panel.start(request)
     agent = request | {"mode": "agent"}
+    if cancel:
+        agent["saveTrajectory"] = False
     panel.start(agent)
     assert entered.wait(5)
     assert panel.status()["chat"]["messages"] == [{"text": "bin"}]

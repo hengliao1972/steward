@@ -174,6 +174,14 @@ steward up --scenario bench:libero --bench-set task-id=2 --bench-set init=0
 steward up --scenario bench:libero --bench-mode ego --api-port 0 --segmentation-config ''
 ```
 
+轨迹保存默认关闭。Linux 下运行 LIBERO 或 RoboCasa 时，可在控制台勾选**保存成功轨迹**，或在使用 `--bench-mode agent` 并指定 `--split` 时增加 `--save-trajectory`。用 `--index` 选一项或用 `--all` 跑完整划分。录制需要 FFmpeg 和 ffprobe，逐步采集 RGB-D 和控制数据。
+
+若还需要失败轨迹，可再勾选**同时保存失败轨迹**，或在 `--save-trajectory` 后加上 `--save-failed-trajectory`。该选项默认关闭。只有经过官方评分、至少执行一个控制步且校验通过的回合才会入库。手动停止和运行异常的回合不入库。保存失败轨迹后，任务判定仍为 `incomplete`，命令返回非零退出码。索引与元信息均记录 `success=false`，元信息中 `success_step=null`。`result.json` 分别记录任务结果和 `trajectory` 保存状态。导出失败时命令也返回非零退出码。
+
+默认写入仓库根目录下的 `trajectory_dataset/<benchmark>_<split>/<任务名>/YYYYMMDD-HHMM_<id>/`，用 `--trajectory-root PATH` 更改位置。时间为入库时的北京时间，精确到分钟。每个回合包含每台相机的独立 MP4、`trajectory.npz`、`metadata.json`、`annotations.json` 和 `tool_calls.jsonl`。元信息的 `annotation_method` 区分已确认的 Doro 动作序列和按实际指令推断的分段。用 `python -m steward.trajectory.dataset select --after 0` 读取索引，用 `python -m steward.trajectory.dataset verify` 校验数据集。
+
+逐行读取 `manifest.jsonl` 中的 JSON 对象。用数据集根目录和相对路径 `path` 定位回合，记下最后的 `ordinal`，下次用 `select --after` 增量读取。用 `allow_pickle=False` 加载 `trajectory.npz`。T 个动作对应每台相机的 T + 1 帧，动作 k 使机器人从第 k 帧过渡到第 k + 1 帧。`metadata.json` 中的相机顺序对应 `depth_mm` 的第二维。`annotations.json` 中的区间 `[a, b)` 覆盖 `action[a:b]` 和第 a 帧至第 b 帧，包含两端的帧。`tool_events.row` 对应 `tool_calls.jsonl` 中从 0 开始的行号。
+
 `--split train|validation|test` 在已发布的目录和含有 `config/benchmark-splits.v2.json` 的主机上默认使用 v2。只有 v1 的安装目录沿用 v1。复现旧实验时，在 `benchmark list` 和 `up` 中都指定 `--split-version v1`。复用从零开始的 `index` 前请核对结果记录的 `manifestSha256`。例如，LIBERO Spatial 的任务 5 从训练集第 0 号移到第 99 号。
 
 | 集合 | 训练 | 验证 | 测试 |

@@ -174,6 +174,14 @@ steward up --scenario bench:libero --bench-set task-id=2 --bench-set init=0
 steward up --scenario bench:libero --bench-mode ego --api-port 0 --segmentation-config ''
 ```
 
+Trajectory saving is off by default. On Linux, select **保存成功轨迹** in the console or add `--save-trajectory` to a LIBERO or RoboCasa run with `--bench-mode agent` and an explicit `--split`. Select one task with `--index` or the full split with `--all`. The recorder requires FFmpeg and ffprobe and captures RGB-D and controls at each step.
+
+To save failed attempts too, also select **同时保存失败轨迹** or add `--save-failed-trajectory` alongside `--save-trajectory`. This option is off by default. Only verified episodes with at least one control step and an official verdict are saved. Stopped runs and runtime errors are excluded. A saved failure keeps the `incomplete` verdict and nonzero exit code. Its index entry and metadata have `success=false`, and its metadata has `success_step=null`. Check `result.json` for the separate task verdict and `trajectory` status. An export error also returns a nonzero exit code.
+
+The default destination is `trajectory_dataset/<benchmark>_<split>/<task>/YYYYMMDD-HHMM_<id>/` in the checkout. Set `--trajectory-root PATH` to change it. The timestamp is the save minute in UTC+08:00. Each episode contains one MP4 per camera, `trajectory.npz`, `metadata.json`, `annotations.json` and `tool_calls.jsonl`. The metadata field `annotation_method` distinguishes reviewed Doro motion sequences from segments inferred from observed commands. Use `python -m steward.trajectory.dataset select --after 0` to read the index and `python -m steward.trajectory.dataset verify` to check the dataset.
+
+Read each line of `manifest.jsonl` as JSON. Resolve `path` relative to the dataset root and keep the last `ordinal` for incremental reads with `select --after`. Load `trajectory.npz` with `allow_pickle=False`. For T actions, each camera has T + 1 frames. Action k takes the robot from frame k to frame k + 1. The camera order in `metadata.json` matches the second axis of `depth_mm`. A segment `[a, b)` in `annotations.json` covers `action[a:b]` and frames a through b. Each `tool_events.row` is a zero-based line number in `tool_calls.jsonl`.
+
 `--split train|validation|test` uses `config/benchmark-splits.v2.json` in the published catalog and on hosts with that file. A v1-only installation keeps using v1. To replay an old run, pass `--split-version v1` to both `benchmark list` and `up`. Check the recorded `manifestSha256` before reusing a zero-based `index`. For example, LIBERO Spatial task 5 moves from train index 0 to 99.
 
 | Collection | Train | Validation | Test |

@@ -1316,6 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.scenario is None or args.scenario.startswith("bench:"):
             return run_scenario(args)
         if (args.bench_set or args.bench_mode or args.bench_timeout is not None
+                or args.save_trajectory or args.save_failed_trajectory or args.trajectory_root is not None
                 or args.split or args.split_version or args.all or args.index is not None):
             parser.error("benchmark options require --scenario bench:NAME")
     if getattr(args, "localization_experiment", False):

@@ -412,6 +412,7 @@ class HarnessChat:
         self.controller = "robot-1"
         self._lock = threading.Lock()
         self._entries: list[_Entry] = []
+        self.benchmark_tools: list[tuple[int, dict]] | None = None
         self._next_id = 1
         self.agents: dict[str, _Agent] = {}
         self._seen_alerts: set[int] = set()
@@ -1074,6 +1075,8 @@ class HarnessChat:
     def _ingest(self, agent: _Agent, event: dict, last_text: str | None) -> str | None:
         kind = event.get("type")
         with self._lock:
+            if self.benchmark_tools is not None and agent.key == "robot" and kind in ("tool_call", "tool_result"):
+                self.benchmark_tools.append((time.monotonic_ns(), event))
             if kind == "session":
                 agent.session_id = event.get("sessionId") or agent.session_id
             elif kind == "text" and event.get("text", "").strip():

@@ -1,0 +1,599 @@
+"""Incremental, local-only import and validation of Steward daily trajectory bundles."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from fractions import Fraction
+from pathlib import Path
+
+import numpy as np
+
+from . import default_root
+from .annotation import annotate, require
+
+ROOT = default_root()
+VERSION = "steward.trajectory/3"
+SAVE_ZONE = timezone(timedelta(hours=8))
+GROUP_SALT = "steward.trajectory/1"
+SHARD_SIZE = 100
+SOURCES = [
+    "case.json",
+    "episode.json",
+    "eval.json",
+    "calibration.json",
+    "sensors.json",
+    "state0.npy",
+    "steps.jsonl",
+    "commands.jsonl",
+    "decisions.jsonl",
+    "replay.npz",
+]
+SPLITS = ("train", "validation", "test")
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def rows(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def emit(data, pretty=True):
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2 if pretty else None) + "\n"
+
+
+def as_lines(records):
+    return "".join(emit(r, False) for r in records)
+
+
+def write(path, text):
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def safe(value):
+    require(
+        isinstance(value, str) and re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,200}", value),
+        f"Invalid name for directory or file: {value!r}",
+    )
+    return value
+
+
+@contextmanager
+def locked(root):
+    root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def source(src, split, only):
+    archive = read(src / "manifest.json")
+    expected = {item["path"]: item["sha256"] for item in archive["files"]}
+    dirs = sorted(d for d in (src / "trajectories" / split).iterdir() if d.is_dir() and (not only or d.name in only))
+    require(dirs and (not only or set(only) == {d.name for d in dirs}), "no matching source runs")
+    for d in dirs:
+        for name in SOURCES:
+            p = d / name
+            require(
+                p.resolve().is_relative_to(src) and p.is_file() and expected.get(str(p.relative_to(src))) == sha(p),
+                f"missing or changed source {p}",
+            )
+        ep = read(d / "episode.json")
+        require(ep["split"] == split and ep["benchmark"] in ("libero", "robocasa"), "bad split or benchmark")
+        safe(ep["task"])
+        yield d, ep, archive["folder"]
+
+
+def metadata(d, ep, batch, uid, ordinal, saved_at):
+    ev, case = read(d / "eval.json"), read(d / "case.json")
+    require(
+        ep["task"] == ev["task"] == case["taskName"]
+        and ev["success"] == ep["success"]
+        and ev["success_step"] == ep["successStep"]
+        and ev["steps"] == ep["steps"]
+        and case["params"] == ep["params"]
+        and case["split"] == ep["split"]
+        and ev["lang"] == ep["instruction"]
+        and ev["official_comparable"],
+        "inconsistent episode metadata",
+    )
+    return build_metadata(
+        ep,
+        ev,
+        case["description"],
+        batch,
+        d.name,
+        uid,
+        ordinal,
+        saved_at,
+        read(d / "calibration.json"),
+        read(d / "sensors.json"),
+    )
+
+
+def build_metadata(ep, ev, description, batch, run, uid, ordinal, saved_at, cal, sensors):
+    """Use evaluator task identity and preserve native scene parameters."""
+    intrinsics = {c["id"]: c["intrinsics"] for c in sensors["cameras"]}
+    require(set(cal["views"]) == set(intrinsics), "missing camera calibration")
+    cameras = list(map(safe, intrinsics))
+    m = {
+        k: ep[k]
+        for k in (
+            "benchmark",
+            "split",
+            "index",
+            "task",
+            "instruction",
+            "model",
+            "version",
+            "calls",
+            "success",
+            "steps",
+            "seed",
+        )
+    }
+    m.update(
+        episode_id=uid,
+        ordinal=ordinal,
+        saved_at=saved_at,
+        batch=batch,
+        source_run=run,
+        description=description,
+        task_id=ev.get("task_id", ep["task"]),
+        robot=ev["body"],
+        success_step=ev["success_step"],
+        horizon_steps=ev["horizon_steps"],
+        control_freq=ev["control_freq"],
+        frames=ev["steps"] + 1,
+        cameras=cameras,
+        calibration={
+            "reference": cal["reference_camera"],
+            "axes": cal["camera_axes"],
+            "intrinsics": intrinsics,
+            "initial_camera_to_reference": {c: cal["views"][c]["camera_to_reference"] for c in cameras},
+        },
+    )
+    if ep["benchmark"] == "libero":
+        require(
+            int(ep["params"]["task-id"]) == ev["task_id"] and ev["init"] == int(ep["params"]["init"]),
+            "LIBERO identity mismatch",
+        )
+        m.update(suite=ev["suite"], init=ev["init"])
+    else:
+        require(int(ep["params"]["seed"]) == ev["seed"] == ep["seed"], "RoboCasa seed mismatch")
+        m.update(native_split=ev["split"], layout_id=ev["layout_id"], style_id=ev["style_id"])
+    return m
+
+
+def arrays(d, raw, commands, cameras):
+    """Store each numeric channel once. The only RGB channel is the per-view video."""
+    with np.load(d / "replay.npz", allow_pickle=False) as z:
+        require(list(z["camera"]) == cameras, "camera order mismatch")
+        a = {k: z[k] for k in ("action", "time_s", "tcp_xyz_wxyz", "success", "depth_mm")}
+    require(
+        [s["step"] for s in raw] == list(range(len(raw))) and raw[0]["action"] is None, "invalid control step numbers"
+    )
+    for k, values in [
+        ("action", [s["action"] for s in raw[1:]]),
+        ("time_s", [s["time"] for s in raw]),
+        ("tcp_xyz_wxyz", [s["tcp"]["p"] + s["tcp"]["q"] for s in raw]),
+        ("success", [s["success"] for s in raw]),
+    ]:
+        require(np.array_equal(a[k], values), f"raw and replay differ for {k}")
+    return add_state(a, d, raw, commands)
+
+
+def add_state(a, d, raw, commands):
+    """Keep the same control columns for live episodes and replay archives."""
+    names = list(raw[0]["joints"])
+    require(all(set(r["joints"]) == set(names) for r in raw), "inconsistent joint schema")
+    a.update(
+        state0=np.load(d / "state0.npy", allow_pickle=False),
+        joint_names=np.asarray(names),
+        joints=np.array([[r["joints"][k] for k in names] for r in raw]),
+        gripper_state=np.array([r["gripper"]["state"] or "" for r in raw]),
+        holding=np.array([r["gripper"]["holding"] for r in raw]),
+        finger_qpos=np.array([r["gripper"]["fingerQpos"] for r in raw]),
+        command_step=np.array([r["step"] for r in commands], dtype=np.int64),
+        command_json=np.array([json.dumps(r["command"], separators=(",", ":")) for r in commands]),
+    )
+    if "openingM" in raw[0]["gripper"]:
+        a["opening_m"] = np.array([r["gripper"]["openingM"] for r in raw])
+    return a
+
+
+def encode(rgb, m, out):
+    """Encode one ordered RGB video per camera."""
+    n, c, h, w, k = rgb.shape
+    require((n, c, k) == (m["frames"], len(m["cameras"]), 3) and rgb.dtype == np.uint8, "invalid video input")
+    for i, cam in enumerate(m["cameras"]):
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-filter_threads",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-s",
+                f"{w}x{h}",
+                "-framerate",
+                str(m["control_freq"]),
+                "-i",
+                "pipe:0",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-threads",
+                "2",
+                "-g",
+                str(m["control_freq"]),
+                "-preset",
+                "veryfast",
+                "-movflags",
+                "+faststart",
+                "-crf",
+                "12",
+                str(out / (cam + ".mp4")),
+            ],
+            input=rgb[:, i].tobytes(),
+            check=True,
+        )
+
+
+def from_source(d, m):
+    raw = rows(d / "steps.jsonl")
+    commands = rows(d / "commands.jsonl")
+    tree = annotate(m["episode_id"], read(d / "episode.json"), raw, commands, rows(d / "decisions.jsonl"))
+    return arrays(d, raw, commands, m["cameras"]), tree
+
+
+def save_minute():
+    """Record the local minute once, on first import."""
+    return datetime.now(SAVE_ZONE).isoformat(timespec="minutes")
+
+
+def entry(m):
+    """Derive the entire relative path from persistent fields, even on reindex."""
+    require(m["benchmark"] in ("libero", "robocasa") and m["split"] in SPLITS, "invalid dataset")
+    ds = m["benchmark"] + "_" + m["split"]
+    saved = datetime.fromisoformat(m["saved_at"])
+    require(
+        saved.tzinfo == SAVE_ZONE and saved.isoformat(timespec="minutes") == m["saved_at"],
+        "saved_at must be a minute in UTC+08:00",
+    )
+    uid = m["episode_id"]
+    require(re.fullmatch("[0-9a-f]{16}", uid), "invalid episode_id")
+    path = f"{ds}/{safe(m['task'])}/{saved:%Y%m%d-%H%M}_{uid}"
+    return dict(
+        path=path,
+        dataset=ds,
+        **{
+            k: m[k]
+            for k in (
+                "episode_id",
+                "ordinal",
+                "saved_at",
+                "task",
+                "task_id",
+                "seed",
+                "steps",
+                "success",
+                "batch",
+                "source_run",
+            )
+        },
+    )
+
+
+def scan(root):
+    metas = []
+    for ds in root.iterdir():
+        if not ds.is_dir() or ds.name.startswith("."):
+            continue
+        require(ds.name.rsplit("_", 1)[-1] in SPLITS and not ds.is_symlink(), f"unexpected folder {ds}")
+        for task in ds.iterdir():
+            if task.name.startswith("."):
+                continue
+            require(task.is_dir() and not task.is_symlink(), f"unexpected task path {task}")
+            for d in task.iterdir():
+                if d.name.startswith("."):
+                    continue
+                require(d.is_dir() and not d.is_symlink(), f"expected a timestamped episode directory at {d}")
+                m = read(d / "metadata.json")
+                require(root / entry(m)["path"] == d, f"unexpected directory name {d}")
+                metas.append(m)
+    for k in ["ordinal", "episode_id"]:
+        require(len({r[k] for r in metas}) == len(metas), "duplicate " + k)
+    require(len({key(r) for r in metas}) == len(metas), "duplicate source")
+    return sorted(metas, key=lambda x: x["ordinal"])
+
+
+def key(m):
+    return m["batch"], m["split"], m["source_run"]
+
+
+def index(root, records):
+    counts = Counter()
+    result = []
+    for m in records:
+        row = entry(m)
+        ds = row["dataset"]
+        row["shard"] = f"{ds}-{counts[ds] // SHARD_SIZE:05d}"
+        counts[ds] += 1
+        result.append(row)
+    return result
+
+
+def verify_episode(d, m, video=True):
+    cameras = m["cameras"]
+    expected = {"metadata.json", "annotations.json", "tool_calls.jsonl", "trajectory.npz"}
+    expected.update(safe(c) + ".mp4" for c in cameras)
+    require(
+        {p.name for p in d.iterdir()} == expected and all(p.is_file() and not p.is_symlink() for p in d.iterdir()),
+        f"unexpected or missing files {d}",
+    )
+    n = m["steps"]
+    require(m["frames"] == n + 1 and len(set(cameras)) == len(cameras), "invalid sizes")
+    require(m["success_step"] == (n if m["success"] else None), "success step differs from the verdict")
+    with np.load(d / "trajectory.npz", allow_pickle=False) as z:
+        require(z["action"].shape == (n, 7 if m["benchmark"] == "libero" else 12), "action size")
+        require(
+            z["tcp_xyz_wxyz"].shape == (n + 1, 7) and z["joints"].shape == (n + 1, len(z["joint_names"])),
+            "invalid trajectory size",
+        )
+        for k in ["holding", "gripper_state", "finger_qpos", "time_s", "success"]:
+            require(len(z[k]) == n + 1, "incomplete " + k)
+        require(np.allclose(np.diff(z["time_s"]), 1 / m["control_freq"]), "invalid time axis")
+        require(np.flatnonzero(z["success"]).tolist() == ([n] if m["success"] else []), "invalid success flags")
+        depth = z["depth_mm"]
+        require(depth.shape[:2] == (n + 1, len(cameras)) and depth.dtype == np.uint16, "invalid depth frames")
+        command_steps = z["command_step"]
+        require(
+            len(command_steps) == len(z["command_json"])
+            and np.all(np.diff(command_steps) >= 0)
+            and (not len(command_steps) or command_steps[-1] <= n),
+            "invalid commands",
+        )
+    t = read(d / "annotations.json")
+    require(t["episode_id"] == m["episode_id"], "wrong annotation")
+    nodes = {x["id"]: x for x in t["segments"]}
+    levels = ["task", "subtask", "skill", "primitive"]
+    covered = []
+    for level in levels:
+        cursor = 0
+        for s in t["segments"]:
+            if s["level"] != level:
+                continue
+            a, b = s["start_step"], s["end_step"]
+            require(a == cursor and a < b <= n, "overlap or gap in " + level)
+            cursor = b
+            if level == "task":
+                require(s["id"] == t["root"] and s["success"] == m["success"] and b == n, "invalid root")
+            else:
+                parent = nodes[s["parent_id"]]
+                require(
+                    parent["level"] == levels[levels.index(level) - 1]
+                    and parent["start_step"] <= a
+                    and b <= parent["end_step"]
+                    and s["id"] in parent["children"],
+                    "invalid parent",
+                )
+            if level == "primitive":
+                for row in s["command_rows"]:
+                    require(a <= command_steps[row] < b, "invalid command index")
+                    covered.append(row)
+        require(cursor == n, "incomplete " + level)
+    require(covered + t["terminal_command_rows"] == list(range(len(command_steps))), "command alignment")
+    calls = rows(d / "tool_calls.jsonl")
+    require(len(t["tool_events"]) == len(calls), "wrong number of calls")
+    for i, event in enumerate(t["tool_events"]):
+        require(event["row"] == i and 0 <= event["start_step"] <= event["end_step"] <= n, "invalid tool event")
+    by_call = {r["call"]: (r, t["tool_events"][i]) for i, r in enumerate(calls)}
+    for s in nodes.values():
+        if s["level"] == "subtask":
+            if t.get("method") == "observed_commands":
+                for row in s["tool_rows"]:
+                    require(0 <= row < len(calls), "invalid tool row")
+                    timing = t["tool_events"][row]
+                    require(
+                        timing["start_step"] <= s["start_step"] < s["end_step"] <= timing["end_step"],
+                        "tool timing differs from the subtask",
+                    )
+                continue
+            plan, _ = by_call[s["plan_call"]]
+            call, event = by_call[s["execute_call"]]
+            require(
+                plan["tool"] == "Plan"
+                and call["tool"] == "Execute"
+                and event["start_step"] == s["start_step"]
+                and event["end_step"] == s["end_step"],
+                "bad tool link",
+            )
+    if video:
+        for c in cameras:
+            v = json.loads(
+                subprocess.check_output(
+                    [
+                        "ffprobe",
+                        "-v",
+                        "error",
+                        "-threads",
+                        "1",
+                        "-count_frames",
+                        "-select_streams",
+                        "v:0",
+                        "-show_entries",
+                        "stream=nb_read_frames,width,height,r_frame_rate",
+                        "-of",
+                        "json",
+                        str(d / (c + ".mp4")),
+                    ]
+                )
+            )["streams"][0]
+            require(
+                int(v["nb_read_frames"]) == n + 1
+                and Fraction(v["r_frame_rate"]) == m["control_freq"]
+                and (v["height"], v["width"]) == depth.shape[2:],
+                f"unsynced camera {c}",
+            )
+
+
+def store_episode(d, m, out):
+    a, tree = from_source(d, m)
+    write(out / "metadata.json", emit(m))
+    write(out / "annotations.json", emit(tree))
+    np.savez_compressed(out / "trajectory.npz", **a)
+    shutil.copyfile(d / "decisions.jsonl", out / "tool_calls.jsonl")
+    with np.load(d / "replay.npz", allow_pickle=False) as z:
+        encode(z["rgb"], m, out)
+    verify_episode(out, m)
+
+
+def compare_source(d, m, p):
+    require(read(p / "metadata.json") == m, "metadata changed")
+    require(sha(d / "decisions.jsonl") == sha(p / "tool_calls.jsonl"), "tool calls changed")
+    a, tree = from_source(d, m)
+    require(tree == read(p / "annotations.json"), "annotation changed")
+    with np.load(p / "trajectory.npz", allow_pickle=False) as data:
+        require(
+            set(data.files) == set(a) and all(np.array_equal(data[k], v) for k, v in a.items()), "trajectory changed"
+        )
+
+
+def ingest(root, args):
+    records = scan(root)
+    seen = {key(r): r for r in records}
+    ordinal = max((r["ordinal"] for r in records), default=0)
+    added = skipped = 0
+    try:
+        for d, ep, batch in source(args.source.resolve(), args.split, args.run):
+            old = seen.get((batch, args.split, d.name))
+            if old:
+                m = metadata(d, ep, batch, old["episode_id"], old["ordinal"], old["saved_at"])
+                path = root / entry(old)["path"]
+                compare_source(d, m, path)
+                verify_episode(path, m, video=False)
+                skipped += 1
+                continue
+            m = metadata(d, ep, batch, uuid.uuid4().hex[:16], ordinal + 1, save_minute())
+            dst = root / entry(m)["path"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".stage-", dir=dst.parent) as tmp:
+                stage = Path(tmp)
+                store_episode(d, m, stage)
+                require(not dst.exists(), f"episode ID collision {dst}")
+                stage.rename(dst)
+            ordinal += 1
+            added += 1
+    finally:
+        write(root / "manifest.jsonl", as_lines(index(root, scan(root))))
+    print("new", added, "unchanged", skipped)
+
+
+def verify(root):
+    records = scan(root)
+    require(records and rows(root / "manifest.jsonl") == index(root, records), "manifest mismatch")
+    for m in records:
+        verify_episode(root / entry(m)["path"], m)
+    print(
+        "Verified",
+        len(records),
+        "episodes,",
+        sum(m["steps"] for m in records),
+        "actions,",
+        sum(len(m["cameras"]) for m in records),
+        "camera videos",
+    )
+
+
+def select(root, args):
+    require(0 <= args.fraction <= 1, "invalid fraction")
+    records = scan(root)
+    for m, row in zip(records, index(root, records)):
+        if args.dataset and args.dataset != row["dataset"]:
+            continue
+        if args.batch and args.batch != row["batch"]:
+            continue
+        if row["ordinal"] <= args.after:
+            continue
+        if args.shard and row["shard"] != args.shard:
+            continue
+        if args.partition:
+            if m["split"] != "train":
+                continue
+            group = fingerprint([m["benchmark"], m.get("suite"), m["task"]])
+            held = int(fingerprint([args.salt, group])[:16], 16) < int(args.fraction * 2**64)
+            if held != (args.partition == "holdout"):
+                continue
+        print(emit(row, False), end="")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--root", type=Path, default=ROOT)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    add = sub.add_parser("ingest")
+    add.add_argument("--source", type=Path, required=True)
+    add.add_argument("--split", choices=SPLITS, default="train")
+    add.add_argument("--run", action="append", help="source run id, e.g. libero-2, repeatable")
+    sub.add_parser("verify")
+    sub.add_parser("index")
+    s = sub.add_parser("select")
+    s.add_argument("--dataset")
+    s.add_argument("--after", type=int, default=0)
+    s.add_argument("--shard")
+    s.add_argument("--batch")
+    s.add_argument("--partition", choices=["fit", "holdout"])
+    s.add_argument("--fraction", type=float, default=0.2)
+    s.add_argument("--salt", default=GROUP_SALT)
+    args = ap.parse_args()
+    root = args.root.resolve()
+    with locked(root):
+        if args.cmd == "ingest":
+            ingest(root, args)
+        if args.cmd == "verify":
+            verify(root)
+        if args.cmd == "index":
+            write(root / "manifest.jsonl", as_lines(index(root, scan(root))))
+        if args.cmd == "select":
+            select(root, args)
+
+
+if __name__ == "__main__":
+    main()

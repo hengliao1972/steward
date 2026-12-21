@@ -204,6 +204,8 @@
   .benchFields input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
   .benchFields select, .benchFields input { display: block; font-family: inherit; font-size: 14px; width: 100%; height: 34px; margin-top: 4px; }
   .benchFields button { height: 34px; }
+  #benchSaveLabel, #benchSaveFailedLabel { flex: none; display: flex; align-items: center; gap: 6px; height: 34px; color: var(--text); }
+  #benchSave, #benchSaveFailed { width: 16px; height: 16px; margin: 0; accent-color: var(--gt); }
   #benchLoad:enabled { color: var(--gt); border-color: var(--gt); }
   #benchHint, #benchResult { overflow-wrap: anywhere; margin-top: 8px; color: var(--muted); font-size: 13px; }
   #benchResult:not(:empty) { color: var(--text); }
@@ -282,6 +284,8 @@
       <label class="benchScene">场景实例<select id="benchInstance" disabled></select></label>
     </div>
     <button id="benchLoad" disabled>加载场景</button>
+    <label id="benchSaveLabel" hidden><input type="checkbox" id="benchSave" autocomplete="off">保存成功轨迹</label>
+    <label id="benchSaveFailedLabel" hidden><input type="checkbox" id="benchSaveFailed" autocomplete="off">同时保存失败轨迹</label>
     <button id="benchAgent" hidden>运行任务</button>
     <button id="benchStop" hidden>停止任务</button>
     <button id="benchRefresh" title="重新读取场景目录">刷新目录</button>
@@ -2309,6 +2313,13 @@ function scenePicker() {
     agent.hidden = (running() && matches() && !continuePreview()) || !group.value || world()
       || (data?.requiresLinux === true && !current()?.nativeAgent) || current()?.portOnly === true;
     agent.disabled = Boolean(busy || (blocked && !continuePreview()));
+    const recordable = ['libero', 'robocasa'].includes(group.value);
+    $('benchSaveLabel').hidden = !recordable || agent.hidden;
+    $('benchSave').disabled = agent.disabled || agent.hidden;
+    if (!recordable) $('benchSave').checked = false;
+    $('benchSaveFailedLabel').hidden = $('benchSaveLabel').hidden || !$('benchSave').checked;
+    $('benchSaveFailed').disabled = $('benchSave').disabled || !$('benchSave').checked;
+    if (!$('benchSave').checked) $('benchSaveFailed').checked = false;
     refreshButton.disabled = busy;
     $('benchStop').hidden = !running();
     $('benchStop').disabled = busy;
@@ -2366,7 +2377,9 @@ function scenePicker() {
     fill(scene, items.length ? '选择场景 ID（' + items.length + '）' : '选择场景 ID', items);
     describe();
   }
+  $('benchSave').onchange = buttons;
   split.onchange = () => {
+    $('benchSave').checked = false;
     filter.value = '';
     $('benchFilterLabel').hidden = entries().length < 50;
     showScenes();
@@ -2445,6 +2458,9 @@ function scenePicker() {
     else feedback([job.benchmark, job.split, '#' + job.index,
       job.task, states[job.status] || job.status, job.phase,
       job.horizon && (job.steps + '/' + job.horizon + ' 步'), job.elapsed && (job.elapsed + ' 秒'),
+      job.trajectory?.status === 'saved' && '轨迹已保存到 ' + job.trajectory.path,
+      job.trajectory?.status === 'skipped' && '未保存轨迹',
+      job.trajectory?.status === 'error' && '轨迹保存失败，请检查运行日志',
       job.error].filter(Boolean).join(' · '));
     if (running()) timer = setTimeout(checkRun, job.phase ? 1000 : 2000);
   }
@@ -2471,6 +2487,10 @@ function scenePicker() {
       } else {
         const request = action === 'stop' ? {} : { benchmark: group.value, split: split.value,
           index: row.index, revision: data.revision, mode: action };
+        if (action === 'agent' && !$('benchSaveLabel').hidden && $('benchSave').checked) {
+          request.saveTrajectory = true;
+          if ($('benchSaveFailed').checked) request.saveFailedTrajectory = true;
+        }
         feedback(action === 'stop' ? '正在停止…' : '正在启动…');
         renderRun(await api('POST', '/console/benchmark/' + (action === 'stop' ? 'stop' : 'run'), request));
       }

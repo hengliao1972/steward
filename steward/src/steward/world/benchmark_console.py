@@ -62,13 +62,20 @@ class BenchmarkConsole:
     def start(self, selection):
         """Revalidate the browser selection before starting one fixed CLI command."""
         keys = {"benchmark", "split", "index", "mode", "revision"}
-        if not isinstance(selection, dict) or set(selection) != keys:
+        allowed = keys | {"saveTrajectory", "saveFailedTrajectory"}
+        if not isinstance(selection, dict) or not keys <= selection.keys() <= allowed:
             raise HttpError(400, "请选择一个 benchmark 场景")
         name, split, index, mode = (selection[k] for k in ("benchmark", "split", "index", "mode"))
         if (not isinstance(name, str) or name == "steward" or split not in benchmark.SPLITS
                 or type(index) is not int or index < 0 or mode not in ("smoke", "agent", "preview")
                 or (mode == "preview" and name != "metaworld")):
             raise HttpError(400, "无效的 benchmark、划分、场景 ID 或运行模式")
+        save = selection.get("saveTrajectory", False)
+        if type(save) is not bool or (save and (mode != "agent" or name not in benchmark.RECORDABLE)):
+            raise HttpError(400, "仅 LIBERO 和 RoboCasa 的运行任务模式支持保存轨迹")
+        save_failed = selection.get("saveFailedTrajectory", False)
+        if type(save_failed) is not bool or (save_failed and not save):
+            raise HttpError(400, "保存失败轨迹需要同时开启保存成功轨迹")
         catalog = self.catalog()
         if selection["revision"] != catalog["revision"]:
             raise HttpError(409, "数据集划分已变化，请刷新目录后重新选择")
@@ -84,10 +91,14 @@ class BenchmarkConsole:
             raise HttpError(409, "本机运行 MetaWorld 需安装 robot-1 的 Ego 配置，其他外部任务需 Linux")
         args = [sys.executable, "-m", "steward.cli", "--root", str(self.root), "up", "--scenario",
                 "bench:" + name, "--split", split, "--index", str(index), "--bench-mode", mode, "--api-port", "0"]
+        if save:
+            args.append("--save-trajectory")
+        if save_failed:
+            args.append("--save-failed-trajectory")
         with self._lock:
             self._poll()
             resume = (native and self._preview_url and self._state["mode"] == "preview"
-                      and all(self._state[k] == v for k, v in selection.items() if k != "mode"))
+                      and all(self._state[k] == v for k, v in selection.items() if k in keys and k != "mode"))
             if self._closed or (self._process is not None and not resume):
                 raise HttpError(409, "已有 benchmark 任务运行中或控制台正在关闭")
             try:
@@ -335,6 +346,8 @@ class BenchmarkConsole:
                     continue
                 if isinstance(row, dict) and row.get("scenario") == "bench:" + state["benchmark"]:
                     state["status"] = row.get("status", state["status"])
+                    if "trajectory" in row:
+                        state["trajectory"] = row["trajectory"]
                     if row.get("error"):
                         state["error"] = str(row["error"])[:500]
         self._state = state
