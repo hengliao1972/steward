@@ -18,8 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
-from . import default_root
-from .annotation import annotate, require
+from . import LIBERO_FAMILY, default_root
+from .annotation import align_tools, annotate, observed, require
 
 ROOT = default_root()
 VERSION = "steward.trajectory/3"
@@ -108,8 +108,8 @@ def source(src, split, only):
                 f"missing or changed source {p}",
             )
         ep = read(d / "episode.json")
-        require(ep["split"] == split and ep["benchmark"] in ("libero", "robocasa"), "bad split or benchmark")
-        safe(ep["task"])
+        require(ep["split"] == split, "bad split")
+        safe(ep["benchmark"])
         yield d, ep, archive["folder"]
 
 
@@ -143,7 +143,13 @@ def metadata(d, ep, batch, uid, ordinal, saved_at):
 def build_metadata(ep, ev, description, batch, run, uid, ordinal, saved_at, cal, sensors):
     """Use evaluator task identity and preserve native scene parameters."""
     intrinsics = {c["id"]: c["intrinsics"] for c in sensors["cameras"]}
-    require(set(cal["views"]) == set(intrinsics), "missing camera calibration")
+    require(
+        intrinsics
+        and len(intrinsics) == len(sensors["cameras"])
+        and set(cal["views"]) == set(intrinsics)
+        and cal["reference_camera"] in intrinsics,
+        "missing camera calibration",
+    )
     cameras = list(map(safe, intrinsics))
     m = {
         k: ep[k]
@@ -182,15 +188,17 @@ def build_metadata(ep, ev, description, batch, run, uid, ordinal, saved_at, cal,
             "initial_camera_to_reference": {c: cal["views"][c]["camera_to_reference"] for c in cameras},
         },
     )
-    if ep["benchmark"] == "libero":
+    if ep["benchmark"] in LIBERO_FAMILY:
         require(
             int(ep["params"]["task-id"]) == ev["task_id"] and ev["init"] == int(ep["params"]["init"]),
             "LIBERO identity mismatch",
         )
         m.update(suite=ev["suite"], init=ev["init"])
-    else:
+    elif ep["benchmark"] == "robocasa":
         require(int(ep["params"]["seed"]) == ev["seed"] == ep["seed"], "RoboCasa seed mismatch")
         m.update(native_split=ev["split"], layout_id=ev["layout_id"], style_id=ev["style_id"])
+    else:
+        m["params"] = ep["params"]
     return m
 
 
@@ -216,26 +224,36 @@ def add_state(a, d, raw, commands):
     """Keep the same control columns for live episodes and replay archives."""
     names = list(raw[0]["joints"])
     require(all(set(r["joints"]) == set(names) for r in raw), "inconsistent joint schema")
+    if (d / "state0.npy").is_file():
+        a["state0"] = np.load(d / "state0.npy", allow_pickle=False)
+    grips = [r["gripper"] for r in raw]
     a.update(
-        state0=np.load(d / "state0.npy", allow_pickle=False),
         joint_names=np.asarray(names),
         joints=np.array([[r["joints"][k] for k in names] for r in raw]),
-        gripper_state=np.array([r["gripper"]["state"] or "" for r in raw]),
-        holding=np.array([r["gripper"]["holding"] for r in raw]),
-        finger_qpos=np.array([r["gripper"]["fingerQpos"] for r in raw]),
         command_step=np.array([r["step"] for r in commands], dtype=np.int64),
         command_json=np.array([json.dumps(r["command"], separators=(",", ":")) for r in commands]),
     )
-    if "openingM" in raw[0]["gripper"]:
-        a["opening_m"] = np.array([r["gripper"]["openingM"] for r in raw])
+    if any(grips):
+        a["gripper_state"] = np.array([g.get("state") or "" for g in grips])
+    for key, column in (("holding", "holding"), ("fingerQpos", "finger_qpos"), ("openingM", "opening_m")):
+        if all(g.get(key) is not None for g in grips):
+            a[column] = np.array([g[key] for g in grips])
+    for key in ("grippers", "endpose"):
+        if any(r.get(key) for r in raw):
+            a[key + "_json"] = np.array([json.dumps(r.get(key), separators=(",", ":")) for r in raw])
     return a
 
 
+def video_rate(m):
+    return Fraction(m["control_freq"]).limit_denominator(1000)
+
+
 def encode(rgb, m, out):
-    """Encode one ordered RGB video per camera."""
-    n, c, h, w, k = rgb.shape
-    require((n, c, k) == (m["frames"], len(m["cameras"]), 3) and rgb.dtype == np.uint8, "invalid video input")
+    """Preserve each camera's own resolution and frame order."""
     for i, cam in enumerate(m["cameras"]):
+        video = rgb[cam] if isinstance(rgb, dict) else rgb[:, i]
+        n, h, w, k = video.shape
+        require((n, k) == (m["frames"], 3) and video.dtype == np.uint8, "invalid video input")
         subprocess.run(
             [
                 "ffmpeg",
@@ -251,18 +269,18 @@ def encode(rgb, m, out):
                 "-s",
                 f"{w}x{h}",
                 "-framerate",
-                str(m["control_freq"]),
+                str(video_rate(m)),
                 "-i",
                 "pipe:0",
                 "-an",
                 "-c:v",
                 "libx264",
                 "-pix_fmt",
-                "yuv420p",
+                "yuv420p" if h % 2 == w % 2 == 0 else "yuv444p",
                 "-threads",
                 "2",
                 "-g",
-                str(m["control_freq"]),
+                str(max(1, round(m["control_freq"]))),
                 "-preset",
                 "veryfast",
                 "-movflags",
@@ -271,7 +289,7 @@ def encode(rgb, m, out):
                 "12",
                 str(out / (cam + ".mp4")),
             ],
-            input=rgb[:, i].tobytes(),
+            input=memoryview(video).cast("B") if video.flags.c_contiguous else video.tobytes(),
             check=True,
         )
 
@@ -279,7 +297,12 @@ def encode(rgb, m, out):
 def from_source(d, m):
     raw = rows(d / "steps.jsonl")
     commands = rows(d / "commands.jsonl")
-    tree = annotate(m["episode_id"], read(d / "episode.json"), raw, commands, rows(d / "decisions.jsonl"))
+    ep, calls = read(d / "episode.json"), rows(d / "decisions.jsonl")
+    if m["benchmark"] in ("libero", "robocasa"):
+        tree = annotate(m["episode_id"], ep, raw, commands, calls)
+    else:
+        events, _ = align_tools(calls, raw)
+        tree = observed(m["episode_id"], ep, raw, commands, calls, events)
     return arrays(d, raw, commands, m["cameras"]), tree
 
 
@@ -290,8 +313,8 @@ def save_minute():
 
 def entry(m):
     """Derive the entire relative path from persistent fields, even on reindex."""
-    require(m["benchmark"] in ("libero", "robocasa") and m["split"] in SPLITS, "invalid dataset")
-    ds = m["benchmark"] + "_" + m["split"]
+    require(m["split"] in SPLITS, "invalid dataset")
+    ds = safe(m["benchmark"]) + "_" + m["split"]
     saved = datetime.fromisoformat(m["saved_at"])
     require(
         saved.tzinfo == SAVE_ZONE and saved.isoformat(timespec="minutes") == m["saved_at"],
@@ -299,7 +322,12 @@ def entry(m):
     )
     uid = m["episode_id"]
     require(re.fullmatch("[0-9a-f]{16}", uid), "invalid episode_id")
-    path = f"{ds}/{safe(m['task'])}/{saved:%Y%m%d-%H%M}_{uid}"
+    task = m["task"]
+    require(isinstance(task, str) and task, "missing task")
+    if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,200}", task):
+        prefix = re.sub("[^a-zA-Z0-9_-]+", "-", task).strip("-_")[:160] or "task"
+        task = prefix + "-" + fingerprint(task)[:12]
+    path = f"{ds}/{safe(task)}/{saved:%Y%m%d-%H%M}_{uid}"
     return dict(
         path=path,
         dataset=ds,
@@ -372,17 +400,47 @@ def verify_episode(d, m, video=True):
     require(m["frames"] == n + 1 and len(set(cameras)) == len(cameras), "invalid sizes")
     require(m["success_step"] == (n if m["success"] else None), "success step differs from the verdict")
     with np.load(d / "trajectory.npz", allow_pickle=False) as z:
-        require(z["action"].shape == (n, 7 if m["benchmark"] == "libero" else 12), "action size")
+        action = z["action"]
+        width = m.get("action_dim")
+        if m["benchmark"] in LIBERO_FAMILY:
+            require(width in (None, 7), "action size")
+            width = 7
+        elif m["benchmark"] == "robocasa" and width is None:
+            width = 12
         require(
-            z["tcp_xyz_wxyz"].shape == (n + 1, 7) and z["joints"].shape == (n + 1, len(z["joint_names"])),
-            "invalid trajectory size",
+            action.ndim == 2
+            and action.shape[0] == n
+            and action.shape[1] > 0
+            and width in (None, action.shape[1])
+            and np.isfinite(action).all(),
+            "action size",
         )
-        for k in ["holding", "gripper_state", "finger_qpos", "time_s", "success"]:
-            require(len(z[k]) == n + 1, "incomplete " + k)
-        require(np.allclose(np.diff(z["time_s"]), 1 / m["control_freq"]), "invalid time axis")
+        if "action_channels" in m:
+            require(sum(m["action_channels"].values()) == width, "action channels")
+        if m.get("initial_state_source") == "state0.npy":
+            require("state0" in z, "missing initial state")
+        require(z["joints"].shape == (n + 1, len(z["joint_names"])), "invalid trajectory size")
+        if "tcp_xyz_wxyz" in z or "state_columns" not in m:
+            require(z["tcp_xyz_wxyz"].shape == (n + 1, 7), "invalid TCP size")
+        for k in m.get("state_columns", ["holding", "gripper_state", "finger_qpos"]) + ["time_s", "success"]:
+            require(k in z and len(z[k]) == n + 1, "incomplete " + k)
+        times = np.diff(z["time_s"])
+        require(np.all(np.isfinite(times) & (times > 0)) and m["control_freq"] > 0, "invalid time axis")
+        if m.get("timing") != "variable":
+            require(np.allclose(times, 1 / m["control_freq"]), "invalid time axis")
         require(np.flatnonzero(z["success"]).tolist() == ([n] if m["success"] else []), "invalid success flags")
-        depth = z["depth_mm"]
-        require(depth.shape[:2] == (n + 1, len(cameras)) and depth.dtype == np.uint16, "invalid depth frames")
+        sizes = {}
+        if "depth_keys" not in m:
+            depth = z["depth_mm"]
+            require(
+                depth.ndim == 4 and depth.shape[:2] == (n + 1, len(cameras)) and depth.dtype == np.uint16,
+                "invalid depth frames",
+            )
+        for i, cam in enumerate(cameras):
+            view = z[m["depth_keys"][cam]] if "depth_keys" in m else depth[:, i]
+            intr = m["calibration"]["intrinsics"][cam]
+            sizes[cam] = (intr["height"], intr["width"])
+            require(view.shape == (n + 1, *sizes[cam]) and view.dtype == np.uint16, "invalid camera depth")
         command_steps = z["command_step"]
         require(
             len(command_steps) == len(z["command_json"])
@@ -468,8 +526,8 @@ def verify_episode(d, m, video=True):
             )["streams"][0]
             require(
                 int(v["nb_read_frames"]) == n + 1
-                and Fraction(v["r_frame_rate"]) == m["control_freq"]
-                and (v["height"], v["width"]) == depth.shape[2:],
+                and Fraction(v["r_frame_rate"]) == video_rate(m)
+                and (v["height"], v["width"]) == sizes[c],
                 f"unsynced camera {c}",
             )
 

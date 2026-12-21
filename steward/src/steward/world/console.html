@@ -2310,12 +2310,14 @@ function scenePicker() {
     load.hidden = running() && matches();
     load.disabled = Boolean(blocked);
     load.textContent = !group.value || world() ? '加载场景' : preview() ? '启动预览' : '场景自检';
-    agent.hidden = (running() && matches() && !continuePreview()) || !group.value || world()
-      || (data?.requiresLinux === true && !current()?.nativeAgent) || current()?.portOnly === true;
+    const port = current()?.portOnly === true;
+    const recordable = Boolean(group.value && !data?.requiresLinux && (!world() || selected()?.index !== undefined));
+    agent.textContent = port ? '启动端口录制' : world() ? '独立运行任务' : '运行任务';
+    agent.hidden = (running() && matches() && !continuePreview()) || !group.value || (world() && !recordable)
+      || (data?.requiresLinux === true && !current()?.nativeAgent) || (port && !$('benchSave').checked);
     agent.disabled = Boolean(busy || (blocked && !continuePreview()));
-    const recordable = ['libero', 'robocasa'].includes(group.value);
-    $('benchSaveLabel').hidden = !recordable || agent.hidden;
-    $('benchSave').disabled = agent.disabled || agent.hidden;
+    $('benchSaveLabel').hidden = !recordable || (running() && matches());
+    $('benchSave').disabled = agent.disabled || $('benchSaveLabel').hidden;
     if (!recordable) $('benchSave').checked = false;
     $('benchSaveFailedLabel').hidden = $('benchSaveLabel').hidden || !$('benchSave').checked;
     $('benchSaveFailed').disabled = $('benchSave').disabled || !$('benchSave').checked;
@@ -2458,6 +2460,7 @@ function scenePicker() {
     else feedback([job.benchmark, job.split, '#' + job.index,
       job.task, states[job.status] || job.status, job.phase,
       job.horizon && (job.steps + '/' + job.horizon + ' 步'), job.elapsed && (job.elapsed + ' 秒'),
+      running() && job.robot && '机器人端口 ' + job.robot,
       job.trajectory?.status === 'saved' && '轨迹已保存到 ' + job.trajectory.path,
       job.trajectory?.status === 'skipped' && '未保存轨迹',
       job.trajectory?.status === 'error' && '轨迹保存失败，请检查运行日志',
@@ -2479,7 +2482,7 @@ function scenePicker() {
     clearTimeout(timer);
     buttons();
     try {
-      if (action !== 'stop' && world()) {
+      if (action === 'smoke' && world()) {
         feedback('正在加载 ' + row.name + '…');
         const loaded = await loadWorld(row.name);
         describe();
@@ -2487,7 +2490,7 @@ function scenePicker() {
       } else {
         const request = action === 'stop' ? {} : { benchmark: group.value, split: split.value,
           index: row.index, revision: data.revision, mode: action };
-        if (action === 'agent' && !$('benchSaveLabel').hidden && $('benchSave').checked) {
+        if (['agent', 'serve'].includes(action) && !$('benchSaveLabel').hidden && $('benchSave').checked) {
           request.saveTrajectory = true;
           if ($('benchSaveFailed').checked) request.saveFailedTrajectory = true;
         }
@@ -2495,12 +2498,12 @@ function scenePicker() {
         renderRun(await api('POST', '/console/benchmark/' + (action === 'stop' ? 'stop' : 'run'), request));
       }
     } catch (e) {
-      if (!world() || action === 'stop') await checkRun();
+      if (!world() || action !== 'smoke') await checkRun();
       feedback(e.message);
     } finally { busy = false; buttons(); }
   }
   load.onclick = () => run(preview() ? 'preview' : 'smoke');
-  agent.onclick = () => run('agent');
+  agent.onclick = () => run(current()?.portOnly ? 'serve' : 'agent');
   $('benchStop').onclick = () => run('stop');
   refreshButton.onclick = readCatalog;
   return { readCatalog, renderTask, worldScenario };

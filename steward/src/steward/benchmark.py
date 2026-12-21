@@ -21,7 +21,7 @@ from urllib.request import urlopen
 
 from steward.benchmark_download import SPLIT_PATHS, DownloadCache, DownloadError, installation
 from steward.net import HttpError
-from steward.trajectory import SUPPORTED as RECORDABLE, default_root
+from steward.trajectory import default_root
 
 SPLITS = ("train", "validation", "test")
 
@@ -45,7 +45,7 @@ def add_options(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--split", choices=SPLITS, help="select a benchmark partition")
     _version_option(group)
     group.add_argument("--save-trajectory", action="store_true",
-                       help="save successful LIBERO or RoboCasa agent episodes with RGB-D, actions and labels (off by default)")
+                       help="save RGB-D and controls for successful split episodes (agent or port-only serve, off by default)")
     group.add_argument("--save-failed-trajectory", action="store_true",
                        help="also save scored, incomplete episodes with control steps (requires --save-trajectory, off by default)")
     group.add_argument("--trajectory-root", type=Path,
@@ -294,8 +294,11 @@ def _adapter(command, root, env, log):
                     os.killpg(proc.pid, signal.SIGKILL)
 
 
-def _score(out):
+def _score(out, *, initial=False):
     record = json.loads((out / "eval.json").read_text(encoding="utf-8"))
+    # SimplerEnv withholds success until its last control step.
+    if initial and isinstance(record, dict) and record.get("final") is False and "env_name" in record:
+        return record
     if not isinstance(record, dict) or not isinstance(record.get("success"), bool):
         raise BenchmarkError("missing boolean success in eval.json")
     return record
@@ -341,6 +344,15 @@ def _drive(args, proc, out, url, body, mode, capture=None):
             stack.callback(api.stop)
             info["egoApi"] = api.url
         print(json.dumps(info), flush=True)
+        if mode == "serve" and capture:
+            while True:
+                _check_alive(proc)
+                score = _score(out)
+                if not isinstance(score.get("horizon_steps"), int) or not isinstance(score.get("steps"), int):
+                    raise BenchmarkError("recording a robot port requires a step counter and horizon")
+                if score["success"] or score["steps"] >= score["horizon_steps"]:
+                    return {"status": "passed" if score["success"] else "incomplete", "eval": score}
+                time.sleep(.1)
         if mode != "agent":
             proc.wait()
             _check_alive(proc)
@@ -352,7 +364,7 @@ def _drive_agent(proc, out, api, config, stop=None, on_chat=None):
     from steward.world.chat import HarnessChat
 
     with ExitStack() as stack:
-        initial = _score(out)
+        initial = _score(out, initial=True)
         task = initial.get("lang") or initial.get("instruction")
         if not isinstance(task, str) or not task.strip():
             raise BenchmarkError("adapter did not supply an episode instruction")
@@ -386,6 +398,9 @@ def _drive_agent(proc, out, api, config, stop=None, on_chat=None):
                 chat.stop_turn("robot")
                 return {"status": "stopped", "sessionId": session}
     _check_alive(proc)
+    if initial.get("final") is False and "env_name" in initial:
+        # The SimplerEnv adapter publishes its final record when the port stops.
+        return {"status": "awaiting_score", "sessionId": session}
     score = _score(out)
     return {"status": "passed" if score["success"] else "incomplete", "sessionId": session, "eval": score}
 
@@ -435,11 +450,16 @@ def _episode(args, root, spec, out, result):
                 return {"status": "smoke_passed"}
             url = _connect(proc, out, port, body, timeout)
             outcome = _drive(args, proc, out, url, body, mode, capture)
+        if outcome["status"] == "awaiting_score":
+            score = _score(out)
+            if score.get("final") is not True:
+                raise BenchmarkError("missing final evaluator verdict")
+            outcome.update(status="passed" if score["success"] else "incomplete", eval=score)
         if capture is not None:
             save_failure = outcome["status"] == "incomplete" and args.save_failed_trajectory
             if outcome["status"] != "passed" and not save_failure:
                 outcome["trajectory"] = {"status": "skipped", "reason": outcome["status"]}
-            elif save_failure and outcome["eval"].get("steps") == 0:
+            elif save_failure and outcome["eval"].get("steps", outcome["eval"].get("take_action_cnt")) == 0:
                 outcome["trajectory"] = {"status": "skipped", "reason": "no_control_steps"}
             else:
                 try:
@@ -460,16 +480,16 @@ def run_scenario(args) -> int:
         if args.save_failed_trajectory and not args.save_trajectory:
             raise BenchmarkError("--save-failed-trajectory requires --save-trajectory")
         if args.save_trajectory:
-            if mode != "agent" or name not in RECORDABLE or not args.split or sys.platform != "linux":
-                raise BenchmarkError("--save-trajectory requires Linux, --scenario bench:libero or bench:robocasa, "
-                                     "--split and --bench-mode agent")
+            if mode not in ("agent", "serve") or not args.split or sys.platform != "linux":
+                raise BenchmarkError("--save-trajectory requires Linux, --split and --bench-mode agent "
+                                     "(serve for port-only benchmarks)")
             from steward.trajectory.live import check_dependencies
 
             check_dependencies()
         root, scenes, cache = _catalog(args)
         if args.split:
             rows = _select(root, scenes, args.split, name, cache.split_version if cache else args.split_version)
-            if args.all and name is None and mode == "agent" and rows[0]["splitVersion"] == "v2":
+            if args.all and name is None and mode == "agent" and (rows[0]["splitVersion"] == "v2" or args.save_trajectory):
                 rows = [row for row in rows if not scenes[row["scenario"].removeprefix("bench:")].get("port_only")]
                 if not rows:
                     raise BenchmarkError("no agent-enabled episodes in this split")
@@ -497,6 +517,8 @@ def run_scenario(args) -> int:
         for row in rows:
             name = row["scenario"].removeprefix("bench:")
             spec = scenes[name]
+            if args.save_trajectory and mode == "serve" and not spec.get("port_only"):
+                raise BenchmarkError("select --bench-mode agent to record this benchmark")
             if mode in ("agent", "ego") and spec.get("port_only"):
                 raise BenchmarkError(f"{row['scenario']} has no Ego body profile, select smoke or serve")
             if any(pair.partition("=")[0] in row.get("fixed", ()) for pair in args.bench_set or ()):

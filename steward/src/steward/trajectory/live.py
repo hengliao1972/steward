@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import dataset
+from . import LIBERO_FAMILY, dataset
 from .annotation import annotate, feedback, observed, require
 
 
@@ -27,11 +27,12 @@ def instrument(command, env, name, directory):
     args = command.copy()
     i = 2 if args[1:2] == ["-u"] else 1
     script = Path(args[i]).name if len(args) > i else ""
-    valid = (
-        name == "libero"
-        and (script == "libero_port.py" or (script == "planar_bridge.py" and args[i + 1 : i + 2] == ["libero_port"]))
-    ) or (name == "robocasa" and script == "robocasa_port.py")
-    require(valid, "--save-trajectory requires the standard LIBERO or RoboCasa Python port")
+    module = name.replace("-", "_") + "_port"
+    if name == "steward":
+        valid = script == "episode.py"
+    else:
+        valid = script == module + ".py" or (script == "planar_bridge.py" and args[i + 1 : i + 2] == [module])
+    require(valid, f"--save-trajectory requires the standard {name} Python port")
     args.insert(i, str(Path(__file__).with_name("port.py")))
     return args, env | {"STEWARD_CAPTURE_DIR": str(directory)}
 
@@ -148,43 +149,124 @@ def load_frames(path, dtype, shape):
     return np.memmap(path, dtype=dtype, mode="r", shape=shape)
 
 
-def publish(root, out, raw, run, capture):
-    """Validate a scored episode, then register it under the exclusive dataset lock."""
-    ev = run["eval"]
+def evaluation(run, frames):
+    """Map native evaluator counters to the recorded control intervals."""
+    ev, params, name = run["eval"], run["params"], run["benchmark"]
+    n = len(frames) - 1
+    count = ev.get("take_action_cnt") if name == "robotwin" else ev.get("steps")
+    official = ev.get("scored") if name == "steward" else ev.get("official_comparable")
     require(
-        isinstance(ev["success"], bool)
+        isinstance(ev.get("success"), bool)
         and run["status"] == ("passed" if ev["success"] else "incomplete")
-        and ev["official_comparable"] is True
-        and ev["steps"] > 0,
+        and official is True
+        and type(count) is int
+        and count > 0
+        and (name != "simplerenv" or ev.get("final") is True),
         "invalid official result",
     )
-    frames = dataset.rows(raw / "steps.jsonl")
-    commands = dataset.rows(raw / "commands.jsonl")
     require(
-        [f["step"] for f in frames] == list(range(ev["steps"] + 1)) and frames[0]["action"] is None,
+        n > 0
+        and (name == "steward" or n == count)
+        and [f["step"] for f in frames] == list(range(n + 1))
+        and frames[0]["action"] is None,
         "incomplete control trajectory",
     )
-    require(commands, "missing control commands")
-    require(ev["success_step"] == (ev["steps"] if ev["success"] else None), "success step differs from the verdict")
-    sensors = dataset.read(raw / "sensors.json")
-    calls, events, agent = capture.decisions(frames, ev["lang"])
-    name = run["benchmark"]
-    params = run["params"]
-    task = ev["task"]
-    if name == "libero":
-        require(params["suite"] == ev["suite"], "wrong LIBERO suite")
+    success_step = n if ev["success"] else None
+    if name in ("steward", "simplerenv", "robotwin"):
+        # SimplerEnv's intermediate success_now can change before its final verdict.
+        for f in frames:
+            f["success"] = f["step"] == success_step
     else:
-        require(params["task"] == task and params["split"] == ev["split"], "wrong RoboCasa scene")
+        require(ev["success_step"] == success_step, "success step differs from the verdict")
+    if name in LIBERO_FAMILY:
+        require(params["suite"] == ev["suite"], "wrong LIBERO suite")
+    elif name == "robocasa":
+        require(params["task"] == ev["task"] and params["split"] == ev["split"], "wrong RoboCasa scene")
+    elif name == "steward":
+        require(run["scenario"] == "bench:" + ev["scenario"], "wrong Steward scenario")
+    for k in ("task", "seed", "variant", "job", "track", "env", "key", "idx", "episode"):
+        field = "episode_idx" if name == "molmospaces" and k == "episode" else k
+        if k in params and field in ev:
+            require(str(params[k]) == str(ev[field]), f"wrong {name} selector: {k}")
+    times = np.diff([s["time"] for s in frames])
+    require(np.all(np.isfinite(times) & (times > 0)), "invalid time axis")
+    rate = ev.get("control_freq") or ev.get("control_hz") or round(1 / float(times.mean()), 6)
+    return dict(
+        ev,
+        task=ev.get("task") or ev.get("env_name") or ev.get("scenario"),
+        lang=ev.get("lang") or ev.get("instruction"),
+        body=ev.get("body") or run["body"],
+        steps=n,
+        success_step=success_step,
+        control_freq=rate,
+        horizon_steps=ev.get("horizon_steps", ev.get("step_lim", ev.get("max_steps"))),
+    )
+
+
+def actions(frames, meta):
+    vectors = [s["action"] for s in frames[1:]]
+    if isinstance(vectors[0], dict):
+        channels = {k: len(v) for k, v in vectors[0].items()}
+        require(all({k: len(v) for k, v in row.items()} == channels for row in vectors), "action channels changed")
+        meta["action_channels"] = channels
+        vectors = [[x for k in channels for x in row[k]] for row in vectors]
+    matrix = np.asarray(vectors, dtype=float)
+    require(matrix.ndim == 2 and matrix.shape[1] > 0 and np.isfinite(matrix).all(), "invalid control actions")
+    meta["action_dim"] = matrix.shape[1]
+    return matrix
+
+
+def pose(tcp):
+    if "rotation" in tcp:
+        from scipy.spatial.transform import Rotation
+
+        q = np.roll(Rotation.from_matrix(tcp["rotation"]).as_quat(), 1).tolist()
+    else:
+        q = tcp["q"]
+    return tcp["p"] + q
+
+
+def camera_data(raw, meta, arrays):
+    """Keep the shared depth tensor for uniform rigs and separate lossless arrays otherwise."""
+    rgb, depth = {}, {}
+    for i, camera in enumerate(meta["cameras"]):
+        intr = meta["calibration"]["intrinsics"][camera]
+        dims = (meta["frames"], intr["height"], intr["width"])
+        rgb[camera] = load_frames(raw / f"rgb-{i}.bin", np.uint8, (*dims, 3))
+        depth[camera] = load_frames(raw / f"depth-{i}.bin", np.uint16, dims)
+    if len({d.shape for d in depth.values()}) == 1:
+        arrays["depth_mm"] = np.stack(list(depth.values()), axis=1)
+    else:
+        meta["depth_keys"] = {cam: f"depth_mm_{i}" for i, cam in enumerate(depth)}
+        arrays.update({meta["depth_keys"][cam]: view for cam, view in depth.items()})
+    return rgb
+
+
+def publish(root, out, raw, run, capture):
+    """Validate a scored episode, then register it under the exclusive dataset lock."""
+    frames = dataset.rows(raw / "steps.jsonl")
+    ev = evaluation(run, frames)
+    commands = dataset.rows(raw / "commands.jsonl")
+    require(commands, "missing control commands")
+    sensors = dataset.read(raw / "sensors.json")
+    require(sensors["cameras"], "missing cameras")
+    if run["mode"] == "serve":
+        calls, events = [], []
+        agent = {"controller": "port", "version": None, "model": None, "calls": 0}
+    else:
+        calls, events, agent = capture.decisions(frames, ev["lang"])
+    name, params = run["benchmark"], run["params"]
+    seed = params.get("seed", params.get("init", ev.get("seed")))
     ep = dict(
         benchmark=name,
         split=run["split"],
         index=run["index"],
         params=params,
-        task=task,
+        task=ev["task"],
         instruction=ev["lang"],
         success=ev["success"],
         steps=ev["steps"],
-        seed=int(params.get("seed", params.get("init"))),
+        seed=int(seed) if seed is not None else None,
         **agent,
     )
     uid = uuid.uuid4().hex[:16]
@@ -200,25 +282,36 @@ def publish(root, out, raw, run, capture):
         dataset.read(raw / "calibration.json"),
         sensors,
     )
-    meta.update(controller=agent["controller"], capture="live", manifest_sha256=run["manifestSha256"])
-    camera = sensors["cameras"][0]["intrinsics"]
-    dims = (len(frames), len(meta["cameras"]), camera["height"], camera["width"])
-    depth = load_frames(raw / "depth.bin", np.uint16, dims)
-    rgb = load_frames(raw / "rgb.bin", np.uint8, (*dims, 3))
-    arrays = dataset.add_state(
-        {
-            "action": np.array([s["action"] for s in frames[1:]], dtype=float),
-            "time_s": np.array([s["time"] for s in frames]),
-            "tcp_xyz_wxyz": np.array([s["tcp"]["p"] + s["tcp"]["q"] for s in frames]),
-            "success": np.array([s["success"] for s in frames]),
-            "depth_mm": depth,
-        },
-        out,
-        frames,
-        commands,
+    meta.update(
+        controller=agent["controller"],
+        capture="live",
+        manifest_sha256=run["manifestSha256"],
+        split_version=run["splitVersion"],
+        scenario=run["scenario"],
+        params=params,
     )
+    if name in ("steward", "robotwin"):
+        meta["timing"] = "variable"
+        meta["action_source"] = "sampled_actuator_ctrl" if name == "steward" else "take_action"
+        meta["evaluator_steps"] = run["eval"].get("steps", run["eval"].get("take_action_cnt"))
+    arrays = dataset.add_state({}, out, frames, commands)
+    if all(s.get("tcp") for s in frames):
+        arrays["tcp_xyz_wxyz"] = np.array([pose(s["tcp"]) for s in frames])
+    meta["state_columns"] = sorted(set(arrays) - {"state0", "joint_names", "command_step", "command_json"})
+    meta["initial_state_source"] = "state0.npy" if "state0" in arrays else "joints[0]"
+    arrays.update(
+        action=actions(frames, meta),
+        time_s=np.array([s["time"] for s in frames]),
+        success=np.array([s["success"] for s in frames]),
+    )
+    rgb = camera_data(raw, meta, arrays)
     tree = None
-    if ep["success"] and agent["controller"] == "doro-bot" and any(c["tool"] == "Execute" for c in calls):
+    if (
+        name in ("libero", "robocasa")
+        and ep["success"]
+        and agent["controller"] == "doro-bot"
+        and any(c["tool"] == "Execute" for c in calls)
+    ):
         try:
             tree = annotate(uid, ep, frames, commands, calls)
         except ValueError:

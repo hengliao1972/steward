@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-SUPPORTED = ("libero", "robocasa")
+LIBERO_FAMILY = ("libero", "libero-plus", "libero-pro")
 
 
 def default_root() -> Path:

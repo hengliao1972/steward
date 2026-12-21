@@ -397,3 +397,312 @@ def test_console_accepts_only_boolean_opt_in_for_supported_agent_runs(tmp_path, 
             assert status["trajectory"]["path"] == "ok"
         else:
             assert "trajectory" not in status
+
+
+def adapters():
+    import tomllib
+    from pathlib import Path
+
+    project = Path(__file__).resolve().parents[1]
+    catalog = tomllib.loads((project / "config/examples/benchmark-scenes.toml").read_text())["scene"]
+    pins = json.loads((project / "src/steward/benchmark_downloads.json").read_text())
+    assert set(catalog) == set(pins["groups"])
+    return catalog | {
+        "steward": {
+            "port": ["python", "-u", "adapters/steward/episode.py", "puzzle-cat"],
+            "body": "steward-bot",
+            "params": {"seed": "0"},
+        }
+    }
+
+
+@pytest.mark.skipif(not shutil.which("ffprobe") or not shutil.which("ffmpeg"), reason="requires FFmpeg")
+@pytest.mark.parametrize("name,spec", adapters().items(), ids=list(adapters()))
+def test_catalog_recordings_preserve_native_actions_and_views(name, spec, tmp_path, monkeypatch):
+    """Exercise the adapter hooks, evaluator mapping, video encoding and index for every catalog entry."""
+    import numpy as np
+    from steward.trajectory import LIBERO_FAMILY, dataset, live
+    from steward.trajectory.port import Frames, Recording, TwinRecording
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    argv, env = live.instrument(spec["port"], {}, name, raw)
+    assert argv[:2] + argv[3:] == spec["port"]
+    monkeypatch.setenv("STEWARD_CAPTURE_DIR", env["STEWARD_CAPTURE_DIR"])
+    params = spec["params"]
+    width = {
+        "robocasa": 12,
+        "metaworld": 4,
+        "aloha": 14,
+        "robotwin": 14,
+        "calvin": 8,
+        "vlabench": 9,
+        "molmospaces": 8,
+        "maniskill3": 10,
+    }.get(name, 7)
+    cameras = {"head": (16, 16), "wrist": (12, 20) if name == "calvin" else (16, 16)}
+
+    class Port:
+        def __init__(self):
+            self.steps, self.t, self.success_step, self.success_now = 0, 0.0, None, False
+            self.robot = SimpleNamespace(apply_action=lambda x: None)
+            self.task = SimpleNamespace(_apply_action=lambda x: None)
+            self.env = SimpleNamespace(step=lambda x: None, eval_success=False)
+
+        def sensors(self):
+            return {"cameras": [{"id": c, "intrinsics": {"height": h, "width": w}} for c, (h, w) in cameras.items()]}
+
+        def kinematics(self):
+            return {
+                "reference_camera": "head",
+                "camera_axes": "opencv",
+                "views": {c: {"camera_to_reference": np.eye(4).tolist()} for c in cameras},
+            }
+
+        camera_calibration = kinematics
+
+        def proprioception(self):
+            body = {"joints": {"q": self.steps}}
+            if name in ("robotwin", "aloha"):
+                body.update(
+                    grippers={"L": {"state": "open"}, "R": {"state": "closed"}}, endpose={"left": [1], "right": [2]}
+                )
+            else:
+                body["gripper"] = {"state": "open", "holding": False}
+            return body
+
+        def image(self, cam):
+            return np.full((*cameras[cam], 3), self.steps, np.uint8), np.full(cameras[cam], 0.25)
+
+        def capture(self):
+            return {c: (self.image(c)[0], self.image(c)[1] * 1000) for c in cameras}
+
+        def _action(self):
+            return np.arange(width)
+
+        def _take(self, action):
+            self.advance()
+            return True
+
+        def _dump(self):
+            pass
+
+        def advance(self):
+            self.steps += 1
+            self.t += self.steps / 10 if name in ("robotwin", "steward") else 0.1
+            self.success_now = self.env.eval_success = self.steps == 2
+            self.success_step = 2 if self.success_now else None
+
+        def command(self, cmd):
+            for _ in range(2):
+                if name == "robotwin":
+                    self._take(np.arange(width))
+                    continue
+                if name == "calvin":
+                    self.robot.apply_action(((0, 1, 2), (3, 4, 5, 6), 7))
+                elif name == "aloha":
+                    self.env.step(np.arange(width))
+                elif name == "molmospaces":
+                    self.task._apply_action({"arm": np.arange(7), "gripper": [7]})
+                else:
+                    self._action()
+                self.advance()
+            self._dump()
+
+    capture = live.Capture()
+    capture.attach(SimpleNamespace(controller="robot-1"))
+    capture.events.append((time.monotonic_ns(), {"type": "tool_call", "callId": "c", "tool": "move"}))
+    cmd = {"joints": {"q": 2}}
+    if name == "steward":
+        bot = Port()
+        stream = Frames(bot.sensors(), bot.kinematics())
+        stream.record(0, bot.proprioception(), bot.capture().__getitem__, None, False)
+        stream.command(0, cmd)
+        for _ in range(2):
+            bot.advance()
+            stream.record(bot.t, bot.proprioception(), bot.capture().__getitem__, list(range(width)), False)
+    else:
+        mixin = TwinRecording if name == "robotwin" else Recording
+        bot = type("Recorded", (mixin, Port), {"port_name": name.replace("-", "_") + "_port"})()
+        bot.command(cmd)
+    capture.events.append((time.monotonic_ns(), {"type": "tool_result", "callId": "c", "status": "completed"}))
+    ev = {
+        "task": params.get("task", params.get("env", "pick / item")),
+        "success": True,
+        "steps": 2,
+        "success_step": 2,
+        "official_comparable": True,
+        "horizon_steps": 10,
+        "lang": "Pick up the object",
+        "body": spec["body"],
+    }
+    if name in LIBERO_FAMILY:
+        ev.update(suite=params["suite"], init=int(params["init"]), task_id=int(params["task-id"]), control_freq=10)
+    elif name == "robocasa":
+        ev.update(split=params["split"], seed=int(params["seed"]), layout_id=1, style_id=2, control_freq=10)
+    elif name == "steward":
+        ev = {"scenario": "puzzle-cat", "seed": 0, "scored": True, "success": True, "steps": 150, "lang": ev["lang"]}
+    elif name == "robotwin":
+        ev = {
+            "task": params["task"],
+            "instruction": ev["lang"],
+            "take_action_cnt": 2,
+            "step_lim": 10,
+            "success": True,
+            "official_comparable": True,
+            "embodiment": spec["body"],
+        }
+    elif name == "simplerenv":
+        ev = {
+            "env_name": "WidowX",
+            "lang": ev["lang"],
+            "max_steps": 10,
+            "control_hz": 10,
+            "steps": 2,
+            "final": True,
+            "official_comparable": True,
+            "success": True,
+        }
+    run = {
+        "benchmark": name,
+        "body": spec["body"],
+        "params": params,
+        "splitVersion": "v1" if name == "maniskill2" else "v2",
+        "split": "test" if spec.get("port_only") else "train",
+        "index": 0,
+        "status": "passed",
+        "eval": ev,
+        "mode": "serve" if spec.get("port_only") else "agent",
+        "manifestSha256": "abc",
+        "scenario": "bench:" + ev.get("scenario", name),
+    }
+    root = tmp_path / "dataset"
+    live.publish(root, tmp_path, raw, run, capture)
+    (row,) = dataset.rows(root / "manifest.jsonl")
+    folder = root / row["path"]
+    meta = dataset.read(folder / "metadata.json")
+    assert meta["params"] == params and meta["action_dim"] == width and meta["initial_state_source"] == "joints[0]"
+    assert row["dataset"] == name + "_" + run["split"] and row["success"]
+    assert len(dataset.rows(folder / "tool_calls.jsonl")) == (0 if name == "aloha" else 1)
+    with np.load(folder / "trajectory.npz", allow_pickle=False) as z:
+        np.testing.assert_array_equal(z["action"], [np.arange(width)] * 2)
+        assert z["success"].tolist() == [False, False, True]
+        if name == "calvin":
+            assert z[meta["depth_keys"]["wrist"]].shape == (3, 12, 20)
+        else:
+            assert z["depth_mm"][:, 0, 0, 0].tolist() == [250] * 3
+        if name in ("robotwin", "aloha"):
+            assert json.loads(z["grippers_json"][0])["L"]["state"] == "open"
+            assert json.loads(z["endpose_json"][0])["right"] == [2]
+        if name == "molmospaces":
+            assert meta["action_channels"] == {"arm": 7, "gripper": 1}
+        if name in ("robotwin", "steward"):
+            assert meta["timing"] == "variable" and meta["evaluator_steps"] == (150 if name == "steward" else 2)
+    with pytest.raises(ValueError, match="action size"):
+        dataset.verify_episode(folder, meta | {"action_dim": width + 1}, video=False)
+
+
+def test_simplerenv_waits_for_the_final_verdict(tmp_path):
+    from steward.trajectory import live
+
+    pending = {"env_name": "Example", "lang": "Pick", "final": False, "steps": 1}
+    (tmp_path / "eval.json").write_text(json.dumps(pending))
+    assert benchmark._score(tmp_path, initial=True)["lang"] == "Pick"
+    with pytest.raises(benchmark.BenchmarkError, match="boolean success"):
+        benchmark._score(tmp_path)
+    run = {
+        "benchmark": "simplerenv",
+        "params": {},
+        "status": "passed",
+        "eval": pending | {"success": True, "official_comparable": True},
+    }
+    with pytest.raises(ValueError, match="official result"):
+        live.evaluation(run, [])
+
+
+@pytest.mark.parametrize("success,steps", [(True, 2), (False, 10)])
+def test_port_recording_ends_on_success_or_horizon(success, steps, tmp_path, monkeypatch):
+    terminal = {"steps": steps, "horizon_steps": 10, "success": success}
+    monkeypatch.setattr(benchmark, "_score", Mock(side_effect=[dict(terminal, success=False, steps=0), terminal]))
+    proc = SimpleNamespace(poll=lambda: None)
+    result = benchmark._drive(None, proc, tmp_path, "http://127.0.0.1:1", "aloha", "serve", object())
+    assert result == {"status": "passed" if success else "incomplete", "eval": terminal}
+
+
+@pytest.mark.parametrize(
+    "group,scenario,mode",
+    [
+        ("steward", "puzzle-cat", "agent"),
+        ("aloha", "aloha", "serve"),
+        ("calvin", "calvin", "agent"),
+    ],
+)
+def test_console_routes_recordings_to_the_selected_port(tmp_path, monkeypatch, group, scenario, mode):
+    panel = BenchmarkConsole(tmp_path)
+    spec = {"splits": {"test": [{"name": scenario}]}, "portOnly": mode == "serve", "missing": []}
+    monkeypatch.setattr(panel, "catalog", lambda: {"groups": {group: spec}, "revision": "v2", "requiresLinux": False})
+    proc = Mock(returncode=None)
+    proc.poll.side_effect = lambda: proc.returncode
+
+    def launch(args, stdout, **kwargs):
+        assert args[args.index("--scenario") + 1] == "bench:" + scenario
+        assert args[args.index("--bench-mode") + 1] == mode and "--save-trajectory" in args
+        stdout.write(b'{"robot": "http://127.0.0.1:1234"}\n')
+        row = {"scenario": "bench:" + scenario, "status": "passed", "trajectory": {"status": "saved"}}
+        stdout.write((json.dumps(row) + "\n").encode())
+        stdout.flush()
+        return proc
+
+    monkeypatch.setattr(benchmark.subprocess, "Popen", launch)
+    panel.start(
+        {"benchmark": group, "split": "test", "index": 0, "mode": mode, "revision": "v2", "saveTrajectory": True}
+    )
+    if mode == "serve":
+        assert panel.status()["robot"] == "http://127.0.0.1:1234"
+    proc.returncode = 0
+    assert panel.status()["trajectory"]["status"] == "saved"
+
+
+def test_batch_recording_uses_the_catalog_and_skips_port_only_episodes(tmp_path, monkeypatch):
+    catalog = adapters()
+    rows = [
+        {
+            "scenario": "bench:" + name,
+            "benchmark": name,
+            "split": "test",
+            "index": 0,
+            "splitVersion": "v2",
+            "params": scene["params"],
+            "manifestSha256": "abc",
+        }
+        for name, scene in catalog.items()
+        if name in ("metaworld", "aloha", "calvin")
+    ]
+    monkeypatch.setattr(benchmark, "_catalog", lambda args: (tmp_path, catalog, None))
+    monkeypatch.setattr(benchmark, "_select", lambda *args: rows)
+    monkeypatch.setattr(benchmark, "_missing", lambda *args: [])
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+    started = []
+
+    def start(args, root, spec, out, row):
+        started.append((row["benchmark"], args.save_trajectory))
+        return 0
+
+    monkeypatch.setattr(benchmark, "_run_one", start)
+    rc = main(["--root", str(tmp_path), "up", "--split", "test", "--all", "--bench-mode", "agent", "--save-trajectory"])
+    assert rc == 0 and started == [("metaworld", True), ("calvin", True)]
+
+
+def test_world_initial_calibration_includes_wrist_cameras_on_moving_links():
+    import numpy as np
+    from steward.trajectory.port import WorldRecording
+
+    world = WorldRecording()
+    world.rid = "robot-1"
+    positions = {"head_camera": [2, 0, 1], "L_wrist_camera": [3, 0, 1], "R_wrist_camera": [2, 1, 1]}
+    data = SimpleNamespace(cam=lambda name: SimpleNamespace(xmat=np.eye(3), xpos=positions[name]))
+    world.sim = SimpleNamespace(data=data, robot_camera_name=lambda rid, name: name)
+    result = world._initial_calibration([{"id": k} for k in positions])
+    assert set(result["views"]) == set(positions)
+    assert result["views"]["L_wrist_camera"]["camera_to_reference"][0][3] == 1
+    assert result["views"]["R_wrist_camera"]["camera_to_reference"][1][3] == -1

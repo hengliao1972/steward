@@ -174,13 +174,22 @@ steward up --scenario bench:libero --bench-set task-id=2 --bench-set init=0
 steward up --scenario bench:libero --bench-mode ego --api-port 0 --segmentation-config ''
 ```
 
-Trajectory saving is off by default. On Linux, select **保存成功轨迹** in the console or add `--save-trajectory` to a LIBERO or RoboCasa run with `--bench-mode agent` and an explicit `--split`. Select one task with `--index` or the full split with `--all`. The recorder requires FFmpeg and ffprobe and captures RGB-D and controls at each step.
+Trajectory saving is off by default. On Linux, all partitioned benchmarks, including built-in Steward tasks, support recording with FFmpeg and ffprobe. Select **保存成功轨迹** and run a task in the console, or add `--save-trajectory` to `--bench-mode agent` with an explicit `--split`. Use `--index` for one task or `--all` for the split's agent-enabled tasks. Use `--split-version v1` for ManiSkill2. Unpartitioned scenes, previews and smoke tests do not record.
+
+ALOHA exposes only a robot port. Enable saving and select **启动端口录制** or use `--bench-mode serve`. Connect an external controller to the displayed loopback address. Recording ends on success or at the step limit. The port has no model tool events, so `tool_calls.jsonl` is empty.
+
+```sh
+steward up --scenario bench:metaworld --split train --index 0 --bench-mode agent --save-trajectory
+steward up --scenario bench:aloha --split test --index 0 --bench-mode serve --save-trajectory
+```
 
 To save failed attempts too, also select **同时保存失败轨迹** or add `--save-failed-trajectory` alongside `--save-trajectory`. This option is off by default. Only verified episodes with at least one control step and an official verdict are saved. Stopped runs and runtime errors are excluded. A saved failure keeps the `incomplete` verdict and nonzero exit code. Its index entry and metadata have `success=false`, and its metadata has `success_step=null`. Check `result.json` for the separate task verdict and `trajectory` status. An export error also returns a nonzero exit code.
 
 The default destination is `trajectory_dataset/<benchmark>_<split>/<task>/YYYYMMDD-HHMM_<id>/` in the checkout. Set `--trajectory-root PATH` to change it. The timestamp is the save minute in UTC+08:00. Each episode contains one MP4 per camera, `trajectory.npz`, `metadata.json`, `annotations.json` and `tool_calls.jsonl`. The metadata field `annotation_method` distinguishes reviewed Doro motion sequences from segments inferred from observed commands. Use `python -m steward.trajectory.dataset select --after 0` to read the index and `python -m steward.trajectory.dataset verify` to check the dataset.
 
-Read each line of `manifest.jsonl` as JSON. Resolve `path` relative to the dataset root and keep the last `ordinal` for incremental reads with `select --after`. Load `trajectory.npz` with `allow_pickle=False`. For T actions, each camera has T + 1 frames. Action k takes the robot from frame k to frame k + 1. The camera order in `metadata.json` matches the second axis of `depth_mm`. A segment `[a, b)` in `annotations.json` covers `action[a:b]` and frames a through b. Each `tool_events.row` is a zero-based line number in `tool_calls.jsonl`.
+Read each line of `manifest.jsonl` as JSON. Resolve `path` relative to the dataset root and keep the last `ordinal` for incremental reads with `select --after`. Load `trajectory.npz` with `allow_pickle=False`. For T actions, each camera has T + 1 frames. A segment `[a, b)` in `annotations.json` covers `action[a:b]` and frames a through b. Each `tool_events.row` is a zero-based line number in `tool_calls.jsonl`.
+
+Live recordings list `action_dim`, `state_columns` and `initial_state_source` in `metadata.json`. Equal-resolution cameras share the second axis of `depth_mm` in `cameras` order. For mixed resolutions, `depth_keys` maps each camera to its depth array in millimetres. RoboTwin records each accepted action. Built-in Steward tasks sample actuator controls when the simulation advances. Both use variable intervals. Align frames using `time_s`. Videos use the mean frame rate and `evaluator_steps` records the evaluator's own count.
 
 `--split train|validation|test` uses `config/benchmark-splits.v2.json` in the published catalog and on hosts with that file. A v1-only installation keeps using v1. To replay an old run, pass `--split-version v1` to both `benchmark list` and `up`. Check the recorded `manifestSha256` before reusing a zero-based `index`. For example, LIBERO Spatial task 5 moves from train index 0 to 99.
 

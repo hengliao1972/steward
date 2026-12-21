@@ -350,9 +350,11 @@ def observed_motion(group, start, end):
                 "gripper",
             )
         if any(key in cmd for key in ("tcp", "joints", "lift", "reach", "wrist_pitch", "wrist_roll", "wrist_yaw")):
+            if not start.get("tcp") or not end.get("tcp"):
+                return ("position_arm", "move_arm", "arm")
             dz = end["tcp"]["p"][2] - start["tcp"]["p"][2]
             direction = "raise" if dz > 0 else "lower" if dz < 0 else "move"
-            return ("transport" if start["gripper"]["holding"] else "position_arm", direction + "_tcp", "arm")
+            return ("transport" if start["gripper"].get("holding") else "position_arm", direction + "_tcp", "arm")
         if "base" in cmd:
             return ("position_base", "move_base" if any(cmd["base"]) else "stop_base", "base")
     return ("control", "maintain_control" if not group else "apply_command", "other")
@@ -414,9 +416,9 @@ def observed(uid, ep, steps, commands, calls, events):
             mid = add("skill", skill, items[0][4], items[-1][5], sub)
             for _, _, action, kind, x, y, cmdrows in items:
                 changes = [
-                    {"step": i, "holding": steps[i]["gripper"]["holding"]}
+                    {"step": i, "holding": steps[i]["gripper"].get("holding")}
                     for i in range(x + 1, y + 1)
-                    if steps[i]["gripper"]["holding"] != steps[i - 1]["gripper"]["holding"]
+                    if steps[i]["gripper"].get("holding") != steps[i - 1]["gripper"].get("holding")
                 ]
                 add(
                     "primitive",
@@ -427,8 +429,8 @@ def observed(uid, ep, steps, commands, calls, events):
                     command_kind=kind,
                     command_rows=cmdrows,
                     evidence={
-                        "holding_before": steps[x]["gripper"]["holding"],
-                        "holding_after": steps[y]["gripper"]["holding"],
+                        "holding_before": steps[x]["gripper"].get("holding"),
+                        "holding_after": steps[y]["gripper"].get("holding"),
                         "holding_changes": changes,
                         "task_success_at_end": steps[y]["success"],
                     },

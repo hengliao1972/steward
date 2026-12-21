@@ -462,7 +462,11 @@ test('the recording switches opt in to failures only for the selected benchmark 
   const selection = { splits: { train: [{ index: 0, params: { task: 'CloseDrawer' } }] }, missing: [] };
   context.confirm = () => true;
   context.api = async (method, path, body) => {
-    if (path === '/console/benchmarks') return { revision: 'v1', groups: { robocasa: selection, libero: selection } };
+    if (path === '/console/benchmarks') return { revision: 'v1', groups: {
+      robocasa: selection, libero: selection, calvin: selection,
+      aloha: { splits: { test: [{ index: 0, params: { task: 'transfer_cube' } }] }, missing: [], portOnly: true },
+      steward: { splits: { train: [{ name: 'puzzle-example', index: 0 }] }, missing: [] },
+    } };
     if (method === 'GET') return { status: 'idle' };
     calls.push(JSON.parse(JSON.stringify(body)));
     const status = body.saveFailedTrajectory ? 'incomplete' : 'passed';
@@ -504,6 +508,20 @@ test('the recording switches opt in to failures only for the selected benchmark 
   assert.equal($('benchSave').checked, false);
   assert.equal($('benchSaveFailed').checked, false);
   assert.equal($('benchSaveLabel').hidden, false);
+  for (const name of ['calvin', 'steward', 'aloha']) {
+    choose('benchGroup', name);
+    choose('benchSplit', name === 'aloha' ? 'test' : 'train');
+    choose('benchScene', '0');
+    assert.equal($('benchSaveLabel').hidden, false);
+    assert.equal($('benchSave').checked, false);
+    $('benchSave').checked = true;
+    $('benchSave').onchange();
+    assert.equal($('benchAgent').hidden, false);
+    await $('benchAgent').onclick();
+    assert.equal(calls.at(-1).benchmark, name);
+    assert.equal(calls.at(-1).mode, name === 'aloha' ? 'serve' : 'agent');
+    assert.equal(calls.at(-1).saveTrajectory, true);
+  }
 });
 
 test('Category counts group variants but launch the original split and scene index', async () => {
