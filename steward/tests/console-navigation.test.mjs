@@ -513,6 +513,7 @@ test('the recording switches opt in to failures only for the selected benchmark 
     choose('benchSplit', name === 'aloha' ? 'test' : 'train');
     choose('benchScene', '0');
     assert.equal($('benchSaveLabel').hidden, false);
+    if (name === 'aloha') assert.match($('benchHint').textContent, /启动端口录制.*外部控制器/);
     assert.equal($('benchSave').checked, false);
     $('benchSave').checked = true;
     $('benchSave').onchange();

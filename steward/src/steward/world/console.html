@@ -2311,7 +2311,8 @@ function scenePicker() {
     load.disabled = Boolean(blocked);
     load.textContent = !group.value || world() ? '加载场景' : preview() ? '启动预览' : '场景自检';
     const port = current()?.portOnly === true;
-    const recordable = Boolean(group.value && !data?.requiresLinux && (!world() || selected()?.index !== undefined));
+    const recordable = Boolean(group.value && !data?.requiresLinux && data?.recordingAvailable !== false
+      && (!world() || selected()?.index !== undefined));
     agent.textContent = port ? '启动端口录制' : world() ? '独立运行任务' : '运行任务';
     agent.hidden = (running() && matches() && !continuePreview()) || !group.value || (world() && !recordable)
       || (data?.requiresLinux === true && !current()?.nativeAgent) || (port && !$('benchSave').checked);
@@ -2359,7 +2360,9 @@ function scenePicker() {
     if (preview()) return '预览不调用模型，不计分。';
     if (data.requiresLinux) return '此外部仿真器需要 Linux。当前主机可以浏览任务。';
     if (current().missing.length) return '当前服务器缺少 ' + current().missing.join('、');
-    return current().portOnly ? '仅支持端口自检。' : '外部场景独立运行，自检不调用模型。';
+    if (current().portOnly) return data.recordingAvailable === false ? '端口录制需要 Linux。'
+      : '勾选保存成功轨迹后，可启动端口录制并连接外部控制器。';
+    return '外部场景独立运行，自检不调用模型。';
   }
   const hasFrames = () => job.snapshots || (running() && (job.mode === 'preview' || job.phase === 'phase1'));
   function describe() {

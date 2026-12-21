@@ -50,6 +50,7 @@ class BenchmarkConsole:
         """Resolve the same trusted installation and split definitions as the CLI."""
         try:
             catalog = benchmark.console_catalog()
+            catalog["recordingAvailable"] = sys.platform == "linux"
             group = catalog["groups"].get("metaworld")
             if group and group.get("preview") and catalog["requiresLinux"]:
                 cfg = self._chat
