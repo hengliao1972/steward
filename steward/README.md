@@ -150,6 +150,12 @@ Use `PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-compare --baseline-
 
 ## External benchmark scenarios
 
+Universal Ego gives live perception 10.5 seconds. A `perceptionStatus` of `busy` or `budgetExceeded` on `/ego/observe` or `/ego/candidates` means results may be cached or empty. During a motion, `/ego/summary`, `/ego/state` and `/skill/status` can return the last response with `snapshotBusy: true` or HTTP 503 if none is available. Retry before acting on stale data.
+
+Use `operator` and `anchors` to rank candidates by `between`, `beside`, `on` or `in`. Pass two entity IDs for `between` and one for the other relations. Send an array to `POST /ego/candidates` or comma-separated IDs to `GET /ego/query`. Check `spatialContext` for nearby objects and relative heights. If `requiresReobserve` is true, observe again before choosing a target.
+
+For deep containers, `place` can estimate the interior height. Use `into: false` for surface placement. A completed release can return `succeeded` with `verified: false` when the object is out of view. If retraction stalls, the skill reports `failed` unless a fresh observation confirms the placement. Check the gripper and the object’s position before retrying.
+
 In `/console`, the default **Benchmark** view lets you choose a benchmark, split and scene ID. Use this view for unpartitioned local scenes or when the split manifest differs from the published v2 manifest.
 
 To browse across benchmarks, select **按场景和任务** (by scene and task). The table covers 13,884 scene instances across six environments and 13 primary tasks. Switch to template counts to group variants such as lighting and camera changes under the same task, giving 674 distinct templates overall. Select a count at the intersection of an environment and a task, then choose a template and a scene instance.

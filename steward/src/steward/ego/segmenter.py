@@ -327,7 +327,8 @@ class Sam3Client:
                 return raw
         raise SegmenterError(f"{self.service.name}: no reachable URL ({'; '.join(failures)})")
 
-    def segment(self, png: bytes, prompts: list[str], threshold: float) -> list[tuple[str, float, np.ndarray]]:
+    def segment(self, png: bytes, prompts: list[str], threshold: float, *,
+                retry: bool = True) -> list[tuple[str, float, np.ndarray]]:
         """Every detection as ``(prompt, score, mask)``, the mask a boolean array of the image's size;
         see :meth:`_segment_once`.
 
@@ -336,8 +337,8 @@ class Sam3Client:
         timeout on every URL) or a reply missing its keys, while a probe a moment later answers in
         0.1-0.3 s. With the flag such a failure is asked again after 2 s, 5 s and 10 s, the URL list
         re-probed before each retry when there is more than one URL; the last try's error is raised.
-        An error status from the service itself is not retried. Without the flag one try, as before."""
-        if os.environ.get("STEWARD_SAM_RETRY_FIX") != "1":
+        An error status from the service itself is not retried. Pass ``retry=False`` when the caller owns retries."""
+        if not retry or os.environ.get("STEWARD_SAM_RETRY_FIX") != "1":
             return self._segment_once(png, prompts, threshold)
         for attempt, delay in enumerate((*_RETRY_DELAYS_S, None)):
             failed_at = time.monotonic()

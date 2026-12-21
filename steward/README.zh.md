@@ -150,6 +150,12 @@ PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-round --scenario test-si
 
 ## 外部 benchmark 场景
 
+Universal Ego 为实时感知预留 10.5 秒。`/ego/observe` 或 `/ego/candidates` 返回的 `perceptionStatus` 为 `busy` 或 `budgetExceeded` 时，结果可能来自缓存或为空。运动期间，`/ego/summary`、`/ego/state` 和 `/skill/status` 可能返回带有 `snapshotBusy: true` 的上次结果。没有缓存时返回 HTTP 503。请重试并获取最新状态后再执行动作。
+
+通过 `operator` 和 `anchors` 按 `between`、`beside`、`on` 或 `in` 关系对候选物体排序。`between` 需要两个实体 ID，其余关系需要一个。`POST /ego/candidates` 使用数组，`GET /ego/query` 使用逗号分隔的 ID。可通过 `spatialContext` 查看附近物体和相对高度。`requiresReobserve` 为真时，请先重新观测再选择目标。
+
+向深容器放置物体时，`place` 可以估计容器内部高度。要放在表面，可指定 `into: false`。释放动作完成后，如果看不到物体，技能可能返回 `succeeded` 和 `verified: false`。若回撤中断，只有新观测确认放置成功时技能才会报告成功，否则返回 `failed`。重试前请先检查夹爪和物体位置。
+
 `/console` 默认按 **Benchmark** 选择场景。依次选择集合、数据集划分和场景 ID。要加载未划分的本地场景，或当前划分清单与已发布的 v2 清单不一致时，请使用此方式。
 
 要跨集合选场景，切换到**按场景和任务**。表格按 6 类环境和 13 类主任务统计 13,884 个场景实例。切换到任务模板计数后，同一任务的光照、相机视角等变体合并统计，全表共有 674 个不同模板。点击环境与主任务交叉处的数字，再选择任务模板和场景实例。

@@ -85,6 +85,24 @@ def ego_api(runtime: EgoRuntime, port: int = 0, bind_wait_s: float = 0.0, *,
         routes[("GET", "/ego/camera-calibration")] = lambda q, b: runtime.camera_calibration()
         routes[("GET", "/ego/gripper-pose")] = lambda q, b: runtime.gripper_pose()
         routes[("GET", "/sensors/cameras")] = lambda q, b: runtime.capture_cameras()
+    if getattr(runtime, "_is_universal", False) and hasattr(runtime, "read_status"):
+        def query_objects(q, b):
+            anchors = [item.strip() for item in q.get("anchors", "").split(",") if item.strip()]
+            return {"objects": runtime.query(
+                q.get("category"), q.get("near"), float(q["radius"]) if "radius" in q else None,
+                q.get("operator"), anchors,
+            )}
+
+        routes["GET", "/ego/query"] = query_objects
+
+        def with_snapshot(path, handler):
+            def read(q, b):
+                job_id = q["job"] if path == "/skill/status" else ""
+                return runtime.read_status(path, job_id, lambda: handler(q, b))
+            return read
+
+        for path in ("/ego/summary", "/ego/state", "/skill/status"):
+            routes["GET", path] = with_snapshot(path, routes["GET", path])
     if universal_or_macro:
         routes[("POST", "/ego/pixel-to-3d")] = lambda q, b: runtime.pixel_to_3d(b)
         routes[("POST", "/ego/depth-patch")] = lambda q, b: runtime.depth_patch(b)
