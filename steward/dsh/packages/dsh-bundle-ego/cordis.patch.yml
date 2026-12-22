@@ -1,6 +1,12 @@
 # Ego Harness layer. Override `steward-ego-runtime.config.endpoint` in the robot profile's
 # cordis.patch.yml when the Ego API is not on the default port (one profile per robot).
 - insert:
+    - id: steward-decision-recorder
+      name: '@steward/dsh-decision-recorder'
+      disabled: !!js "!process.env.STEWARD_DECISION_TRACE_DIR"
+      config:
+        directory: !!js "process.env.STEWARD_DECISION_TRACE_DIR"
+        profile: ego
     - id: steward-ego-runtime
       name: '@steward/dsh-ego-runtime-client'
       config:

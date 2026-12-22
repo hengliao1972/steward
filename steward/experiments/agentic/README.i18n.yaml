@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write steward/experiments/agentic/README.md
+/bridge-and-universal-lite-with-online-python:
+  en: 5c1816a4bbc95554
+  zh: 1fe1e6bf6b524262
+/bridge-and-universal-lite-with-online-python/run-a-validation-episode:
+  en: c19bb13fe61aa191
+  zh: 767601c2b90d242c
+/bridge-and-universal-lite-with-online-python/review-results:
+  en: 326c603448cacb8d
+  zh: ea3854aeeeb0b38e
+/bridge-and-universal-lite-with-online-python/offline-checks:
+  en: 119abdb68ba8d74c
+  zh: 502d69424a0df2b7

@@ -486,6 +486,27 @@ export abstract class EgoService extends Service {
    */
   abstract captureCameras(signal?: AbortSignal): Promise<JsonObject>
 
+  /** Whether this robot exposes isolated sensor-side Python cells. */
+  supportsPerceptionPython(): boolean { return false }
+
+  /** Whether this robot accepts episode-local estimator hooks. */
+  supportsEstimatorPlugins(): boolean { return false }
+
+  /**
+   * Inspect or edit the isolated estimator program for this robot.
+   * @param _request - management operation and optional Python source.
+   * @param _signal - caller cancellation.
+   * @returns a revision, replay diagnostics or program status.
+   */
+  estimatorPlugin(_request: JsonObject, _signal?: AbortSignal): Promise<JsonObject> {
+    throw new EgoError('This Ego provider does not expose estimator plugins')
+  }
+
+  /** Execute a read-only sensor program in the robot-side worker. */
+  runPerceptionPython(_request: JsonObject, _signal?: AbortSignal): Promise<JsonObject> {
+    throw new EgoError('This Ego provider does not expose Python perception')
+  }
+
   /**
    * Read fixed RGB intrinsics and relative extrinsics without imaging or motion.
    * @param signal - caller cancellation.

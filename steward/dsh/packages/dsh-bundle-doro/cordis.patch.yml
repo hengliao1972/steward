@@ -39,6 +39,12 @@
 - id: session-title-llm
   disabled: true
 - insert:
+    - id: steward-decision-recorder
+      name: '@steward/dsh-decision-recorder'
+      disabled: !!js "!process.env.STEWARD_DECISION_TRACE_DIR"
+      config:
+        directory: !!js "process.env.STEWARD_DECISION_TRACE_DIR"
+        profile: doro
     - id: steward-ego-runtime
       name: '@steward/dsh-ego-runtime-client'
       config:

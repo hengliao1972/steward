@@ -1,0 +1,3 @@
+先调用 ego_state 读取本机 motionAPI、坐标系和步数限制。你必须根据本次传感器观测独立编程。先调用 ego_run_python(sam=true) 用实际 RGB-D、相机标定和 SAM 自行定位、估计目标及相关障碍或接触点，用深度反投影验证，必要时测多个视角。f0 中的 robot_json、program_tracks_json、last_motion_json 均用 json.loads(str(f[key])) 解码。可通过 result["ego_updates"] 以稳定 key 发布或修正轨迹。无法确定时换视角或编程复核，不要把夹爪状态当物体身份。
+先用 ego_estimator_inspect 查看接口，自行编写并安装同一个含三个有效回调的 Python 插件。on_estimate 依据实时深度或颜色及本体反馈持续估计，on_plan 检查本次动作方案并可否决，on_motion 监测过程偏差并在必要时请求暂停。不要写空回调，不要盲目阻止全部动作。回调共享 ctx['state']，在线 Python 单元与回调的内存不共享。至少一次成功的 sam=true 单元及三个回调在位后才能动作。插件可按反馈更新，不必每步重装。
+用 ego_predict(skill="move_arms",waypoints=[...]) 或把 Python 生成的 result["waypoints"] 用 program_id 提交。预测不会运动，须用 skill_run(receipt=...) 执行。运动后读取实际位姿并用新图复查，及时修正。按剩余步数和耗时直接行动，避免重复同一失败。

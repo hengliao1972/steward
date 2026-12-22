@@ -1,0 +1,20 @@
+# Each deployment owns its credentials, builds, and runtime data.
+agentic.local.sh
+.env*
+/profile/
+/runs/
+/venvs/
+/preflight/
+/sam/[0-9]*/
+*.lock
+*.log
+*.err
+*.pid
+*.jsonl
+*.npz
+__pycache__/
+/benchmarks/
+/sam/.lock
+/render/vendor/
+/render/cache/
+/render/build/

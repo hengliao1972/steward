@@ -2,13 +2,14 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { launchProfile } from './profile-test.mjs'
+import { readTrace } from './read-trace.mjs'
 
 const workspace = resolve(import.meta.dirname, '..')
 const require = createRequire(import.meta.url)
@@ -38,6 +39,7 @@ test('Ego profile replays explicit R selection without losing the model argument
   await once(server, 'listening')
   const endpoint = `http://127.0.0.1:${server.address().port}`
   const env = { ...process.env, DSH_HOME: join(root, 'home'),
+    STEWARD_DECISION_TRACE_DIR: join(root, 'traces'),
     DSH_SNAPSHOT_FILE: join(import.meta.dirname, 'snapshots/arm-selection/session.v4.jsonl') }
   delete env.DEEPSEEK_API_KEY
   delete env.DEEPSEEK_BASE_URL
@@ -58,10 +60,39 @@ test('Ego profile replays explicit R selection without losing the model argument
   const output = await launch(['--profile', 'ego', '--patch', patchPath, '--json', 'Pick e:driver using the right arm, then execute its receipt.'])
   const events = output.trim().split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line))
   const results = events.filter(e => e.type === 'tool_result')
+  const { run, read } = await readTrace(env.STEWARD_DECISION_TRACE_DIR)
+  assert.equal(run.profile, 'ego')
+  assert.equal((await read('requests')).length, 3)
+  assert.equal((await read('responses'))[0].content[0].id, 'predict-right')
+  assert.equal((await read('tools'))[1].callId, 'predict-right')
   assert.equal(results.length, 2, output)
   assert.ok(results.every(e => e.status === 'completed'), output)
   assert.equal(JSON.parse(results[0].result).arm, 'R')
   assert.deepEqual(calls.find(c => c.path === '/ego/predict').body, { skill: 'pick', params: { target: 'e:driver', arm: 'R' } })
   assert.equal(calls.filter(c => c.path === '/skill/run').length, 1)
   assert.ok(events.some(e => e.type === 'final'))
+
+  // Replay the same task through Ego's default program interface.
+  const fixture = (await readFile(env.DSH_SNAPSHOT_FILE, 'utf8')).trim().split('\n').map(JSON.parse)
+  for (const { type, data } of fixture) {
+    if (type !== 'assistant/message' || data.step === 3) continue
+    const call = data.message.content[0]
+    call.arguments = JSON.stringify({ description: call.name, code: `await tools.${call.name}(${call.arguments})` })
+    call.name = 'run_code'
+    Object.assign(fixture.find(e => e.type === 'tool/call' && e.data.callId === call.id).data, { name: call.name, arguments: call.arguments })
+    data.stream.find(e => e.chunk.type === 'block-end').chunk.block = call
+  }
+  env.DSH_SNAPSHOT_FILE = join(root, 'program.jsonl')
+  env.STEWARD_DECISION_TRACE_DIR = join(root, 'program')
+  await writeFile(env.DSH_SNAPSHOT_FILE, fixture.map(row => JSON.stringify(row)).join('\n') + '\n')
+  await writeFile(patchPath, JSON.stringify(patch.filter(p => p.id !== 'tools')))
+  await launch(['--profile', 'ego', '--patch', patchPath, '--json', 'Pick e:driver using the right arm, then execute its receipt.'])
+  const program = await readTrace(env.STEWARD_DECISION_TRACE_DIR)
+  const tools = await program.read('tools')
+  const nested = tools.filter(t => t.type === 'tool/ptc-dispatch')
+  assert.deepEqual(nested.map(t => t.name), ['ego_predict', 'skill_run'])
+  assert.deepEqual(nested.map(t => t.parentCallId), ['predict-right', 'run-right'])
+  assert.equal(JSON.parse(nested[1].content[0].text).state, 'succeeded')
+  assert.equal((await program.read('responses'))[0].content[0].name, 'run_code')
+  assert.equal(nested[0].rootCallId, 'predict-right')
 })

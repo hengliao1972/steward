@@ -13,7 +13,7 @@ import { recordingId } from '@steward/dsh-ego'
 import type { EgoService, JsonObject, PredictionReceipt, SkillJob } from '@steward/dsh-ego'
 
 export const name = 'steward-tool-ego'
-export const inject = ['tools', 'ego']
+export const inject = ['tools', 'ego', 'attachments']
 
 const JSON_OUTPUT = { type: 'json' } as const
 type Json = InferValue<typeof JSON_OUTPUT>
@@ -42,8 +42,16 @@ function receiptView(r: PredictionReceipt): JsonObject {
   return view
 }
 
+// Keep extensions from the experiment gate and the execution monitor when reducing a reply.
+function telemetry(source: object): JsonObject {
+  const fields = source as Record<string, unknown>
+  const out: JsonObject = {}
+  for (const key of ['lastMotion', 'trialClock']) if (fields[key] !== undefined) out[key] = fields[key]
+  return out
+}
+
 function jobView(job: SkillJob): JsonObject {
-  return { job: job.id, skill: job.skill, state: job.state, message: job.message, timing: job.timing, log: job.log.slice(-8),
+  return { job: job.id, skill: job.skill, ...telemetry(job), state: job.state, message: job.message, timing: job.timing, log: job.log.slice(-8),
     ...(job.postcondition === undefined ? {} : { postcondition: job.postcondition }) }
 }
 
@@ -51,10 +59,87 @@ function jobView(job: SkillJob): JsonObject {
  * Build the robot tool definitions over an Ego service.
  * @param ego - the `ctx.ego` service.
  * @param profile - resolved runtime profile, or the environment for standalone factories.
+ * @param attachments - image store used by the optional experiment tools.
  * @returns tool definitions in registration order.
  */
-export function egoTools(ego: EgoService, profile = process.env.STEWARD_ASSEMBLY_PROFILE): ToolDefinition[] {
-  if (profile === 'toy') return assemblyTools(ego)
+export function egoTools(ego: EgoService, profile = process.env.STEWARD_ASSEMBLY_PROFILE,
+  attachments?: Context['attachments']): ToolDefinition[] {
+  return profile === 'toy' ? assemblyTools(ego) : standardTools(ego)
+}
+
+// The experiment installer selects these factories in a private build.
+function pluginTools(ego: EgoService): ToolDefinition[] {
+  const name = { type: 'string', description: 'Bundle name, ASCII letter followed by letters, digits, _ or -.' } as const
+  const revision = { type: 'number', description: 'Expected revision from the last inspection or test.' } as const
+  const source = { type: 'string', description: 'Complete isolated Python with one or more on_* hooks. See ego_estimator_inspect for signatures. Use ctx["state"] for memory.' } as const
+  const frames = { type: 'number', description: 'Replay 1 to 8 recent native RGB-D frames, default 4. Python-only uses the current exposure.' } as const
+  const operations = [
+    ['inspect', 'Inspect the Python hook API. on_estimate reads RGB-D, on_plan shapes or vetoes plans, and on_motion monitors running skills. Check ctx.execution.stage and base_motion for every skill including place. Share ctx["state"] across hooks.'],
+    ['status', 'Read the current revision, active hooks, latest proposals, obstacle layer, counts, faults and available native passes.'],
+    ['select', 'Select the full set of optional native passes by names from ego_plugin_status. [] returns to core only. Keeps Python hooks. Predict again after changing.'],
+    ['test', 'Test hooks on sensor samples in a disposable sandbox. Preview uses synthetic navigation and issues no commands. It cannot validate actual place, dock or retreat behavior.'],
+    ['install', 'Install optional on_estimate, on_plan and on_motion hooks together in one sandbox. Read ego_estimator_inspect first. Monitor base and carried load for every skill, including place. Predict again after edits.'],
+    ['update', 'Validate and replace the named Python bundle with fresh memory. Failed validation preserves the live revision. Predict again after edits.'],
+    ['rollback', 'Restore the previous Python bundle with fresh memory. Does not rewind the robot or its observations.'],
+    ['remove', 'Unload the Python bundle. The active perception mode and explicit ego_run_python corrections stay in effect.'],
+  ] as const
+  return operations.map(([action, description]) => {
+    const read = action === 'inspect' || action === 'status'
+    const code = action === 'install' || action === 'test' || action === 'update'
+    return defineTool({
+      name: action === 'inspect' ? 'ego_estimator_inspect' : 'ego_plugin_' + action,
+      description,
+      parameters: { ...(action === 'select' ? {
+        names: { type: 'array' as const, items: { type: 'string' as const }, required: true, description: 'Native plugin names from the catalog. Empty disables all.' },
+        revision: { ...revision, required: true },
+      } : !read ? { name: { ...name, required: true }, revision } : {}),
+        ...(code && { source: { ...source, required: true }, frames }) },
+      output: { schema: JSON_OUTPUT, render: (_a, v) => text(v) },
+      async execute(args, exec) {
+        return json(await ego.estimatorPlugin({ ...args, action }, exec.signal))
+      },
+    })
+  })
+}
+
+function pythonTool(ego: EgoService, attachments?: Context['attachments']): ToolDefinition {
+  return defineTool({
+    name: 'ego_run_python',
+    description: 'Run Python once on a fresh RGB-D sample without commanding motion. Reuse re-executes the program. Continuous monitoring requires a runtime hook. '
+      + 'Use import numpy as np; f=np.load(DATA/"f0.npz",allow_pickle=False). Fields: rgb uint8 RGB; depth_mm uint16 axial depth '
+      + '(0 invalid); K pixel intrinsics; T_odom_camera maps OpenCV [right,down,forward,1] in metres to odometry; stamp; camera. '
+      + 'sam=true adds frame-local IDs (never track IDs) in sam_mask (0 background) and labels_json (JSON id to category scores). '
+      + 'previous frame IDs appear as f1.npz etc. NumPy, cv2, SciPy and Pillow are installed. Assign JSON-safe result and '
+      + 'optionally view (RGB array or PIL image) for feedback. Supply exactly one of source or reuse. '
+      + 'reuse runs a prior successful program on fresh f0 with your selected camera, sam and previous frame IDs. '
+      + 'Each reply lists recent_programs with program_id, camera and time.',
+    parameters: {
+      source: { type: 'string', description: 'Complete Python program. Set result and optionally view. Use source or reuse.' },
+      reuse: { type: 'string', description: 'Run this episode’s successful program_id on the new camera sample.' },
+      camera: { type: 'string', description: 'RGB-D camera ID, defaults to the primary camera.' },
+      previous: { type: 'array', items: { type: 'string' }, description: 'Up to four frame IDs from this episode.' },
+      sam: { type: 'boolean', description: 'Also request registered SAM masks on the new RGB frame.' },
+    },
+    output: { schema: JSON_OUTPUT, render: (_a, v) => {
+      const { image, ...fields } = v as Record<string, Json>
+      const content = text(fields)
+      if (!image) return content
+      type SavedImage = Awaited<ReturnType<NonNullable<typeof attachments>['saveImage']>>
+      return [...content, { type: 'image' as const, attachment: image as Json & SavedImage }]
+    } },
+    async execute(args, exec) {
+      if ((args.source === undefined) === (args.reuse === undefined)) throw new Error('Provide exactly one of source or reuse')
+      const { jpeg, ...fields } = await ego.runPerceptionPython(args, exec.signal)
+      if (typeof jpeg !== 'string') return json(fields)
+      if (!attachments) throw new Error('Image attachment store unavailable')
+      const image = await attachments.saveImage({ data: Buffer.from(jpeg, 'base64'), mediaType: 'image/jpeg',
+        name: 'ego-perception.jpg' })
+      return json({ ...fields, image })
+    },
+  })
+}
+
+function standardTools(ego: EgoService): ToolDefinition[] {
   return [
     defineTool({
       name: 'ego_state',
@@ -481,7 +566,7 @@ export function egoTools(ego: EgoService, profile = process.env.STEWARD_ASSEMBLY
 
 export async function apply(ctx: Context): Promise<void> {
   const profile = await ctx.ego.assemblyProfile()
-  const tools = egoTools(ctx.ego, profile)
+  const tools = egoTools(ctx.ego, profile, ctx.attachments)
   if (profile === 'toy') {
     console.error('STEWARD_HARNESS_INTERFACE ' + JSON.stringify({ profile: 'toy', module: import.meta.url,
       tools: tools.map(tool => tool.name), predict: tools.find(tool => tool.name === 'ego_predict')?.parameters }))

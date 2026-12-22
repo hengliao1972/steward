@@ -77,6 +77,9 @@ importers:
 
   packages/dsh-bundle-doro:
     dependencies:
+      '@steward/dsh-decision-recorder':
+        specifier: workspace:*
+        version: link:../dsh-decision-recorder
       '@deepseek-ai/dsh-llm':
         specifier: 0.2.1-rc.3
         version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)
@@ -95,6 +98,9 @@ importers:
 
   packages/dsh-bundle-ego:
     dependencies:
+      '@steward/dsh-decision-recorder':
+        specifier: workspace:*
+        version: link:../dsh-decision-recorder
       '@steward/dsh-ego-reflection':
         specifier: workspace:*
         version: link:../dsh-ego-reflection
@@ -143,6 +149,24 @@ importers:
       '@steward/dsh-world-client':
         specifier: workspace:*
         version: link:../dsh-world-client
+
+  packages/dsh-decision-recorder:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.0.5
+        version: 4.0.5(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6)
+      '@deepseek-ai/dsh-attachment':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)(@deepseek-ai/dsh-brand@0.2.1-rc.3(@deepseek-ai/cordis@4.0.5))
+      '@deepseek-ai/dsh-llm':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)
+      '@deepseek-ai/dsh-session':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)(@deepseek-ai/dsh-scope@0.2.1-rc.3(@deepseek-ai/cordis@4.0.5))
+      '@deepseek-ai/dsh-tools':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(216a232736cc22d421973382c4e97320)
 
   packages/dsh-ego:
     dependencies:

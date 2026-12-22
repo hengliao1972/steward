@@ -302,7 +302,11 @@ def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float 
                action_cameras: bool = False, body_controls: bool = False):
     from steward.authoring.imported_kitchens import PANDAOMRON
 
-    universal = os.environ.get("STEWARD_EGO_ENGINE", "stock").strip().lower() in {"universal", "direct_macro"}
+    engine = os.environ.get("STEWARD_EGO_ENGINE", "stock").strip().lower()
+    assisted = engine == "universal_lite"
+    if assisted and (body_controls or action_cameras):
+        raise ValueError(f"{engine} expects a standard Robot Port")
+    universal = assisted or engine in {"universal", "direct_macro"}
     universal = universal and not (body_controls or action_cameras)
     if body == PANDAOMRON or universal:
         from steward.ego.server import ego_api
@@ -310,7 +314,7 @@ def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float 
 
         link = DirectRobotLink(robot_url)
         identity = link.require_body(body)
-        native = body == PANDAOMRON and identity.get("nativePandaOmron") is True
+        native = not assisted and body == PANDAOMRON and identity.get("nativePandaOmron") is True
         if native:
             from steward.ego.pandaomron import PandaOmronEgoRuntime
 
@@ -323,9 +327,17 @@ def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float 
                 raise
             return runtime, api
         if universal:
-            runtime = UniversalEgoRuntime(link, body=body, identity=identity, out_dir=out_dir, segmenter=segmenter)
+            runtime_type = UniversalEgoRuntime
+            if engine == "universal_lite":
+                from steward.ego.universal_lite import UniversalLiteRuntime
+                runtime_type = UniversalLiteRuntime
+            runtime = runtime_type(link, body=body, identity=identity, out_dir=out_dir, segmenter=segmenter)
             runtime.start()
-            api = ego_api(runtime, port=api_port, bind_wait_s=bind_wait_s, robot_identity=identity).start()
+            try:
+                api = ego_api(runtime, port=api_port, bind_wait_s=bind_wait_s, robot_identity=identity).start()
+            except Exception:
+                runtime.stop()
+                raise
             return runtime, api
     from steward.ego.bodies import declared_arm, declared_base, prepare_body
     from steward.ego.runtime import EgoRuntime, RobotLink
@@ -1144,8 +1156,8 @@ def main(argv: list[str] | None = None) -> int:
 
     register_batch(sub)
     register_batch_ab(sub)
-    catalog = sub.add_parser("benchmark", help="inspect external benchmark scenarios")
-    catalog.add_argument("action", choices=["list"])
+    catalog = sub.add_parser("benchmark", help="list scenarios or install a Windows benchmark runtime")
+    catalog.add_argument("action", choices=["list", "install"])
     catalog.add_argument("--bench-root", type=Path)
     add_list_options(catalog)
     catalog.set_defaults(fn=list_scenarios)
@@ -1243,7 +1255,7 @@ def main(argv: list[str] | None = None) -> int:
                            help="start the robot's Ego Harness on the scenario's task, in a new conversation, "
                                 "at start and whenever the console loads or resets an episode")
         if name != "world":
-            p.add_argument("--segmentation-config", default=str(SEGMENTATION_CONFIG),
+            p.add_argument("--segmentation-config", default=None if name == "up" else str(SEGMENTATION_CONFIG),
                            help="robot-side segmenter settings, used at phase levels without world masks; '' disables it")
         if name == "up":
             p.add_argument("--localization-experiment", action="store_true",
@@ -1319,6 +1331,8 @@ def main(argv: list[str] | None = None) -> int:
                 or args.save_trajectory or args.save_failed_trajectory or args.trajectory_root is not None
                 or args.split or args.split_version or args.all or args.index is not None):
             parser.error("benchmark options require --scenario bench:NAME")
+    if args.cmd == "up" and args.segmentation_config is None:
+        args.segmentation_config = str(SEGMENTATION_CONFIG)
     if getattr(args, "localization_experiment", False):
         args.odom_drift = args.apply_localization = True
     if getattr(args, "apply_localization", False) and args.localization_config is None:

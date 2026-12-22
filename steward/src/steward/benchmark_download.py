@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from functools import lru_cache
 import gzip
@@ -88,11 +88,22 @@ def published_world(name):
     return DownloadCache().world(name)
 
 
+def _extended(path):
+    """Use Win32 extended paths for long published BDDL and initial-state filenames."""
+    if sys.platform != "win32" or str(path).startswith("\\\\?\\"):
+        return path
+    value = str(path.absolute())
+    return Path("\\\\?\\UNC\\" + value[2:] if value.startswith("\\\\") else "\\\\?\\" + value)
+
+
 def _path(root, name):
     if (any(part in ("", ".", "..") for part in name.split("/")) or "\\" in name or ":" in name
             or "\x00" in name):
         raise DownloadError(f"unsafe benchmark path {name!r}")
     path = root / name
+    if sys.platform == "win32" and len(str(path)) >= 248:
+        path = _extended(path)
+        root = _extended(root)
     if not path.resolve().is_relative_to(root):
         raise DownloadError(f"benchmark path escapes cache: {name!r}")
     return path
@@ -118,17 +129,21 @@ def _valid(path, digest):
         return hashlib.file_digest(stream, "sha256").hexdigest() == digest
 
 
-def _fetch(root, local, source, digest, compressed=False):
+def _fetch(root, local, source, digest, compressed=False, cancel=None):
     path = _path(root, local)
     _path(root, source)
     if _valid(path, digest):
         return path
     for attempt in range(3):
+        if cancel and cancel.is_set():
+            raise DownloadError("benchmark preparation cancelled")
         try:
             with _open(BASE + quote(source), timeout=25) as response, _write(path) as stream:
                 reader = gzip.GzipFile(fileobj=response) if compressed else response
                 checksum = hashlib.sha256()
                 while block := reader.read(1024 * 1024):
+                    if cancel and cancel.is_set():
+                        raise DownloadError("benchmark preparation cancelled")
                     checksum.update(block)
                     stream.write(block)
                 if checksum.hexdigest() != digest:
@@ -150,13 +165,24 @@ def _snapshot(local, digest):
     return local, f"downloads/{digest}.gz", digest, True
 
 
-def _unpack(root, digest):
+def _unpack(root, digest, cancel=None):
+    if cancel and cancel.is_set():
+        raise DownloadError("benchmark preparation cancelled")
     rel = f"downloads/{digest}.zip"
-    archive = _fetch(root, rel, rel, digest)
+    archive = _fetch(root, rel, rel, digest, cancel=cancel)
     with zipfile.ZipFile(archive) as files:
         for item in files.infolist():
-            dest = _path(root, item.filename)
-            data = files.read(item)
+            if cancel and cancel.is_set():
+                raise DownloadError("benchmark preparation cancelled")
+            name = item.filename
+            if sys.platform == "win32" and name.startswith("assets/molmospaces/cache/"):
+                from steward.windows_molmo import portable_file, portable_path
+
+                dest = _path(root, portable_path(name))
+                data = portable_file(name, files.read(item))
+            else:
+                dest = _path(root, name)
+                data = files.read(item)
             if item.filename.startswith(WORLD + "data/scenes/"):
                 prefix = json.dumps(root.as_posix() + "/", ensure_ascii=False)[1:-1]
                 for old in ("/home/steward-benchmarks/", "/mnt/sfs_steward/steward-benchmarks/"):
@@ -164,21 +190,54 @@ def _unpack(root, digest):
             _materialize(dest, data)
 
 
-def _libero(root, name):
+def _libero(root, name, cancel=None):
     if name != "libero-plus":
-        archive = _fetch(root, "downloads/libero.zip", "downloads/libero-8f1084e3.zip", LIBERO)
+        archive = _fetch(root, "downloads/libero.zip", "downloads/libero-8f1084e3.zip", LIBERO, cancel=cancel)
         with zipfile.ZipFile(archive) as files:
             for item in files.infolist():
+                if cancel and cancel.is_set():
+                    raise DownloadError("benchmark preparation cancelled")
                 rel = item.filename.partition("/")[2]
                 if rel.startswith("libero/libero/") and not item.is_dir():
                     _materialize(_path(root, "sources/LIBERO-master/" + rel), files.read(item))
     package = {"libero": "LIBERO-master/libero/libero", "libero-plus": "LIBERO-plus/libero/libero",
                "libero-pro": "LIBERO-PRO/liberopro/liberopro"}[name]
     base = root / "sources" / package
-    config = {"benchmark_root": str(base), "bddl_files": str(base / "bddl_files"),
-              "init_states": str(base / "init_files"), "assets": str(base / "assets"),
+    config = {"benchmark_root": str(base), "bddl_files": str(_extended(base / "bddl_files")),
+              "init_states": str(_extended(base / "init_files")), "assets": str(base / "assets"),
               "datasets": str(root / "datasets")}
     _materialize(root / "config" / name / "config.yaml", json.dumps(config).encode())
+
+
+def _link_assets(link, target, cancel=None):
+    """Prefer an alias. NTFS hard links also work without developer mode."""
+    if link.is_symlink():
+        return
+    if not link.exists():
+        try:
+            link.symlink_to(target, target_is_directory=True)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+    directory = _extended(link.parent / target)
+    link = _extended(link)
+    if not directory.is_dir():
+        raise DownloadError(f"missing asset directory {directory}")
+    for path in directory.rglob("*"):
+        if cancel and cancel.is_set():
+            raise DownloadError("benchmark preparation cancelled")
+        if path.is_file():
+            alias = link / path.relative_to(directory)
+            alias.parent.mkdir(parents=True, exist_ok=True)
+            if not alias.exists():
+                alias.hardlink_to(path)
+            elif not alias.samefile(path):
+                # A repaired cache file has a new file ID. Retarget the alias atomically.
+                with tempfile.TemporaryDirectory(dir=alias.parent) as staging:
+                    replacement = Path(staging) / "link"
+                    replacement.hardlink_to(path)
+                    replacement.replace(alias)
 
 
 class DownloadCache:
@@ -247,28 +306,44 @@ class DownloadCache:
             paths.append("{root}/envs/" + extra[name])
         env["PYTHONPATH"] = os.pathsep.join(paths)
 
-    def prepare(self, name):
+        if sys.platform == "win32":
+            from steward.windows_benchmark import RUNTIMES, configure
+
+            if name in RUNTIMES:
+                configure(name, spec)
+
+    def prepare(self, name, cancel=None, progress=None):
         """Install shared simulator resources once per invocation, or just one World."""
         if name in self._installed:
             return
         if name not in self.pins["groups"]:
             self.world(name)
         else:
-            if name in ("robotwin", "simplerenv", "maniskill2", "maniskill3") and find_spec("sapien") is None:
+            sapien = name in ("robotwin", "simplerenv", "maniskill2", "maniskill3")
+            private = sys.platform == "win32" and name == "maniskill3"
+            if sapien and not private and find_spec("sapien") is None:
                 raise DownloadError(f"{name} requires a compatible SAPIEN installation in {sys.executable}")
             with ThreadPoolExecutor(max_workers=4) as pool:
-                list(pool.map(lambda digest: _unpack(self.root, digest), self.pins["groups"][name]))
+                work = [pool.submit(_unpack, self.root, digest, cancel) for digest in self.pins["groups"][name]]
+                try:
+                    for count, task in enumerate(as_completed(work), 1):
+                        task.result()
+                        if progress:
+                            progress(count, len(work))
+                finally:
+                    for task in work:
+                        task.cancel()
             if name in ("libero", "libero-plus", "libero-pro"):
-                _libero(self.root, name)
+                _libero(self.root, name, cancel)
             if name == "vlabench":
                 link = self.root / "sources/VLABench/VLABench/assets/scene"
-                if not link.exists():
-                    link.symlink_to("scenes", target_is_directory=True)
+                _link_assets(link, "scenes", cancel)
             if name == "molmospaces":
                 for version in (self.root / "assets/molmospaces/cache").glob("*/*/*"):
                     if version.is_dir():
                         link = self.root / "assets/ml-live" / version.parent.parent.name / version.parent.name
                         link.parent.mkdir(parents=True, exist_ok=True)
-                        if not link.exists():
-                            link.symlink_to(version, target_is_directory=True)
+                        _link_assets(link, version, cancel)
+        if cancel and cancel.is_set():
+            raise DownloadError("benchmark preparation cancelled")
         self._installed.add(name)

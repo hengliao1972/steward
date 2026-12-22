@@ -450,6 +450,34 @@ test('Benchmark selections reset dependent fields and dispatch the original filt
   assert.match($('benchResult').textContent, /运行中.*phase1.*2\/500/);
   choose('benchGroup', 'steward');
   assert.equal($('benchCameras').hidden, true);
+  const native = { revision: 'v3', requiresLinux: true, groups: {
+    aloha: { preview: true, portOnly: true, missing: [], splits: { train: [{ index: 0, params: { task: 'transfer_cube' } }] } },
+    libero: { preview: true, nativeAgent: true, missing: [], install: 'steward benchmark install --benchmark libero',
+      splits: { train: [{ index: 0, params: { suite: 'libero_spatial' } }] } },
+    robotwin: { missing: [], linuxDependency: 'MPLib 0.2.1', splits: { train: [{ index: 0, params: { key: '0' } }] } },
+  } };
+  context.api = async (_method, path) => path === '/console/benchmarks' ? native : { status: 'idle' };
+  await $('benchRefresh').onclick();
+  const select = name => { choose('benchGroup', name); choose('benchSplit', 'train'); choose('benchScene', '0'); };
+  select('robotwin');
+  assert.match($('benchHint').textContent, /MPLib/);
+  assert.equal($('benchLoad').disabled, true);
+  select('libero');
+  assert.match($('benchHint').textContent, /install --benchmark libero/);
+  assert.equal($('benchLoad').disabled, true);
+  assert.equal($('benchAgent').disabled, true);
+  select('aloha');
+  assert.equal($('benchLoad').disabled, false);
+  assert.equal($('benchAgent').hidden, true);
+  assert.equal($('benchSmoke').hidden, false);
+  context.api = async (_method, path, body) => {
+    assert.equal(path, '/console/benchmark/run');
+    assert.equal(body.mode, 'smoke');
+    return { ...body, status: 'preparing' };
+  };
+  await $('benchSmoke').onclick();
+  assert.equal($('benchStop').hidden, false);
+  assert.equal($('benchCameras').hidden, true);
   context.api = async () => { throw new Error('offline'); };
   await $('benchRefresh').onclick();
   assert.equal($('benchGroup').options[1].value, 'steward');

@@ -36,6 +36,8 @@ export class EgoRuntimeClient extends EgoService {
   })
 
   private base: string
+  private pythonAvailable = false
+  private runtimePlugins = false
   private profileRequest?: Promise<'off' | 'toy'>
   private profile: 'off' | 'toy' = process.env.STEWARD_ASSEMBLY_PROFILE === 'toy' ? 'toy' : 'off'
 
@@ -51,6 +53,8 @@ export class EgoRuntimeClient extends EgoService {
 
   private async readAssemblyProfile(): Promise<'off' | 'toy'> {
     const response = await this.call<JsonObject>('GET', '/ego/control')
+    this.pythonAvailable = response.perceptionPython === true
+    this.runtimePlugins = response.runtimePlugins === true
     const profile = response.assemblyProfile === undefined ? 'off' : response.assemblyProfile
     if (profile !== 'off' && profile !== 'toy') throw new EgoError('Unsupported Ego assembly profile')
     const environment = process.env.STEWARD_ASSEMBLY_PROFILE || 'off'
@@ -124,6 +128,20 @@ export class EgoRuntimeClient extends EgoService {
     }
     return camera === undefined ? this.call('POST', '/ego/observe', {}, signal)
       : this.call('POST', '/body/camera', { camera }, signal)
+  }
+
+  override supportsPerceptionPython(): boolean { return this.pythonAvailable }
+
+  override supportsEstimatorPlugins(): boolean { return this.runtimePlugins }
+  supportsRuntimePlugins(): boolean { return this.runtimePlugins }
+
+  override estimatorPlugin(request: JsonObject, signal?: AbortSignal): Promise<JsonObject> {
+    if (!this.runtimePlugins) throw new EgoError('Estimator plugins unavailable')
+    return this.call('POST', '/ego/estimator/plugin', request, signal, Math.max(90_000, this.config.timeoutMs))
+  }
+
+  override runPerceptionPython(request: JsonObject, signal?: AbortSignal): Promise<JsonObject> {
+    return this.call('POST', '/ego/perception/python', request, signal, Math.max(180_000, this.config.timeoutMs))
   }
 
   async captureCameras(signal?: AbortSignal): Promise<JsonObject> {

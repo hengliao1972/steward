@@ -15,8 +15,8 @@
   en: 08038e1548f033c1
   zh: bcfa67326f3f6ace
 /steward/external-benchmark-scenarios:
-  en: 867b9a25958647de
-  zh: 328901ea3da20615
+  en: 43152b872f737f38
+  zh: 0037931829950219
 /steward/merom-house:
   en: 8d85f7281226e4de
   zh: 8b1299987495ed88
@@ -30,8 +30,8 @@
   en: 728ee1da1531265c
   zh: 7d7893c56e70db8d
 /steward/run-with-deepseek-harness:
-  en: cfa533335b9ff6bc
-  zh: 3f7190043bcc3ee9
+  en: de7e0bfb58f3613a
+  zh: d25d41c334525b6c
 /steward/compare-git-revisions:
   en: 15cb1df5890c470a
   zh: 15f51949eb6fa5f4
@@ -41,6 +41,9 @@
 /steward/windows:
   en: f30ac9d33f3b8015
   zh: b305b19d496f5136
+/steward/windows/native-benchmark-setup:
+  en: f30d976f32438252
+  zh: 4f6a745de64615a0
 /steward/layout:
   en: a0dee73654ed8fe0
   zh: 98347ceb4cde615a

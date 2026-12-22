@@ -404,6 +404,12 @@
     sessionId: !!js ctx.headlessStartup.sessionId
     json: !!js ctx.headlessStartup.json
 # == @steward/dsh-bundle-ego
+- id: steward-decision-recorder
+  name: '@steward/dsh-decision-recorder'
+  disabled: !!js '!process.env.STEWARD_DECISION_TRACE_DIR'
+  config:
+    directory: !!js process.env.STEWARD_DECISION_TRACE_DIR
+    profile: ego
 - id: steward-ego-runtime
   name: '@steward/dsh-ego-runtime-client'
   config:

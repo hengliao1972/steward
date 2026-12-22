@@ -9,6 +9,7 @@
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
   "engines": { "dsh": ">=0.2.1-rc.3 <0.3.0" },
   "dependencies": {
+    "@steward/dsh-decision-recorder": "workspace:*",
     "@deepseek-ai/dsh-llm": "0.2.1-rc.3",
     "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
     "@steward/dsh-ego-runtime-client": "workspace:*",
