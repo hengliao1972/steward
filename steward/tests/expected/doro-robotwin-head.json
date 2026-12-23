@@ -1,0 +1,28 @@
+{
+  "camera": "head_camera",
+  "t": 1,
+  "visible": [],
+  "rgbdInBase": {
+    "surfaceZ": 0.0,
+    "raised": [
+      {
+        "centerM": [0.0, 0.0, 0.09],
+        "spanM": [0.2277, 0.1226, 0.0],
+        "longYawDeg": -90.0,
+        "topM": 0.09,
+        "rgb": [255, 0, 0],
+        "edge": false
+      }
+    ],
+    "markings": [
+      {
+        "centerM": [0.3464, 0.6736, 0.0],
+        "spanM": [0.1732, 0.1347, 0.0],
+        "longYawDeg": -90.0,
+        "topM": 0.0,
+        "rgb": [0, 0, 255],
+        "edge": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+同尺度方形图案拼片。每局从新场景开始，只复用操作方法。先 Observe(source="state")，随即 Explore(printGrid={side:每边片数,widthM:成品边长（米）},strategy,check)，用 RGB-D 保存盒盖并测量桌面。need_tiles 表示已保存参考图。若缺参考图或 workspace，收臂后从能看清桌面长边和盒盖的位置再测。始终保留本局成品中心。
+
+只用本局工具清单中的能力。Plan 支持 transfer 时优先使用下列自动操作，省略 headingDeg 和 lane，让预检搜索抓取和放置站位。若不支持 transfer，用本局 controls 预检单次取放，执行后复测。预检通过、关节到位或夹爪持物都无法证明抓对了目标。每次释放后用新画面核对同一目标、支撑面、周围散片和已完成格位。
+
+获得 workspace 后，用 Plan(transfer={operation:"uncover"},expected="盖子离开盒口并放稳")、Execute(planStep=计划步骤)、Reflect(evidence,conclusion)，检查盖子和露出的盒口。接着按同一流程选 operation:"decant"。试提后读取 Reflect 的 rimRiseM 和 continuation，继续 Plan(transfer={operation:"decant"},expected="按实测盒沿变化处理抓取") 并按返回的阶段执行。只有盒沿确实升起才允许 pour，倾倒后检查空盒已停放且拼片留在桌上。若盒沿没升起且提示 clear_tile，先暂放误夹的拼片，再 Reflect 复测盒口。此时优先执行返回的 readyPlan 重新试提，若没有则查看 previewIssue 和最新观测，仍有盒内拼片时重新规划 decant。不要因为暂放了一片就跳过试提。restore 用于安全放回存疑或无法继续的抓取。
+
+预检失败时只改变一个有测量依据的条件再检验，避免重复同一路径。若完整倾倒无法通过预检，可试用 next 逐片取出露出的拼片，每次复测盒内剩余和已拼格位，明确报告没有倾倒。若高置信目标不可达，选另一块可信且目标格空闲的拼片，用 Plan(transfer={cell:[行,列]},expected="放入对应格位") 单独预检，行列从零计数。
+
+拼片阶段重复 Plan(transfer={operation:"next"},expected="把可信匹配的拼片放入空格，或翻开无图案面")、Execute(planStep)、Reflect(prepareNext=true,evidence,conclusion)。Reflect 给出 readyPlan 时核对目标后直接 Execute(planStep=readyPlan.step)。按 nextDecision 继续。每块分别检查印面、中心误差和朝向。遮挡或低置信时换视角 Explore 复测。疑似缺片时检查盒内、盒口、桌边及已放置区，避免扰动已拼格位。最后从全图检查全部格位、方向、图案面和盒内遗留，按已验证的结果 Exit。

@@ -29,8 +29,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
-from steward.doro import (BASE_POLICY, DEEPSEEK_MODELS, DEFAULT_EFFORTS, DEFAULT_MAX_MODEL_CALLS, DEFAULT_MODEL, GEMINI_MODELS, RESPONSES_MODELS,
-                          DoroExperience, DoroTask, api_key_env, chat_models, experience_options, model_provider, task_outcome)
+from steward.doro import (DEEPSEEK_MODELS, DEFAULT_EFFORTS, DEFAULT_MAX_MODEL_CALLS, DEFAULT_MODEL, GEMINI_MODELS, RESPONSES_MODELS,
+                          DoroExperience, DoroTask, api_key_env, chat_models, experience_options, model_provider, read_policy, task_outcome)
+from steward.doro_v9 import ROBOTWIN, ROBOTWIN_EXPERIENCE, ROBOTWIN_POLICY
 from steward.ego.identity import EgoIdentity, EgoTarget
 from steward.ego.skill_catalog import PUBLIC_SKILLS
 from steward.embodiments import EMBODIMENTS
@@ -350,7 +351,7 @@ class ChatConfig:
     timeout_s: float = TURN_BUDGET_S  # wall seconds a turn may run before it is ended
     stop_wait_s: float = 15.0  # how long a stopped turn may take to end before a new task gives up on it
     doro_home: Path | None = None
-    doro_policy: str = BASE_POLICY
+    doro_policy: str | None = None  # Select the built-in policy when the robot identity is known.
     doro_experience: Path | None = None
     doro_max_model_calls: int | None = None
     controller: str = "robot-1"
@@ -408,6 +409,7 @@ class HarnessChat:
     def __init__(self, config: ChatConfig | None, wca_url: Callable[[], str], scenario_verdict=None):
         self._scenario_verdict = scenario_verdict
         self._experience_choice = "default"
+        self._robotwin_v9 = False
         self.config = config
         self.controller = "robot-1"
         self._lock = threading.Lock()
@@ -471,9 +473,14 @@ class HarnessChat:
     def _refresh_robot_brief(self) -> None:
         agent = self.agents["robot"]
         identity = self._robot_target.identity if self._robot_target else None
+        self._robotwin_v9 = False
         if self.controller == "doro-bot":
+            if identity and identity.embodiment == ROBOTWIN:
+                settings = load_env_file(self.config.env_file) | os.environ
+                self._robotwin_v9 = (settings.get("DORO_VERSION") or "v9") == "v9"
             agent.label = "doro-bot"
-            agent.brief = self.config.doro_policy + "\n\n" + ROBOT_FOLLOW_UP
+            policy = self.config.doro_policy or read_policy(ROBOTWIN_POLICY if self._robotwin_v9 else None)
+            agent.brief = policy + "\n\n" + ROBOT_FOLLOW_UP
         else:
             agent.label = identity.robot_id.removeprefix("w:") if identity else "机器人"
             agent.brief = robot_brief(identity)
@@ -562,6 +569,8 @@ class HarnessChat:
             default = DoroExperience(self.config.doro_experience.resolve(), None)
         elif settings.get("DORO_EXPERIENCE_FILE"):
             default = DoroExperience((workspace / settings["DORO_EXPERIENCE_FILE"]).resolve(), None)
+        elif self._robotwin_v9:
+            default = DoroExperience(ROBOTWIN_EXPERIENCE, None)
         else:
             return options
         latest = options.pop("default")
@@ -591,12 +600,11 @@ class HarnessChat:
             if self.controller != "doro-bot" or agent is None or agent.home is None:
                 raise HttpError(404, "当前控制器没有 Doro 任务记录")
             task = agent.doro_task
-            home, workspace = agent.home, agent.cwd
             selected = self._experience_choice
             status = ("running" if agent.busy else "error" if agent.turn_error else
                       "stopped" if agent.cancellation else (agent.doro_outcome or {}).get("reason", "ended"))
             settings = load_env_file(self.config.env_file) | os.environ
-        options = self._experience_options(home, workspace, settings)
+            options = self._experience_options(agent.home, agent.cwd, settings)
         try:
             experience = options[selected]
             lessons = {**experience.source(), "text": experience.text()}
@@ -903,6 +911,8 @@ class HarnessChat:
         args.append("-")
         if agent.profile == "doro":
             env = load_env_file(cfg.env_file) | os.environ | {"DSH_HOME": str(agent.home)}
+            if self._robotwin_v9:
+                env["DORO_VERSION"] = "v9"
             memory = agent.doro_task.memory
             env["DORO_MEMORY_FILE"] = str(memory)
             env["DORO_EXPERIENCE_FILE"] = ""

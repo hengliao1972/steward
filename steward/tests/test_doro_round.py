@@ -408,3 +408,97 @@ def test_review_counts_net_aligned_connections_and_all_model_calls(doro_round, t
     for calls in (None, 0, True):
         row["doroOutcome"]["modelCalls"] = calls
         assert "assemblyEfficiency" not in doro._verifier_evidence(row, tmp_path)["progress"]
+
+
+@pytest.mark.parametrize("passes", [False, True])
+def test_cross_body_round_uses_one_revision_and_only_registers_all_passes(doro_round, monkeypatch, passes):
+    doro, args = doro_round
+    args.bodies, args.max_model_calls = ["alpha", "beta"], 200
+    calls = []
+    registered = []
+
+    def episode(directory, policy, home, scenario, seed, timeout, *, environment, body, limit):
+        assert environment["DORO_VERSION"] == "v9" and limit == 200
+        directory.mkdir()
+        calls.append((policy.read_text(), body, seed))
+        memory = directory / "memory.jsonl"
+        header = {"type": "task", "capabilities": {"embodiment": body, "decisions": {"Plan": ["actions"]}},
+                  "version": "v9", "maxModelCalls": limit}
+        block = _step(1, "Plan", {"actions": [{"action": "navigate"}]}, {"feasible": False, "reason": "blocked"})
+        memory.write_text("".join(json.dumps(e) + "\n" for e in [header, *block]))
+        passed = body == "alpha" or (policy.stem == "v1" and (passes or seed == 1))
+        return {"status": "passed" if passed else "incomplete", "seed": seed, "task": "Place the cup",
+                "goal": {"satisfied": int(passed), "total": 1, "complete": passed},
+                "doroOutcome": {"memoryFile": str(memory), "reason": "completed" if passed else "gave_up", "modelCalls": 2}}
+
+    def review(system, prompt):
+        assert "lowest World pass rate" in system
+        rows = json.loads(prompt)["episodes"]
+        assert [(r["capabilities"]["embodiment"], r["seed"]) for r in rows] == [(b, s) for b in args.bodies for s in args.seeds]
+        assert all(r["trajectory"][0]["feedback"]["reason"] == "blocked" for r in rows)
+        return SimpleNamespace(text=json.dumps({"policy": "Check reach.", "experience": "Reobserve before retrying."}))
+
+    monkeypatch.setattr(doro, "_verifier", lambda _: ("one-model", SimpleNamespace(complete=review)))
+    monkeypatch.setattr(doro, "_episode", episode)
+    monkeypatch.setattr("steward.doro.register_candidate", lambda home, path: registered.append(path) or path)
+    assert doro.run_round(args) == 0
+    result = json.loads(next(args.output.glob("*/comparison.json")).read_text())
+    score = result["crossBody"]
+    assert score["minPassRateBefore"] == 0
+    assert score["minPassRateAfter"] == (1 if passes else .5)
+    assert score["accepted"] is passes
+    assert bool(registered) is passes and ("consoleExperience" in result) is passes
+    assert len(calls) == 8 and {policy.strip() for policy, _, _ in calls[4:]} == {"Check reach."}
+    assert len(result["pairedResults"]) == 4
+
+
+def test_cross_body_verdict_rejects_incomplete_unmatched_or_over_budget_evidence(doro_round):
+    doro, _ = doro_round
+    rows = [dict(body=body, seed=17, status="passed", doroOutcome={"modelCalls": 200}) for body in ["A", "B"]]
+
+    def compare(after):
+        return doro.cross_body_verdict(rows, after, ["A", "B"], [17], 200)
+
+    regressed = compare([rows[1], rows[0] | {"status": "violated"}])
+    assert not regressed["accepted"] and regressed["perBody"]["A"]["regressedSeeds"] == [17]
+    for after in (rows[:1], rows * 2, [rows[0], rows[1] | {"seed": 22}], [rows[0], rows[1] | {"status": "timeout"}],
+                  [rows[1], rows[0] | {"doroOutcome": {"modelCalls": 201}}]):
+        with pytest.raises(doro.ConfigError):
+            compare(after)
+
+
+def test_cross_body_review_retains_hand_and_reobservation_signals(doro_round):
+    doro, _ = doro_round
+    steps = [
+        *_step(1, "Plan", {"transfer": {"operation": "next"}},
+               {"feasible": True, "actions": [{"action": "move_tcp"}, {"action": "gripper"}]}),
+        *_step(2, "Execute", {"planStep": 1}, {"state": "succeeded", "postcondition": {"completed": 2,
+               "handSamples": [{"grippers": {"left": {"holding": False}, "right": {"holding": True}}}]}}),
+        *_step(3, "Reflect", {"prepareNext": True}, {"placement": "unconfirmed", "board": {
+               "aligned": 1, "visible": 3, "required": 4, "tiles": [{"source": [.5, .6, .7]}]}}),
+    ]
+    record = doro._cross_body_evidence({"body": "test", "trajectory": steps})
+    plan, execute, check = record["trajectory"]
+    assert plan["feedback"]["actions"] == ["move_tcp", "gripper"]
+    assert execute["feedback"]["hands"] == [{"left": False, "right": True}]
+    assert check["feedback"]["placement"] == "unconfirmed"
+    assert check["feedback"]["board"] == {"aligned": 1, "visible": 3, "required": 4}
+
+
+def test_cross_body_round_stops_before_review_on_wrong_live_body(doro_round, monkeypatch):
+    doro, args = doro_round
+    args.bodies = ["alpha", "beta"]
+    args.max_model_calls = 200
+
+    def episode(directory, *params, **options):
+        directory.mkdir()
+        memory = directory / "task.jsonl"
+        memory.write_text(json.dumps({"type": "task", "capabilities": {"embodiment": "other"},
+                                      "maxModelCalls": 200, "version": "v9"}) + "\n")
+        return {"seed": 1, "status": "passed", "doroOutcome": {"memoryFile": str(memory)}}
+
+    monkeypatch.setattr(doro, "_verifier", lambda _: ("model", SimpleNamespace(complete=pytest.fail)))
+    monkeypatch.setattr(doro, "_episode", episode)
+    with pytest.raises(doro.ConfigError, match="unexpected Doro body"):
+        doro.run_round(args)
+    assert json.loads(next(args.output.glob("*/comparison.json")).read_text())["status"] == "error"

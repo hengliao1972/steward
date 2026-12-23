@@ -605,6 +605,52 @@ def test_ego_runtime_control_blocks_other_clients_until_released(kitchen_root, t
         host.stop()
 
 
+def test_robotwin_binds_v9_policy_and_experience_only_for_that_body(tmp_path, monkeypatch):
+    from steward.doro import BASE_POLICY, publish_experience
+    from steward.doro_v9 import ROBOTWIN, ROBOTWIN_EXPERIENCE, ROBOTWIN_POLICY
+
+    for key in ("DORO_VERSION", "DORO_MODEL", "DORO_EXPERIENCE_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+    home = _home(tmp_path, "doro-bot", "doro")
+    (home / "profiles/doro/package.json").write_text("{}")
+    other = publish_experience(home, 0, "Mobile arm.")
+    script = _launcher(tmp_path, """import json, pathlib
+memory = pathlib.Path(os.environ["DORO_MEMORY_FILE"])
+memory.parent.mkdir(parents=True, exist_ok=True)
+lesson = pathlib.Path(os.environ["DORO_EXPERIENCE_FILE"]).read_text(encoding="utf-8")
+record = {"version": os.environ["DORO_VERSION"], "message": sys.stdin.read(), "lesson": lesson}
+(memory.parent / "input.json").write_text(json.dumps(record))
+memory.write_text(json.dumps({"type":"exit","reason":"completed","summary":"ok","modelCalls":1}))
+print(json.dumps({"type":"final","sessionId":"session-1","text":"done"}))
+""")
+    identity = EgoIdentity.create("w:one", ROBOTWIN, skills=("grasp",), arms=("L", "R"), fixed_base=True)
+    ego = _robot_ego([], lambda: identity)
+    config = ChatConfig(dsh=script, cwd=tmp_path, env_file=tmp_path / ".env", doro_home=home, controller="doro-bot")
+    chat = HarnessChat(config, lambda: "")
+    try:
+        target = EgoTarget(ego.url, identity)
+        chat.bind_robot(target)
+        chat.send("robot", "Inspect the table")
+        _wait_idle(chat, "robot")
+        assert not chat.agents["robot"].turn_error
+        record = json.loads((home / "doro-memory/input.json").read_text())
+        assert record["version"] == "v9"
+        assert record["message"].startswith(ROBOTWIN_POLICY.read_text(encoding="utf-8").strip())
+        assert record["lesson"] == chat.doro_context("", 0)["experience"]["text"] == ROBOTWIN_EXPERIENCE.read_text(encoding="utf-8")
+        chat.bind_robot(EgoTarget(ego.url, EgoIdentity.create("w:two", "cobot-magic")))
+        assert chat.agents["robot"].brief.startswith(BASE_POLICY)
+        assert chat.doro_context("", 0)["experience"]["text"] == other.text()
+        config.doro_policy = BASE_POLICY
+        config.doro_experience = other.path
+        chat.bind_robot(target)
+        assert chat.agents["robot"].brief.startswith(BASE_POLICY)
+        assert chat.doro_context("", 0)["experience"]["text"] == other.text()
+    finally:
+        chat.stop()
+        ego.stop()
+
+
 def test_doro_context_keeps_published_experience_and_resets_only_task_memory(tmp_path, monkeypatch):
     from steward.doro import publish_experience
 

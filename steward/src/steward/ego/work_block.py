@@ -1,9 +1,11 @@
 """Model-authored blocks of body controls. The live adapter owns the action vocabulary and limits."""
 
 import math
+import os
 import threading
 from uuid import UUID
 
+from steward.doro_v9 import ROBOTWIN
 from steward.ego.motion_errors import SkillFailed, SkillStopped
 from steward.ego.piper_ik import PiperIK
 from steward.net import HttpError
@@ -34,6 +36,11 @@ class BodyControls:
         self.requests = {}
         self.solver = None
         self.solver_lock = threading.Lock()
+        self.measure_head = None
+        if self.embodiment == ROBOTWIN:
+            from steward.doro_v9.robotwin_vision import measure
+
+            self.measure_head = measure
         arms = list(runtime.selectable_arms)
         side = {"arm": {"type": "string", "enum": arms}} if arms else {}
         if not runtime.fixed_base:
@@ -41,9 +48,11 @@ class BodyControls:
                 "yaw": {**number("Final heading in the Ego map (rad). Defaults to the current heading."), "required": False}}
         if self.embodiment in ("steward-bot", "cobot-magic", "agilex-usd") and "lift" in self.limits:
             self.fields["set_lift"] = {"metres": number("Absolute lift joint position (m).", self.limits["lift"])}
-        if self.embodiment == "steward-bot":
+        pose_docking = bool(arms and not runtime.fixed_base and os.environ.get("DORO_VERSION") == "v9")
+        if self.embodiment == "steward-bot" or pose_docking:
             self.fields["navigate"]["alignment"] = {"type": "string", "enum": ["fine"], "required": False,
                                                     "description": "Settle at the checked goal for tabletop alignment."}
+        if self.embodiment == "steward-bot":
             self.fields["extend"] = {"metres": number("Absolute arm extension (m).", self.limits["reach"])}
             axes = [axis for axis in ("wrist_yaw", "wrist_roll") if axis in self.limits]
             self.fields["turn_wrist"] = {"axis": {"type": "string", "enum": axes}, "radians": number("Absolute joint angle (rad).")}
@@ -52,16 +61,6 @@ class BodyControls:
                     "type": "string", "enum": ["wideLeft", "wideRight"], "required": False,
                     "description": "With open level jaws, refine nominal wrist_yaw from one visible resting shaft. "
                                    "Choose its wide end along wrist +Y (left) or -Y (right). Stops on ambiguity.",
-                }
-            for action in ("set_lift", "turn_wrist", "extend"):
-                self.fields[action]["durationS"] = {
-                    **number("Interpolate the joint setpoint over simulated seconds.", {"lo": 0.05, "hi": runtime.config.block_settle_s}),
-                    "required": False,
-                }
-                self.fields[action]["holdS"] = {
-                    **number("Maintain the joint command after arrival for simulated seconds.",
-                             {"lo": 0, "hi": runtime.config.block_settle_s}),
-                    "required": False,
                 }
             for action in ("set_lift", "extend"):
                 self.fields[action]["toleranceM"] = {
@@ -83,6 +82,19 @@ class BodyControls:
             self.fields["move_tcp_delta"] = {"frame": pose_fields["frame"],
                 "translation": vector(3, "Displacement [x,y,z] along base axes (m)."),
                 "rotation": vector(3, "Rotation vector about base axes (rad).")}
+        paced = ("set_lift", "turn_wrist", "extend") if self.embodiment == "steward-bot" else ()
+        if pose_docking:
+            paced = ("move_tcp",)
+        for action in paced:
+            self.fields[action]["durationS"] = {
+                **number("Interpolate the joint setpoint over simulated seconds.", {"lo": 0.05, "hi": runtime.config.block_settle_s}),
+                "required": False,
+            }
+            self.fields[action]["holdS"] = {
+                **number("Maintain the joint command after arrival for simulated seconds.",
+                         {"lo": 0, "hi": runtime.config.block_settle_s}),
+                "required": False,
+            }
         self.fields["gripper"] = {**side, "mode": {"type": "string", "enum": ["open", "close"]}}
         self.fields["gripper"]["expect"] = {"type": "string", "enum": ["holding", "empty"], "required": False,
                                             "description": "Stop the block if the measured hand state differs."}
@@ -150,6 +162,12 @@ class BodyControls:
     def _arm_pose(self, step, joints, *, solve):
         side = step["arm"]
         with self.solver_lock:
+            if self.embodiment == ROBOTWIN:
+                if self.solver is None:
+                    from steward.doro_v9.robotwin_arm import RoboTwinArm
+
+                    self.solver = RoboTwinArm()
+                return self.solver.pose(step, joints, solve=solve)
             if self.solver is None:
                 arm = self.runtime.arm
                 self.solver = PiperIK(self.runtime.estimator.robot_model, self_clearance=arm.config.self_clearance,
@@ -347,7 +365,9 @@ class BodyControls:
 
         if "durationS" in step or "holdS" in step or "toleranceM" in step:
             def paced_move():
-                if "durationS" in step:
+                if "durationS" in step and name == "move_tcp":
+                    self._ramp_pose(targets, step["durationS"])
+                elif "durationS" in step:
                     executor._ramp_joints(targets, step["durationS"])
                 else:
                     runtime.link.command({"joints": targets})
@@ -380,6 +400,19 @@ class BodyControls:
         if not limits["lo"] <= yaw <= limits["hi"] or abs(yaw - step["radians"]) > math.pi / 2:
             raise SkillFailed("The observed shaft requires a different approach. Inspect the ends before regrasping.")
         return yaw
+
+    def _ramp_pose(self, targets, seconds):
+        """Interpolate the solved physical joints directly. The executor accepts virtual axes."""
+        link = self.runtime.link
+        initial = link.proprioception()
+        while True:
+            state = self.executor._tick()
+            self._check_active()
+            t = min(1., (state["stamp"] - initial["stamp"]) / seconds)
+            share = t * t * (3 - 2 * t)
+            link.command({"joints": {k: initial["joints"][k] * (1 - share) + v * share for k, v in targets.items()}})
+            if t >= 1:
+                return
 
     def _fine_slide(self, joint, target, tolerance):
         """Correct steady encoder error within one ordinary arrival tolerance of the target."""

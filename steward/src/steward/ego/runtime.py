@@ -3089,13 +3089,20 @@ class EgoRuntime:
         return visible
 
     def _camera_observation(self, frame, full, pose=None):
+        measure = self.body_controls.measure_head if self.body_controls and full["camera"] == "head_camera" else None
+        if measure and pose is None:
+            with self._lock:
+                pose = self.estimator.camera_pose(full["header"]["odometry"], full["camera"])
         picture = Image.fromarray(full["rgb"])
         picture.thumbnail((640, 480))
         with io.BytesIO() as encoded:
             picture.save(encoded, format="JPEG")
-            return {"t": full["header"]["stamp"], "camera": full["camera"],
-                    "visible": self._visible_segments(frame, full["camera"], pose),
-                    "jpeg": base64.b64encode(encoded.getvalue()).decode("ascii")}
+            sample = {"t": full["header"]["stamp"], "camera": full["camera"],
+                      "visible": self._visible_segments(frame, full["camera"], pose),
+                      "jpeg": base64.b64encode(encoded.getvalue()).decode("ascii")}
+        if measure:
+            sample["rgbdInBase"] = measure(full, pose)
+        return sample
 
     def observe_camera(self, camera):
         """Read one named RGB camera with detections from the same exposure."""

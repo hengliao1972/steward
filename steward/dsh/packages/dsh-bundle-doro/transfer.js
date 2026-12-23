@@ -1,4 +1,6 @@
-/** Printed-tabletop planning for the Steward sliding arm. All positions are observed Ego map metres. */
+/** Printed-tabletop planning from a measured reference. All positions are observed Ego map metres. */
+import { handFor, previewCartesian } from './cartesian.js'
+
 const point = description => ({ type: 'array', items: { type: 'number' }, description })
 export const transferField = { type: 'object', additionalProperties: false, properties: {
   operation: { type: 'string', enum: ['uncover', 'decant', 'next'], description: 'From the latest Explore printGrid, park the observed lid, tip the exposed box and park it, or place the next clearly matched tile. All coordinates and docking poses are calculated. Omit other fields for automatic planning.' },
@@ -75,7 +77,7 @@ export function boardReport(grid, center) {
     visible: tiles.length, plainFaces: grid.plainFaces ?? [], nextCell: next ? [next.row, next.col] : null, tiles }
 }
 
-function resolveTransfer(spec, grid, workspace) {
+function resolveTransfer(spec, grid, workspace, oppositeRim = false) {
   let { source, target, turnDeg = 0, tipDeg, cell } = spec
   let flip = spec.flip
   let liftAfterTip = 0
@@ -96,7 +98,7 @@ function resolveTransfer(spec, grid, workspace) {
       const across = 1 - workspace.wide
       const corner = inside.reduce((sum, t) => sum + Math.sign(t.source[across] - original[across]), 0) >= 0 ? -1 : 1
       source[workspace.wide] += workspace.direction * workspace.size * 0.445
-      source[across] += corner * workspace.size * 0.415
+      source[across] += (oppositeRim ? -corner : corner) * workspace.size * 0.415
       source[2] -= 0.009
       target = [...workspace.boxPark]
       target[workspace.wide] += source[workspace.wide] - original[workspace.wide]
@@ -133,19 +135,48 @@ function resolveTransfer(spec, grid, workspace) {
 }
 
 /** Preview primitive blocks for a transfer, trying reachable parallel lanes when the model leaves lane open. */
-export async function previewTransfer(spec, grid, workspace, body, feedback, preview) {
+export async function previewTransfer(spec, grid, workspace, body, feedback, preview, motion) {
   if (Object.values(feedback.grippers ?? {}).some(hand => hand.holding))
     throw new Error('Transfer needs an empty hand. Inspect and place the held object first.')
   const { source, target, turnDeg, tipDeg, flip, liftAfterTip, cell, center } = resolveTransfer(spec, grid, workspace)
   const heading = spec.headingDeg ?? workspace?.headingDeg
   if (!Number.isFinite(heading)) throw new Error('Specify headingDeg or Explore the complete tabletop.')
+  const clearance = spec.clearanceZ ?? Math.max(source[2], target[2]) + (tipDeg ? 0.11 : 0.10)
+  if (clearance <= Math.max(source[2], target[2])) throw new Error('clearanceZ must clear both endpoints.')
+  const transfer = { source, target, ...(flip && { flip }), ...(spec.operation && { operation: spec.operation }),
+    ...(cell && { cell }), ...(center && { boardCenter: center }) }
+  const observedRim = spec.operation === 'decant' && grid.observedRims?.find(p =>
+    Math.hypot(p[0]-grid.referenceSampleAt[0], p[1]-grid.referenceSampleAt[1]) < workspace.size * 0.45)
+  if (spec.operation === 'decant' && !observedRim)
+    return { feasible: false, reason: 'Explore the exposed box rim from a closer view to measure the test lift.' }
+  if (motion?.kind === 'pose') {
+    const origin = grid?.referenceSampleAt
+    const view = origin && workspace && workspace.board.map((v, i) => (v + origin[i]) / 2)
+    const intent = { source, target, turnDeg, tipDeg, flip, liftAfterTip, clearance, heading, view,
+      fixedHeading: spec.headingDeg !== undefined, lane: spec.lane && coordinates(spec.lane, 2, 'lane'),
+      support: grid?.tabletop, stage: workspace?.staging, test: Boolean(observedRim) }
+    let plan = await previewCartesian(intent, motion, feedback, preview)
+    if (!plan.feasible && observedRim) {
+      const other = resolveTransfer(spec, grid, workspace, true)
+      plan = await previewCartesian({ ...intent, source: other.source, target: other.target }, motion, feedback, preview)
+      transfer.source = other.source
+      transfer.target = other.target
+    }
+    const { arm, carry, restore, clearTile, ...checked } = plan
+    if (!checked.feasible) return checked
+    transfer.arm = arm
+    if (observedRim) return { ...checked, transfer: { ...transfer, phase: 'test_lift' },
+      pendingPour: { rim: observedRim, carry, restore, clearTile, transfer } }
+    return { ...checked, transfer }
+  }
+  if (motion && (!Number.isFinite(feedback.tcpInBase?.p?.[0]) || !Number.isFinite(feedback.tcpInBase?.p?.[2])
+      || !Number.isFinite(feedback.joints?.reach) || !Number.isFinite(feedback.joints?.lift) || handFor(feedback)?.holding !== false))
+    return { feasible: false, reason: 'Observe the empty gripper, TCP, reach and lift encoders before transfer.' }
   const yaw = radians(heading), forward = [Math.cos(yaw), Math.sin(yaw)]
   const along = p => p[0]*forward[0] + p[1]*forward[1]
   const offset = feedback.tcpInBase.p[0] - feedback.joints.reach
   const liftOffset = feedback.tcpInBase.p[2] - feedback.joints.lift
   const limits = Object.fromEntries(body.joints.map(j => [j.id, j.limits]))
-  const clearance = spec.clearanceZ ?? Math.max(source[2], target[2]) + (tipDeg ? 0.11 : 0.10)
-  if (clearance <= Math.max(source[2], target[2])) throw new Error('clearanceZ must clear both endpoints.')
   const low = Math.max(along(source), along(target)) - offset - limits.reach.hi + 0.004
   const high = Math.min(along(source), along(target)) - offset - limits.reach.lo - 0.004
   const lanes = spec.lane ? [along(coordinates(spec.lane, 2, 'lane'))]
@@ -177,14 +208,12 @@ export async function previewTransfer(spec, grid, workspace, body, feedback, pre
       const view = spec.operation === 'uncover' ? origin : workspace.board.map((v, i) => (v + origin[i]) / 2)
       carry.push(dock(view))
     }
-    const transfer = { source, target, ...(flip && { flip }), ...(spec.operation && { operation: spec.operation }),
-      ...(cell && { cell }), ...(center && { boardCenter: center }) }
-    const observedRim = spec.operation === 'decant' && grid.observedRims?.find(p =>
-      Math.hypot(p[0]-grid.referenceSampleAt[0], p[1]-grid.referenceSampleAt[1]) < workspace.size * 0.45)
-    if (spec.operation === 'decant' && !observedRim)
-      return { feasible: false, reason: 'Explore the exposed box rim from a closer view to measure the test lift.' }
     if (observedRim && body.controls.set_lift?.durationS) {
       const actions = [...acquire, { ...lift(source[2] + 0.04), durationS: 1.2 }]
+      if (motion) {
+        const continuation = await preview([...actions, ...carry])
+        if (!continuation.feasible) { failure = continuation; continue }
+      }
       const checked = await preview(actions)
       if (!checked.feasible) { failure = checked; continue }
       const restore = [lift(source[2]), grip('open','empty'), lift(clearance), extend(limits.reach.lo)]

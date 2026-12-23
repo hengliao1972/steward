@@ -8,10 +8,10 @@ import { actionFields, bodyGuides, buildDecisions } from './decisions.js'
 export const name = 'doro-tools'
 export const inject = ['tools', 'ego', 'systemPrompt']
 
-const rules = workbench => '每次只调用 Plan、Explore、Reflect、Observe、Execute、Exit 中的一项。'
+const rules = (workbench, version = 'v8') => '每次只调用 Plan、Explore、Reflect、Observe、Execute、Exit 中的一项。'
   + '先 Observe。参考 Experience 将本体可直接执行的动作编成有序工作块。Plan 检查工作块。执行已通过的 Plan 只需 Execute(planStep=该步骤号)，长动作块也用这个引用。'
   + '每步的操作与反馈形成 Memory。按 nextDecision 用 Reflect 对照执行证据，或用 Explore 实测并检验替代方案。'
-  + 'Doro v8 会比较已核实的结果。环境改变后先复核后续操作的前提、空间占用和遮挡。抓取后检查目标是否移动、邻近物体是否被误动。'
+  + 'Doro ' + version + ' 会比较已核实的结果。环境改变后先复核后续操作的前提、空间占用和遮挡。抓取后检查目标是否移动、邻近物体是否被误动。'
   + 'progress 中 missing 表示暂时看不见，lost 表示已确认的结果被破坏，restored 只算修复，cycles 表示修复后再次受损。'
   + '遇到异常先用新观测检验原因。要求 Explore 时要实测，或先 Observe 获取新证据再 Explore。若反复破坏同一结果，保留临时空间，先解除干扰、改变接近位置或推进独立目标。没有可验证的新方案时如实 Exit。'
   + '任务中还要做相似操作且缺少适用的本局技能时，成功后主动 Reflect。判断哪些已核实的动作块值得复用，用 distill 写下名字、可观察的适用条件和各阶段代表性的 Execute 步号。只做一次的操作记录证据和结论即可。'
@@ -32,6 +32,7 @@ const rules = workbench => '每次只调用 Plan、Explore、Reflect、Observe�
  * @param config - per-task model call limit, motion limits and optional verifier experience file.
  */
 export function apply(ctx, config) {
+  if (config.version !== undefined && !['v8', 'v9'].includes(config.version)) throw new Error('Unknown Doro version')
   ctx.on('agent/created', async ({ agent }) => {
     if (!Number.isSafeInteger(config.maxModelCalls) || config.maxModelCalls < 1
         || !Number.isFinite(config.waitSeconds) || config.waitSeconds <= 0) throw new Error('Invalid Doro call or motion limits')
@@ -48,13 +49,21 @@ export function apply(ctx, config) {
       feedbackSignals: body.feedbackSignals, jointLimits: body.joints, controls: body.controls, maxModelCalls: config.maxModelCalls, maxBlockActions: body.maxBlockActions, arms: body.arms, fixedBase: Boolean(body.fixedBase) }
     const task = { observations: new Map() }
     const decisions = buildDecisions(ctx.ego, fields, task, config, body)
-    const workbench = decisions.find(tool => tool.name === 'Plan').parameters.properties.work
+    const plan = decisions.find(tool => tool.name === 'Plan').parameters.properties
+    const workbench = plan.work
+    const v9 = config.version === 'v9'
+    const capabilities = v9 && { embodiment: body.embodiment, arms: body.arms, controls: body.controls,
+      decisions: Object.fromEntries(decisions.map(tool => [tool.name, Object.keys(tool.parameters.properties)])) }
+    const printing = body.printGrid && (v9 && !plan.transfer
+      ? '可用 Explore.printGrid 测量图案。工具未提供自动转移，只能按本局 controls 规划单次抓取并复测。'
+      : '同尺度图案任务在第一次 Observe 后先用 Explore.printGrid 实测当前视野。已有完整参考和桌面时，用 Plan.transfer 选操作并用 Execute.planStep 执行。')
     const fitting = body.assemblyMeasurements && (workbench
       ? '装配这两套玩具优先用 Plan.work。先 Observe(source=sensors,camera=wide_camera)，再 visit。Execute 返回 readyPlan 时，先核对 work 和预检的新动作，再直接 Execute(planStep=readyPlan.step)。每块只执行一次。工序结束后检查 work.consider，再选下一道 Plan.work。Plan.fit 用于单步恢复，需最新的 observationStep 和 regionIndex。'
       : '装配时用 Observe(source=sensors,camera=head_camera) 读取 surfaceLandmarks，按本帧 observationStep 和 regionIndex 用 Plan.fit 预检单次抓取或交付。抓后重拍再规划。')
       + 'spanM 为可见长宽高，topM 是上表面估计，upRims 为朝上候选孔沿，rimPair 表示成对朝上。用外观、支撑和尺寸辨认身份。观察夹持的立杆时核对 heldShaft 两端。撤刀后读 pressReview，复拍核验螺帽与支撑。'
     local.effect(() => local.systemPrompt.section({ name: 'doro-body', order: 50, interpolate: false,
-      text: [rules(workbench), JSON.stringify(guide), fitting, body.printGrid && '同尺度图案任务在第一次 Observe 后先用 Explore.printGrid 实测当前视野。已有完整参考和桌面时，用 Plan.transfer 选操作并用 Execute.planStep 执行。', experience && 'Verifier Experience（只读）\n' + experience].filter(Boolean).join('\n\n') }))
+      text: [rules(workbench, config.version), JSON.stringify(guide), fitting, printing,
+        v9 && '只用当前工具参数和本体能力。经验中缺少适用能力的操作应跳过。持物信号只说明有负载，须复测目标和周围物体。', experience && 'Verifier Experience（只读）\n' + experience].filter(Boolean).join('\n\n') }))
     local.effect(() => local.tools.restrict({ allow: [] }))
     const names = new Set(decisions.map(tool => tool.name))
     for (const tool of decisions) local.effect(() => local.tools.register(tool))
@@ -84,7 +93,8 @@ export function apply(ctx, config) {
           const directory = resolve(config.memoryDirectory, 'conversation-' + encodeURIComponent(session.id))
           task.path = config.memoryFile || join(directory, 'turn-' + data.turn + '.jsonl')
           mkdirSync(dirname(task.path), { recursive: true })
-          writeFileSync(task.path, JSON.stringify({ type: 'task', session: session.id, turn: data.turn, instance: body.instance, maxModelCalls: config.maxModelCalls }) + '\n', { flag: 'wx' })
+          writeFileSync(task.path, JSON.stringify({ type: 'task', session: session.id, turn: data.turn, instance: body.instance, maxModelCalls: config.maxModelCalls,
+            ...(v9 && { version: config.version, capabilities }) }) + '\n', { flag: 'wx' })
           break
         }
         case 'user/message':
