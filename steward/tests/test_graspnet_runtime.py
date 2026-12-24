@@ -763,7 +763,7 @@ def test_failed_pick_retracts_to_home_tcp():
         rt.observe(["bowl"])
         res = rt.pick(0)
         assert res["ok"] is False
-        assert float(np.linalg.norm(state["T"][:3, 3] - T_init[:3, 3])) < 0.03
+        assert float(state["T"][2, 3]) >= 0.32
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()

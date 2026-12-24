@@ -997,13 +997,12 @@ class GraspNetRuntime:
                 self.port.move_tcp_6dof(gp.T_pre, tol_pos=0.020, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=16)
 
         self.port.set_gripper("open")
-        # Retract to a safe high/home TCP so missed picks never trap local IK in a twisted low pose.
-        if self._home_tcp is not None:
-            T_ret = self._home_tcp.copy()
-        else:
-            T_ret = T_cur.copy()
-            T_ret[2, 3] = max(float(T_cur[2, 3]) + 0.18, 0.32)
-        self.port.move_tcp_6dof(T_ret, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.09, max_steps_per_wp=14)
+        # Lift vertically to a safe clear height with level wrist so missed picks don't trap local IK or waste steps.
+        T_now = self.port.tcp_pose()
+        T_ret = T_now.copy()
+        T_ret[:3, :3] = level_approach_rotation(T_now[:3, :3], max_tilt_deg=15.0)
+        T_ret[2, 3] = max(float(T_now[2, 3]) + 0.16, 0.34)
+        self.port.move_tcp_6dof(T_ret, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.09, max_steps_per_wp=12)
         self.held_id = None
         self.held_label = None
         self.held_size = None
@@ -1077,7 +1076,7 @@ class GraspNetRuntime:
                 dest_half = float(np.clip(np.percentile(proj, 95), 0.03, 0.25))
             else:
                 dest_half = 0.5 * float(max(dest.size[0], dest.size[1]))
-            base_shift = dest_half + 0.5 * held_xy + 0.035
+            base_shift = dest_half + 0.5 * held_xy + 0.012
 
             best_xy = dest.center[:2] + base_shift * dir_xy
             if self.scene_pts_base is not None and self.scene_pts_base.shape[0] > 0:
