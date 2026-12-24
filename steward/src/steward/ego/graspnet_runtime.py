@@ -683,6 +683,39 @@ class GraspNetRuntime:
             "objects": [o.to_summary() for o in self.objects.values()],
         }
 
+    def _make_minor_axis_top_grasp(
+        self,
+        obj: TrackedObj,
+        obj_pts: np.ndarray,
+        bg_pts: np.ndarray,
+        R_ref: np.ndarray,
+    ) -> Tuple[Optional[GraspPlan], dict]:
+        """Synthesize an IK- and collision-checked top-down grasp straddling the object's narrowest XY axis."""
+        xy = obj_pts[:, :2] - np.mean(obj_pts[:, :2], axis=0, keepdims=True)
+        jaw_dir = np.array([1.0, 0.0], dtype=np.float64)
+        if xy.shape[0] >= 6:
+            cov = xy.T @ xy / max(1, xy.shape[0])
+            _, vecs = np.linalg.eigh(cov)
+            jaw_dir = vecs[:, 0]
+        x_ax = np.array([jaw_dir[0], jaw_dir[1], 0.0], dtype=np.float64)
+        x_ax /= max(float(np.linalg.norm(x_ax)), 1e-12)
+        z_ax = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+        y_ax = np.cross(z_ax, x_ax)
+        T_fb = np.eye(4, dtype=np.float64)
+        T_fb[:3, :3] = np.column_stack([x_ax, y_ax, z_ax])
+        T_fb[:3, 3] = np.array([obj.center[0], obj.center[1], obj.bottom_z + 0.5 * float(obj.size[2])], dtype=np.float64)
+        fb_plans, fb_stats = plan_6dof_grasps(
+            [GraspCandidate(T_base_tcp=T_fb, score=0.50, width_m=float(min(0.07, min(obj.size[0], obj.size[1]) + 0.01)))],
+            bg_pts,
+            R_ref=R_ref,
+            ik_check_fn=self.port.ik_check,
+            pre_backoff_m=0.07,
+            lift_m=0.10,
+            max_tol_pts=6,
+            target_center=obj.center,
+        )
+        return (fb_plans[0] if fb_plans else None), fb_stats
+
     # ------------------------------------------------------------------ 6-DoF skills
     def pick(self, target_id: int) -> dict:
         if target_id not in self.objects:
@@ -701,34 +734,17 @@ class GraspNetRuntime:
             ik_check_fn=self.port.ik_check,
             target_center=obj.center,
         )
-        # Geometric top-down minor-axis fallback for small/flat objects when CGN returns 0 feasible grasps.
-        if not plans and float(obj.size[2]) <= 0.045:
-            xy = obj_pts[:, :2] - np.mean(obj_pts[:, :2], axis=0, keepdims=True)
-            jaw_dir = np.array([1.0, 0.0], dtype=np.float64)
-            if xy.shape[0] >= 6:
-                cov = xy.T @ xy / max(1, xy.shape[0])
-                _, vecs = np.linalg.eigh(cov)
-                jaw_dir = vecs[:, 0]
-            x_ax = np.array([jaw_dir[0], jaw_dir[1], 0.0], dtype=np.float64)
-            x_ax /= max(float(np.linalg.norm(x_ax)), 1e-12)
-            z_ax = np.array([0.0, 0.0, -1.0], dtype=np.float64)
-            y_ax = np.cross(z_ax, x_ax)
-            T_fb = np.eye(4, dtype=np.float64)
-            T_fb[:3, :3] = np.column_stack([x_ax, y_ax, z_ax])
-            T_fb[:3, 3] = np.array([obj.center[0], obj.center[1], obj.bottom_z + 0.5 * float(obj.size[2])], dtype=np.float64)
-            fb_plans, fb_stats = plan_6dof_grasps(
-                [GraspCandidate(T_base_tcp=T_fb, score=0.50, width_m=float(min(0.07, min(obj.size[0], obj.size[1]) + 0.01)))],
-                bg_pts,
-                R_ref=T_cur[:3, :3],
-                ik_check_fn=self.port.ik_check,
-                pre_backoff_m=0.07,
-                lift_m=0.10,
-                max_tol_pts=6,
-                target_center=obj.center,
-            )
-            if fb_plans:
-                plans = fb_plans
-                stats = {**fb_stats, "geometric_fallback": True}
+        # For thin/flat tabletop objects (height <= 4.5cm), always arm a minor-axis top-down grasp:
+        # as the sole attempt if CGN returned 0 plans, or as the final retry slot after CGN misses.
+        if float(obj.size[2]) <= 0.045:
+            fb_plan, fb_stats = self._make_minor_axis_top_grasp(obj, obj_pts, bg_pts, T_cur[:3, :3])
+            if fb_plan is not None:
+                if not plans:
+                    plans = [fb_plan]
+                    stats = {**fb_stats, "geometric_fallback": True}
+                else:
+                    plans = list(plans[:2]) + [fb_plan]
+                    stats = {**stats, "minor_axis_fallback_armed": True}
         if not plans:
             return {"ok": False, "skill": "pick", "message": f"no feasible 6-DoF grasps for [{target_id}] {obj.label}", "stats": stats}
 

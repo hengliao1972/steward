@@ -340,3 +340,41 @@ def test_pick_geometric_fallback_for_small_flat_box():
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
+
+
+def test_flat_object_arms_minor_axis_fallback_after_cgn_misses():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_flat = np.zeros((64, 64), dtype=bool)
+    m_flat[30:35, 26:38] = True
+    depth_mm[m_flat] = 1000
+
+    _, flat_pts = _unproject_opencv_cloud(depth_mm / 1000.0, 45.0, T_bc, mask=m_flat)
+    fc = 0.5 * (np.percentile(flat_pts, 3, axis=0) + np.percentile(flat_pts, 97, axis=0))
+    T_c1 = np.eye(4, dtype=np.float64)
+    T_c1[:3, :3] = _tool_down()
+    T_c1[:3, 3] = fc + np.array([0.03, 0.0, 0.01])
+    T_c2 = T_c1.copy()
+    T_c2[:3, 3] = fc + np.array([-0.03, 0.0, 0.01])
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, _state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_c1, T_c2])
+    try:
+        sam = _MockSam3([("box", 0.85, m_flat)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["box", "can", "bottle"])
+        assert len(obs["objects"]) == 1
+        rt.objects[0].size[2] = 0.030
+        res = rt.pick(0)
+        assert res["ok"] is True, res
+        assert res["stats"].get("minor_axis_fallback_armed") is True
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()

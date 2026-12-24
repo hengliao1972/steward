@@ -407,10 +407,21 @@ def run_one_episode(
                     res = {"ok": False, "skill": skill, "message": f"unknown skill {skill}"}
             except Exception as exc:
                 err_s = str(exc)[:200]
+                is_over = "409" in err_s or "conflict" in err_s.lower() or "episode" in err_s.lower()
+                if is_over:
+                    ev_now = _read_eval_json(ep_dir / "eval.json")
+                    if ev_now.get("success"):
+                        if skill == "place":
+                            rec["place_succeeded"] += 1
+                        ok_msg = "succeeded (episode completed with success=True)"
+                        rec["skill_trace"].append({"skill": skill, "params": params, "ok": True, "message": ok_msg})
+                        history.append({"skill": skill, "params": params, "ok": True, "message": ok_msg})
+                        print(f"  [route_a] {suite} t{task_id} #{idx} {skill}({params}) -> ok=True {ok_msg}", flush=True)
+                        break
                 res = {"ok": False, "skill": skill, "message": err_s}
                 rec["skill_trace"].append({"skill": skill, "params": params, "ok": False, "message": err_s})
                 history.append({"skill": skill, "params": params, "ok": False, "message": err_s})
-                if "409" in err_s or "conflict" in err_s.lower() or "episode" in err_s.lower():
+                if is_over:
                     break
                 continue
 
