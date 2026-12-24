@@ -13,6 +13,7 @@ import json
 import math
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -47,7 +48,8 @@ _SOM_PALETTE = (
 )
 
 _FALLBACK_OPEN_PROMPTS = (
-    "bowl", "plate", "can", "box", "bottle", "carton", "basket", "cup", "handle",
+    "bowl", "plate", "can", "box", "bottle", "carton", "basket",
+    "cup", "mug", "book", "pot", "drawer", "microwave", "handle", "knob",
 )
 
 
@@ -127,6 +129,111 @@ def _world_to_opencv(pts_base: np.ndarray, T_base_cam_cv: np.ndarray) -> np.ndar
         return np.zeros((0, 3))
     T = np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4)
     return (pts - T[:3, 3]) @ T[:3, :3]
+
+
+def _project_base_to_opencv(
+    pts_base: np.ndarray,
+    T_base_cam_cv: np.ndarray,
+    fovy_deg: float,
+    width: int,
+    height: int,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Project 3D base-frame points into OpenCV pixel coordinates ``(uv, z)``."""
+    pts_cv = _world_to_opencv(pts_base, T_base_cam_cv)
+    if pts_cv.shape[0] == 0 or width <= 0 or height <= 0 or fovy_deg <= 1e-3:
+        return np.zeros((0, 2), dtype=np.float64), np.zeros((0,), dtype=np.float64)
+    f = (float(height) / 2.0) / math.tan(math.radians(float(fovy_deg)) / 2.0)
+    cx, cy = (float(width) - 1.0) / 2.0, (float(height) - 1.0) / 2.0
+    z = pts_cv[:, 2]
+    safe_z = np.where(z > 1e-4, z, 1.0)
+    u = cx + pts_cv[:, 0] * f / safe_z
+    v = cy + pts_cv[:, 1] * f / safe_z
+    return np.stack([u, v], axis=1), z
+
+
+def _filter_gripper_points(
+    pts_base: np.ndarray,
+    T_tcp: np.ndarray,
+    *,
+    holding: bool = False,
+) -> np.ndarray:
+    """Drop points inside the gripper/wrist box (plus held-object volume when holding)."""
+    pts = np.asarray(pts_base, dtype=np.float64).reshape(-1, 3)
+    if pts.shape[0] == 0:
+        return pts
+    T = np.asarray(T_tcp, dtype=np.float64).reshape(4, 4)
+    p_loc = (pts - T[:3, 3]) @ T[:3, :3]
+    if holding:
+        in_box = (
+            (np.abs(p_loc[:, 0]) < 0.095)
+            & (np.abs(p_loc[:, 1]) < 0.095)
+            & (p_loc[:, 2] > -0.18)
+            & (p_loc[:, 2] < 0.095)
+        )
+    else:
+        in_box = (
+            (np.abs(p_loc[:, 0]) < 0.070)
+            & (np.abs(p_loc[:, 1]) < 0.060)
+            & (p_loc[:, 2] > -0.18)
+            & (p_loc[:, 2] < 0.025)
+        )
+    return pts[~in_box]
+
+
+def _aabb_iou_3d(
+    bmin1: np.ndarray,
+    bmax1: np.ndarray,
+    bmin2: np.ndarray,
+    bmax2: np.ndarray,
+) -> float:
+    lo = np.maximum(bmin1, bmin2)
+    hi = np.minimum(bmax1, bmax2)
+    inter = np.maximum(0.0, hi - lo)
+    vol_inter = float(inter[0] * inter[1] * inter[2])
+    if vol_inter <= 0.0:
+        return 0.0
+    d1 = np.maximum(0.0, bmax1 - bmin1)
+    d2 = np.maximum(0.0, bmax2 - bmin2)
+    vol_u = float(d1[0] * d1[1] * d1[2]) + float(d2[0] * d2[1] * d2[2]) - vol_inter
+    return vol_inter / max(vol_u, 1e-12)
+
+
+def _merge_two_view_clouds(
+    pts_pri: np.ndarray,
+    pts_wri: np.ndarray,
+    voxel_m: float = 0.003,
+) -> np.ndarray:
+    """Merge primary and wrist point clouds with occlusion/bleed gating."""
+    p1 = np.asarray(pts_pri, dtype=np.float64).reshape(-1, 3)
+    p2 = np.asarray(pts_wri, dtype=np.float64).reshape(-1, 3)
+    if p2.shape[0] < 12:
+        return _voxel_downsample(p1, voxel_m)
+    if p1.shape[0] < 12:
+        return _voxel_downsample(p2, voxel_m)
+    bmin1, bmax1 = np.percentile(p1, 3, axis=0), np.percentile(p1, 97, axis=0)
+    bmin2, bmax2 = np.percentile(p2, 3, axis=0), np.percentile(p2, 97, axis=0)
+    span1_xy = float(max(bmax1[0] - bmin1[0], bmax1[1] - bmin1[1]))
+    span2_xy = float(max(bmax2[0] - bmin2[0], bmax2[1] - bmin2[1]))
+
+    p1_keep, p2_keep = p1, p2
+    if span1_xy > 0.14 and span2_xy < 0.85 * span1_xy:
+        gate = (
+            (p1[:, 0] >= bmin2[0] - 0.035) & (p1[:, 0] <= bmax2[0] + 0.035)
+            & (p1[:, 1] >= bmin2[1] - 0.035) & (p1[:, 1] <= bmax2[1] + 0.035)
+            & (p1[:, 2] >= bmin2[2] - 0.045) & (p1[:, 2] <= bmax2[2] + 0.045)
+        )
+        if np.any(gate):
+            p1_keep = p1[gate]
+    elif span2_xy > 0.14 and span1_xy < 0.85 * span2_xy:
+        gate = (
+            (p2[:, 0] >= bmin1[0] - 0.035) & (p2[:, 0] <= bmax1[0] + 0.035)
+            & (p2[:, 1] >= bmin1[1] - 0.035) & (p2[:, 1] <= bmax1[1] + 0.035)
+            & (p2[:, 2] >= bmin1[2] - 0.045) & (p2[:, 2] <= bmax1[2] + 0.045)
+        )
+        if np.any(gate):
+            p2_keep = p2[gate]
+    fused = np.concatenate([p1_keep, p2_keep], axis=0)
+    return _voxel_downsample(fused, voxel_m=voxel_m)
 
 
 def _robust_bbox(pts: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -321,6 +428,12 @@ class TrackedObj:
     box_xyxy: Tuple[int, int, int, int]
     labels: Dict[str, float] = field(default_factory=dict)
     img_xy: Tuple[float, float] = (0.5, 0.5)
+    views: Tuple[str, ...] = ("agentview",)
+    primary_projected: bool = False
+    has_primary_box: bool = True
+    wrist_mask: Optional[np.ndarray] = None
+    wrist_box_xyxy: Optional[Tuple[int, int, int, int]] = None
+    wrist_img_xy: Optional[Tuple[float, float]] = None
 
     def to_summary(self) -> dict:
         return {
@@ -333,19 +446,28 @@ class TrackedObj:
             "bottom_z": round(float(self.bottom_z), 3),
             "n_pts": int(self.pts_base.shape[0]),
             "img_xy": [round(float(self.img_xy[0]), 2), round(float(self.img_xy[1]), 2)],
+            "views": list(self.views),
         }
 
 
-def render_som_image(rgb: np.ndarray, objs: Sequence[TrackedObj]) -> np.ndarray:
+def render_som_image(rgb: np.ndarray, objs: Sequence[TrackedObj], *, use_wrist: bool = False) -> np.ndarray:
     """Render clean Set-of-Mark overlay with true-color pixels, colored boxes, and ``[id]`` tags."""
     img = Image.fromarray(np.asarray(rgb, dtype=np.uint8).copy())
     draw = ImageDraw.Draw(img)
     h, w = img.height, img.width
     for o in objs:
+        if use_wrist:
+            if o.wrist_box_xyxy is None:
+                continue
+            x0, y0, x1, y1 = o.wrist_box_xyxy
+            tag = f"[{o.id}] {o.label}"
+        else:
+            if not o.has_primary_box:
+                continue
+            x0, y0, x1, y1 = o.box_xyxy
+            tag = f"[{o.id}] {o.label}*" if o.primary_projected else f"[{o.id}] {o.label}"
         col = _SOM_PALETTE[o.id % len(_SOM_PALETTE)]
-        x0, y0, x1, y1 = o.box_xyxy
         draw.rectangle([x0, y0, x1, y1], outline=col, width=2)
-        tag = f"[{o.id}] {o.label}"
         tx = max(2, min(x0, w - 90))
         ty = max(2, y0 - 14) if y0 >= 16 else min(h - 16, y1 + 2)
         tw = min(w - tx - 1, max(28, 7 * len(tag) + 6))
@@ -357,6 +479,8 @@ def render_som_image(rgb: np.ndarray, objs: Sequence[TrackedObj]) -> np.ndarray:
 def render_crop_grid(
     rgb: np.ndarray,
     objs: Sequence[TrackedObj],
+    *,
+    wrist_rgb: Optional[np.ndarray] = None,
     cell_px: int = 160,
     max_cols: int = 4,
 ) -> Optional[np.ndarray]:
@@ -365,6 +489,8 @@ def render_crop_grid(
         return None
     arr = np.asarray(rgb, dtype=np.uint8)
     h, w = arr.shape[:2]
+    src = Image.fromarray(arr)
+    w_src = Image.fromarray(np.asarray(wrist_rgb, dtype=np.uint8)) if wrist_rgb is not None else None
     n = len(objs)
     cols = max(1, min(int(max_cols), n))
     rows = int(math.ceil(n / cols))
@@ -373,18 +499,32 @@ def render_crop_grid(
     tile_w = int(cell_px)
     grid = Image.new("RGB", (cols * tile_w, rows * tile_h), (24, 24, 24))
     draw = ImageDraw.Draw(grid)
-    src = Image.fromarray(arr)
     for idx, o in enumerate(objs):
         r, c = divmod(idx, cols)
-        x0, y0, x1, y1 = o.box_xyxy
+        use_w = False
+        if w_src is not None and o.wrist_box_xyxy is not None:
+            px0, py0, px1, py1 = o.box_xyxy
+            wx0, wy0, wx1, wy1 = o.wrist_box_xyxy
+            pb = max(px1 - px0, py1 - py0)
+            wb = max(wx1 - wx0, wy1 - wy0)
+            if (not o.has_primary_box) or o.primary_projected or (pb < 32 and wb >= 48):
+                use_w = True
+        if use_w and w_src is not None and o.wrist_box_xyxy is not None:
+            img_use = w_src
+            ih, iw = img_use.height, img_use.width
+            x0, y0, x1, y1 = o.wrist_box_xyxy
+        else:
+            img_use = src
+            ih, iw = h, w
+            x0, y0, x1, y1 = o.box_xyxy
         bw, bh = max(1, x1 - x0), max(1, y1 - y0)
         pad_x = max(8, int(round(0.18 * bw)))
         pad_y = max(8, int(round(0.18 * bh)))
         cx0 = max(0, x0 - pad_x)
         cy0 = max(0, y0 - pad_y)
-        cx1 = min(w, x1 + pad_x)
-        cy1 = min(h, y1 + pad_y)
-        crop = src.crop((cx0, cy0, cx1, cy1)).resize((tile_w, int(cell_px)), Image.LANCZOS)
+        cx1 = min(iw, x1 + pad_x)
+        cy1 = min(ih, y1 + pad_y)
+        crop = img_use.crop((cx0, cy0, cx1, cy1)).resize((tile_w, int(cell_px)), Image.LANCZOS)
         gx, gy = c * tile_w, r * tile_h
         col = _SOM_PALETTE[o.id % len(_SOM_PALETTE)]
         draw.rectangle([gx, gy, gx + tile_w - 1, gy + header_h - 1], fill=col)
@@ -606,6 +746,7 @@ class GraspNetRuntime:
         ws_x_range: Tuple[float, float] = (0.06, 0.95),
         ws_max_radius_m: float = 0.98,
         ws_z_range: Tuple[float, float] = (-0.15, 0.62),
+        enable_dual_view: bool = True,
     ):
         self.port = port
         self.sam_client = sam_client
@@ -616,16 +757,21 @@ class GraspNetRuntime:
         self.ws_x_range = (float(ws_x_range[0]), float(ws_x_range[1]))
         self.ws_max_radius_m = float(ws_max_radius_m)
         self.ws_z_range = (float(ws_z_range[0]), float(ws_z_range[1]))
+        self.enable_dual_view = bool(enable_dual_view)
 
         self.objects: Dict[int, TrackedObj] = {}
         self._next_obj_id: int = 0
         self._home_tcp: Optional[np.ndarray] = None
         self.last_rgb: Optional[np.ndarray] = None
         self.last_som_rgb: Optional[np.ndarray] = None
+        self.last_wrist_rgb: Optional[np.ndarray] = None
+        self.last_wrist_som_rgb: Optional[np.ndarray] = None
         self.last_crop_grid_rgb: Optional[np.ndarray] = None
         self.scene_pts_cv: np.ndarray = np.zeros((0, 3))
         self.scene_pts_base: np.ndarray = np.zeros((0, 3))
         self.T_base_cam_cv: np.ndarray = np.eye(4)
+        self.T_base_wrist_cv: Optional[np.ndarray] = None
+        self.last_kinematics: Optional[dict] = None
         self.last_prompts: List[str] = []
 
         self.held_id: Optional[int] = None
@@ -634,60 +780,155 @@ class GraspNetRuntime:
         self.held_obj_offset_tcp: Optional[np.ndarray] = None
         self._last_gripper_closed: bool = False
 
-    def capture_raw(self, camera: Optional[str] = None) -> dict:
+    def capture_raw(self, camera: Optional[str] = None, *, kin: Optional[dict] = None) -> dict:
         cam = camera or self.primary_camera
-        kin = self.port.kinematics()
+        kin_data = kin if kin is not None else self.port.kinematics()
+        self.last_kinematics = kin_data
         rgbd = self.port.rgbd(cam)
-        view = (kin.get("views") or {}).get(cam) or {}
+        view = (kin_data.get("views") or {}).get(cam) or {}
         T_bc = np.asarray(view["camera_to_base"], dtype=np.float64).reshape(4, 4)
         fovy = float(view.get("fovy") or rgbd["fovy"])
         if cam == self.primary_camera:
             self.last_rgb = rgbd["rgb"]
             self.T_base_cam_cv = T_bc
+        elif cam == self.wrist_camera:
+            self.last_wrist_rgb = rgbd["rgb"]
+            self.T_base_wrist_cv = T_bc
         return {"rgb": rgbd["rgb"], "depth": rgbd["depth"], "fovy": fovy, "T_base_cam_cv": T_bc, "header": rgbd["header"]}
 
+    def _in_workspace(self, pt: np.ndarray) -> bool:
+        cx_b, cy_b, cz_b = float(pt[0]), float(pt[1]), float(pt[2])
+        rad_xy = math.hypot(cx_b, cy_b)
+        return not (
+            cx_b < self.ws_x_range[0]
+            or cx_b > self.ws_x_range[1]
+            or rad_xy > self.ws_max_radius_m
+            or cz_b < self.ws_z_range[0]
+            or cz_b > self.ws_z_range[1]
+            or (rad_xy < 0.16 and cz_b > 0.08)
+        )
+
+    def _clip_points_to_workspace(self, pts: np.ndarray) -> np.ndarray:
+        arr = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+        if arr.shape[0] == 0:
+            return arr
+        rad_xy = np.hypot(arr[:, 0], arr[:, 1])
+        keep = (
+            (arr[:, 0] >= self.ws_x_range[0])
+            & (arr[:, 0] <= self.ws_x_range[1])
+            & (rad_xy <= self.ws_max_radius_m)
+            & (arr[:, 2] >= self.ws_z_range[0])
+            & (arr[:, 2] <= self.ws_z_range[1])
+            & ~((rad_xy < 0.16) & (arr[:, 2] > 0.08))
+        )
+        return arr[keep]
+
     def observe(self, prompts: Sequence[str], *, threshold: Optional[float] = None) -> dict:
-        """Segment task-relevant open-vocab phrases, unproject with live ``camera_to_base``, render SoM."""
+        """Segment task-relevant open-vocab phrases across primary (+ wrist) views and fuse in 3D."""
         clean_prompts = [p.strip() for p in prompts if str(p).strip()]
         if not clean_prompts and self.last_prompts:
             clean_prompts = list(self.last_prompts)
         clean_prompts = list(dict.fromkeys(clean_prompts))[:24]
         self.last_prompts = clean_prompts
 
-        cap = self.capture_raw(self.primary_camera)
-        rgb, depth, fovy, T_bc = cap["rgb"], cap["depth"], cap["fovy"], cap["T_base_cam_cv"]
+        kin = self.port.kinematics()
+        cap_pri = self.capture_raw(self.primary_camera, kin=kin)
+        rgb, depth, fovy, T_bc = cap_pri["rgb"], cap_pri["depth"], cap_pri["fovy"], cap_pri["T_base_cam_cv"]
         h, w = rgb.shape[:2]
-        stride = 2 if max(h, w) >= 512 else 1
-        pts_cv, pts_base = _unproject_opencv_cloud(depth, fovy, T_bc, stride=stride)
-        # Drop points belonging to the robot arm very close to the current TCP when not holding.
-        tcp_T = self.port.tcp_pose(cap["header"])
+
+        cap_wri: Optional[dict] = None
+        if self.enable_dual_view and self.wrist_camera and self.wrist_camera in (kin.get("views") or {}):
+            try:
+                cap_wri = self.capture_raw(self.wrist_camera, kin=kin)
+            except Exception:
+                cap_wri = None
+
+        tcp_T = self.port.tcp_pose(cap_pri["header"])
         if self._home_tcp is None:
             self._home_tcp = tcp_T.copy()
-        tcp_p = tcp_T[:3, 3]
-        if pts_base.shape[0] > 0 and self.held_id is None:
-            near_tcp = np.linalg.norm(pts_base - tcp_p, axis=1) < 0.045
-            if int(np.count_nonzero(~near_tcp)) >= 50:
-                pts_cv = pts_cv[~near_tcp]
-                pts_base = pts_base[~near_tcp]
-        self.scene_pts_cv = pts_cv
-        self.scene_pts_base = pts_base
+        grip_info = cap_pri["header"].get("gripper") or {}
+        currently_holding = bool(
+            self.held_id is not None
+            and grip_info.get("state") == "closed"
+            and self.port.finger_gap(cap_pri["header"]) > FINGER_HOLD_GAP_M
+        )
+
+        # Dual-view 3D scene point cloud.
+        stride_pri = 2 if max(h, w) >= 512 else 1
+        pts_cv_pri, pts_base_pri = _unproject_opencv_cloud(depth, fovy, T_bc, stride=stride_pri)
+        if pts_base_pri.shape[0] > 0 and self.held_id is None:
+            filtered_pri = _filter_gripper_points(pts_base_pri, tcp_T, holding=False)
+            if filtered_pri.shape[0] >= 50:
+                pts_base_pri = filtered_pri
+
+        if cap_wri is not None:
+            w_rgb, w_depth, w_fovy, w_T_bc = (
+                cap_wri["rgb"], cap_wri["depth"], cap_wri["fovy"], cap_wri["T_base_cam_cv"]
+            )
+            wh, ww = w_rgb.shape[:2]
+            stride_wri = 3 if max(wh, ww) >= 512 else 2
+            _, w_pts_base = _unproject_opencv_cloud(
+                w_depth, w_fovy, w_T_bc, min_depth=0.07, max_depth=2.0, stride=stride_wri
+            )
+            if w_pts_base.shape[0] > 0:
+                w_pts_base = _filter_gripper_points(w_pts_base, tcp_T, holding=currently_holding)
+                w_pts_base = self._clip_points_to_workspace(w_pts_base)
+            if w_pts_base.shape[0] > 0 and pts_base_pri.shape[0] > 0:
+                fused_scene = _voxel_downsample(np.concatenate([pts_base_pri, w_pts_base], axis=0), voxel_m=0.004)
+            elif w_pts_base.shape[0] > 0:
+                fused_scene = _voxel_downsample(w_pts_base, voxel_m=0.004)
+            else:
+                fused_scene = pts_base_pri
+            self.scene_pts_base = fused_scene
+            pts_cv_all = _world_to_opencv(fused_scene, T_bc)
+            self.scene_pts_cv = pts_cv_all[pts_cv_all[:, 2] > 0.05] if pts_cv_all.shape[0] > 0 else np.zeros((0, 3))
+        else:
+            self.scene_pts_base = pts_base_pri
+            if pts_base_pri.shape[0] > 0:
+                pts_cv_all = _world_to_opencv(pts_base_pri, T_bc)
+                self.scene_pts_cv = pts_cv_all[pts_cv_all[:, 2] > 0.05] if pts_cv_all.shape[0] > 0 else np.zeros((0, 3))
+            else:
+                self.scene_pts_cv = pts_cv_pri
 
         thr = self.sam_threshold if threshold is None else float(threshold)
-        raw_dets: list = []
-        if clean_prompts:
-            png = _png_bytes(rgb)
-            # Batch up to 16 prompts per SAM3 request.
-            for i in range(0, len(clean_prompts), 16):
-                chunk = clean_prompts[i : i + 16]
-                raw_dets.extend(self.sam_client.segment(png, chunk, thr))
+        png_pri = _png_bytes(rgb)
+        png_wri = _png_bytes(cap_wri["rgb"]) if cap_wri is not None else None
 
-        # Sort descending by score and deduplicate overlapping masks (IoU > 0.65).
-        def _merge_dets(dets_in: list, existing: Optional[list] = None) -> List[Tuple[str, float, np.ndarray, Dict[str, float]]]:
+        def _segment_image(png_bytes: bytes, prompt_list: Sequence[str], thr_val: float) -> list:
+            if not prompt_list:
+                return []
+            out_d: list = []
+            for i in range(0, len(prompt_list), 16):
+                chunk = list(prompt_list[i : i + 16])
+                try:
+                    out_d.extend(self.sam_client.segment(png_bytes, chunk, thr_val))
+                except Exception:
+                    continue
+            return out_d
+
+        def _segment_both(prompt_list: Sequence[str], thr_val: float) -> Tuple[list, list]:
+            if not prompt_list:
+                return [], []
+            if png_wri is None:
+                return _segment_image(png_pri, prompt_list, thr_val), []
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_pri = pool.submit(_segment_image, png_pri, prompt_list, thr_val)
+                f_wri = pool.submit(_segment_image, png_wri, prompt_list, thr_val)
+                return f_pri.result(), f_wri.result()
+
+        raw_pri, raw_wri = _segment_both(clean_prompts, thr)
+
+        # Sort descending by score and deduplicate overlapping masks (IoU >= 0.65).
+        def _merge_dets(
+            dets_in: list,
+            shape_hw: Tuple[int, int],
+            existing: Optional[list] = None,
+        ) -> List[Tuple[str, float, np.ndarray, Dict[str, float]]]:
             out_m = list(existing or [])
             dets_sorted = sorted(dets_in, key=lambda d: float(d[1]), reverse=True)
             for label, score, mask in dets_sorted:
                 m_bool = np.asarray(mask, dtype=bool)
-                if m_bool.shape != (h, w) or int(np.count_nonzero(m_bool)) < 16:
+                if m_bool.shape != shape_hw or int(np.count_nonzero(m_bool)) < 16:
                     continue
                 dup = False
                 for _m_lbl, _m_sc, m_mask, m_lbls in out_m:
@@ -699,77 +940,227 @@ class GraspNetRuntime:
                     out_m.append((str(label), float(score), m_bool, {str(label): float(score)}))
             return out_m
 
-        merged = _merge_dets(raw_dets)
+        merged_pri = _merge_dets(raw_pri, (h, w))
+        merged_wri = (
+            _merge_dets(raw_wri, (cap_wri["rgb"].shape[0], cap_wri["rgb"].shape[1]))
+            if cap_wri is not None
+            else []
+        )
 
-        def _build_objs(merged_list: List[Tuple[str, float, np.ndarray, Dict[str, float]]]) -> Dict[int, TrackedObj]:
-            out_objs: Dict[int, TrackedObj] = {}
-            nid = 0
-            for label, score, m_bool, lbls in merged_list:
+        def _build_objs(
+            merged_list: List[Tuple[str, float, np.ndarray, Dict[str, float]]],
+            cam_name: str,
+            cam_depth: np.ndarray,
+            cam_fovy: float,
+            cam_T_bc: np.ndarray,
+            img_h: int,
+            img_w: int,
+            *,
+            is_wrist: bool = False,
+        ) -> List[TrackedObj]:
+            out_objs: List[TrackedObj] = []
+            max_area_frac = 0.50 if is_wrist else 0.45
+            min_d = 0.07 if is_wrist else 0.05
+            max_d = 2.0 if is_wrist else 4.0
+            for idx, (label, score, m_bool, lbls) in enumerate(merged_list):
                 ys, xs = np.nonzero(m_bool)
                 if ys.size < 16:
                     continue
-                if float(ys.size) / float(max(h * w, 1)) > 0.45:
+                if float(ys.size) / float(max(img_h * img_w, 1)) > max_area_frac:
                     continue
-                _, o_pts = _unproject_opencv_cloud(depth, fovy, T_bc, mask=m_bool)
+                _, o_pts = _unproject_opencv_cloud(
+                    cam_depth, cam_fovy, cam_T_bc, mask=m_bool, min_depth=min_d, max_depth=max_d
+                )
                 if o_pts.shape[0] < 12:
                     continue
+                if is_wrist:
+                    o_pts = _filter_gripper_points(o_pts, tcp_T, holding=currently_holding)
+                    if o_pts.shape[0] < 12:
+                        continue
                 o_pts = _trim_depth_outliers(o_pts)
                 o_pts = _voxel_downsample(o_pts, voxel_m=0.003)
                 if o_pts.shape[0] < 10:
                     continue
                 center, size, bmin = _robust_bbox(o_pts)
                 bmax = bmin + size
-                cx_b, cy_b, cz_b = float(center[0]), float(center[1]), float(center[2])
-                rad_xy = math.hypot(cx_b, cy_b)
-                # Filter out unreachable background structures (walls/rear cabinets) and robot pedestal.
-                if (
-                    cx_b < self.ws_x_range[0]
-                    or cx_b > self.ws_x_range[1]
-                    or rad_xy > self.ws_max_radius_m
-                    or cz_b < self.ws_z_range[0]
-                    or cz_b > self.ws_z_range[1]
-                    or (rad_xy < 0.16 and cz_b > 0.08)
-                ):
+                if not self._in_workspace(center):
                     continue
                 x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
-                img_xy = (
-                    float(0.5 * (x0 + x1) / max(w, 1)),
-                    float(0.5 * (y0 + y1) / max(h, 1)),
+                c_xy = (
+                    float(0.5 * (x0 + x1) / max(img_w, 1)),
+                    float(0.5 * (y0 + y1) / max(img_h, 1)),
                 )
-                out_objs[nid] = TrackedObj(
-                    id=nid,
-                    label=label,
-                    score=score,
-                    center=center,
-                    size=size,
-                    top_z=float(bmax[2]),
-                    bottom_z=float(bmin[2]),
-                    pts_base=o_pts,
-                    mask=m_bool,
-                    box_xyxy=(x0, y0, x1, y1),
-                    labels=lbls,
-                    img_xy=img_xy,
-                )
-                nid += 1
+                if is_wrist:
+                    out_objs.append(
+                        TrackedObj(
+                            id=idx,
+                            label=label,
+                            score=score,
+                            center=center,
+                            size=size,
+                            top_z=float(bmax[2]),
+                            bottom_z=float(bmin[2]),
+                            pts_base=o_pts,
+                            mask=np.zeros((h, w), dtype=bool),
+                            box_xyxy=(0, 0, 0, 0),
+                            labels=dict(lbls),
+                            img_xy=(0.5, 0.5),
+                            views=(cam_name,),
+                            primary_projected=False,
+                            has_primary_box=False,
+                            wrist_mask=m_bool,
+                            wrist_box_xyxy=(x0, y0, x1, y1),
+                            wrist_img_xy=c_xy,
+                        )
+                    )
+                else:
+                    out_objs.append(
+                        TrackedObj(
+                            id=idx,
+                            label=label,
+                            score=score,
+                            center=center,
+                            size=size,
+                            top_z=float(bmax[2]),
+                            bottom_z=float(bmin[2]),
+                            pts_base=o_pts,
+                            mask=m_bool,
+                            box_xyxy=(x0, y0, x1, y1),
+                            labels=dict(lbls),
+                            img_xy=c_xy,
+                            views=(cam_name,),
+                            primary_projected=False,
+                            has_primary_box=True,
+                        )
+                    )
             return out_objs
 
-        objs = _build_objs(merged)
-        # Low-recall open-vocab fallback when specific phrases miss tabletop items (e.g. "cream cheese").
-        if len(objs) < 3:
-            png = _png_bytes(rgb)
+        def _fuse_dual_view_objs(pri_list: List[TrackedObj], wri_list: List[TrackedObj]) -> List[TrackedObj]:
+            if not wri_list:
+                return list(pri_list)
+            pairs: List[Tuple[float, int, int]] = []
+            for wi, wo in enumerate(wri_list):
+                w_bmin = wo.center - 0.5 * wo.size
+                w_bmax = wo.center + 0.5 * wo.size
+                s2 = max(float(wo.size[0]), float(wo.size[1]), 0.02)
+                for pi, po in enumerate(pri_list):
+                    p_bmin = po.center - 0.5 * po.size
+                    p_bmax = po.center + 0.5 * po.size
+                    d3 = float(np.linalg.norm(po.center - wo.center))
+                    dxy = float(np.linalg.norm(po.center[:2] - wo.center[:2]))
+                    z_overlap = (po.bottom_z <= wo.top_z + 0.03) and (wo.bottom_z <= po.top_z + 0.03)
+                    s1 = max(float(po.size[0]), float(po.size[1]), 0.02)
+                    xy_ratio = max(s1, s2) / min(s1, s2)
+                    iou_3d = _aabb_iou_3d(p_bmin, p_bmax, w_bmin, w_bmax)
+                    if (((d3 <= 0.065) or (dxy <= 0.065 and z_overlap)) and xy_ratio <= 2.5) or (iou_3d >= 0.25):
+                        pairs.append((d3, wi, pi))
+            pairs.sort(key=lambda t: t[0])
+            used_w: set[int] = set()
+            used_p: set[int] = set()
+            combined = list(pri_list)
+            for _d3, wi, pi in pairs:
+                if wi in used_w or pi in used_p:
+                    continue
+                used_w.add(wi)
+                used_p.add(pi)
+                po = combined[pi]
+                wo = wri_list[wi]
+                fused_pts = _merge_two_view_clouds(po.pts_base, wo.pts_base, voxel_m=0.003)
+                center, size, bmin = _robust_bbox(fused_pts)
+                bmax = bmin + size
+                po.pts_base = fused_pts
+                po.center = center
+                po.size = size
+                po.bottom_z = float(bmin[2])
+                po.top_z = float(bmax[2])
+                for k_lbl, v_sc in wo.labels.items():
+                    po.labels[k_lbl] = max(po.labels.get(k_lbl, 0.0), float(v_sc))
+                if wo.score > po.score + 0.10:
+                    po.label = wo.label
+                po.score = max(po.score, wo.score)
+                po.views = (self.primary_camera, self.wrist_camera)
+                po.wrist_mask = wo.wrist_mask
+                po.wrist_box_xyxy = wo.wrist_box_xyxy
+                po.wrist_img_xy = wo.wrist_img_xy
+
+            for wi, wo in enumerate(wri_list):
+                if wi in used_w:
+                    continue
+                # Wrist-only recovered object: project into primary camera for SoM & image-frame coords.
+                uv, pz = _project_base_to_opencv(wo.pts_base, T_bc, fovy, w, h)
+                valid_p = (
+                    np.isfinite(pz)
+                    & (pz > 0.05)
+                    & (uv[:, 0] >= 0.0)
+                    & (uv[:, 0] < float(w))
+                    & (uv[:, 1] >= 0.0)
+                    & (uv[:, 1] < float(h))
+                )
+                if int(np.count_nonzero(valid_p)) >= 6:
+                    u_in = uv[valid_p, 0]
+                    v_in = uv[valid_p, 1]
+                    x0 = int(max(0, math.floor(float(np.percentile(u_in, 3)))))
+                    y0 = int(max(0, math.floor(float(np.percentile(v_in, 3)))))
+                    x1 = int(min(w - 1, math.ceil(float(np.percentile(u_in, 97)))))
+                    y1 = int(min(h - 1, math.ceil(float(np.percentile(v_in, 97)))))
+                    wo.box_xyxy = (x0, y0, max(x0 + 1, x1), max(y0 + 1, y1))
+                    wo.has_primary_box = True
+                    wo.primary_projected = True
+                    wo.img_xy = (
+                        float(0.5 * (wo.box_xyxy[0] + wo.box_xyxy[2]) / max(w, 1)),
+                        float(0.5 * (wo.box_xyxy[1] + wo.box_xyxy[3]) / max(h, 1)),
+                    )
+                else:
+                    c_uv, c_z = _project_base_to_opencv(wo.center.reshape(1, 3), T_bc, fovy, w, h)
+                    wo.box_xyxy = (0, 0, 0, 0)
+                    wo.has_primary_box = False
+                    wo.primary_projected = False
+                    if c_z.size == 1 and math.isfinite(float(c_z[0])) and float(c_z[0]) > 0.05:
+                        wo.img_xy = (
+                            float(np.clip(c_uv[0, 0] / max(w, 1), 0.0, 1.0)),
+                            float(np.clip(c_uv[0, 1] / max(h, 1), 0.0, 1.0)),
+                        )
+                    else:
+                        wo.img_xy = (0.5, 0.5)
+                wo.views = (self.wrist_camera,)
+                combined.append(wo)
+            return combined
+
+        def _build_and_fuse() -> List[TrackedObj]:
+            pri_objs = _build_objs(merged_pri, self.primary_camera, depth, fovy, T_bc, h, w, is_wrist=False)
+            if cap_wri is not None:
+                wri_objs = _build_objs(
+                    merged_wri,
+                    self.wrist_camera,
+                    cap_wri["depth"],
+                    cap_wri["fovy"],
+                    cap_wri["T_base_cam_cv"],
+                    cap_wri["rgb"].shape[0],
+                    cap_wri["rgb"].shape[1],
+                    is_wrist=True,
+                )
+            else:
+                wri_objs = []
+            return _fuse_dual_view_objs(pri_objs, wri_objs)
+
+        new_list = _build_and_fuse()
+
+        # Low-recall open-vocab fallback across both views when specific phrases miss tabletop items.
+        if len(new_list) < 3:
             seen_l = {p.lower() for p in clean_prompts}
             fb_prompts = [p for p in _FALLBACK_OPEN_PROMPTS if p not in seen_l]
             if fb_prompts:
-                try:
-                    fb_dets = self.sam_client.segment(png, fb_prompts, min(thr, 0.25))
-                except Exception:
-                    fb_dets = []
-                if fb_dets:
-                    merged = _merge_dets(fb_dets, merged)
-                    objs = _build_objs(merged)
+                fb_pri, fb_wri = _segment_both(fb_prompts, min(thr, 0.25))
+                if fb_pri or fb_wri:
+                    if fb_pri:
+                        merged_pri = _merge_dets(fb_pri, (h, w), merged_pri)
+                    if fb_wri and cap_wri is not None:
+                        merged_wri = _merge_dets(
+                            fb_wri, (cap_wri["rgb"].shape[0], cap_wri["rgb"].shape[1]), merged_wri
+                        )
+                    new_list = _build_and_fuse()
 
         # Persistent 3D object ID tracking across observe() turns (greedy nearest within 6.5 cm).
-        new_list = list(objs.values())
         if self.objects and new_list:
             prev_items = list(self.objects.items())
             pairs: List[Tuple[float, int, int]] = []
@@ -806,17 +1197,26 @@ class GraspNetRuntime:
                 tracked[oid] = nobj
             self.objects = tracked
         obj_list = list(self.objects.values())
-        self.last_som_rgb = render_som_image(rgb, obj_list)
-        self.last_crop_grid_rgb = render_crop_grid(rgb, obj_list)
+        self.last_som_rgb = render_som_image(rgb, obj_list, use_wrist=False)
+        self.last_wrist_som_rgb = (
+            render_som_image(cap_wri["rgb"], obj_list, use_wrist=True) if cap_wri is not None else None
+        )
+        self.last_crop_grid_rgb = render_crop_grid(
+            rgb, obj_list, wrist_rgb=cap_wri["rgb"] if cap_wri is not None else None
+        )
         return {
             "objects": [o.to_summary() for o in obj_list],
             "n_scene_pts": int(self.scene_pts_base.shape[0]),
             "som_rgb": self.last_som_rgb,
+            "wrist_som_rgb": self.last_wrist_som_rgb,
             "crop_grid_rgb": self.last_crop_grid_rgb,
+            "dual_view": bool(cap_wri is not None),
         }
 
     def _augment_with_wrist_view(self, obj: TrackedObj) -> np.ndarray:
         """Merge ``robot0_eye_in_hand`` points inside ``obj``'s 3D box for sparse/tall/thin/recessed objects."""
+        if self.wrist_camera in obj.views:
+            return obj.pts_base
         need_wrist = (
             obj.pts_base.shape[0] < 220
             or float(obj.size[2]) >= 0.11

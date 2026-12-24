@@ -40,7 +40,17 @@ class _MockSam3:
         return [m for m in self._masks if m[0] in prompts and m[1] >= threshold]
 
 
-def _make_mock_port(T_init: np.ndarray, T_bc: np.ndarray, depth_mm: np.ndarray, fovy: float = 45.0):
+def _make_mock_port(
+    T_init: np.ndarray,
+    T_bc: np.ndarray,
+    depth_mm: np.ndarray,
+    fovy: float = 45.0,
+    *,
+    wrist_T_bc: np.ndarray | None = None,
+    wrist_depth_mm: np.ndarray | None = None,
+    wrist_rgb: np.ndarray | None = None,
+    wrist_fovy: float | None = None,
+):
     state = {
         "T": T_init.copy(),
         "closed": False,
@@ -52,6 +62,11 @@ def _make_mock_port(T_init: np.ndarray, T_bc: np.ndarray, depth_mm: np.ndarray, 
     }
     h, w = depth_mm.shape
     rgb = np.full((h, w, 3), 160, dtype=np.uint8)
+    w_T_bc = T_bc if wrist_T_bc is None else wrist_T_bc
+    w_depth = depth_mm if wrist_depth_mm is None else wrist_depth_mm
+    w_fovy = float(fovy if wrist_fovy is None else wrist_fovy)
+    wh, ww = w_depth.shape
+    w_rgb = np.full((wh, ww, 3), 140, dtype=np.uint8) if wrist_rgb is None else wrist_rgb
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -97,21 +112,27 @@ def _make_mock_port(T_init: np.ndarray, T_bc: np.ndarray, depth_mm: np.ndarray, 
                         },
                         "robot0_eye_in_hand": {
                             "camera_to_reference": np.eye(4).tolist(),
-                            "camera_to_base": T_bc.tolist(),
-                            "fovy": 75.0,
-                            "width": w,
-                            "height": h,
+                            "camera_to_base": w_T_bc.tolist(),
+                            "fovy": w_fovy,
+                            "width": ww,
+                            "height": wh,
                         },
                     },
                 })
             if path == "/sensors/rgbd":
+                qs = parse_qs(urlparse(self.path).query)
+                cam = (qs.get("camera") or ["agentview"])[0]
+                if cam == "robot0_eye_in_hand":
+                    c_rgb, c_depth, c_fovy = w_rgb, w_depth, w_fovy
+                else:
+                    c_rgb, c_depth, c_fovy = rgb, depth_mm, fovy
                 buf = io.BytesIO()
                 np.savez_compressed(
                     buf,
-                    camera=np.array("agentview"),
-                    rgb=rgb,
-                    depth=depth_mm,
-                    fovy=np.float32(fovy),
+                    camera=np.array(cam),
+                    rgb=c_rgb,
+                    depth=c_depth,
+                    fovy=np.float32(c_fovy),
                     header=np.array(json.dumps(self._proprio())),
                 )
                 return self._send(200, buf.getvalue(), "application/octet-stream")
@@ -771,6 +792,201 @@ def test_wide_bowl_does_not_arm_center_minor_axis_fallback():
         res_wide = rt.pick(0)
         assert res_wide["ok"] is True
         assert not res_wide["stats"].get("minor_axis_fallback_armed")
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+class _PerViewMockSam3:
+    """Return distinct masks based on the top-left RGB pixel tag of each camera image."""
+
+    def __init__(self, pri_masks: list[tuple[str, float, np.ndarray]], wri_masks: list[tuple[str, float, np.ndarray]]):
+        self.pri_masks = pri_masks
+        self.wri_masks = wri_masks
+
+    def segment(self, png: bytes, prompts: list[str], threshold: float):
+        from PIL import Image
+
+        arr = np.asarray(Image.open(io.BytesIO(png)))
+        src = self.wri_masks if int(arr[0, 0, 0]) < 150 else self.pri_masks
+        return [m for m in src if m[0] in prompts and m[1] >= threshold]
+
+
+def test_dual_view_fuses_matching_object_clouds_and_preserves_single_id():
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    # Wrist camera hovering above the object looking straight down (-Z_base = +Z_cv).
+    T_bc_wri = np.eye(4, dtype=np.float64)
+    T_bc_wri[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    depth_pri = np.full((64, 64), 2500, dtype=np.uint16)
+    m_pri = np.zeros((64, 64), dtype=bool)
+    m_pri[26:36, 26:36] = True
+    depth_pri[m_pri] = 1000
+    _, obj_pri_pts = _unproject_opencv_cloud(depth_pri / 1000.0, 45.0, T_bc_pri, mask=m_pri)
+    obj_c = np.median(obj_pri_pts, axis=0)
+    T_bc_wri[:3, 3] = [obj_c[0], obj_c[1], obj_c[2] + 0.35]
+
+    depth_wri = np.full((64, 64), 1200, dtype=np.uint16)
+    m_wri = np.zeros((64, 64), dtype=bool)
+    m_wri[26:38, 26:38] = True
+    depth_wri[m_wri] = 350  # matches obj_c[2] exactly!
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.20, 0.25, 0.45]
+
+    bot_srv, bot_url, _state = _make_mock_port(
+        T_init, T_bc_pri, depth_pri, fovy=45.0,
+        wrist_T_bc=T_bc_wri, wrist_depth_mm=depth_wri, wrist_fovy=60.0,
+    )
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _PerViewMockSam3([("bowl", 0.88, m_pri)], [("bowl", 0.92, m_wri)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url), enable_dual_view=True)
+        obs = rt.observe(["bowl"])
+        assert obs["dual_view"] is True
+        assert len(obs["objects"]) == 1
+        obj_info = obs["objects"][0]
+        assert obj_info["views"] == ["agentview", "robot0_eye_in_hand"]
+        assert obs["wrist_som_rgb"] is not None and obs["wrist_som_rgb"].shape == (64, 64, 3)
+        assert obs["som_rgb"].shape == (64, 64, 3)
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_dual_view_recovers_arm_occluded_wrist_only_object_and_picks_it():
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    # Place an object at [0.50, 0.05, 0.05], visible to wrist camera straight down.
+    T_bc_wri = np.eye(4, dtype=np.float64)
+    T_bc_wri[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T_bc_wri[:3, 3] = [0.50, 0.05, 0.40]
+
+    depth_pri = np.full((64, 64), 2500, dtype=np.uint16)
+    depth_wri = np.full((64, 64), 1200, dtype=np.uint16)
+    m_wri = np.zeros((64, 64), dtype=bool)
+    m_wri[26:38, 26:38] = True
+    depth_wri[m_wri] = 350
+
+    _, w_pts = _unproject_opencv_cloud(depth_wri / 1000.0, 60.0, T_bc_wri, mask=m_wri)
+    w_c = 0.5 * (np.percentile(w_pts, 3, axis=0) + np.percentile(w_pts, 97, axis=0))
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = _tool_down()
+    T_grasp[:3, 3] = w_c
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.25, -0.25, 0.40]
+
+    bot_srv, bot_url, _state = _make_mock_port(
+        T_init, T_bc_pri, depth_pri, fovy=45.0,
+        wrist_T_bc=T_bc_wri, wrist_depth_mm=depth_wri, wrist_fovy=60.0,
+    )
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_grasp])
+    try:
+        # Primary camera is occluded and detects NOTHING; wrist camera recovers the mug.
+        sam = _PerViewMockSam3([], [("yellow mug", 0.89, m_wri)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url), enable_dual_view=True)
+        obs = rt.observe(["yellow mug"])
+        assert len(obs["objects"]) == 1
+        oid = obs["objects"][0]["id"]
+        assert obs["objects"][0]["views"] == ["robot0_eye_in_hand"]
+        assert rt.objects[oid].primary_projected is True
+        assert rt.objects[oid].wrist_box_xyxy is not None
+        assert obs["crop_grid_rgb"] is not None
+        assert rt.scene_pts_cv.shape[0] > 0
+
+        res = rt.pick(oid)
+        assert res["ok"] is True, res
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_dual_view_filters_gripper_and_held_object_from_wrist_detections():
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    T_bc_wri = np.eye(4, dtype=np.float64)
+    T_bc_wri[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T_bc_wri[:3, 3] = [0.50, 0.05, 0.40]
+
+    depth_pri = np.full((64, 64), 2500, dtype=np.uint16)
+    depth_wri = np.full((64, 64), 1200, dtype=np.uint16)
+    m_grip = np.zeros((64, 64), dtype=bool)
+    m_grip[26:38, 26:38] = True
+    depth_wri[m_grip] = 180  # 0.50, 0.05, 0.22 -> right at TCP/held object!
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.50, 0.05, 0.22]
+
+    bot_srv, bot_url, _state = _make_mock_port(
+        T_init, T_bc_pri, depth_pri, fovy=45.0,
+        wrist_T_bc=T_bc_wri, wrist_depth_mm=depth_wri, wrist_fovy=60.0,
+    )
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _PerViewMockSam3([], [("cup", 0.91, m_grip)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url), enable_dual_view=True)
+        # Case 1: open gripper -> points inside [-0.18, 0.025] Z_tcp are dropped.
+        obs_open = rt.observe(["cup"])
+        assert len(obs_open["objects"]) == 0
+
+        # Case 2: holding object just in front of TCP (+0.04m along +Z_tcp) -> also dropped.
+        depth_wri[m_grip] = 220  # Z = 0.18 (0.04m in front of TCP at 0.22)
+        rt.port.command({"gripper": "close"})
+        rt.held_id = 99
+        obs_hold = rt.observe(["cup"])
+        assert len(obs_hold["objects"]) == 0
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_dual_view_keeps_small_object_on_large_support_separate():
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    # Large support visible in primary camera (center ~ [0.50, 0.0, 0.05], wide XY ~ 0.30m).
+    depth_pri = np.full((64, 64), 2500, dtype=np.uint16)
+    m_support = np.zeros((64, 64), dtype=bool)
+    m_support[20:44, 16:48] = True
+    depth_pri[m_support] = 1000
+    _, sup_pts = _unproject_opencv_cloud(depth_pri / 1000.0, 45.0, T_bc_pri, mask=m_support)
+    sup_c = np.median(sup_pts, axis=0)
+
+    # Small mug sitting on the same center in wrist view (tiny XY ~ 0.05m).
+    T_bc_wri = np.eye(4, dtype=np.float64)
+    T_bc_wri[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T_bc_wri[:3, 3] = [sup_c[0], sup_c[1], sup_c[2] + 0.35]
+    depth_wri = np.full((64, 64), 1200, dtype=np.uint16)
+    m_small = np.zeros((64, 64), dtype=bool)
+    m_small[29:35, 29:35] = True
+    depth_wri[m_small] = 350
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.20, 0.25, 0.45]
+
+    bot_srv, bot_url, _state = _make_mock_port(
+        T_init, T_bc_pri, depth_pri, fovy=45.0,
+        wrist_T_bc=T_bc_wri, wrist_depth_mm=depth_wri, wrist_fovy=60.0,
+    )
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _PerViewMockSam3([("tray", 0.90, m_support)], [("cup", 0.92, m_small)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url), enable_dual_view=True)
+        obs = rt.observe(["tray", "cup"])
+        labels = {o["label"] for o in obs["objects"]}
+        assert labels == {"tray", "cup"}, obs["objects"]
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()

@@ -178,7 +178,7 @@ def _read_eval_json(path: Path) -> dict:
         return {}
 
 
-def _propose_prompts(instruction: str, rgb: np.ndarray) -> List[str]:
+def _propose_prompts(instruction: str, rgb: np.ndarray, wrist_rgb: Optional[np.ndarray] = None) -> List[str]:
     sys_p = (
         "List concise noun phrases for every task-relevant object, container, drawer handle, "
         "stove/button, and destination visible or needed for the robot instruction.\n"
@@ -187,7 +187,10 @@ def _propose_prompts(instruction: str, rgb: np.ndarray) -> List[str]:
         "for 'tin can', include 'can', 'tin can', 'container'; for 'small box', include 'blue box', 'box', 'package').\n"
         "Output STRICT JSON only: {\"prompts\": [\"phrase1\", \"phrase2\", ...]}"
     )
-    res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", [("agentview", rgb)])
+    imgs: List[Tuple[str, np.ndarray]] = [("agentview", rgb)]
+    if wrist_rgb is not None:
+        imgs.append(("wrist_view", wrist_rgb))
+    res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", imgs)
     raw = res.get("prompts") or []
     out = [str(x).strip() for x in raw if str(x).strip()]
     return list(dict.fromkeys(out))[:14]
@@ -200,10 +203,14 @@ def _choose_skill(
     state: dict,
     history: List[dict],
     calls_left: int,
+    *,
+    wrist_som_rgb: Optional[np.ndarray] = None,
 ) -> dict:
     sys_p = (
         "You control a tabletop Panda robot using ONLY high-level visual skills.\n"
-        "Inspect BOTH the full Set-of-Mark image (for spatial layout and whether drawers are already open) "
+        "Inspect ALL attached images: the full agentview Set-of-Mark image (for spatial layout and whether drawers "
+        "are already open), the gripper-mounted wrist_view_som close-up (when present — it shares the exact same "
+        "[id] labels and recovers objects occluded behind the arm, inside drawers/cavities, or near edges), "
         "AND the zoomed object crops (to read labels/colors and verify you pick the exact requested item).\n"
         "Do NOT output coordinates, waypoints, or raw actions.\n"
         "Reply with STRICT JSON only: {\"skill\": \"...\", \"params\": {...}}\n"
@@ -218,7 +225,7 @@ def _choose_skill(
         "- turn_off: {\"target_id\": INT}  (for stove knobs/dials/switches)\n"
         "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
         "- done: {\"reason\": \"...\"}\n"
-        "Use each object's img_xy ([x_left_to_right, y_top_to_bottom] in 0..1) together with the images to resolve left/right "
+        "Use agentview_som and each object's img_xy ([x_left_to_right, y_top_to_bottom] in 0..1) to resolve left/right "
         "and front/back accurately (smaller x is farther left, larger x is farther right).\n"
         "For multi-compartment organizers/containers, check each compartment's img_xy carefully: "
         "smaller y is back (farther), larger y is front (closer), smaller x is left, larger x is right.\n"
@@ -239,12 +246,20 @@ def _choose_skill(
         ensure_ascii=False,
     )
     imgs: List[Tuple[str, np.ndarray]] = [("agentview_som", som_rgb)]
+    if wrist_som_rgb is not None:
+        imgs.append(("wrist_view_som", wrist_som_rgb))
     if crop_grid_rgb is not None:
         imgs.append(("zoomed_object_crops", crop_grid_rgb))
     res = _call_deepseek_vision_json(sys_p, user_text, imgs)
     skill = str(res.get("skill") or "observe").strip()
     params = dict(res.get("params") or {})
     return {"skill": skill, "params": params}
+
+
+def _view_counts_tag(objects: Sequence[dict]) -> str:
+    n_dual = sum(1 for o in objects if len(o.get("views") or ()) >= 2)
+    n_wri = sum(1 for o in objects if (o.get("views") or []) == ["robot0_eye_in_hand"])
+    return f"({n_dual} dual, {n_wri} wrist-only)"
 
 
 def run_one_episode(
@@ -260,6 +275,7 @@ def run_one_episode(
     max_calls: int,
     out_root: Path,
     side_ld: str,
+    enable_dual_view: bool = True,
 ) -> dict:
     t0 = time.monotonic()
     ep_dir = out_root / f"{suite}_t{task_id}_i{init}"
@@ -320,6 +336,9 @@ def run_one_episode(
         "place_succeeded": 0,
         "skill_trace": [],
         "failure_reason": "",
+        "dual_view": bool(enable_dual_view),
+        "max_wrist_only": 0,
+        "max_dual_objs": 0,
     }
     try:
         ready = False
@@ -349,17 +368,34 @@ def run_one_episode(
             Direct6DoFPort(f"http://127.0.0.1:{port}"),
             _make_sam_client(sam3_url),
             GraspNetClient(graspnet_url),
+            enable_dual_view=enable_dual_view,
         )
 
         # Turn 0: ask VLM only for open-vocab object phrases to segment.
         cap0 = rt.capture_raw()
-        prompts = _propose_prompts(instruction, cap0["rgb"])
+        cap0_w_rgb: Optional[np.ndarray] = None
+        if enable_dual_view:
+            try:
+                cap0_w_rgb = rt.capture_raw(rt.wrist_camera)["rgb"]
+            except Exception:
+                cap0_w_rgb = None
+        prompts = _propose_prompts(instruction, cap0["rgb"], wrist_rgb=cap0_w_rgb)
         rec["prompts"] = prompts
         obs = rt.observe(prompts)
         Image.fromarray(obs["som_rgb"]).save(ep_dir / "som_0.png")
+        if obs.get("wrist_som_rgb") is not None:
+            Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / "wrist_som_0.png")
         if obs.get("crop_grid_rgb") is not None:
             Image.fromarray(obs["crop_grid_rgb"]).save(ep_dir / "crops_0.png")
-        print(f"  [route_a] {suite} t{task_id} init prompts={prompts} -> {len(obs['objects'])} objs", flush=True)
+        rec["max_dual_objs"] = max(rec["max_dual_objs"], sum(1 for o in obs["objects"] if len(o.get("views") or ()) >= 2))
+        rec["max_wrist_only"] = max(
+            rec["max_wrist_only"], sum(1 for o in obs["objects"] if (o.get("views") or []) == ["robot0_eye_in_hand"])
+        )
+        print(
+            f"  [route_a] {suite} t{task_id} init prompts={prompts} -> "
+            f"{len(obs['objects'])} objs {_view_counts_tag(obs['objects'])}",
+            flush=True,
+        )
 
         history: List[dict] = []
         for idx in range(max_calls):
@@ -376,6 +412,7 @@ def run_one_episode(
                 action = _choose_skill(
                     instruction, rt.last_som_rgb, rt.last_crop_grid_rgb,
                     rt.state_summary(), history, max_calls - idx,
+                    wrist_som_rgb=rt.last_wrist_som_rgb,
                 )
             except Exception as exc:
                 history.append({"skill": "llm_error", "error": str(exc)[:160]})
@@ -391,10 +428,23 @@ def run_one_episode(
                 merged_p = list(dict.fromkeys([*rt.last_prompts, *(str(x).strip() for x in new_p if str(x).strip())]))
                 obs = rt.observe(merged_p)
                 Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
+                if obs.get("wrist_som_rgb") is not None:
+                    Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")
+                rec["max_dual_objs"] = max(
+                    rec["max_dual_objs"], sum(1 for o in obs["objects"] if len(o.get("views") or ()) >= 2)
+                )
+                rec["max_wrist_only"] = max(
+                    rec["max_wrist_only"],
+                    sum(1 for o in obs["objects"] if (o.get("views") or []) == ["robot0_eye_in_hand"]),
+                )
                 entry = {"skill": "observe", "params": {"prompts": new_p}, "objects_found": len(obs["objects"])}
                 history.append(entry)
                 rec["skill_trace"].append(entry)
-                print(f"  [route_a] {suite} t{task_id} #{idx} observe({new_p}) -> {len(obs['objects'])} objs", flush=True)
+                print(
+                    f"  [route_a] {suite} t{task_id} #{idx} observe({new_p}) -> "
+                    f"{len(obs['objects'])} objs {_view_counts_tag(obs['objects'])}",
+                    flush=True,
+                )
                 continue
 
             try:
@@ -460,6 +510,15 @@ def run_one_episode(
             # Refresh SoM view after action so VLM sees updated object positions.
             obs = rt.observe(rt.last_prompts)
             Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
+            if obs.get("wrist_som_rgb") is not None:
+                Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")
+            rec["max_dual_objs"] = max(
+                rec["max_dual_objs"], sum(1 for o in obs["objects"] if len(o.get("views") or ()) >= 2)
+            )
+            rec["max_wrist_only"] = max(
+                rec["max_wrist_only"],
+                sum(1 for o in obs["objects"] if (o.get("views") or []) == ["robot0_eye_in_hand"]),
+            )
 
         ev_final = _read_eval_json(ep_dir / "eval.json")
         rec["success"] = bool(ev_final.get("success", False))
@@ -494,6 +553,7 @@ def main() -> None:
     ap.add_argument("--npu-cards", default="3,5,6,7")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--no-dual-view", action="store_true")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -570,6 +630,7 @@ def main() -> None:
                 sam3_url=args.sam3_url, img_size=args.img_size,
                 max_steps=args.max_steps, max_calls=args.max_calls,
                 out_root=out_root, side_ld=side_ld,
+                enable_dual_view=not args.no_dual_view,
             )
             results.append(r)
             _write_summary(results)
@@ -589,6 +650,7 @@ def main() -> None:
                     sam3_url=args.sam3_url, img_size=args.img_size,
                     max_steps=args.max_steps, max_calls=args.max_calls,
                     out_root=out_root, side_ld=side_ld,
+                    enable_dual_view=not args.no_dual_view,
                 )
                 for i, tid in enumerate(pending_task_ids)
             ]
