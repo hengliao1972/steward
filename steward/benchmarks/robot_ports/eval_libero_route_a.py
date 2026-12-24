@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -38,6 +39,46 @@ DEFAULT_LIBERO_CONFIG = "/mnt/sfs_turbo/guzhai/code/gy_rua/config/libero"
 DEFAULT_SIDE_PY = "/public/apps/miniforge3/envs/cosmos/bin/python"
 DEFAULT_CANN_ROOT = "/usr/local/Ascend/cann-9.1.0"
 DEFAULT_SAM3_URL = "http://115.120.57.9/sam3"
+DEFAULT_SPLITS_JSON = SRC_DIR / "steward" / "benchmark-splits.v2.1.json"
+
+
+def _load_steward_split_tasks(suite: str, split: str) -> List[int]:
+    """Load official Steward v2.1 task IDs for a LIBERO suite and split."""
+    if not DEFAULT_SPLITS_JSON.exists():
+        raise FileNotFoundError(f"missing split manifest: {DEFAULT_SPLITS_JSON}")
+    data = json.loads(DEFAULT_SPLITS_JSON.read_text(encoding="utf-8"))
+    rows = ((data.get("benchmarks") or {}).get("libero") or {}).get(split) or []
+    tids = sorted({int(r["task-id"]) for r in rows if r.get("suite") == suite})
+    if not tids:
+        raise ValueError(f"no tasks found for suite={suite!r} split={split!r} in {DEFAULT_SPLITS_JSON.name}")
+    return tids
+
+
+def _encode_frames_to_mp4(frames_dir: Path, out_mp4: Path, fps: float = 8.0) -> Optional[Path]:
+    """Encode ``libero_port.py`` side-by-side RGB JPEGs into an ``.mp4`` using OpenCV."""
+    frame_paths = sorted(frames_dir.glob("*.jpg"))
+    if not frame_paths:
+        return None
+    import cv2
+
+    first = cv2.imread(str(frame_paths[0]))
+    if first is None:
+        return None
+    h, w = first.shape[:2]
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    vw = cv2.VideoWriter(str(out_mp4), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (w, h))
+    if not vw.isOpened():
+        return None
+    try:
+        for p in frame_paths:
+            img = cv2.imread(str(p))
+            if img is not None:
+                if img.shape[0] != h or img.shape[1] != w:
+                    img = cv2.resize(img, (w, h))
+                vw.write(img)
+    finally:
+        vw.release()
+    return out_mp4 if out_mp4.exists() and out_mp4.stat().st_size > 0 else None
 
 
 def _free_port() -> int:
@@ -276,6 +317,9 @@ def run_one_episode(
     out_root: Path,
     side_ld: str,
     enable_dual_view: bool = True,
+    save_video: bool = False,
+    frame_dt: float = 0.25,
+    video_fps: float = 8.0,
 ) -> dict:
     t0 = time.monotonic()
     ep_dir = out_root / f"{suite}_t{task_id}_i{init}"
@@ -289,7 +333,7 @@ def run_one_episode(
         "LIBERO_CONFIG_PATH": env.get("LIBERO_CONFIG_PATH") or DEFAULT_LIBERO_CONFIG,
         "STEWARD_BENCH_RENDERER": "tex_lit",
         "LB_IMG": str(img_size),
-        "LB_FRAME_DT": "0",
+        "LB_FRAME_DT": str(frame_dt) if save_video else "0",
         "LB_SIDE_PY": DEFAULT_SIDE_PY,
         "LB_SIDE_LD_LIBRARY_PATH": side_ld,
         "LD_LIBRARY_PATH": DEFAULT_CONDA_LIB,
@@ -537,6 +581,15 @@ def run_one_episode(
             except subprocess.TimeoutExpired:
                 proc.kill()
         port_log.close()
+        if save_video:
+            mp4 = _encode_frames_to_mp4(ep_dir / "frames", ep_dir / "video.mp4", fps=video_fps)
+            if mp4 is not None:
+                tag = "PASS" if rec.get("success") else "FAIL"
+                videos_dir = out_root / "videos"
+                videos_dir.mkdir(parents=True, exist_ok=True)
+                named_mp4 = videos_dir / f"{suite}_t{task_id}_i{init}_{tag}.mp4"
+                shutil.copy2(mp4, named_mp4)
+                rec["video_path"] = str(named_mp4)
         (ep_dir / "result.json").write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -545,7 +598,8 @@ def main() -> None:
     ap.add_argument("--graspnet-url", default="http://127.0.0.1:18250")
     ap.add_argument("--sam3-url", default=DEFAULT_SAM3_URL)
     ap.add_argument("--suite", default="libero_spatial")
-    ap.add_argument("--tasks", default="0,1,2,3,4")
+    ap.add_argument("--split", default=None, choices=("train", "validation", "test"))
+    ap.add_argument("--tasks", default=None)
     ap.add_argument("--init", type=int, default=0)
     ap.add_argument("--img-size", type=int, default=512)
     ap.add_argument("--max-steps", type=int, default=600)
@@ -554,6 +608,9 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--no-dual-view", action="store_true")
+    ap.add_argument("--save-video", action="store_true")
+    ap.add_argument("--frame-dt", type=float, default=0.25)
+    ap.add_argument("--video-fps", type=float, default=8.0)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -561,7 +618,11 @@ def main() -> None:
     side_ld = _side_ld_library_path()
     out_root = Path(args.out)
     out_root.mkdir(parents=True, exist_ok=True)
-    if args.tasks.strip().lower() == "all":
+    tasks_arg = (args.tasks or "").strip()
+    if args.split and (not tasks_arg or tasks_arg.lower() == "split"):
+        task_ids = _load_steward_split_tasks(args.suite, args.split)
+        print(f"[info] split={args.split} suite={args.suite} tasks={task_ids}", flush=True)
+    elif tasks_arg.lower() == "all":
         os.environ.setdefault("LIBERO_CONFIG_PATH", DEFAULT_LIBERO_CONFIG)
         if DEFAULT_LIBERO_ROOT not in sys.path:
             sys.path.insert(0, DEFAULT_LIBERO_ROOT)
@@ -570,7 +631,8 @@ def main() -> None:
         n_tasks = int(libero_bench.get_benchmark_dict()[args.suite]().n_tasks)
         task_ids = list(range(n_tasks))
     else:
-        task_ids = [int(x) for x in args.tasks.split(",") if x.strip() != ""]
+        raw_tasks = tasks_arg or "0,1,2,3,4"
+        task_ids = [int(x) for x in raw_tasks.split(",") if x.strip() != ""]
     cards = [int(x) for x in args.npu_cards.split(",") if x.strip() != ""]
 
     def _write_summary(cur_results: List[dict]) -> Path:
@@ -631,6 +693,9 @@ def main() -> None:
                 max_steps=args.max_steps, max_calls=args.max_calls,
                 out_root=out_root, side_ld=side_ld,
                 enable_dual_view=not args.no_dual_view,
+                save_video=args.save_video,
+                frame_dt=args.frame_dt,
+                video_fps=args.video_fps,
             )
             results.append(r)
             _write_summary(results)
@@ -651,6 +716,9 @@ def main() -> None:
                     max_steps=args.max_steps, max_calls=args.max_calls,
                     out_root=out_root, side_ld=side_ld,
                     enable_dual_view=not args.no_dual_view,
+                    save_video=args.save_video,
+                    frame_dt=args.frame_dt,
+                    video_fps=args.video_fps,
                 )
                 for i, tid in enumerate(pending_task_ids)
             ]
