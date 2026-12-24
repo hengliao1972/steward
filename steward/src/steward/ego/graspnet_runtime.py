@@ -165,21 +165,32 @@ def _estimate_outward_normal_xy(
     cam_pos: np.ndarray,
     scene_pts_base: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """Estimate unit horizontal outward normal pointing away from neighboring cabinet mass toward open air."""
+    """Estimate unit horizontal outward normal: PCA+to_cam for handles, elevated cabinet mass for drawer bodies."""
     to_cam = np.array([cam_pos[0] - obj_center[0], cam_pos[1] - obj_center[1]], dtype=np.float64)
     if float(np.linalg.norm(to_cam)) < 1e-4:
         to_cam = np.array([-1.0, 0.0], dtype=np.float64)
     to_cam /= float(np.linalg.norm(to_cam))
 
-    ref_dir = to_cam
-    has_mass_dir = False
+    # Elongated handle/front edge: PCA minor axis oriented toward camera (immune to tabletop floor points).
+    if obj_pts_base is not None and obj_pts_base.shape[0] >= 12:
+        xy = obj_pts_base[:, :2] - np.mean(obj_pts_base[:, :2], axis=0, keepdims=True)
+        cov = xy.T @ xy / max(1, xy.shape[0])
+        vals, vecs = np.linalg.eigh(cov)
+        if vals[1] > 2.2 * max(vals[0], 1e-8):
+            n_cand = vecs[:, 0].copy()
+            if float(np.dot(n_cand, to_cam)) < 0.0:
+                n_cand = -n_cand
+            return np.array([n_cand[0], n_cand[1], 0.0], dtype=np.float64)
+
+    # Non-elongated full drawer/cabinet body: point away from strictly elevated neighboring cabinet structure.
     if scene_pts_base is not None and scene_pts_base.shape[0] >= 30:
         sc = np.asarray(scene_pts_base, dtype=np.float64).reshape(-1, 3)
+        table_z = float(np.percentile(sc[:, 2], 15))
         if obj_pts_base is not None and obj_pts_base.shape[0] >= 6:
-            z_lo = float(np.percentile(obj_pts_base[:, 2], 5)) - 0.02
+            z_lo = max(table_z + 0.05, float(np.percentile(obj_pts_base[:, 2], 5)) + 0.03)
             z_hi = float(np.percentile(obj_pts_base[:, 2], 95)) + 0.18
         else:
-            z_lo = float(obj_center[2]) - 0.05
+            z_lo = max(table_z + 0.05, float(obj_center[2]) - 0.02)
             z_hi = float(obj_center[2]) + 0.18
         d_xy = np.linalg.norm(sc[:, :2] - obj_center[:2], axis=1)
         band = (sc[:, 2] >= z_lo) & (sc[:, 2] <= z_hi) & (d_xy >= 0.06) & (d_xy <= 0.36)
@@ -193,20 +204,7 @@ def _estimate_outward_normal_xy(
             m_norm = float(np.linalg.norm(away_mass))
             if m_norm >= 0.04:
                 ref_dir = away_mass / m_norm
-                has_mass_dir = True
-
-    if obj_pts_base is not None and obj_pts_base.shape[0] >= 12:
-        xy = obj_pts_base[:, :2] - np.mean(obj_pts_base[:, :2], axis=0, keepdims=True)
-        cov = xy.T @ xy / max(1, xy.shape[0])
-        vals, vecs = np.linalg.eigh(cov)
-        if vals[1] > 2.2 * max(vals[0], 1e-8):
-            # Elongated handle/front edge: normal is orthogonal to major horizontal axis.
-            n_cand = vecs[:, 0].copy()
-            if float(np.dot(n_cand, ref_dir)) < 0.0:
-                n_cand = -n_cand
-            return np.array([n_cand[0], n_cand[1], 0.0], dtype=np.float64)
-    if has_mass_dir:
-        return np.array([ref_dir[0], ref_dir[1], 0.0], dtype=np.float64)
+                return np.array([ref_dir[0], ref_dir[1], 0.0], dtype=np.float64)
     return np.array([to_cam[0], to_cam[1], 0.0], dtype=np.float64)
 
 
@@ -926,9 +924,9 @@ class GraspNetRuntime:
                 target_center=obj.center,
             )
             stats = {**rel_stats, "relaxed_collision_retry": True}
-        # For thin/flat tabletop objects (height <= 4.5cm), always arm a minor-axis top-down grasp:
-        # as the sole attempt if CGN returned 0 plans, or as the final retry slot after CGN misses.
-        if float(obj.size[2]) <= 0.045:
+        # For narrow thin/flat tabletop objects that fit inside the parallel-jaw gripper,
+        # always arm a minor-axis top-down grasp (avoiding hollow wide bowls where center pinches air).
+        if float(obj.size[2]) <= 0.045 and float(min(obj.size[0], obj.size[1])) <= 0.085:
             fb_plan, fb_stats = self._make_minor_axis_top_grasp(obj, obj_pts, bg_pts, T_cur[:3, :3])
             if fb_plan is not None:
                 if not plans:
@@ -997,12 +995,6 @@ class GraspNetRuntime:
                 self.port.move_tcp_6dof(gp.T_pre, tol_pos=0.020, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=16)
 
         self.port.set_gripper("open")
-        # Lift vertically to a safe clear height with level wrist so missed picks don't trap local IK or waste steps.
-        T_now = self.port.tcp_pose()
-        T_ret = T_now.copy()
-        T_ret[:3, :3] = level_approach_rotation(T_now[:3, :3], max_tilt_deg=15.0)
-        T_ret[2, 3] = max(float(T_now[2, 3]) + 0.16, 0.34)
-        self.port.move_tcp_6dof(T_ret, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.09, max_steps_per_wp=12)
         self.held_id = None
         self.held_label = None
         self.held_size = None
@@ -1293,7 +1285,7 @@ class GraspNetRuntime:
             "message": f"open [{target_id}] {obj.label} via {mode} pulled={pulled:.3f}m",
         }
 
-    def close_articulated(self, target_id: int, push_dist_m: float = 0.26) -> dict:
+    def close_articulated(self, target_id: int, push_dist_m: float = 0.24) -> dict:
         if target_id not in self.objects:
             return {"ok": False, "skill": "close", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
@@ -1310,19 +1302,15 @@ class GraspNetRuntime:
         T_start = np.eye(4, dtype=np.float64)
         T_start[:3, :3] = _make_tool_frame(-n_out)
         T_start[:3, 3] = p_front + 0.06 * n_out
+        T_end = T_start.copy()
+        T_end[:3, 3] = p_front - float(push_dist_m) * n_out
 
         bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.02)
         self.port.set_gripper("close")
         self.port.move_tcp_collision_free(T_start, bg_pts, prefer_high_transit=True, step_m=0.09, tol_pos=0.020)
         p0 = self.port.tcp_pose()[:3, 3].copy()
-        pushed = 0.0
-        for step_d in (0.08, 0.17, float(push_dist_m)):
-            T_push = T_start.copy()
-            T_push[:3, 3] = p_front - float(step_d) * n_out
-            reached, _ = self.port.move_tcp_6dof(T_push, tol_pos=0.020, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=16)
-            pushed = float(np.dot(p0 - self.port.tcp_pose()[:3, 3], n_out))
-            if not reached and step_d >= 0.14:
-                break
+        self.port.move_tcp_6dof(T_end, tol_pos=0.020, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=18)
+        pushed = float(np.dot(p0 - self.port.tcp_pose()[:3, 3], n_out))
         self.port.move_tcp_6dof(T_start, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
         return {
             "ok": pushed >= 0.03,

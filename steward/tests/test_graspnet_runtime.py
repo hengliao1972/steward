@@ -728,13 +728,20 @@ def test_estimate_outward_normal_points_away_from_neighbor_cabinet_mass():
         0.02 + rng.uniform(-0.06, 0.06, 80),
         0.15 + rng.uniform(-0.05, 0.10, 80),
     ])
+    # Dense tabletop floor points on the +Y side must NOT corrupt the elevated cabinet mass normal.
+    table_pts = np.column_stack([
+        0.5 + rng.uniform(-0.20, 0.20, 120),
+        0.35 + rng.uniform(-0.10, 0.10, 120),
+        np.full(120, 0.0, dtype=np.float64),
+    ])
+    scene_pts = np.concatenate([cab_pts, table_pts], axis=0)
     cam_pos = np.array([1.3, 0.2, 0.7], dtype=np.float64)  # camera looks along -X (orthogonal to slide axis +Y!)
-    n_out = _estimate_outward_normal_xy(drawer_pts, drawer_center, cam_pos, scene_pts_base=cab_pts)
+    n_out = _estimate_outward_normal_xy(drawer_pts, drawer_center, cam_pos, scene_pts_base=scene_pts)
     assert n_out[1] > 0.9
     assert abs(n_out[0]) < 0.25
 
 
-def test_failed_pick_retracts_to_home_tcp():
+def test_wide_bowl_does_not_arm_center_minor_axis_fallback():
     T_bc = np.eye(4, dtype=np.float64)
     T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
     T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
@@ -754,16 +761,16 @@ def test_failed_pick_retracts_to_home_tcp():
     T_init[:3, :3] = _tool_down()
     T_init[:3, 3] = [0.40, 0.0, 0.34]
 
-    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    bot_srv, bot_url, _state = _make_mock_port(T_init, T_bc, depth_mm)
     cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_grasp])
     try:
         sam = _MockSam3([("bowl", 0.90, m_obj)])
         rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
-        rt.is_holding = lambda: False
         rt.observe(["bowl"])
-        res = rt.pick(0)
-        assert res["ok"] is False
-        assert float(state["T"][2, 3]) >= 0.32
+        rt.objects[0].size = np.array([0.14, 0.14, 0.04], dtype=np.float64)
+        res_wide = rt.pick(0)
+        assert res_wide["ok"] is True
+        assert not res_wide["stats"].get("minor_axis_fallback_armed")
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
