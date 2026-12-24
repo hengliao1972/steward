@@ -182,35 +182,40 @@ def _propose_prompts(instruction: str, rgb: np.ndarray) -> List[str]:
     sys_p = (
         "List concise noun phrases for every task-relevant object, container, drawer handle, "
         "stove/button, and destination visible or needed for the robot instruction.\n"
+        "ALWAYS include BOTH specific descriptions AND simple short base nouns "
+        "(e.g. for 'black bowl in the top drawer', include 'black bowl', 'bowl', 'plate', 'drawer handle'; "
+        "for 'alphabet soup', include 'can', 'soup can', 'basket'; for 'cream cheese', include 'blue box', 'box', 'cream cheese').\n"
         "Output STRICT JSON only: {\"prompts\": [\"phrase1\", \"phrase2\", ...]}"
     )
     res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", [("agentview", rgb)])
     raw = res.get("prompts") or []
     out = [str(x).strip() for x in raw if str(x).strip()]
-    return list(dict.fromkeys(out))[:12]
+    return list(dict.fromkeys(out))[:14]
 
 
 def _choose_skill(
     instruction: str,
     som_rgb: np.ndarray,
+    crop_grid_rgb: Optional[np.ndarray],
     state: dict,
     history: List[dict],
     calls_left: int,
 ) -> dict:
     sys_p = (
         "You control a tabletop Panda robot using ONLY high-level visual skills.\n"
-        "Look closely at the Set-of-Mark image where every detected object is labeled [id].\n"
+        "Inspect BOTH the full Set-of-Mark image (for spatial layout and whether drawers are already open) "
+        "AND the zoomed object crops (to read labels/colors and verify you pick the exact requested item).\n"
         "Do NOT output coordinates, waypoints, or raw actions.\n"
         "Reply with STRICT JSON only: {\"skill\": \"...\", \"params\": {...}}\n"
         "Allowed skills:\n"
         "- pick: {\"target_id\": INT}\n"
         "- place: {\"dest_id\": INT, \"mode\": \"on\"|\"into\"}\n"
-        "- open: {\"target_id\": INT}  (for drawers/doors/handles)\n"
+        "- open: {\"target_id\": INT}  (only if the drawer/door is actually CLOSED)\n"
         "- close: {\"target_id\": INT}\n"
         "- turn_on: {\"target_id\": INT}  (for stove knobs/buttons)\n"
         "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
         "- done: {\"reason\": \"...\"}\n"
-        "Pick the exact visual object matching spatial/color cues (e.g. 'between the plate and the ramekin'). "
+        "Pick the exact visual object matching labels/spatial/color cues (e.g. 'between the plate and the ramekin'). "
         "If holding the right object, place it directly onto/into the destination ID."
     )
     user_text = json.dumps(
@@ -222,7 +227,10 @@ def _choose_skill(
         },
         ensure_ascii=False,
     )
-    res = _call_deepseek_vision_json(sys_p, user_text, [("agentview_som", som_rgb)])
+    imgs: List[Tuple[str, np.ndarray]] = [("agentview_som", som_rgb)]
+    if crop_grid_rgb is not None:
+        imgs.append(("zoomed_object_crops", crop_grid_rgb))
+    res = _call_deepseek_vision_json(sys_p, user_text, imgs)
     skill = str(res.get("skill") or "observe").strip()
     params = dict(res.get("params") or {})
     return {"skill": skill, "params": params}
@@ -338,6 +346,8 @@ def run_one_episode(
         rec["prompts"] = prompts
         obs = rt.observe(prompts)
         Image.fromarray(obs["som_rgb"]).save(ep_dir / "som_0.png")
+        if obs.get("crop_grid_rgb") is not None:
+            Image.fromarray(obs["crop_grid_rgb"]).save(ep_dir / "crops_0.png")
         print(f"  [route_a] {suite} t{task_id} init prompts={prompts} -> {len(obs['objects'])} objs", flush=True)
 
         history: List[dict] = []
@@ -352,7 +362,10 @@ def run_one_episode(
                 break
 
             try:
-                action = _choose_skill(instruction, rt.last_som_rgb, rt.state_summary(), history, max_calls - idx)
+                action = _choose_skill(
+                    instruction, rt.last_som_rgb, rt.last_crop_grid_rgb,
+                    rt.state_summary(), history, max_calls - idx,
+                )
             except Exception as exc:
                 history.append({"skill": "llm_error", "error": str(exc)[:160]})
                 continue

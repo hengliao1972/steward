@@ -46,6 +46,10 @@ _SOM_PALETTE = (
     (160, 230, 60),
 )
 
+_FALLBACK_OPEN_PROMPTS = (
+    "bowl", "plate", "can", "box", "bottle", "carton", "basket", "cup", "handle",
+)
+
 
 # ---------------------------------------------------------------------------
 # Geometry & SoM helpers
@@ -240,6 +244,47 @@ def render_som_image(rgb: np.ndarray, objs: Sequence[TrackedObj]) -> np.ndarray:
         draw.rectangle([tx, ty, tx + tw, ty + 14], fill=col)
         draw.text((tx + 3, ty + 1), tag[: max(4, (tw - 4) // 6)], fill=(15, 15, 15))
     return np.asarray(img, dtype=np.uint8)
+
+
+def render_crop_grid(
+    rgb: np.ndarray,
+    objs: Sequence[TrackedObj],
+    cell_px: int = 160,
+    max_cols: int = 4,
+) -> Optional[np.ndarray]:
+    """Tile zoomed crops of every tracked object with ``[id] label`` headers for VLM verification."""
+    if not objs:
+        return None
+    arr = np.asarray(rgb, dtype=np.uint8)
+    h, w = arr.shape[:2]
+    n = len(objs)
+    cols = max(1, min(int(max_cols), n))
+    rows = int(math.ceil(n / cols))
+    header_h = 20
+    tile_h = int(cell_px) + header_h
+    tile_w = int(cell_px)
+    grid = Image.new("RGB", (cols * tile_w, rows * tile_h), (24, 24, 24))
+    draw = ImageDraw.Draw(grid)
+    src = Image.fromarray(arr)
+    for idx, o in enumerate(objs):
+        r, c = divmod(idx, cols)
+        x0, y0, x1, y1 = o.box_xyxy
+        bw, bh = max(1, x1 - x0), max(1, y1 - y0)
+        pad_x = max(8, int(round(0.18 * bw)))
+        pad_y = max(8, int(round(0.18 * bh)))
+        cx0 = max(0, x0 - pad_x)
+        cy0 = max(0, y0 - pad_y)
+        cx1 = min(w, x1 + pad_x)
+        cy1 = min(h, y1 + pad_y)
+        crop = src.crop((cx0, cy0, cx1, cy1)).resize((tile_w, int(cell_px)), Image.LANCZOS)
+        gx, gy = c * tile_w, r * tile_h
+        col = _SOM_PALETTE[o.id % len(_SOM_PALETTE)]
+        draw.rectangle([gx, gy, gx + tile_w - 1, gy + header_h - 1], fill=col)
+        tag = f"[{o.id}] {o.label}"
+        draw.text((gx + 4, gy + 4), tag[:24], fill=(15, 15, 15))
+        grid.paste(crop, (gx, gy + header_h))
+        draw.rectangle([gx, gy, gx + tile_w - 1, gy + tile_h - 1], outline=col, width=1)
+    return np.asarray(grid, dtype=np.uint8)
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +506,7 @@ class GraspNetRuntime:
         self.objects: Dict[int, TrackedObj] = {}
         self.last_rgb: Optional[np.ndarray] = None
         self.last_som_rgb: Optional[np.ndarray] = None
+        self.last_crop_grid_rgb: Optional[np.ndarray] = None
         self.scene_pts_cv: np.ndarray = np.zeros((0, 3))
         self.scene_pts_base: np.ndarray = np.zeros((0, 3))
         self.T_base_cam_cv: np.ndarray = np.eye(4)
@@ -517,63 +563,92 @@ class GraspNetRuntime:
                 raw_dets.extend(self.sam_client.segment(png, chunk, thr))
 
         # Sort descending by score and deduplicate overlapping masks (IoU > 0.65).
-        raw_dets.sort(key=lambda d: float(d[1]), reverse=True)
-        merged: List[Tuple[str, float, np.ndarray, Dict[str, float]]] = []
-        for label, score, mask in raw_dets:
-            m_bool = np.asarray(mask, dtype=bool)
-            if m_bool.shape != (h, w) or int(np.count_nonzero(m_bool)) < 16:
-                continue
-            dup = False
-            for idx, (m_lbl, m_sc, m_mask, m_lbls) in enumerate(merged):
-                if _mask_iou(m_bool, m_mask) >= 0.65:
-                    m_lbls[str(label)] = max(m_lbls.get(str(label), 0.0), float(score))
-                    dup = True
-                    break
-            if not dup:
-                merged.append((str(label), float(score), m_bool, {str(label): float(score)}))
+        def _merge_dets(dets_in: list, existing: Optional[list] = None) -> List[Tuple[str, float, np.ndarray, Dict[str, float]]]:
+            out_m = list(existing or [])
+            dets_sorted = sorted(dets_in, key=lambda d: float(d[1]), reverse=True)
+            for label, score, mask in dets_sorted:
+                m_bool = np.asarray(mask, dtype=bool)
+                if m_bool.shape != (h, w) or int(np.count_nonzero(m_bool)) < 16:
+                    continue
+                dup = False
+                for _m_lbl, _m_sc, m_mask, m_lbls in out_m:
+                    if _mask_iou(m_bool, m_mask) >= 0.65:
+                        m_lbls[str(label)] = max(m_lbls.get(str(label), 0.0), float(score))
+                        dup = True
+                        break
+                if not dup:
+                    out_m.append((str(label), float(score), m_bool, {str(label): float(score)}))
+            return out_m
 
-        # Build 3D TrackedObj entries; skip huge tabletop/background regions unless explicitly small.
-        objs: Dict[int, TrackedObj] = {}
-        nid = 0
-        for label, score, m_bool, lbls in merged:
-            ys, xs = np.nonzero(m_bool)
-            if ys.size < 16:
-                continue
-            _, o_pts = _unproject_opencv_cloud(depth, fovy, T_bc, mask=m_bool)
-            if o_pts.shape[0] < 12:
-                continue
-            o_pts = _trim_depth_outliers(o_pts)
-            o_pts = _voxel_downsample(o_pts, voxel_m=0.003)
-            if o_pts.shape[0] < 10:
-                continue
-            center, size, bmin = _robust_bbox(o_pts)
-            bmax = bmin + size
-            objs[nid] = TrackedObj(
-                id=nid,
-                label=label,
-                score=score,
-                center=center,
-                size=size,
-                top_z=float(bmax[2]),
-                bottom_z=float(bmin[2]),
-                pts_base=o_pts,
-                mask=m_bool,
-                box_xyxy=(int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())),
-                labels=lbls,
-            )
-            nid += 1
+        merged = _merge_dets(raw_dets)
+
+        def _build_objs(merged_list: List[Tuple[str, float, np.ndarray, Dict[str, float]]]) -> Dict[int, TrackedObj]:
+            out_objs: Dict[int, TrackedObj] = {}
+            nid = 0
+            for label, score, m_bool, lbls in merged_list:
+                ys, xs = np.nonzero(m_bool)
+                if ys.size < 16:
+                    continue
+                _, o_pts = _unproject_opencv_cloud(depth, fovy, T_bc, mask=m_bool)
+                if o_pts.shape[0] < 12:
+                    continue
+                o_pts = _trim_depth_outliers(o_pts)
+                o_pts = _voxel_downsample(o_pts, voxel_m=0.003)
+                if o_pts.shape[0] < 10:
+                    continue
+                center, size, bmin = _robust_bbox(o_pts)
+                bmax = bmin + size
+                out_objs[nid] = TrackedObj(
+                    id=nid,
+                    label=label,
+                    score=score,
+                    center=center,
+                    size=size,
+                    top_z=float(bmax[2]),
+                    bottom_z=float(bmin[2]),
+                    pts_base=o_pts,
+                    mask=m_bool,
+                    box_xyxy=(int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())),
+                    labels=lbls,
+                )
+                nid += 1
+            return out_objs
+
+        objs = _build_objs(merged)
+        # Low-recall open-vocab fallback when specific phrases miss tabletop items (e.g. "cream cheese").
+        if len(objs) < 3:
+            png = _png_bytes(rgb)
+            seen_l = {p.lower() for p in clean_prompts}
+            fb_prompts = [p for p in _FALLBACK_OPEN_PROMPTS if p not in seen_l]
+            if fb_prompts:
+                try:
+                    fb_dets = self.sam_client.segment(png, fb_prompts, min(thr, 0.25))
+                except Exception:
+                    fb_dets = []
+                if fb_dets:
+                    merged = _merge_dets(fb_dets, merged)
+                    objs = _build_objs(merged)
 
         self.objects = objs
-        self.last_som_rgb = render_som_image(rgb, list(objs.values()))
+        obj_list = list(objs.values())
+        self.last_som_rgb = render_som_image(rgb, obj_list)
+        self.last_crop_grid_rgb = render_crop_grid(rgb, obj_list)
         return {
-            "objects": [o.to_summary() for o in objs.values()],
+            "objects": [o.to_summary() for o in obj_list],
             "n_scene_pts": int(self.scene_pts_base.shape[0]),
             "som_rgb": self.last_som_rgb,
+            "crop_grid_rgb": self.last_crop_grid_rgb,
         }
 
     def _augment_with_wrist_view(self, obj: TrackedObj) -> np.ndarray:
-        """Optionally merge ``robot0_eye_in_hand`` points inside ``obj``'s 3D box for sparse/recessed views."""
-        if obj.pts_base.shape[0] >= 180 and obj.bottom_z < 0.25:
+        """Merge ``robot0_eye_in_hand`` points inside ``obj``'s 3D box for sparse/tall/thin/recessed objects."""
+        need_wrist = (
+            obj.pts_base.shape[0] < 220
+            or float(obj.size[2]) >= 0.11
+            or float(min(obj.size[0], obj.size[1])) <= 0.055
+            or float(obj.bottom_z) >= 0.20
+        )
+        if not need_wrist:
             return obj.pts_base
         try:
             cap_w = self.capture_raw(self.wrist_camera)
@@ -626,6 +701,34 @@ class GraspNetRuntime:
             ik_check_fn=self.port.ik_check,
             target_center=obj.center,
         )
+        # Geometric top-down minor-axis fallback for small/flat objects when CGN returns 0 feasible grasps.
+        if not plans and float(obj.size[2]) <= 0.045:
+            xy = obj_pts[:, :2] - np.mean(obj_pts[:, :2], axis=0, keepdims=True)
+            jaw_dir = np.array([1.0, 0.0], dtype=np.float64)
+            if xy.shape[0] >= 6:
+                cov = xy.T @ xy / max(1, xy.shape[0])
+                _, vecs = np.linalg.eigh(cov)
+                jaw_dir = vecs[:, 0]
+            x_ax = np.array([jaw_dir[0], jaw_dir[1], 0.0], dtype=np.float64)
+            x_ax /= max(float(np.linalg.norm(x_ax)), 1e-12)
+            z_ax = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            y_ax = np.cross(z_ax, x_ax)
+            T_fb = np.eye(4, dtype=np.float64)
+            T_fb[:3, :3] = np.column_stack([x_ax, y_ax, z_ax])
+            T_fb[:3, 3] = np.array([obj.center[0], obj.center[1], obj.bottom_z + 0.5 * float(obj.size[2])], dtype=np.float64)
+            fb_plans, fb_stats = plan_6dof_grasps(
+                [GraspCandidate(T_base_tcp=T_fb, score=0.50, width_m=float(min(0.07, min(obj.size[0], obj.size[1]) + 0.01)))],
+                bg_pts,
+                R_ref=T_cur[:3, :3],
+                ik_check_fn=self.port.ik_check,
+                pre_backoff_m=0.07,
+                lift_m=0.10,
+                max_tol_pts=6,
+                target_center=obj.center,
+            )
+            if fb_plans:
+                plans = fb_plans
+                stats = {**fb_stats, "geometric_fallback": True}
         if not plans:
             return {"ok": False, "skill": "pick", "message": f"no feasible 6-DoF grasps for [{target_id}] {obj.label}", "stats": stats}
 
@@ -780,14 +883,20 @@ class GraspNetRuntime:
         obj_pts_cv = _world_to_opencv(obj_pts, self.T_base_cam_cv)
         bg_pts = extract_background_cloud(self.scene_pts_base, obj_pts, exclude_radius_m=0.015)
         raw_cands = self.graspnet.propose(self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv, score_thresh=0.05)
+        # Filter handle candidates to align approach with inward drawer normal (-n_out) to avoid oblique jamming.
+        aligned_cands = [
+            c for c in raw_cands
+            if float(np.dot(c.T_base_tcp[:3, 2], -n_out)) >= 0.45
+        ]
         T_cur = self.port.tcp_pose()
         plans, stats = plan_6dof_grasps(
-            raw_cands, bg_pts, R_ref=T_cur[:3, :3], ik_check_fn=self.port.ik_check,
+            aligned_cands, bg_pts, R_ref=T_cur[:3, :3], ik_check_fn=self.port.ik_check,
             pre_backoff_m=0.06, lift_m=0.0, ik_retry_backoff_m=0.04, ik_retry_lift_m=0.0,
             target_center=obj.center, max_plans=2,
         )
+        stats["aligned_candidates"] = len(aligned_cands)
 
-        # Pick approach pose: best CGN grasp, or geometric handle grasp aligned with -n_out.
+        # Pick approach pose: best aligned CGN grasp, or IK-verified geometric handle grasp along -n_out.
         if plans:
             T_grasp = plans[0].T_grasp.copy()
             T_pre = plans[0].T_pre.copy()
@@ -798,6 +907,14 @@ class GraspNetRuntime:
             T_grasp[:3, 3] = obj.center.copy()
             T_pre = T_grasp.copy()
             T_pre[:3, 3] = T_grasp[:3, 3] + 0.08 * n_out
+            ik_resp = self.port.ik_check([[T_pre.tolist(), T_grasp.tolist()]])
+            res_ch = (ik_resp or {}).get("results") or []
+            if res_ch and len(res_ch[0]) >= 2 and not (res_ch[0][0].get("reachable") and res_ch[0][1].get("reachable")):
+                # Slight downward tilt (20 deg) when horizontal reach is tight near joint limits.
+                app_tilt = (-n_out + np.array([0.0, 0.0, -0.35], dtype=np.float64))
+                T_grasp[:3, :3] = _make_tool_frame(app_tilt)
+                T_pre = T_grasp.copy()
+                T_pre[:3, 3] = T_grasp[:3, 3] - 0.08 * T_grasp[:3, 2]
             mode = "geometric_handle"
 
         self.port.set_gripper("open")

@@ -271,3 +271,72 @@ def test_route_a_open_articulated_pulls_along_outward_normal():
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
+
+
+def test_render_crop_grid_and_low_recall_fallback():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_basket = np.zeros((64, 64), dtype=bool)
+    m_basket[10:22, 10:22] = True
+    depth_mm[m_basket] = 1000
+    m_can = np.zeros((64, 64), dtype=bool)
+    m_can[24:36, 24:36] = True
+    depth_mm[m_can] = 1000
+    m_box = np.zeros((64, 64), dtype=bool)
+    m_box[38:50, 38:50] = True
+    depth_mm[m_box] = 1000
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, _state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        # Specific prompt "cream cheese" returns 0; fallback generic nouns "can" & "box" recover them.
+        sam = _MockSam3([("basket", 0.90, m_basket), ("can", 0.50, m_can), ("box", 0.48, m_box)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["cream cheese", "basket"])
+        assert len(obs["objects"]) == 3
+        labels = {o["label"] for o in obs["objects"]}
+        assert {"basket", "can", "box"} <= labels
+        assert obs["crop_grid_rgb"] is not None
+        assert obs["crop_grid_rgb"].ndim == 3 and obs["crop_grid_rgb"].shape[2] == 3
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_pick_geometric_fallback_for_small_flat_box():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_flat = np.zeros((64, 64), dtype=bool)
+    m_flat[30:35, 26:38] = True
+    depth_mm[m_flat] = 1000
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, _state = _make_mock_port(T_init, T_bc, depth_mm)
+    # CGN returns 0 grasps -> small flat box must use minor-axis top-down geometric fallback.
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _MockSam3([("box", 0.85, m_flat)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["box", "can", "bottle"])
+        assert len(obs["objects"]) == 1
+        # Ensure flat height satisfies geometric fallback threshold.
+        rt.objects[0].size[2] = 0.030
+        res = rt.pick(0)
+        assert res["ok"] is True, res
+        assert res["stats"].get("geometric_fallback") is True
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
