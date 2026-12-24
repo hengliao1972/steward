@@ -1,0 +1,876 @@
+"""Clean, standalone pure-6-DoF GraspNet runtime for fixed-base robot ports (Route A).
+
+Bypasses ``planar_bridge.py``, static camera YAMLs, closed-vocabulary ``segmentation.toml``,
+and ``universal_runtime.py``'s category/lever/stall heuristics. Talks directly to ``libero_port.py``
+using live ``camera_to_base`` extrinsics, task-driven open-vocab SAM 3.1 + SoM visual selection,
+Contact-GraspNet 6-DoF grasp synthesis, 4-box Panda OBB collision checking, MuJoCo ``/ik``
+chain verification, and 3D point-cloud collision-aware Cartesian/SLERP control.
+"""
+from __future__ import annotations
+
+import io
+import json
+import math
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy.spatial import cKDTree
+
+from steward.ego.graspnet_planner import (
+    GraspCandidate,
+    GraspNetClient,
+    GraspPlan,
+    extract_background_cloud,
+    level_approach_rotation,
+    plan_6dof_grasps,
+    plan_collision_free_waypoints,
+    rot_diff_deg,
+    slerp_rot,
+)
+
+FINGER_SETTLE_M = 0.0005
+FINGER_HOLD_GAP_M = 0.004
+
+_SOM_PALETTE = (
+    (255, 70, 70),
+    (50, 210, 90),
+    (60, 160, 255),
+    (255, 200, 40),
+    (210, 90, 255),
+    (40, 230, 220),
+    (255, 130, 40),
+    (160, 230, 60),
+)
+
+
+# ---------------------------------------------------------------------------
+# Geometry & SoM helpers
+# ---------------------------------------------------------------------------
+def _voxel_downsample(pts: np.ndarray, voxel_m: float = 0.003) -> np.ndarray:
+    arr = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+    if voxel_m <= 0.0 or arr.shape[0] <= 1:
+        return arr
+    keys = np.floor(arr / float(voxel_m)).astype(np.int64)
+    _, idx = np.unique(keys, axis=0, return_index=True)
+    idx.sort()
+    return arr[idx]
+
+
+def _mask_iou(a: np.ndarray, b: np.ndarray) -> float:
+    inter = int(np.count_nonzero(a & b))
+    if inter == 0:
+        return 0.0
+    union = int(np.count_nonzero(a | b))
+    return float(inter) / float(max(union, 1))
+
+
+def _unproject_opencv_cloud(
+    depth_m: np.ndarray,
+    fovy_deg: float,
+    T_base_cam_cv: np.ndarray,
+    *,
+    mask: Optional[np.ndarray] = None,
+    min_depth: float = 0.05,
+    max_depth: float = 4.0,
+    stride: int = 1,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Backproject depth (metres) into ``(pts_cv, pts_base)`` using exact OpenCV camera axes."""
+    d = np.asarray(depth_m, dtype=np.float64)
+    h, w = d.shape[:2]
+    if h == 0 or w == 0 or fovy_deg <= 1e-3:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    f = (float(h) / 2.0) / math.tan(math.radians(float(fovy_deg)) / 2.0)
+    cx, cy = (float(w) - 1.0) / 2.0, (float(h) - 1.0) / 2.0
+    if mask is not None:
+        ys, xs = np.nonzero(mask)
+        if ys.size == 0:
+            return np.zeros((0, 3)), np.zeros((0, 3))
+        dv = d[ys, xs]
+        valid = np.isfinite(dv) & (dv > float(min_depth)) & (dv < float(max_depth))
+        if not np.any(valid):
+            return np.zeros((0, 3)), np.zeros((0, 3))
+        u = xs[valid].astype(np.float64)
+        v = ys[valid].astype(np.float64)
+        z = dv[valid]
+    else:
+        step = max(1, int(stride))
+        ys = np.arange(0, h, step, dtype=np.int32)
+        xs = np.arange(0, w, step, dtype=np.int32)
+        ug, vg = np.meshgrid(xs, ys)
+        dv = d[vg, ug]
+        valid = np.isfinite(dv) & (dv > float(min_depth)) & (dv < float(max_depth))
+        if not np.any(valid):
+            return np.zeros((0, 3)), np.zeros((0, 3))
+        u = ug[valid].astype(np.float64)
+        v = vg[valid].astype(np.float64)
+        z = dv[valid]
+
+    x = (u - cx) * z / f
+    y = (v - cy) * z / f
+    pts_cv = np.stack([x, y, z], axis=1)
+    T = np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4)
+    pts_base = pts_cv @ T[:3, :3].T + T[:3, 3]
+    return pts_cv, pts_base
+
+
+def _world_to_opencv(pts_base: np.ndarray, T_base_cam_cv: np.ndarray) -> np.ndarray:
+    pts = np.asarray(pts_base, dtype=np.float64).reshape(-1, 3)
+    if pts.shape[0] == 0:
+        return np.zeros((0, 3))
+    T = np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4)
+    return (pts - T[:3, 3]) @ T[:3, :3]
+
+
+def _robust_bbox(pts: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    bmin = np.percentile(pts, 3, axis=0)
+    bmax = np.percentile(pts, 97, axis=0)
+    return 0.5 * (bmin + bmax), bmax - bmin, bmin
+
+
+def _trim_depth_outliers(pts: np.ndarray) -> np.ndarray:
+    """Keep points within 3%–97% percentile box + small padding to drop mask-edge bleed."""
+    if pts.shape[0] < 16:
+        return pts
+    lo = np.percentile(pts, 4, axis=0) - 0.015
+    hi = np.percentile(pts, 96, axis=0) + 0.015
+    keep = np.all((pts >= lo) & (pts <= hi), axis=1)
+    return pts[keep] if int(np.count_nonzero(keep)) >= 10 else pts
+
+
+def _make_tool_frame(approach_axis: np.ndarray, ref_up: Optional[np.ndarray] = None) -> np.ndarray:
+    """Build right-handed gripper rotation matrix with local ``+Z == approach_axis``."""
+    z = np.asarray(approach_axis, dtype=np.float64).reshape(3)
+    z = z / max(float(np.linalg.norm(z)), 1e-12)
+    up = np.array([0.0, 0.0, 1.0], dtype=np.float64) if ref_up is None else np.asarray(ref_up, dtype=np.float64)
+    if abs(float(np.dot(z, up))) > 0.92:
+        up = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    y = np.cross(z, up)
+    y = y / max(float(np.linalg.norm(y)), 1e-12)
+    x = np.cross(y, z)
+    x = x / max(float(np.linalg.norm(x)), 1e-12)
+    return np.column_stack([x, y, z])
+
+
+def _estimate_outward_normal_xy(obj_pts_base: np.ndarray, obj_center: np.ndarray, cam_pos: np.ndarray) -> np.ndarray:
+    """Estimate unit horizontal outward normal pointing from object face toward camera/robot."""
+    to_cam = np.array([cam_pos[0] - obj_center[0], cam_pos[1] - obj_center[1]], dtype=np.float64)
+    if float(np.linalg.norm(to_cam)) < 1e-4:
+        to_cam = np.array([-1.0, 0.0], dtype=np.float64)
+    to_cam /= float(np.linalg.norm(to_cam))
+
+    if obj_pts_base is not None and obj_pts_base.shape[0] >= 12:
+        xy = obj_pts_base[:, :2] - np.mean(obj_pts_base[:, :2], axis=0, keepdims=True)
+        cov = xy.T @ xy / max(1, xy.shape[0])
+        vals, vecs = np.linalg.eigh(cov)
+        if vals[1] > 2.2 * max(vals[0], 1e-8):
+            # Elongated handle/front edge: normal is orthogonal to major horizontal axis.
+            n_cand = vecs[:, 0].copy()
+            if float(np.dot(n_cand, to_cam)) < 0.0:
+                n_cand = -n_cand
+            return np.array([n_cand[0], n_cand[1], 0.0], dtype=np.float64)
+    return np.array([to_cam[0], to_cam[1], 0.0], dtype=np.float64)
+
+
+def _decode_rgbd_npz(blob: bytes) -> dict:
+    with np.load(io.BytesIO(blob), allow_pickle=False) as z:
+        rgb = np.asarray(z["rgb"], dtype=np.uint8)
+        depth_mm = np.asarray(z["depth"], dtype=np.float64)
+        fovy = float(z["fovy"])
+        hdr = json.loads(str(z["header"])) if "header" in z else {}
+    return {"rgb": rgb, "depth": depth_mm / 1000.0, "fovy": fovy, "header": hdr}
+
+
+def _png_bytes(rgb: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    Image.fromarray(np.asarray(rgb, dtype=np.uint8)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@dataclass
+class TrackedObj:
+    """Single open-vocab object tracked in ``robot0_base`` frame."""
+
+    id: int
+    label: str
+    score: float
+    center: np.ndarray  # (3,)
+    size: np.ndarray  # (3,)
+    top_z: float
+    bottom_z: float
+    pts_base: np.ndarray  # (N, 3)
+    mask: np.ndarray  # (H, W) bool
+    box_xyxy: Tuple[int, int, int, int]
+    labels: Dict[str, float] = field(default_factory=dict)
+
+    def to_summary(self) -> dict:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "score": round(float(self.score), 3),
+            "pos": [round(float(v), 3) for v in self.center],
+            "size": [round(float(v), 3) for v in self.size],
+            "top_z": round(float(self.top_z), 3),
+            "bottom_z": round(float(self.bottom_z), 3),
+            "n_pts": int(self.pts_base.shape[0]),
+        }
+
+
+def render_som_image(rgb: np.ndarray, objs: Sequence[TrackedObj]) -> np.ndarray:
+    """Render clean Set-of-Mark overlay with colored boxes, tinted masks, and ``[id]`` tags."""
+    canvas = np.asarray(rgb, dtype=np.uint8).copy().astype(np.float32)
+    for o in objs:
+        color = np.array(_SOM_PALETTE[o.id % len(_SOM_PALETTE)], dtype=np.float32)
+        if o.mask is not None and o.mask.shape == canvas.shape[:2]:
+            canvas[o.mask] = 0.72 * canvas[o.mask] + 0.28 * color
+    img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8))
+    draw = ImageDraw.Draw(img)
+    h, w = img.height, img.width
+    for o in objs:
+        col = _SOM_PALETTE[o.id % len(_SOM_PALETTE)]
+        x0, y0, x1, y1 = o.box_xyxy
+        draw.rectangle([x0, y0, x1, y1], outline=col, width=2)
+        tag = f"[{o.id}] {o.label}"
+        tx = max(2, min(x0, w - 90))
+        ty = max(2, y0 - 14) if y0 >= 16 else min(h - 16, y1 + 2)
+        tw = min(w - tx - 1, max(28, 7 * len(tag) + 6))
+        draw.rectangle([tx, ty, tx + tw, ty + 14], fill=col)
+        draw.text((tx + 3, ty + 1), tag[: max(4, (tw - 4) // 6)], fill=(15, 15, 15))
+    return np.asarray(img, dtype=np.uint8)
+
+
+# ---------------------------------------------------------------------------
+# Direct 6-DoF HTTP client (bypasses planar_bridge.py completely)
+# ---------------------------------------------------------------------------
+class Direct6DoFPort:
+    """Minimal HTTP client directly driving ``libero_port.py`` in 6-DoF TCP space."""
+
+    def __init__(self, base_url: str, timeout_s: float = 60.0):
+        self.base_url = base_url.rstrip("/")
+        self.timeout_s = float(timeout_s)
+
+    def _get(self, path: str, *, timeout: Optional[float] = None) -> bytes:
+        with urllib.request.urlopen(f"{self.base_url}{path}", timeout=timeout or self.timeout_s) as r:
+            return r.read()
+
+    def _post(self, path: str, payload: dict, *, timeout: Optional[float] = None) -> dict:
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout or self.timeout_s) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def identity(self) -> dict:
+        return json.loads(self._get("/identity", timeout=10.0).decode("utf-8"))
+
+    def proprioception(self) -> dict:
+        return json.loads(self._get("/sensors/proprioception", timeout=10.0).decode("utf-8"))
+
+    def kinematics(self) -> dict:
+        return json.loads(self._get("/sensors/kinematics", timeout=10.0).decode("utf-8"))
+
+    def rgbd(self, camera: str = "agentview") -> dict:
+        return _decode_rgbd_npz(self._get(f"/sensors/rgbd?camera={camera}", timeout=self.timeout_s))
+
+    def command(self, cmd: dict) -> dict:
+        return self._post("/command", cmd, timeout=15.0)
+
+    def step(self, seconds: float = 0.05) -> float:
+        res = self._post("/clock/wait", {"seconds": float(seconds), "timeoutS": 30.0}, timeout=35.0)
+        return float(res["t"])
+
+    def ik_check(self, chains: list, **kwargs) -> Optional[dict]:
+        payload = {"chains": chains, **kwargs}
+        try:
+            return self._post("/ik", payload, timeout=20.0)
+        except Exception:
+            return None
+
+    def tcp_pose(self, prop: Optional[dict] = None) -> np.ndarray:
+        p = prop if prop is not None else self.proprioception()
+        raw = p.get("tcp")
+        if raw is not None:
+            arr = np.asarray(raw, dtype=np.float64)
+            if arr.shape == (4, 4) and np.all(np.isfinite(arr)):
+                return arr
+        return np.asarray(json.loads(self._get("/tcp").decode("utf-8"))["tcp"], dtype=np.float64).reshape(4, 4)
+
+    @staticmethod
+    def finger_gap(prop: dict) -> float:
+        fq = (prop.get("gripper") or {}).get("fingerQpos") or []
+        return float(sum(abs(float(q)) for q in fq))
+
+    def set_gripper(self, action: str, max_settle_steps: int = 14) -> dict:
+        self.command({"gripper": action})
+        prev_gap: Optional[float] = None
+        settled_cnt = 0
+        gap = 0.0
+        for step_i in range(max_settle_steps):
+            self.step(0.05)
+            prop = self.proprioception()
+            gap = self.finger_gap(prop)
+            if prev_gap is not None and abs(gap - prev_gap) < FINGER_SETTLE_M:
+                settled_cnt += 1
+                if step_i >= 2 and settled_cnt >= 2:
+                    break
+            else:
+                settled_cnt = 0
+            prev_gap = gap
+        holding = bool(action == "close" and gap > FINGER_HOLD_GAP_M)
+        return {"state": action, "gap_m": round(gap, 5), "holding": holding}
+
+    def move_tcp_6dof(
+        self,
+        T_goal: np.ndarray,
+        *,
+        tol_pos: float = 0.012,
+        tol_rot_rad: float = 0.10,
+        step_m: float = 0.06,
+        max_steps_per_wp: int = 22,
+        contact_stop_z: Optional[float] = None,
+    ) -> Tuple[bool, bool]:
+        """Interpolate Cartesian + SLERP directly via ``{"tcp": 4x4}``; returns ``(reached, contact_stopped)``."""
+        T_cur = self.tcp_pose()
+        T_tgt = np.asarray(T_goal, dtype=np.float64).reshape(4, 4)
+        p0, R0 = T_cur[:3, 3].copy(), T_cur[:3, :3].copy()
+        p1, R1 = T_tgt[:3, 3].copy(), T_tgt[:3, :3].copy()
+        dist = float(np.linalg.norm(p1 - p0))
+        ang_rad = math.radians(rot_diff_deg(R0, R1))
+        n_wp = max(1, int(math.ceil(max(dist / max(step_m, 0.01), ang_rad / 0.35))))
+        descending = contact_stop_z is not None and p1[2] < p0[2] - 0.005
+
+        reached = True
+        contact_stopped = False
+        for k in range(1, n_wp + 1):
+            frac = k / n_wp
+            T_wp = np.eye(4, dtype=np.float64)
+            T_wp[:3, :3] = slerp_rot(R0, R1, frac)
+            T_wp[:3, 3] = p0 + frac * (p1 - p0)
+            self.command({"tcp": np.round(T_wp, 5).tolist()})
+            is_last = (k == n_wp)
+            wp_tol_p = tol_pos if is_last else max(tol_pos * 1.8, 0.025)
+            wp_tol_r = tol_rot_rad if is_last else max(tol_rot_rad * 1.8, 0.25)
+            prev_T: Optional[np.ndarray] = None
+            stall = 0
+            for tick in range(max_steps_per_wp):
+                self.step(0.05)
+                T_now = self.tcp_pose()
+                dp = float(np.linalg.norm(T_now[:3, 3] - T_wp[:3, 3]))
+                da = math.radians(rot_diff_deg(T_now[:3, :3], T_wp[:3, :3]))
+                if dp <= wp_tol_p and da <= wp_tol_r:
+                    break
+                if prev_T is not None:
+                    d_pos = float(np.linalg.norm(T_now[:3, 3] - prev_T[:3, 3]))
+                    d_deg = rot_diff_deg(T_now[:3, :3], prev_T[:3, :3])
+                    if d_pos < 0.001 and d_deg < 0.5:
+                        stall += 1
+                        if descending and tick >= 2 and stall >= 3 and T_now[2, 3] <= float(contact_stop_z) + 0.055:
+                            contact_stopped = True
+                            break
+                        if stall >= 5:
+                            if is_last:
+                                reached = False
+                            break
+                    else:
+                        stall = 0
+                prev_T = T_now
+            else:
+                if is_last:
+                    T_now = self.tcp_pose()
+                    reached = float(np.linalg.norm(T_now[:3, 3] - p1)) <= wp_tol_p * 1.5
+            if contact_stopped:
+                break
+        return reached, contact_stopped
+
+    def move_tcp_collision_free(
+        self,
+        T_goal: np.ndarray,
+        obs_pts: Optional[np.ndarray],
+        *,
+        horiz_radius_m: float = 0.06,
+        z_below_m: float = 0.04,
+        z_above_m: float = 0.14,
+        z_ceiling_m: float = 0.55,
+        prefer_high_transit: bool = False,
+        step_m: float = 0.06,
+        tol_pos: float = 0.015,
+    ) -> bool:
+        T_cur = self.tcp_pose()
+        T_tgt = np.asarray(T_goal, dtype=np.float64).reshape(4, 4)
+        wps = plan_collision_free_waypoints(
+            T_cur[:3, 3],
+            T_tgt[:3, 3],
+            obs_pts,
+            horiz_radius_m=horiz_radius_m,
+            z_below_m=z_below_m,
+            z_above_m=z_above_m,
+            z_ceiling_m=z_ceiling_m,
+            prefer_high_transit=prefer_high_transit,
+        )
+        if not wps:
+            return True
+        ok = True
+        n = len(wps)
+        for idx, wp_p in enumerate(wps):
+            frac = (idx + 1) / n
+            T_wp = np.eye(4, dtype=np.float64)
+            T_wp[:3, :3] = slerp_rot(T_cur[:3, :3], T_tgt[:3, :3], frac)
+            T_wp[:3, 3] = wp_p
+            is_last = (idx == n - 1)
+            r_ok, _ = self.move_tcp_6dof(
+                T_wp,
+                tol_pos=tol_pos if is_last else 0.025,
+                tol_rot_rad=0.14 if is_last else 0.30,
+                step_m=step_m,
+                max_steps_per_wp=26,
+            )
+            ok = ok and r_ok
+        return ok
+
+
+# ---------------------------------------------------------------------------
+# Route-A Pure 6-DoF GraspNet Runtime
+# ---------------------------------------------------------------------------
+class GraspNetRuntime:
+    """Self-contained open-vocab + SoM + Contact-GraspNet + 6-DoF control runtime."""
+
+    def __init__(
+        self,
+        port: Direct6DoFPort,
+        sam_client: Any,
+        graspnet_client: GraspNetClient,
+        *,
+        primary_camera: str = "agentview",
+        wrist_camera: str = "robot0_eye_in_hand",
+        sam_threshold: float = 0.35,
+    ):
+        self.port = port
+        self.sam_client = sam_client
+        self.graspnet = graspnet_client
+        self.primary_camera = primary_camera
+        self.wrist_camera = wrist_camera
+        self.sam_threshold = float(sam_threshold)
+
+        self.objects: Dict[int, TrackedObj] = {}
+        self.last_rgb: Optional[np.ndarray] = None
+        self.last_som_rgb: Optional[np.ndarray] = None
+        self.scene_pts_cv: np.ndarray = np.zeros((0, 3))
+        self.scene_pts_base: np.ndarray = np.zeros((0, 3))
+        self.T_base_cam_cv: np.ndarray = np.eye(4)
+        self.last_prompts: List[str] = []
+
+        self.held_id: Optional[int] = None
+        self.held_label: Optional[str] = None
+        self.held_size: Optional[np.ndarray] = None
+        self.held_obj_offset_tcp: Optional[np.ndarray] = None
+        self._last_gripper_closed: bool = False
+
+    def capture_raw(self, camera: Optional[str] = None) -> dict:
+        cam = camera or self.primary_camera
+        kin = self.port.kinematics()
+        rgbd = self.port.rgbd(cam)
+        view = (kin.get("views") or {}).get(cam) or {}
+        T_bc = np.asarray(view["camera_to_base"], dtype=np.float64).reshape(4, 4)
+        fovy = float(view.get("fovy") or rgbd["fovy"])
+        if cam == self.primary_camera:
+            self.last_rgb = rgbd["rgb"]
+            self.T_base_cam_cv = T_bc
+        return {"rgb": rgbd["rgb"], "depth": rgbd["depth"], "fovy": fovy, "T_base_cam_cv": T_bc, "header": rgbd["header"]}
+
+    def observe(self, prompts: Sequence[str], *, threshold: Optional[float] = None) -> dict:
+        """Segment task-relevant open-vocab phrases, unproject with live ``camera_to_base``, render SoM."""
+        clean_prompts = [p.strip() for p in prompts if str(p).strip()]
+        if not clean_prompts and self.last_prompts:
+            clean_prompts = list(self.last_prompts)
+        clean_prompts = list(dict.fromkeys(clean_prompts))[:24]
+        self.last_prompts = clean_prompts
+
+        cap = self.capture_raw(self.primary_camera)
+        rgb, depth, fovy, T_bc = cap["rgb"], cap["depth"], cap["fovy"], cap["T_base_cam_cv"]
+        h, w = rgb.shape[:2]
+        stride = 2 if max(h, w) >= 512 else 1
+        pts_cv, pts_base = _unproject_opencv_cloud(depth, fovy, T_bc, stride=stride)
+        # Drop points belonging to the robot arm very close to the current TCP when not holding.
+        tcp_p = self.port.tcp_pose(cap["header"])[:3, 3]
+        if pts_base.shape[0] > 0 and self.held_id is None:
+            near_tcp = np.linalg.norm(pts_base - tcp_p, axis=1) < 0.045
+            if int(np.count_nonzero(~near_tcp)) >= 50:
+                pts_cv = pts_cv[~near_tcp]
+                pts_base = pts_base[~near_tcp]
+        self.scene_pts_cv = pts_cv
+        self.scene_pts_base = pts_base
+
+        thr = self.sam_threshold if threshold is None else float(threshold)
+        raw_dets: list = []
+        if clean_prompts:
+            png = _png_bytes(rgb)
+            # Batch up to 16 prompts per SAM3 request.
+            for i in range(0, len(clean_prompts), 16):
+                chunk = clean_prompts[i : i + 16]
+                raw_dets.extend(self.sam_client.segment(png, chunk, thr))
+
+        # Sort descending by score and deduplicate overlapping masks (IoU > 0.65).
+        raw_dets.sort(key=lambda d: float(d[1]), reverse=True)
+        merged: List[Tuple[str, float, np.ndarray, Dict[str, float]]] = []
+        for label, score, mask in raw_dets:
+            m_bool = np.asarray(mask, dtype=bool)
+            if m_bool.shape != (h, w) or int(np.count_nonzero(m_bool)) < 16:
+                continue
+            dup = False
+            for idx, (m_lbl, m_sc, m_mask, m_lbls) in enumerate(merged):
+                if _mask_iou(m_bool, m_mask) >= 0.65:
+                    m_lbls[str(label)] = max(m_lbls.get(str(label), 0.0), float(score))
+                    dup = True
+                    break
+            if not dup:
+                merged.append((str(label), float(score), m_bool, {str(label): float(score)}))
+
+        # Build 3D TrackedObj entries; skip huge tabletop/background regions unless explicitly small.
+        objs: Dict[int, TrackedObj] = {}
+        nid = 0
+        for label, score, m_bool, lbls in merged:
+            ys, xs = np.nonzero(m_bool)
+            if ys.size < 16:
+                continue
+            _, o_pts = _unproject_opencv_cloud(depth, fovy, T_bc, mask=m_bool)
+            if o_pts.shape[0] < 12:
+                continue
+            o_pts = _trim_depth_outliers(o_pts)
+            o_pts = _voxel_downsample(o_pts, voxel_m=0.003)
+            if o_pts.shape[0] < 10:
+                continue
+            center, size, bmin = _robust_bbox(o_pts)
+            bmax = bmin + size
+            objs[nid] = TrackedObj(
+                id=nid,
+                label=label,
+                score=score,
+                center=center,
+                size=size,
+                top_z=float(bmax[2]),
+                bottom_z=float(bmin[2]),
+                pts_base=o_pts,
+                mask=m_bool,
+                box_xyxy=(int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())),
+                labels=lbls,
+            )
+            nid += 1
+
+        self.objects = objs
+        self.last_som_rgb = render_som_image(rgb, list(objs.values()))
+        return {
+            "objects": [o.to_summary() for o in objs.values()],
+            "n_scene_pts": int(self.scene_pts_base.shape[0]),
+            "som_rgb": self.last_som_rgb,
+        }
+
+    def _augment_with_wrist_view(self, obj: TrackedObj) -> np.ndarray:
+        """Optionally merge ``robot0_eye_in_hand`` points inside ``obj``'s 3D box for sparse/recessed views."""
+        if obj.pts_base.shape[0] >= 180 and obj.bottom_z < 0.25:
+            return obj.pts_base
+        try:
+            cap_w = self.capture_raw(self.wrist_camera)
+            _, w_pts = _unproject_opencv_cloud(cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"], stride=2)
+            if w_pts.shape[0] == 0:
+                return obj.pts_base
+            lo = np.percentile(obj.pts_base, 3, axis=0) - 0.025
+            hi = np.percentile(obj.pts_base, 97, axis=0) + 0.025
+            crop = w_pts[np.all((w_pts >= lo) & (w_pts <= hi), axis=1)]
+            if crop.shape[0] < 20:
+                return obj.pts_base
+            return _voxel_downsample(np.concatenate([obj.pts_base, crop], axis=0), voxel_m=0.003)
+        except Exception:
+            return obj.pts_base
+
+    def is_holding(self) -> bool:
+        prop = self.port.proprioception()
+        gap = self.port.finger_gap(prop)
+        st = (prop.get("gripper") or {}).get("state")
+        return bool(st == "closed" and gap > FINGER_HOLD_GAP_M)
+
+    def state_summary(self) -> dict:
+        prop = self.port.proprioception()
+        gap = self.port.finger_gap(prop)
+        st = (prop.get("gripper") or {}).get("state")
+        return {
+            "holding": self.held_id is not None and self.is_holding(),
+            "held_id": self.held_id,
+            "held_label": self.held_label,
+            "gripper_state": st,
+            "gripper_gap_m": round(gap, 4),
+            "objects": [o.to_summary() for o in self.objects.values()],
+        }
+
+    # ------------------------------------------------------------------ 6-DoF skills
+    def pick(self, target_id: int) -> dict:
+        if target_id not in self.objects:
+            return {"ok": False, "skill": "pick", "message": f"unknown target id {target_id}"}
+        obj = self.objects[target_id]
+        obj_pts = self._augment_with_wrist_view(obj)
+        obj_pts_cv = _world_to_opencv(obj_pts, self.T_base_cam_cv)
+        bg_pts = extract_background_cloud(self.scene_pts_base, obj_pts, exclude_radius_m=0.015)
+
+        raw_cands = self.graspnet.propose(self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv)
+        T_cur = self.port.tcp_pose()
+        plans, stats = plan_6dof_grasps(
+            raw_cands,
+            bg_pts,
+            R_ref=T_cur[:3, :3],
+            ik_check_fn=self.port.ik_check,
+            target_center=obj.center,
+        )
+        if not plans:
+            return {"ok": False, "skill": "pick", "message": f"no feasible 6-DoF grasps for [{target_id}] {obj.label}", "stats": stats}
+
+        transit_obs = bg_pts
+        if transit_obs.shape[0] > 0:
+            transit_obs = transit_obs[np.linalg.norm(transit_obs - T_cur[:3, 3], axis=1) > 0.08]
+
+        attempts_log: List[dict] = []
+        for idx, gp in enumerate(plans, start=1):
+            self.port.set_gripper("open")
+            self.port.move_tcp_collision_free(gp.T_pre, transit_obs, prefer_high_transit=True, step_m=0.07, tol_pos=0.018)
+            self.port.move_tcp_6dof(gp.T_grasp, tol_pos=0.010, tol_rot_rad=0.10, step_m=0.04, max_steps_per_wp=22)
+            grip_close = self.port.set_gripper("close")
+            T_close = self.port.tcp_pose()
+            raw_off = T_close[:3, :3].T @ (obj.center - T_close[:3, 3])
+            cand_off = raw_off.copy() if float(np.linalg.norm(raw_off)) <= 0.15 else None
+            self.port.move_tcp_6dof(gp.T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=20)
+            holding = self.is_holding()
+            attempts_log.append({
+                "attempt": idx,
+                "score": round(gp.score, 3),
+                "clearance_m": round(gp.clearance_m, 3),
+                "ik_ok": gp.ik_ok,
+                "close_gap_m": grip_close["gap_m"],
+                "holding": holding,
+            })
+            if holding:
+                self.held_id = target_id
+                self.held_label = obj.label
+                self.held_size = obj.size.copy()
+                self.held_obj_offset_tcp = cand_off
+                return {
+                    "ok": True,
+                    "skill": "pick",
+                    "target_id": target_id,
+                    "label": obj.label,
+                    "message": f"picked [{target_id}] {obj.label} on attempt {idx}/{len(plans)} (score={gp.score:.3f})",
+                    "stats": stats,
+                    "attempts": attempts_log,
+                }
+            if idx < len(plans):
+                self.port.set_gripper("open")
+                self.port.move_tcp_6dof(gp.T_pre, tol_pos=0.020, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=18)
+
+        self.port.set_gripper("open")
+        self.held_id = None
+        self.held_label = None
+        self.held_size = None
+        self.held_obj_offset_tcp = None
+        return {
+            "ok": False,
+            "skill": "pick",
+            "target_id": target_id,
+            "message": f"missed [{target_id}] {obj.label} after {len(plans)} 6-DoF attempts",
+            "stats": stats,
+            "attempts": attempts_log,
+        }
+
+    def place(self, dest_id: int, mode: str = "on") -> dict:
+        if not self.is_holding():
+            self.held_id = None
+            return {"ok": False, "skill": "place", "message": "gripper is empty before place"}
+        if dest_id not in self.objects:
+            return {"ok": False, "skill": "place", "message": f"unknown destination id {dest_id}"}
+
+        dest = self.objects[dest_id]
+        held_h = float(self.held_size[2]) if self.held_size is not None else 0.05
+        held_xy = float(max(self.held_size[0], self.held_size[1])) if self.held_size is not None else 0.06
+        ox, oy = float(dest.center[0]), float(dest.center[1])
+        if mode == "into":
+            oz = float(dest.bottom_z) + 0.025 + 0.35 * held_h
+        else:
+            oz = float(dest.top_z) + 0.015 + 0.35 * held_h
+
+        T_cur = self.port.tcp_pose()
+        R_place = level_approach_rotation(T_cur[:3, :3], max_tilt_deg=40.0)
+        off_tcp = self.held_obj_offset_tcp.copy() if self.held_obj_offset_tcp is not None else None
+
+        def _build(R_try: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+            if off_tcp is not None:
+                wo = R_try @ off_tcp
+                px = ox - float(wo[0])
+                py = oy - float(wo[1])
+                pz = oz - float(np.clip(wo[2], -0.06, 0.035))
+            else:
+                wo = np.zeros(3, dtype=np.float64)
+                px, py, pz = ox, oy, oz
+            T_pl = np.eye(4, dtype=np.float64)
+            T_pl[:3, :3] = R_try
+            T_pl[:3, 3] = [px, py, pz]
+            T_hov = T_pl.copy()
+            T_hov[2, 3] = max(pz + 0.10, float(dest.top_z) + 0.12)
+            return T_hov, T_pl, wo
+
+        T_hover, T_place, applied_off = _build(R_place)
+        # IK yaw search keeping object center aligned with destination center.
+        yaw_cands = [0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 180.0]
+        try_poses, chains = [], []
+        for deg in yaw_cands:
+            rad = math.radians(deg)
+            c_y, s_y = math.cos(rad), math.sin(rad)
+            Rz = np.array([[c_y, -s_y, 0.0], [s_y, c_y, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+            th, tp, wo = _build(Rz @ R_place)
+            try_poses.append((deg, th, tp, wo))
+            chains.append([th.tolist(), tp.tolist()])
+        ik_resp = self.port.ik_check(chains)
+        res_list = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
+        if isinstance(res_list, list) and len(res_list) == len(try_poses):
+            for (_deg, th, tp, wo), ch_res in zip(try_poses, res_list):
+                if len(ch_res) >= 2 and bool(ch_res[0].get("reachable")) and bool(ch_res[1].get("reachable")):
+                    T_hover, T_place, applied_off = th, tp, wo
+                    break
+
+        obs_pts = self.scene_pts_base
+        if obs_pts.shape[0] > 0:
+            obs_pts = obs_pts[np.linalg.norm(obs_pts - T_cur[:3, 3], axis=1) > max(0.08, 0.5 * held_xy + 0.04)]
+            obs_pts = extract_background_cloud(obs_pts, dest.pts_base, exclude_radius_m=0.020)
+
+        horiz_r = max(0.06, 0.5 * held_xy + 0.02)
+        self.port.move_tcp_collision_free(
+            T_hover, obs_pts, horiz_radius_m=horiz_r, z_below_m=0.05, z_above_m=0.14,
+            prefer_high_transit=True, step_m=0.07, tol_pos=0.018,
+        )
+        self.port.move_tcp_6dof(T_place, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.04, max_steps_per_wp=22, contact_stop_z=T_place[2, 3])
+        self.port.set_gripper("open")
+        self.port.move_tcp_6dof(T_hover, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=18)
+
+        prev_lbl = self.held_label
+        self.held_id = None
+        self.held_label = None
+        self.held_size = None
+        self.held_obj_offset_tcp = None
+        return {
+            "ok": True,
+            "skill": "place",
+            "dest_id": dest_id,
+            "message": (
+                f"placed {prev_lbl or 'object'} {mode} [{dest_id}] {dest.label} "
+                f"(off_xy=({applied_off[0]:+.3f},{applied_off[1]:+.3f}))"
+            ),
+        }
+
+    def open_articulated(self, target_id: int, pull_dist_m: float = 0.22) -> dict:
+        """Grasp handle via GraspNet 6-DoF (or outward-normal fallback) and pull along ``+n_out``."""
+        if target_id not in self.objects:
+            return {"ok": False, "skill": "open", "message": f"unknown target id {target_id}"}
+        obj = self.objects[target_id]
+        obj_pts = self._augment_with_wrist_view(obj)
+        n_out = _estimate_outward_normal_xy(obj_pts, obj.center, self.T_base_cam_cv[:3, 3])
+
+        # Try GraspNet 6-DoF proposals on the handle/drawer region first.
+        obj_pts_cv = _world_to_opencv(obj_pts, self.T_base_cam_cv)
+        bg_pts = extract_background_cloud(self.scene_pts_base, obj_pts, exclude_radius_m=0.015)
+        raw_cands = self.graspnet.propose(self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv, score_thresh=0.05)
+        T_cur = self.port.tcp_pose()
+        plans, stats = plan_6dof_grasps(
+            raw_cands, bg_pts, R_ref=T_cur[:3, :3], ik_check_fn=self.port.ik_check,
+            pre_backoff_m=0.06, lift_m=0.0, ik_retry_backoff_m=0.04, ik_retry_lift_m=0.0,
+            target_center=obj.center, max_plans=2,
+        )
+
+        # Pick approach pose: best CGN grasp, or geometric handle grasp aligned with -n_out.
+        if plans:
+            T_grasp = plans[0].T_grasp.copy()
+            T_pre = plans[0].T_pre.copy()
+            mode = "graspnet_6dof"
+        else:
+            T_grasp = np.eye(4, dtype=np.float64)
+            T_grasp[:3, :3] = _make_tool_frame(-n_out)
+            T_grasp[:3, 3] = obj.center.copy()
+            T_pre = T_grasp.copy()
+            T_pre[:3, 3] = T_grasp[:3, 3] + 0.08 * n_out
+            mode = "geometric_handle"
+
+        self.port.set_gripper("open")
+        self.port.move_tcp_collision_free(T_pre, bg_pts, prefer_high_transit=True, step_m=0.07, tol_pos=0.020)
+        self.port.move_tcp_6dof(T_grasp, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.04, max_steps_per_wp=22)
+        self.port.set_gripper("close")
+
+        p_start = self.port.tcp_pose()[:3, 3].copy()
+        R_hold = self.port.tcp_pose()[:3, :3].copy()
+        pulled = 0.0
+        for step_d in (0.05, 0.10, 0.15, pull_dist_m):
+            T_pull = np.eye(4, dtype=np.float64)
+            T_pull[:3, :3] = R_hold
+            T_pull[:3, 3] = p_start + float(step_d) * n_out
+            reached, _ = self.port.move_tcp_6dof(T_pull, tol_pos=0.018, tol_rot_rad=0.25, step_m=0.05, max_steps_per_wp=14)
+            pulled = float(np.dot(self.port.tcp_pose()[:3, 3] - p_start, n_out))
+            if not reached and step_d >= 0.10:
+                break
+
+        self.port.set_gripper("open")
+        T_back = np.eye(4, dtype=np.float64)
+        T_back[:3, :3] = R_hold
+        T_back[:3, 3] = self.port.tcp_pose()[:3, 3] + 0.08 * n_out
+        self.port.move_tcp_6dof(T_back, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=14)
+        return {
+            "ok": pulled >= 0.04,
+            "skill": "open",
+            "target_id": target_id,
+            "mode": mode,
+            "pulled_m": round(pulled, 3),
+            "stats": stats,
+            "message": f"open [{target_id}] {obj.label} via {mode} pulled={pulled:.3f}m",
+        }
+
+    def close_articulated(self, target_id: int, push_dist_m: float = 0.22) -> dict:
+        if target_id not in self.objects:
+            return {"ok": False, "skill": "close", "message": f"unknown target id {target_id}"}
+        obj = self.objects[target_id]
+        n_out = _estimate_outward_normal_xy(obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3])
+        T_start = np.eye(4, dtype=np.float64)
+        T_start[:3, :3] = _make_tool_frame(-n_out)
+        T_start[:3, 3] = obj.center + 0.10 * n_out
+        T_end = T_start.copy()
+        T_end[:3, 3] = obj.center - (float(push_dist_m) - 0.10) * n_out
+
+        bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.02)
+        self.port.set_gripper("close")
+        self.port.move_tcp_collision_free(T_start, bg_pts, prefer_high_transit=True, step_m=0.07, tol_pos=0.020)
+        p0 = self.port.tcp_pose()[:3, 3].copy()
+        self.port.move_tcp_6dof(T_end, tol_pos=0.020, tol_rot_rad=0.25, step_m=0.05, max_steps_per_wp=22)
+        pushed = float(np.dot(p0 - self.port.tcp_pose()[:3, 3], n_out))
+        self.port.move_tcp_6dof(T_start, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=14)
+        return {
+            "ok": pushed >= 0.03,
+            "skill": "close",
+            "target_id": target_id,
+            "pushed_m": round(pushed, 3),
+            "message": f"close [{target_id}] {obj.label} pushed={pushed:.3f}m",
+        }
+
+    def press(self, target_id: int) -> dict:
+        if target_id not in self.objects:
+            return {"ok": False, "skill": "turn_on", "message": f"unknown target id {target_id}"}
+        obj = self.objects[target_id]
+        T_pre = np.eye(4, dtype=np.float64)
+        T_pre[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+        T_pre[:3, 3] = np.array([obj.center[0], obj.center[1], obj.top_z + 0.08], dtype=np.float64)
+        T_press = T_pre.copy()
+        T_press[2, 3] = obj.top_z - 0.015
+
+        bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.015)
+        self.port.set_gripper("close")
+        self.port.move_tcp_collision_free(T_pre, bg_pts, prefer_high_transit=True, step_m=0.07, tol_pos=0.018)
+        self.port.move_tcp_6dof(T_press, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.03, max_steps_per_wp=18, contact_stop_z=T_press[2, 3])
+        self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=14)
+        return {"ok": True, "skill": "turn_on", "target_id": target_id, "message": f"pressed [{target_id}] {obj.label}"}

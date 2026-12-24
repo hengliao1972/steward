@@ -194,6 +194,10 @@ class LiberoPort:
         return float(self.m.cam_fovy[self.m.camera(cam).id])
 
     def kinematics(self) -> dict:
+        p0, R0 = self._root()
+        T_base_world = np.eye(4)
+        T_base_world[:3, :3] = R0.T
+        T_base_world[:3, 3] = -R0.T @ p0
         poses = {}
         for c in self.cameras:
             cid = self.m.camera(c).id
@@ -205,7 +209,10 @@ class LiberoPort:
         inv = np.linalg.inv(poses[ref])
         return {"stamp": float(self.d.time), "reference_camera": ref, "calibration_source": "rig_calibration",
                 "camera_axes": "opencv_x_right_y_down_z_forward", "joint_encoders": self.joints(),
-                "views": {c: {"camera_to_reference": np.round(inv @ poses[c], 12).tolist(), "width": w, "height": h}
+                "views": {c: {"camera_to_reference": np.round(inv @ poses[c], 12).tolist(),
+                              "camera_to_base": np.round(T_base_world @ poses[c], 12).tolist(),
+                              "fovy": self.camera_fovy(c),
+                              "width": w, "height": h}
                           for c, (w, h) in self.cameras.items()}}
 
     def sensors(self) -> dict:
