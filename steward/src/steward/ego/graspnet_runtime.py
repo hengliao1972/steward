@@ -308,13 +308,8 @@ class TrackedObj:
 
 
 def render_som_image(rgb: np.ndarray, objs: Sequence[TrackedObj]) -> np.ndarray:
-    """Render clean Set-of-Mark overlay with colored boxes, tinted masks, and ``[id]`` tags."""
-    canvas = np.asarray(rgb, dtype=np.uint8).copy().astype(np.float32)
-    for o in objs:
-        color = np.array(_SOM_PALETTE[o.id % len(_SOM_PALETTE)], dtype=np.float32)
-        if o.mask is not None and o.mask.shape == canvas.shape[:2]:
-            canvas[o.mask] = 0.72 * canvas[o.mask] + 0.28 * color
-    img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8))
+    """Render clean Set-of-Mark overlay with true-color pixels, colored boxes, and ``[id]`` tags."""
+    img = Image.fromarray(np.asarray(rgb, dtype=np.uint8).copy())
     draw = ImageDraw.Draw(img)
     h, w = img.height, img.width
     for o in objs:
@@ -588,6 +583,7 @@ class GraspNetRuntime:
         self.sam_threshold = float(sam_threshold)
 
         self.objects: Dict[int, TrackedObj] = {}
+        self._next_obj_id: int = 0
         self.last_rgb: Optional[np.ndarray] = None
         self.last_som_rgb: Optional[np.ndarray] = None
         self.last_crop_grid_rgb: Optional[np.ndarray] = None
@@ -673,6 +669,8 @@ class GraspNetRuntime:
                 ys, xs = np.nonzero(m_bool)
                 if ys.size < 16:
                     continue
+                if float(ys.size) / float(max(h * w, 1)) > 0.45:
+                    continue
                 _, o_pts = _unproject_opencv_cloud(depth, fovy, T_bc, mask=m_bool)
                 if o_pts.shape[0] < 12:
                     continue
@@ -719,8 +717,44 @@ class GraspNetRuntime:
                     merged = _merge_dets(fb_dets, merged)
                     objs = _build_objs(merged)
 
-        self.objects = objs
-        obj_list = list(objs.values())
+        # Persistent 3D object ID tracking across observe() turns (greedy nearest within 6.5 cm).
+        new_list = list(objs.values())
+        if self.objects and new_list:
+            prev_items = list(self.objects.items())
+            pairs: List[Tuple[float, int, int]] = []
+            for ni, nobj in enumerate(new_list):
+                for pid, pobj in prev_items:
+                    dist = float(np.linalg.norm(nobj.center - pobj.center))
+                    if dist <= 0.065:
+                        pairs.append((dist, ni, pid))
+            pairs.sort(key=lambda t: t[0])
+            used_new: set[int] = set()
+            used_prev: set[int] = set()
+            assigned: Dict[int, int] = {}
+            for _dist, ni, pid in pairs:
+                if ni in used_new or pid in used_prev:
+                    continue
+                used_new.add(ni)
+                used_prev.add(pid)
+                assigned[ni] = pid
+            tracked: Dict[int, TrackedObj] = {}
+            for ni, nobj in enumerate(new_list):
+                oid = assigned.get(ni)
+                if oid is None:
+                    oid = self._next_obj_id
+                    self._next_obj_id += 1
+                nobj.id = oid
+                tracked[oid] = nobj
+            self.objects = dict(sorted(tracked.items(), key=lambda kv: kv[0]))
+        else:
+            tracked = {}
+            for nobj in new_list:
+                oid = self._next_obj_id
+                self._next_obj_id += 1
+                nobj.id = oid
+                tracked[oid] = nobj
+            self.objects = tracked
+        obj_list = list(self.objects.values())
         self.last_som_rgb = render_som_image(rgb, obj_list)
         self.last_crop_grid_rgb = render_crop_grid(rgb, obj_list)
         return {
@@ -1019,7 +1053,7 @@ class GraspNetRuntime:
                         proj_n = (dest.pts_base[:, :2] - dest.center[:2]) @ n_out[:2]
                         front_d = float(np.clip(np.percentile(proj_n, 95), 0.04, 0.25))
 
-            if not is_roofed:
+            if norm_mode == "on":
                 ox, oy, free_spot_shifted = _find_free_place_xy(
                     dest, self.scene_pts_base, T_cur[:3, 3], held_xy, norm_mode
                 )
@@ -1201,11 +1235,17 @@ class GraspNetRuntime:
             return {"ok": False, "skill": "close", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
         n_out = _estimate_outward_normal_xy(obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3])
+        if obj.pts_base is not None and obj.pts_base.shape[0] >= 10:
+            proj_n = (obj.pts_base[:, :2] - obj.center[:2]) @ n_out[:2]
+            front_d = float(np.clip(np.percentile(proj_n, 95), 0.0, 0.25))
+        else:
+            front_d = 0.0
+        p_front = obj.center + front_d * n_out
         T_start = np.eye(4, dtype=np.float64)
         T_start[:3, :3] = _make_tool_frame(-n_out)
-        T_start[:3, 3] = obj.center + 0.06 * n_out
+        T_start[:3, 3] = p_front + 0.06 * n_out
         T_end = T_start.copy()
-        T_end[:3, 3] = obj.center - float(push_dist_m) * n_out
+        T_end[:3, 3] = p_front - float(push_dist_m) * n_out
 
         bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.02)
         self.port.set_gripper("close")

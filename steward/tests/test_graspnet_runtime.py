@@ -642,3 +642,42 @@ def test_pick_relaxed_retry_and_tall_object_geometric_fallback():
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
+
+
+def test_observe_preserves_persistent_ids_and_filters_huge_background_mask():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_table = np.zeros((64, 64), dtype=bool)
+    m_table[16:64, :] = True  # 75% of image -> must be dropped
+    m_left = np.zeros((64, 64), dtype=bool)
+    m_left[24:34, 10:20] = True
+    depth_mm[m_left] = 1000
+    m_right = np.zeros((64, 64), dtype=bool)
+    m_right[24:34, 42:52] = True
+    depth_mm[m_right] = 1050
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, _state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam1 = _MockSam3([("table", 0.99, m_table), ("left mug", 0.92, m_left), ("right mug", 0.85, m_right)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam1, GraspNetClient(cgn_url))
+        obs1 = rt.observe(["table", "left mug", "right mug"])
+        labels1 = {o["label"]: o["id"] for o in obs1["objects"]}
+        assert "table" not in labels1
+        assert set(labels1.keys()) == {"left mug", "right mug"}
+
+        # Second observe with swapped scores / ordering must preserve exact same persistent IDs.
+        rt.sam_client = _MockSam3([("table", 0.99, m_table), ("right mug", 0.95, m_right), ("left mug", 0.80, m_left)])
+        obs2 = rt.observe(["table", "left mug", "right mug"])
+        labels2 = {o["label"]: o["id"] for o in obs2["objects"]}
+        assert labels2 == labels1
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
