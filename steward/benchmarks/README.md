@@ -1,5 +1,7 @@
 # Steward benchmark adapters
 
+> Reference baseline scores for mainstream embodied models: [BASELINES.md](BASELINES.md) (interactive standalone HTML: [baselines.html](baselines.html)).
+
 English | [中文](README.zh.md)
 
 This is an optional, additive directory, organized like `steward/npu` and `steward/rsi`. It holds robot-port

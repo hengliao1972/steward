@@ -1,5 +1,7 @@
 # Steward benchmark 适配层
 
+> 主流开源具身模型公开参考成绩见：[BASELINES.md](BASELINES.md)（交互版单文件网页：[baselines.html](baselines.html)）。
+
 [English](README.md) | 中文
 
 这是一个新增的可选目录，组织方式与 `steward/npu`、`steward/rsi` 相同。里面是 robot port 适配层，让 Steward 可以驱动公开的操作类 benchmark：
