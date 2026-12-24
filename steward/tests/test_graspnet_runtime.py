@@ -767,7 +767,7 @@ def test_wide_bowl_does_not_arm_center_minor_axis_fallback():
         sam = _MockSam3([("bowl", 0.90, m_obj)])
         rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
         rt.observe(["bowl"])
-        rt.objects[0].size = np.array([0.14, 0.14, 0.04], dtype=np.float64)
+        rt.objects[0].size = np.array([0.22, 0.22, 0.03], dtype=np.float64)
         res_wide = rt.pick(0)
         assert res_wide["ok"] is True
         assert not res_wide["stats"].get("minor_axis_fallback_armed")

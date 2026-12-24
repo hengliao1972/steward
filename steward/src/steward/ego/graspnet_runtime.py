@@ -924,9 +924,9 @@ class GraspNetRuntime:
                 target_center=obj.center,
             )
             stats = {**rel_stats, "relaxed_collision_retry": True}
-        # For narrow thin/flat tabletop objects that fit inside the parallel-jaw gripper,
-        # always arm a minor-axis top-down grasp (avoiding hollow wide bowls where center pinches air).
-        if float(obj.size[2]) <= 0.045 and float(min(obj.size[0], obj.size[1])) <= 0.085:
+        # For narrow/small thin tabletop objects (<= 16cm min XY width, covering flat boxes and small bowls),
+        # always arm a minor-axis top-down grasp (skipping giant trays/plates).
+        if float(obj.size[2]) <= 0.045 and float(min(obj.size[0], obj.size[1])) <= 0.16:
             fb_plan, fb_stats = self._make_minor_axis_top_grasp(obj, obj_pts, bg_pts, T_cur[:3, :3])
             if fb_plan is not None:
                 if not plans:
