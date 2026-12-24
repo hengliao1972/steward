@@ -187,6 +187,7 @@ class LiberoPort:
         g = self.gripper()
         return {"stamp": float(self.d.time), "episode": self.episode, "joints": self.joints(),
                 "grippers": {"gripper": g}, "gripper": g,
+                "tcp": np.round(self.tcp_root(), 6).tolist(),
                 "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0, "sigma": {"pos": 0.0, "yaw": 0.0}}}
 
     def camera_fovy(self, cam: str) -> float:
@@ -372,6 +373,88 @@ class LiberoPort:
         T[:3, 3] = R0.T @ (self.d.site_xpos[self.site] - p0)
         return T
 
+    def ik_check(self, req: dict) -> dict:
+        """Read-only damped-least-squares Jacobian IK check for pose chains in ``robot0_base``."""
+        import mujoco
+
+        chains = req.get("chains") or []
+        pos_tol = float(req.get("pos_tol_m", 0.015))
+        rot_tol_deg = float(req.get("rot_tol_deg", 8.0))
+        max_iters = int(req.get("max_iters", 80))
+        damping = float(req.get("damping", 0.05))
+        max_dq = float(req.get("max_dq", 0.25))
+
+        m = self.m
+        arm_jids = [m.joint(n).id for n in self.arm_names]
+        qpos_adrs = np.array([m.jnt_qposadr[j] for j in arm_jids], dtype=np.int32)
+        dof_adrs = np.array([m.jnt_dofadr[j] for j in arm_jids], dtype=np.int32)
+        jnt_low = np.array([m.jnt_range[j, 0] for j in arm_jids], dtype=np.float64)
+        jnt_high = np.array([m.jnt_range[j, 1] for j in arm_jids], dtype=np.float64)
+        jnt_span = np.maximum(jnt_high - jnt_low, 1e-6)
+
+        p0, R0 = self._root()
+        scratch = mujoco.MjData(m)
+        jacp = np.zeros((3, m.nv), dtype=np.float64)
+        jacr = np.zeros((3, m.nv), dtype=np.float64)
+
+        def _solve_one(p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> dict:
+            pos_err = float("inf")
+            rot_err_deg = float("inf")
+            J_arm = np.zeros((6, len(dof_adrs)), dtype=np.float64)
+            for _ in range(max_iters):
+                mujoco.mj_kinematics(m, scratch)
+                mujoco.mj_comPos(m, scratch)
+                pc = scratch.site_xpos[self.site]
+                Rc = scratch.site_xmat[self.site].reshape(3, 3)
+                e_pos = p_tgt_w - pc
+                e_rot = _rotvec(R_tgt_w @ Rc.T)
+                pos_err = float(np.linalg.norm(e_pos))
+                rot_err_deg = math.degrees(float(np.linalg.norm(e_rot)))
+                if pos_err <= pos_tol * 0.4 and rot_err_deg <= rot_tol_deg * 0.4:
+                    break
+                mujoco.mj_jacSite(m, scratch, jacp, jacr, self.site)
+                J_arm[:3, :] = jacp[:, dof_adrs]
+                J_arm[3:, :] = jacr[:, dof_adrs]
+                err = np.concatenate([e_pos, e_rot])
+                A = J_arm @ J_arm.T + (damping * damping) * np.eye(6, dtype=np.float64)
+                dq = J_arm.T @ np.linalg.solve(A, err)
+                step_norm = float(np.linalg.norm(dq))
+                if step_norm > max_dq:
+                    dq *= max_dq / step_norm
+                scratch.qpos[qpos_adrs] = np.clip(scratch.qpos[qpos_adrs] + dq, jnt_low, jnt_high)
+
+            mujoco.mj_kinematics(m, scratch)
+            mujoco.mj_comPos(m, scratch)
+            pc = scratch.site_xpos[self.site]
+            Rc = scratch.site_xmat[self.site].reshape(3, 3)
+            pos_err = float(np.linalg.norm(p_tgt_w - pc))
+            rot_err_deg = math.degrees(float(np.linalg.norm(_rotvec(R_tgt_w @ Rc.T))))
+            mujoco.mj_jacSite(m, scratch, jacp, jacr, self.site)
+            J_arm[:3, :] = jacp[:, dof_adrs]
+            J_arm[3:, :] = jacr[:, dof_adrs]
+            manip = math.sqrt(max(0.0, float(np.linalg.det(J_arm @ J_arm.T))))
+            q_sol = scratch.qpos[qpos_adrs]
+            joint_margin = float(np.min(np.minimum((q_sol - jnt_low) / jnt_span, (jnt_high - q_sol) / jnt_span)))
+            return {
+                "reachable": bool(pos_err <= pos_tol and rot_err_deg <= rot_tol_deg),
+                "pos_err_m": pos_err,
+                "rot_err_deg": rot_err_deg,
+                "manipulability": manip,
+                "joint_margin": max(0.0, min(0.5, joint_margin)),
+            }
+
+        results = []
+        for chain in chains:
+            scratch.qpos[:] = self.d.qpos[:]
+            pose_res = []
+            for T_raw in chain:
+                T_b = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                p_w = p0 + R0 @ T_b[:3, 3]
+                R_w = R0 @ T_b[:3, :3]
+                pose_res.append(_solve_one(p_w, R_w))
+            results.append(pose_res)
+        return {"results": results}
+
 
 def serve(backend, host: str, port: int, banner: str = "") -> None:
     routes = {
@@ -382,6 +465,8 @@ def serve(backend, host: str, port: int, banner: str = "") -> None:
         ("GET", "/sensors/rgbd"): lambda q, b: (backend.rgbd(q.get("camera")), "application/octet-stream"),
         ("GET", "/camera/rgb"): lambda q, b: (backend.camera_png(q.get("camera"), q.get("width"), q.get("height")),
                                               "image/png"),
+        ("GET", "/tcp"): lambda q, b: {"tcp": np.round(backend.tcp_root(), 6).tolist()},
+        ("POST", "/ik"): lambda q, b: backend.ik_check(b or {}),
         ("POST", "/command"): lambda q, b: backend.command(b or {}),
         ("POST", "/telemetry"): lambda q, b: (backend.telemetry(b), {"accepted": True})[1],
         ("POST", "/clock/wait"): lambda q, b: {"t": backend.wait_until(

@@ -1,0 +1,732 @@
+"""Contact-GraspNet 6-DoF grasp planning, gripper OBB collision checking, IK filtering,
+and 3D point-cloud collision-aware waypoint planning for Steward's ``UniversalEgoRuntime``.
+
+Activated when ``STEWARD_GRASPNET_URL`` is set. All geometry is general 3D robotics
+(no task- or object-specific heuristics).
+"""
+from __future__ import annotations
+
+import json
+import math
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Callable, List, Optional, Sequence, Tuple
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+from steward.math3d import matrix_from_quat
+
+# Proper rotation mapping OpenCV camera coords (x right, y down, z forward)
+# into Steward camera coords (x forward, y left, z up). det == +1.
+R_ST_FROM_CV = np.array(
+    [
+        [0.0, 0.0, 1.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ],
+    dtype=np.float64,
+)
+
+# C2 parallel-jaw symmetry flip around gripper approach axis (+Z).
+_R_FLIP_Z = np.diag([-1.0, -1.0, 1.0])
+
+
+@dataclass
+class GraspCandidate:
+    """Raw 6-DoF grasp proposal in the robot root/base frame."""
+
+    T_base_tcp: np.ndarray  # (4, 4)
+    score: float
+    width_m: float = 0.04
+    contact_pt: Optional[np.ndarray] = None  # (3,)
+    clearance_m: float = 0.0
+    ik_ok: bool = False
+    ik_score: float = 0.0
+    rot_delta_deg: float = 0.0
+    total_score: float = 0.0
+
+
+@dataclass
+class GraspPlan:
+    """Executable 6-DoF grasp plan ``[T_pre, T_grasp, T_lift]`` in robot base frame."""
+
+    T_pre: np.ndarray
+    T_grasp: np.ndarray
+    T_lift: np.ndarray
+    width_m: float
+    score: float
+    clearance_m: float
+    ik_ok: bool
+    meta: dict = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Camera frame conversion & depth unprojection
+# ---------------------------------------------------------------------------
+def steward_cam_pose_to_opencv_T(cam_pose: dict) -> np.ndarray:
+    """Convert Steward ``{"p": [3], "q": [4]}`` camera pose to 4x4 ``T_base_cam_cv``."""
+    T = np.eye(4, dtype=np.float64)
+    T[:3, :3] = matrix_from_quat(cam_pose["q"]) @ R_ST_FROM_CV
+    T[:3, 3] = np.asarray(cam_pose["p"], dtype=np.float64).reshape(3)
+    return T
+
+
+def world_pts_to_opencv(pts_base: np.ndarray, T_base_cam_cv: np.ndarray) -> np.ndarray:
+    """Transform base/world-frame Nx3 points into OpenCV camera frame."""
+    pts = np.asarray(pts_base, dtype=np.float64).reshape(-1, 3)
+    if pts.shape[0] == 0:
+        return np.zeros((0, 3), dtype=np.float64)
+    T = np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4)
+    return (pts - T[:3, 3]) @ T[:3, :3]
+
+
+def _points_in_obbs(
+    pts: np.ndarray,
+    boxes: Sequence[Tuple[np.ndarray, np.ndarray, np.ndarray]],
+    margin: float = 0.025,
+) -> np.ndarray:
+    """Return boolean mask of points inside any ``(center, half_size, R)`` OBB."""
+    mask = np.zeros(pts.shape[0], dtype=bool)
+    if pts.shape[0] == 0 or not boxes:
+        return mask
+    for center, half, rot in boxes:
+        local = (pts - np.asarray(center, dtype=np.float64)) @ np.asarray(rot, dtype=np.float64)
+        bound = np.asarray(half, dtype=np.float64) + float(margin)
+        mask |= np.all(np.abs(local) <= bound, axis=1)
+    return mask
+
+
+def unproject_depth_to_clouds(
+    depth: np.ndarray,
+    fovy_deg: float,
+    cam_pose: dict,
+    *,
+    self_boxes: Optional[Sequence[Tuple[np.ndarray, np.ndarray, np.ndarray]]] = None,
+    self_margin: float = 0.025,
+    min_depth: float = 0.05,
+    max_depth: float = 4.0,
+    stride: int = 1,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Unproject a depth image into OpenCV camera & base-frame point clouds.
+
+    Returns ``(pts_cv, pts_base, T_base_cam_cv)``. Matches Steward's exact pinhole
+    convention (``universal_runtime.py::_backproject_mask``).
+    """
+    d_arr = np.asarray(depth, dtype=np.float64)
+    h, w = d_arr.shape[:2]
+    T_bc = steward_cam_pose_to_opencv_T(cam_pose)
+    if h == 0 or w == 0 or fovy_deg <= 1e-3:
+        return np.zeros((0, 3)), np.zeros((0, 3)), T_bc
+
+    f = (float(h) / 2.0) / math.tan(math.radians(float(fovy_deg)) / 2.0)
+    cx, cy = (float(w) - 1.0) / 2.0, (float(h) - 1.0) / 2.0
+
+    step = max(1, int(stride))
+    ys = np.arange(0, h, step, dtype=np.int32)
+    xs = np.arange(0, w, step, dtype=np.int32)
+    u_grid, v_grid = np.meshgrid(xs, ys)
+    dv = d_arr[v_grid, u_grid]
+    valid = np.isfinite(dv) & (dv > float(min_depth)) & (dv < float(max_depth))
+    if not np.any(valid):
+        return np.zeros((0, 3)), np.zeros((0, 3)), T_bc
+
+    u = u_grid[valid].astype(np.float64)
+    v = v_grid[valid].astype(np.float64)
+    z = dv[valid]
+    x = (u - cx) * z / f
+    y = (v - cy) * z / f
+    pts_cv = np.stack([x, y, z], axis=1)
+    pts_base = pts_cv @ T_bc[:3, :3].T + T_bc[:3, 3]
+
+    if self_boxes:
+        on_robot = _points_in_obbs(pts_base, self_boxes, margin=self_margin)
+        keep = ~on_robot
+        pts_cv = pts_cv[keep]
+        pts_base = pts_base[keep]
+
+    return pts_cv, pts_base, T_bc
+
+
+# ---------------------------------------------------------------------------
+# SO(3) / C2 symmetry helpers
+# ---------------------------------------------------------------------------
+def rot_diff_deg(R_a: np.ndarray, R_b: np.ndarray) -> float:
+    """Geodesic angle between two 3x3 rotation matrices in degrees."""
+    c = max(-1.0, min(1.0, 0.5 * (float(np.trace(np.asarray(R_a) @ np.asarray(R_b).T)) - 1.0)))
+    return math.degrees(math.acos(c))
+
+
+def grasp_rot_diff_deg(R_a: np.ndarray, R_b: np.ndarray, *, symmetric_z: bool = True) -> float:
+    """Rotation distance respecting parallel-jaw 180° flip symmetry around local +Z."""
+    d0 = rot_diff_deg(R_a, R_b)
+    if not symmetric_z:
+        return d0
+    d1 = rot_diff_deg(np.asarray(R_a) @ _R_FLIP_Z, R_b)
+    return min(d0, d1)
+
+
+def canonicalize_grasp_pose(T_grasp: np.ndarray, R_ref: Optional[np.ndarray]) -> np.ndarray:
+    """Pick the closer of ``R`` and ``R @ diag(-1,-1,1)`` to ``R_ref`` (avoids >180° wrist flips)."""
+    T = np.asarray(T_grasp, dtype=np.float64).reshape(4, 4).copy()
+    if R_ref is None:
+        return T
+    R_cur = np.asarray(R_ref, dtype=np.float64).reshape(3, 3)
+    R_orig = T[:3, :3]
+    R_flip = R_orig @ _R_FLIP_Z
+    if rot_diff_deg(R_flip, R_cur) < rot_diff_deg(R_orig, R_cur):
+        T[:3, :3] = R_flip
+    return T
+
+
+def slerp_rot(R_a: np.ndarray, R_b: np.ndarray, alpha: float) -> np.ndarray:
+    """Interpolate rotation from ``R_a`` to ``R_b`` by ``alpha in [0, 1]`` via axis-angle."""
+    a = max(0.0, min(1.0, float(alpha)))
+    if a <= 0.0:
+        return np.asarray(R_a, dtype=np.float64).copy()
+    if a >= 1.0:
+        return np.asarray(R_b, dtype=np.float64).copy()
+    Ra = np.asarray(R_a, dtype=np.float64)
+    Rb = np.asarray(R_b, dtype=np.float64)
+    dR = Rb @ Ra.T
+    c = max(-1.0, min(1.0, 0.5 * (float(np.trace(dR)) - 1.0)))
+    ang = math.acos(c)
+    if ang < 1e-8:
+        return Ra.copy()
+    w = np.array([dR[2, 1] - dR[1, 2], dR[0, 2] - dR[2, 0], dR[1, 0] - dR[0, 1]], dtype=np.float64)
+    s = math.sin(ang)
+    if s < 1e-6:
+        k = np.sqrt(np.maximum((np.diag(dR) + 1.0) * 0.5, 0.0))
+        k *= np.sign(w + (w == 0))
+        n = float(np.linalg.norm(k))
+        axis = k / max(n, 1e-12)
+    else:
+        axis = w / (2.0 * s)
+    # Rodrigues formula for rotation by (a * ang) around unit axis.
+    theta = a * ang
+    K = np.array(
+        [
+            [0.0, -axis[2], axis[1]],
+            [axis[2], 0.0, -axis[0]],
+            [-axis[1], axis[0], 0.0],
+        ],
+        dtype=np.float64,
+    )
+    step_R = np.eye(3) + math.sin(theta) * K + (1.0 - math.cos(theta)) * (K @ K)
+    return step_R @ Ra
+
+
+# ---------------------------------------------------------------------------
+# Contact-GraspNet HTTP client
+# ---------------------------------------------------------------------------
+class GraspNetClient:
+    """Thin HTTP client for ``cgn_npu_sidecar.py`` (``GET /health``, ``POST /predict``)."""
+
+    def __init__(self, base_url: str, timeout_s: float = 30.0, max_scene_pts: int = 25000):
+        self.base_url = base_url.rstrip("/")
+        self.timeout_s = float(timeout_s)
+        self.max_scene_pts = int(max_scene_pts)
+        self._rng = np.random.default_rng(0)
+
+    def health(self) -> dict:
+        with urllib.request.urlopen(f"{self.base_url}/health", timeout=min(5.0, self.timeout_s)) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def propose(
+        self,
+        scene_pts_cam: np.ndarray,
+        obj_pts_cam: Optional[np.ndarray],
+        T_base_cam_cv: np.ndarray,
+        *,
+        local_region: bool = True,
+        score_thresh: float = 0.10,
+        filter_dist_m: float = 0.020,
+        max_grasps: int = 120,
+        shift_to_pinch: bool = True,
+    ) -> List[GraspCandidate]:
+        scene = np.asarray(scene_pts_cam, dtype=np.float32).reshape(-1, 3)
+        if scene.shape[0] == 0:
+            return []
+        if scene.shape[0] > self.max_scene_pts:
+            idx = self._rng.choice(scene.shape[0], size=self.max_scene_pts, replace=False)
+            scene = scene[idx]
+
+        obj_list: Optional[list] = None
+        if obj_pts_cam is not None and len(obj_pts_cam) > 0:
+            obj = np.asarray(obj_pts_cam, dtype=np.float32).reshape(-1, 3)
+            if obj.shape[0] > 4000:
+                idx_o = self._rng.choice(obj.shape[0], size=4000, replace=False)
+                obj = obj[idx_o]
+            obj_list = np.round(obj, 5).tolist()
+
+        payload = {
+            "scene_pts_cam": np.round(scene, 5).tolist(),
+            "obj_pts_cam": obj_list,
+            "T_base_cam": np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4).tolist(),
+            "local_region": bool(local_region),
+            "score_thresh": float(score_thresh),
+            "filter_dist_m": float(filter_dist_m),
+            "max_grasps": int(max_grasps),
+            "shift_to_pinch": bool(shift_to_pinch),
+        }
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}/predict",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            return []
+
+        grasps = data.get("grasps_base") or []
+        scores = data.get("scores") or []
+        widths = data.get("widths_m") or []
+        contacts = data.get("contact_pts_base") or []
+        out: List[GraspCandidate] = []
+        for i, g_raw in enumerate(grasps):
+            T = np.asarray(g_raw, dtype=np.float64)
+            if T.shape != (4, 4) or not np.all(np.isfinite(T)):
+                continue
+            sc = float(scores[i]) if i < len(scores) else 0.0
+            wd = float(widths[i]) if i < len(widths) else 0.04
+            cp = np.asarray(contacts[i], dtype=np.float64) if i < len(contacts) else None
+            out.append(GraspCandidate(T_base_tcp=T, score=sc, width_m=wd, contact_pt=cp))
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Background cloud extraction & 3D Panda gripper OBB collision check
+# ---------------------------------------------------------------------------
+def extract_background_cloud(
+    scene_pts_base: np.ndarray,
+    target_pts_base: Optional[np.ndarray],
+    exclude_radius_m: float = 0.015,
+    max_pts: int = 12000,
+) -> np.ndarray:
+    """Remove points near ``target_pts_base`` from ``scene_pts_base``."""
+    scene = np.asarray(scene_pts_base, dtype=np.float64).reshape(-1, 3)
+    if scene.shape[0] == 0:
+        return np.zeros((0, 3), dtype=np.float64)
+    if target_pts_base is not None and len(target_pts_base) > 0:
+        tgt = np.asarray(target_pts_base, dtype=np.float64).reshape(-1, 3)
+        tree = cKDTree(tgt)
+        dists, _ = tree.query(scene, k=1)
+        bg = scene[dists > float(exclude_radius_m)]
+    else:
+        bg = scene
+    if bg.shape[0] > max_pts:
+        step = max(1, bg.shape[0] // max_pts)
+        bg = bg[::step][:max_pts]
+    return bg
+
+
+def _panda_boxes_local(width_m: float) -> List[Tuple[str, np.ndarray, np.ndarray]]:
+    """Simplified 4-box parallel-jaw gripper OBBs in ``gripper0_grip_site`` frame.
+
+    Convention: local ``+Z`` = approach toward fingertips, local ``+X`` = finger opening.
+    """
+    half_open = min(0.039, max(0.022, 0.5 * float(width_m) + 0.012))
+    f_thick = 0.018
+    return [
+        (
+            "left_finger",
+            np.array([half_open, -0.012, -0.045], dtype=np.float64),
+            np.array([half_open + f_thick, 0.012, 0.012], dtype=np.float64),
+        ),
+        (
+            "right_finger",
+            np.array([-(half_open + f_thick), -0.012, -0.045], dtype=np.float64),
+            np.array([-half_open, 0.012, 0.012], dtype=np.float64),
+        ),
+        (
+            "palm",
+            np.array([-0.052, -0.032, -0.125], dtype=np.float64),
+            np.array([0.052, 0.032, -0.045], dtype=np.float64),
+        ),
+        (
+            "wrist",
+            np.array([-0.042, -0.042, -0.200], dtype=np.float64),
+            np.array([0.042, 0.042, -0.125], dtype=np.float64),
+        ),
+    ]
+
+
+def check_gripper_collision(
+    T_base_tcp: np.ndarray,
+    bg_pts_base: Optional[np.ndarray],
+    width_m: float = 0.04,
+    max_tol_pts: int = 2,
+) -> Tuple[bool, int, float]:
+    """Check 4-box parallel-jaw gripper against background point cloud.
+
+    Returns ``(collision_free, hit_count, clearance_m)``.
+    """
+    if bg_pts_base is None or len(bg_pts_base) == 0:
+        return True, 0, 0.15
+    bg = np.asarray(bg_pts_base, dtype=np.float64).reshape(-1, 3)
+    T = np.asarray(T_base_tcp, dtype=np.float64).reshape(4, 4)
+    pts_local = (bg - T[:3, 3]) @ T[:3, :3]
+
+    # Bounding-sphere prefilter around gripper center.
+    local_r2 = np.sum((pts_local - np.array([0.0, 0.0, -0.08])) ** 2, axis=1)
+    near_mask = local_r2 < (0.28 * 0.28)
+    if not np.any(near_mask):
+        return True, 0, 0.15
+    pts = pts_local[near_mask]
+
+    total_hits = 0
+    min_dist = 0.15
+    for _name, mins, maxs in _panda_boxes_local(width_m):
+        inside = np.all((pts >= mins) & (pts <= maxs), axis=1)
+        total_hits += int(np.sum(inside))
+        dx = np.maximum(np.maximum(mins[0] - pts[:, 0], 0.0), pts[:, 0] - maxs[0])
+        dy = np.maximum(np.maximum(mins[1] - pts[:, 1], 0.0), pts[:, 1] - maxs[1])
+        dz = np.maximum(np.maximum(mins[2] - pts[:, 2], 0.0), pts[:, 2] - maxs[2])
+        d_box = np.sqrt(dx * dx + dy * dy + dz * dz)
+        if d_box.size:
+            min_dist = min(min_dist, float(np.min(d_box)))
+
+    collision_free = total_hits <= int(max_tol_pts)
+    return collision_free, total_hits, (0.0 if not collision_free else min(min_dist, 0.15))
+
+
+def nms_grasps(
+    cands: Sequence[GraspCandidate],
+    pos_thresh_m: float = 0.02,
+    rot_thresh_deg: float = 20.0,
+    max_keep: int = 24,
+) -> List[GraspCandidate]:
+    """Greedy 6-DoF non-maximum suppression keeping diverse high-scoring candidates."""
+    ordered = sorted(cands, key=lambda c: c.total_score, reverse=True)
+    kept: List[GraspCandidate] = []
+    for c in ordered:
+        suppressed = False
+        for k in kept:
+            pos_d = float(np.linalg.norm(c.T_base_tcp[:3, 3] - k.T_base_tcp[:3, 3]))
+            if pos_d < pos_thresh_m and grasp_rot_diff_deg(c.T_base_tcp[:3, :3], k.T_base_tcp[:3, :3]) < rot_thresh_deg:
+                suppressed = True
+                break
+        if not suppressed:
+            kept.append(c)
+            if len(kept) >= max_keep:
+                break
+    return kept
+
+
+def _make_pre_and_lift(
+    T_grasp: np.ndarray,
+    pre_backoff_m: float,
+    lift_m: float,
+) -> Tuple[np.ndarray, np.ndarray]:
+    T_pre = T_grasp.copy()
+    T_pre[:3, 3] = T_pre[:3, 3] - float(pre_backoff_m) * T_pre[:3, 2]
+    T_lift = T_grasp.copy()
+    T_lift[2, 3] = float(T_lift[2, 3]) + float(lift_m)
+    return T_pre, T_lift
+
+
+def plan_6dof_grasps(
+    candidates: Sequence[GraspCandidate],
+    bg_pts_base: Optional[np.ndarray],
+    *,
+    R_ref: Optional[np.ndarray] = None,
+    ik_check_fn: Optional[Callable[[list], Optional[dict]]] = None,
+    pre_backoff_m: float = 0.09,
+    lift_m: float = 0.12,
+    max_tol_pts: int = 2,
+    max_ik_candidates: int = 24,
+    max_plans: int = 3,
+    target_center: Optional[np.ndarray] = None,
+) -> Tuple[List[GraspPlan], dict]:
+    """Canonicalize, collision-filter, NMS, IK-verify, and rank 6-DoF grasp plans."""
+    stats = {
+        "raw": len(candidates),
+        "collision_free": 0,
+        "relaxed_collision": False,
+        "nms": 0,
+        "ik_checked": 0,
+        "ik_ok": 0,
+    }
+    if not candidates:
+        return [], stats
+
+    def _filter_col(tol: int) -> List[Tuple[GraspCandidate, np.ndarray, np.ndarray]]:
+        passed: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
+        for raw in candidates:
+            T_g = canonicalize_grasp_pose(raw.T_base_tcp, R_ref)
+            T_pre, T_lift = _make_pre_and_lift(T_g, pre_backoff_m, lift_m)
+            ok_g, _, clr_g = check_gripper_collision(T_g, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol)
+            if not ok_g:
+                continue
+            ok_p, _, clr_p = check_gripper_collision(T_pre, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol)
+            if not ok_p:
+                continue
+            rot_d = grasp_rot_diff_deg(T_g[:3, :3], R_ref, symmetric_z=False) if R_ref is not None else 0.0
+            cand = GraspCandidate(
+                T_base_tcp=T_g,
+                score=float(raw.score),
+                width_m=float(raw.width_m),
+                contact_pt=raw.contact_pt,
+                clearance_m=min(clr_g, clr_p),
+                rot_delta_deg=rot_d,
+            )
+            down_align = max(0.0, float(np.dot(T_g[:3, 2], np.array([0.0, 0.0, -1.0]))))
+            center_bonus = 0.0
+            if target_center is not None:
+                dist_c = float(np.linalg.norm(T_g[:3, 3] - np.asarray(target_center, dtype=np.float64)))
+                center_bonus = max(0.0, 1.0 - dist_c / 0.15)
+            cand.total_score = (
+                0.50 * cand.score
+                + 0.20 * min(1.0, cand.clearance_m / 0.05)
+                + 0.15 * down_align
+                + 0.05 * center_bonus
+                - 0.10 * (cand.rot_delta_deg / 180.0)
+            )
+            passed.append((cand, T_pre, T_lift))
+        return passed
+
+    filtered = _filter_col(max_tol_pts)
+    if not filtered:
+        filtered = _filter_col(max(6, max_tol_pts * 3))
+        if filtered:
+            stats["relaxed_collision"] = True
+    stats["collision_free"] = len(filtered)
+    if not filtered:
+        return [], stats
+
+    # Preserve pose map across NMS by keying on candidate identity.
+    pose_map = {id(c): (tp, tl) for c, tp, tl in filtered}
+    nms_cands = nms_grasps([c for c, _, _ in filtered], max_keep=max_ik_candidates)
+    stats["nms"] = len(nms_cands)
+
+    final_entries: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
+    if ik_check_fn is not None and nms_cands:
+        chains = []
+        for c in nms_cands:
+            tp, tl = pose_map[id(c)]
+            chains.append([tp.tolist(), c.T_base_tcp.tolist(), tl.tolist()])
+        ik_resp = ik_check_fn(chains)
+        results = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
+        if isinstance(results, list) and len(results) == len(nms_cands):
+            stats["ik_checked"] = len(nms_cands)
+            partial_fallback: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
+            for c, chain_res in zip(nms_cands, results):
+                if len(chain_res) < 3:
+                    continue
+                ok_pre = bool(chain_res[0].get("reachable"))
+                ok_grasp = bool(chain_res[1].get("reachable"))
+                ok_lift = bool(chain_res[2].get("reachable"))
+                if not (ok_pre and ok_grasp):
+                    continue
+                manip = min(float(r.get("manipulability", 0.0)) for r in chain_res[:2])
+                j_margin = min(float(r.get("joint_margin", 0.0)) for r in chain_res[:2])
+                ik_q = min(1.0, 0.5 * min(1.0, manip / 0.06) + 0.5 * min(1.0, j_margin / 0.15))
+                down_align = max(0.0, float(np.dot(c.T_base_tcp[:3, 2], np.array([0.0, 0.0, -1.0]))))
+                c.ik_ok = ok_lift
+                c.ik_score = ik_q
+                c.total_score = (
+                    0.45 * c.score
+                    + 0.20 * min(1.0, c.clearance_m / 0.05)
+                    + 0.15 * ik_q
+                    + 0.10 * down_align
+                    - 0.10 * (c.rot_delta_deg / 180.0)
+                )
+                tp, tl = pose_map[id(c)]
+                if ok_lift:
+                    final_entries.append((c, tp, tl))
+                else:
+                    # Lower lift slightly if only high ceiling failed IK.
+                    tl_low = c.T_base_tcp.copy()
+                    tl_low[2, 3] = float(tl_low[2, 3]) + 0.5 * float(lift_m)
+                    partial_fallback.append((c, tp, tl_low))
+            if not final_entries and partial_fallback:
+                final_entries = partial_fallback
+            stats["ik_ok"] = len(final_entries)
+        else:
+            final_entries = [(c, *pose_map[id(c)]) for c in nms_cands]
+    else:
+        final_entries = [(c, *pose_map[id(c)]) for c in nms_cands]
+
+    final_entries.sort(key=lambda item: item[0].total_score, reverse=True)
+    plans = [
+        GraspPlan(
+            T_pre=tp,
+            T_grasp=c.T_base_tcp,
+            T_lift=tl,
+            width_m=c.width_m,
+            score=c.total_score,
+            clearance_m=c.clearance_m,
+            ik_ok=c.ik_ok,
+            meta={
+                "cgn_score": round(c.score, 4),
+                "ik_score": round(c.ik_score, 4),
+                "rot_delta_deg": round(c.rot_delta_deg, 1),
+            },
+        )
+        for c, tp, tl in final_entries[:max(1, int(max_plans))]
+    ]
+    return plans, stats
+
+
+# ---------------------------------------------------------------------------
+# 3D point-cloud collision-aware waypoint planner
+# ---------------------------------------------------------------------------
+def segment_obstacle_hits(
+    p_a: np.ndarray,
+    p_b: np.ndarray,
+    obs_pts: Optional[np.ndarray],
+    horiz_radius_m: float = 0.06,
+    z_below_m: float = 0.04,
+    z_above_m: float = 0.14,
+) -> Tuple[int, float]:
+    """Count obstacle points inside swept vertical cylinder along ``p_a -> p_b``."""
+    if obs_pts is None:
+        return 0, float("-inf")
+    pts = np.asarray(obs_pts, dtype=np.float64).reshape(-1, 3)
+    if pts.shape[0] == 0:
+        return 0, float("-inf")
+
+    a = np.asarray(p_a, dtype=np.float64).reshape(3)
+    b = np.asarray(p_b, dtype=np.float64).reshape(3)
+    d = b - a
+    d_xy = d[:2]
+    d_xy_sq = float(np.dot(d_xy, d_xy))
+
+    if d_xy_sq < 1e-12:
+        p_xy = np.broadcast_to(a[:2], (pts.shape[0], 2))
+        z_lo = min(float(a[2]), float(b[2])) - float(z_below_m)
+        z_hi = max(float(a[2]), float(b[2])) + float(z_above_m)
+        in_corr = np.linalg.norm(pts[:, :2] - p_xy, axis=1) <= float(horiz_radius_m)
+        hits = int(np.sum(in_corr & (pts[:, 2] > z_lo) & (pts[:, 2] < z_hi)))
+    else:
+        t = np.clip(((pts[:, :2] - a[:2]) @ d_xy) / d_xy_sq, 0.0, 1.0)
+        proj_xy = a[:2] + t[:, None] * d_xy[None, :]
+        proj_z = a[2] + t * d[2]
+        in_corr = np.linalg.norm(pts[:, :2] - proj_xy, axis=1) <= float(horiz_radius_m)
+        hits = int(
+            np.sum(
+                in_corr
+                & (pts[:, 2] > proj_z - float(z_below_m))
+                & (pts[:, 2] < proj_z + float(z_above_m))
+            )
+        )
+
+    z_cap = max(float(a[2]), float(b[2]), 0.45) + 0.05
+    corr_z = pts[in_corr & (pts[:, 2] <= z_cap), 2]
+    corridor_max_z = float(np.percentile(corr_z, 98)) if corr_z.size >= 4 else float("-inf")
+    return hits, corridor_max_z
+
+
+def _dedup_waypoints(p_start: np.ndarray, wps: Sequence[np.ndarray], tol: float = 1e-3) -> List[np.ndarray]:
+    out: List[np.ndarray] = []
+    prev = p_start
+    for wp in wps:
+        arr = np.asarray(wp, dtype=np.float64).reshape(3)
+        if float(np.linalg.norm(arr - prev)) > tol:
+            out.append(arr)
+            prev = arr
+    return out
+
+
+def _path_cost(
+    p_start: np.ndarray,
+    wps: Sequence[np.ndarray],
+    obs_pts: Optional[np.ndarray],
+    horiz_radius_m: float,
+    z_below_m: float,
+    z_above_m: float,
+) -> Tuple[int, float]:
+    total_hits = 0
+    total_len = 0.0
+    prev = p_start
+    for wp in wps:
+        h, _ = segment_obstacle_hits(prev, wp, obs_pts, horiz_radius_m, z_below_m, z_above_m)
+        total_hits += h
+        total_len += float(np.linalg.norm(wp - prev))
+        prev = wp
+    return total_hits, total_len
+
+
+def plan_collision_free_waypoints(
+    p_start: Sequence[float],
+    p_goal: Sequence[float],
+    obs_pts: Optional[np.ndarray],
+    *,
+    horiz_radius_m: float = 0.06,
+    z_below_m: float = 0.04,
+    z_above_m: float = 0.14,
+    z_ceiling_m: float = 0.55,
+    max_tol_pts: int = 3,
+    prefer_high_transit: bool = False,
+    xy_bounds: Tuple[Tuple[float, float], Tuple[float, float]] = ((0.20, 0.85), (-0.48, 0.48)),
+) -> List[np.ndarray]:
+    """Choose the shortest collision-free 3D waypoint path from ``p_start`` to ``p_goal``.
+
+    Strategies tried in order:
+      1. Direct segment (if collision-free and no high-transit descent guard needed).
+      2. Over-obstacle gate: vertical lift -> horizontal cruise -> vertical descend.
+      3. Lateral XY detour at cruise height around obstacles taller than ``z_ceiling_m``.
+    """
+    a = np.asarray(p_start, dtype=np.float64).reshape(3)
+    b = np.asarray(p_goal, dtype=np.float64).reshape(3)
+    if obs_pts is None or len(obs_pts) == 0:
+        return _dedup_waypoints(a, [b])
+
+    d_xy = b[:2] - a[:2]
+    horiz_dist = float(np.linalg.norm(d_xy))
+    if horiz_dist < 0.02:
+        return _dedup_waypoints(a, [b])
+
+    direct_hits, corr_max_z = segment_obstacle_hits(a, b, obs_pts, horiz_radius_m, z_below_m, z_above_m)
+    if direct_hits <= max_tol_pts and not (prefer_high_transit and a[2] > b[2] + 0.05 and horiz_dist > 0.08):
+        return _dedup_waypoints(a, [b])
+
+    # Strategy 2: over-obstacle gate.
+    needed_z = max(float(a[2]), float(b[2]))
+    if math.isfinite(corr_max_z):
+        needed_z = max(needed_z, corr_max_z + float(z_below_m) + 0.05)
+    cruise_z = min(float(z_ceiling_m), max(needed_z, float(b[2]) + 0.08))
+    gate_wps = _dedup_waypoints(
+        a,
+        [
+            np.array([a[0], a[1], cruise_z], dtype=np.float64),
+            np.array([b[0], b[1], cruise_z], dtype=np.float64),
+            b,
+        ],
+    )
+    gate_hits, gate_len = _path_cost(a, gate_wps, obs_pts, horiz_radius_m, z_below_m, z_above_m)
+    if gate_hits <= max_tol_pts:
+        return gate_wps
+
+    # Strategy 3: lateral XY detour around tall obstacles.
+    best_wps = gate_wps
+    best_cost = (gate_hits, gate_len)
+    perp = np.array([-d_xy[1] / horiz_dist, d_xy[0] / horiz_dist], dtype=np.float64)
+    (xmin, xmax), (ymin, ymax) = xy_bounds
+    for side in (1.0, -1.0):
+        for offset in (0.10, 0.16, 0.22, 0.28):
+            shift = side * offset * perp
+            w1_xy = np.clip(a[:2] + shift, [xmin, ymin], [xmax, ymax])
+            w2_xy = np.clip(b[:2] + shift, [xmin, ymin], [xmax, ymax])
+            cand_wps = _dedup_waypoints(
+                a,
+                [
+                    np.array([a[0], a[1], cruise_z], dtype=np.float64),
+                    np.array([w1_xy[0], w1_xy[1], cruise_z], dtype=np.float64),
+                    np.array([w2_xy[0], w2_xy[1], cruise_z], dtype=np.float64),
+                    np.array([b[0], b[1], cruise_z], dtype=np.float64),
+                    b,
+                ],
+            )
+            cost = _path_cost(a, cand_wps, obs_pts, horiz_radius_m, z_below_m, z_above_m)
+            if cost < best_cost:
+                best_cost = cost
+                best_wps = cand_wps
+            if cost[0] <= max_tol_pts:
+                return cand_wps
+    return best_wps

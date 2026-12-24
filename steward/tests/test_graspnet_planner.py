@@ -1,0 +1,392 @@
+"""Unit and mock-HTTP integration tests for Steward's GraspNet 6-DoF pipeline."""
+from __future__ import annotations
+
+import io
+import json
+import math
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from steward.ego.graspnet_planner import (
+    R_ST_FROM_CV,
+    GraspCandidate,
+    canonicalize_grasp_pose,
+    check_gripper_collision,
+    extract_background_cloud,
+    grasp_rot_diff_deg,
+    plan_6dof_grasps,
+    plan_collision_free_waypoints,
+    slerp_rot,
+    steward_cam_pose_to_opencv_T,
+    unproject_depth_to_clouds,
+    world_pts_to_opencv,
+)
+from steward.ego.universal_runtime import DirectRobotLink, UniversalEgoRuntime
+from steward.math3d import matrix_from_quat
+
+
+def _rot_z(rad: float) -> np.ndarray:
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def _tool_down(yaw: float = 0.0) -> np.ndarray:
+    R0 = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    return _rot_z(yaw) @ R0
+
+
+def test_camera_unprojection_roundtrip_matches_steward_convention():
+    assert np.isclose(np.linalg.det(R_ST_FROM_CV), 1.0, atol=1e-12)
+    assert np.allclose(R_ST_FROM_CV @ R_ST_FROM_CV.T, np.eye(3), atol=1e-12)
+
+    cam_pose = {"p": [1.3186, 0.0, 0.6983], "q": [0.0, -0.333168, 0.0, 0.942868]}
+    fovy = 45.0
+    h, w = 64, 64
+    depth = np.full((h, w), 1.2, dtype=np.float64)
+    depth[10:20, 30:40] = 0.85
+
+    pts_cv, pts_base, T_bc = unproject_depth_to_clouds(depth, fovy, cam_pose)
+    assert pts_cv.shape == pts_base.shape == (h * w, 3)
+
+    # Compare directly against Steward's universal_runtime._backproject_mask formula.
+    f = (h / 2.0) / math.tan(math.radians(fovy) / 2.0)
+    cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+    ys, xs = np.nonzero(depth > 0.0)
+    dv = depth[ys, xs]
+    local_st = np.stack([dv, -(xs - cx) * dv / f, -(ys - cy) * dv / f], axis=1)
+    pts_ref = local_st @ matrix_from_quat(cam_pose["q"]).T + np.asarray(cam_pose["p"], dtype=float)
+    assert np.allclose(pts_base, pts_ref, atol=1e-12)
+
+    # Inverse transform world -> OpenCV must round-trip exactly.
+    pts_cv_back = world_pts_to_opencv(pts_base, T_bc)
+    assert np.allclose(pts_cv_back, pts_cv, atol=1e-12)
+
+    T_check = steward_cam_pose_to_opencv_T(cam_pose)
+    assert np.allclose(T_check, T_bc, atol=1e-12)
+
+
+def test_canonicalize_grasp_pose_avoids_180_flip():
+    R_ref = _tool_down(0.1)
+    T_flipped = np.eye(4, dtype=np.float64)
+    T_flipped[:3, :3] = _tool_down(0.1 + math.pi)
+    T_flipped[:3, 3] = [0.5, 0.1, 0.05]
+
+    T_canon = canonicalize_grasp_pose(T_flipped, R_ref)
+    assert np.allclose(T_canon[:3, 2], T_flipped[:3, 2], atol=1e-12)
+    assert grasp_rot_diff_deg(T_canon[:3, :3], R_ref, symmetric_z=False) < 1.0
+    assert grasp_rot_diff_deg(T_flipped[:3, :3], R_ref, symmetric_z=False) > 170.0
+
+
+def test_slerp_rot_endpoints_and_midpoint():
+    Ra = _tool_down(0.0)
+    Rb = _tool_down(math.pi / 2.0)
+    assert np.allclose(slerp_rot(Ra, Rb, 0.0), Ra, atol=1e-12)
+    assert np.allclose(slerp_rot(Ra, Rb, 1.0), Rb, atol=1e-12)
+    Rm = slerp_rot(Ra, Rb, 0.5)
+    assert np.allclose(Rm, _tool_down(math.pi / 4.0), atol=1e-9)
+
+
+def test_check_gripper_collision_detects_finger_and_palm_hits():
+    T = np.eye(4, dtype=np.float64)
+    T[:3, :3] = _tool_down(0.0)
+    T[:3, 3] = [0.5, 0.0, 0.05]
+
+    # Empty background is clear.
+    ok, hits, clr = check_gripper_collision(T, np.zeros((0, 3)))
+    assert ok and hits == 0 and clr > 0.1
+
+    # Point inside left finger (local [+0.04, 0.0, -0.01]).
+    p_local = np.array([[0.04, 0.0, -0.01]])
+    p_world = p_local @ T[:3, :3].T + T[:3, 3]
+    ok, hits, clr = check_gripper_collision(T, np.repeat(p_world, 5, axis=0), width_m=0.04, max_tol_pts=2)
+    assert not ok and hits == 5 and clr == 0.0
+
+    # Far point is clear.
+    far_pts = np.array([[0.9, 0.4, 0.2]])
+    ok, hits, clr = check_gripper_collision(T, far_pts, width_m=0.04)
+    assert ok and hits == 0 and clr > 0.05
+
+
+def test_plan_6dof_grasps_filters_colliding_and_unreachable():
+    # Obstacle block right inside candidate A's left finger (local +X == base +Y for _tool_down(0)).
+    obs_near_a = np.array([[0.50, 0.04, 0.06], [0.50, 0.04, 0.05], [0.50, 0.04, 0.04], [0.50, 0.04, 0.07]])
+    # Candidate A: highest raw score, but collides with obs_near_a.
+    Ta = np.eye(4)
+    Ta[:3, :3] = _tool_down(0.0)
+    Ta[:3, 3] = [0.50, 0.0, 0.05]
+    # Candidate B: clear, but IK marks unreachable.
+    Tb = np.eye(4)
+    Tb[:3, :3] = _tool_down(0.0)
+    Tb[:3, 3] = [0.85, 0.40, 0.05]
+    # Candidate C: clear and IK reachable.
+    Tc = np.eye(4)
+    Tc[:3, :3] = _tool_down(0.0)
+    Tc[:3, 3] = [0.45, -0.15, 0.05]
+
+    cands = [
+        GraspCandidate(T_base_tcp=Ta, score=0.95, width_m=0.04),
+        GraspCandidate(T_base_tcp=Tb, score=0.90, width_m=0.04),
+        GraspCandidate(T_base_tcp=Tc, score=0.75, width_m=0.04),
+    ]
+
+    def mock_ik(chains):
+        results = []
+        for ch in chains:
+            grasp_x = ch[1][0][3]
+            reachable = grasp_x < 0.70
+            results.append([
+                {"reachable": reachable, "manipulability": 0.08, "joint_margin": 0.20}
+                for _ in ch
+            ])
+        return {"results": results}
+
+    plans, stats = plan_6dof_grasps(cands, obs_near_a, R_ref=_tool_down(0.0), ik_check_fn=mock_ik)
+    assert stats["raw"] == 3
+    assert stats["collision_free"] == 2
+    assert stats["ik_ok"] == 1
+    assert len(plans) == 1
+    assert np.allclose(plans[0].T_grasp[:3, 3], Tc[:3, 3], atol=1e-9)
+    assert plans[0].T_pre[2, 3] > plans[0].T_grasp[2, 3]  # backed off upward along -approach
+    assert plans[0].T_lift[2, 3] > plans[0].T_grasp[2, 3]
+
+
+def test_extract_background_cloud_excludes_target():
+    tgt = np.array([[0.5, 0.0, 0.02], [0.51, 0.0, 0.02]])
+    scene = np.array([[0.5, 0.0, 0.02], [0.505, 0.0, 0.02], [0.65, 0.2, 0.02]])
+    bg = extract_background_cloud(scene, tgt, exclude_radius_m=0.015)
+    assert bg.shape == (1, 3)
+    assert np.allclose(bg[0], [0.65, 0.2, 0.02])
+
+
+def test_collision_free_waypoint_planner_direct_gate_and_detour():
+    p_start = np.array([0.40, -0.20, 0.12])
+    p_goal = np.array([0.40, 0.20, 0.12])
+
+    # 1. Empty space -> direct.
+    wps_direct = plan_collision_free_waypoints(p_start, p_goal, None)
+    assert len(wps_direct) == 1
+    assert np.allclose(wps_direct[0], p_goal)
+
+    # 2. Low obstacle in middle -> over-obstacle gate.
+    xs = np.linspace(0.36, 0.44, 5)
+    ys = np.linspace(-0.04, 0.04, 5)
+    zs = np.linspace(0.0, 0.24, 5)
+    gx, gy, gz = np.meshgrid(xs, ys, zs)
+    low_obs = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
+    wps_gate = plan_collision_free_waypoints(p_start, p_goal, low_obs, z_ceiling_m=0.55)
+    assert len(wps_gate) == 3
+    assert wps_gate[0][2] > 0.28
+    assert np.allclose(wps_gate[-1], p_goal)
+
+    # 3. Tall wall exceeding ceiling -> lateral XY detour.
+    zs_tall = np.linspace(0.0, 0.65, 10)
+    gx, gy, gz = np.meshgrid(xs, ys, zs_tall)
+    tall_obs = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
+    wps_detour = plan_collision_free_waypoints(p_start, p_goal, tall_obs, z_ceiling_m=0.45)
+    assert len(wps_detour) >= 4
+    assert max(abs(wp[0] - 0.40) for wp in wps_detour) >= 0.08
+    assert np.allclose(wps_detour[-1], p_goal)
+
+
+def test_universal_runtime_graspnet_pick_mock_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """End-to-end mock-HTTP check: UniversalEgoRuntime uses GraspNet + /ik + 6-DoF /command."""
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = _tool_down(0.0)
+    T_grasp[:3, 3] = [0.48, 0.05, 0.02]
+
+    # Mock GraspNet HTTP server.
+    class CgnHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/health":
+                body = json.dumps({"status": "ready"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            _ = json.loads(self.rfile.read(n))
+            resp = {
+                "grasps_base": [T_grasp.tolist()],
+                "scores": [0.92],
+                "widths_m": [0.04],
+                "contact_pts_base": [T_grasp[:3, 3].tolist()],
+                "latency_ms": 1.0,
+            }
+            body = json.dumps(resp).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    cgn_srv = HTTPServer(("127.0.0.1", 0), CgnHandler)
+    cgn_port = cgn_srv.server_address[1]
+    t_cgn = threading.Thread(target=cgn_srv.serve_forever, daemon=True)
+    t_cgn.start()
+
+    # Mock robot port with /tcp, /ik, /command (records commands), /clock/wait.
+    state = {
+        "T": np.eye(4, dtype=np.float64),
+        "closed": False,
+        "t": 0.0,
+        "cmds": [],
+        "ik_calls": 0,
+    }
+    state["T"][:3, :3] = _tool_down(0.0)
+    state["T"][:3, 3] = [0.40, 0.0, 0.25]
+
+    class BotHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, data, ctype="application/json"):
+            raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _proprio(self):
+            g = {"state": "closed" if state["closed"] else "open", "holding": bool(state["closed"])}
+            return {
+                "stamp": state["t"],
+                "episode": "mock-libero",
+                "joints": {
+                    "lift": float(state["T"][2, 3]),
+                    "reach": float(state["T"][0, 3]),
+                    "wrist_yaw": 0.0,
+                    "wrist_roll": 0.0,
+                    "wrist_pitch": 0.0,
+                },
+                "gripper": g,
+                "grippers": {"gripper": g},
+                "tcp": state["T"].tolist(),
+                "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0, "sigma": {"pos": 0.0, "yaw": 0.0}},
+            }
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path == "/identity":
+                return self._send(200, {"robotId": "r1", "embodiment": "libero-mounted-panda"})
+            if path == "/sensors/proprioception":
+                return self._send(200, self._proprio())
+            if path == "/sensors":
+                p = self._proprio()
+                p["cameras"] = [{"id": "agentview", "intrinsics": {"width": 32, "height": 32, "fovy": 45.0}}]
+                p["imaging"] = "rgbd"
+                return self._send(200, p)
+            if path == "/tcp":
+                return self._send(200, {"tcp": state["T"].tolist()})
+            if path == "/sensors/rgbd":
+                buf = io.BytesIO()
+                rgb = np.full((32, 32, 3), 128, dtype=np.uint8)
+                depth = np.full((32, 32), 1000, dtype=np.uint16)
+                np.savez_compressed(buf, camera=np.array("agentview"), rgb=rgb, depth=depth, fovy=np.float32(45.0), header=np.array(json.dumps(self._proprio())))
+                return self._send(200, buf.getvalue(), "application/octet-stream")
+            return self._send(404, {"error": path})
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if path == "/command":
+                state["cmds"].append(body)
+                if "tcp" in body:
+                    state["T"] = np.asarray(body["tcp"], dtype=float).reshape(4, 4)
+                if "gripper" in body:
+                    state["closed"] = body["gripper"] == "close"
+                return self._send(200, {"ok": True, "t": state["t"]})
+            if path == "/ik":
+                state["ik_calls"] += 1
+                chains = body.get("chains") or []
+                return self._send(200, {
+                    "results": [
+                        [{"reachable": True, "manipulability": 0.08, "joint_margin": 0.25} for _ in ch]
+                        for ch in chains
+                    ]
+                })
+            if path == "/clock/wait":
+                state["t"] += 0.05
+                return self._send(200, {"t": state["t"]})
+            if path == "/telemetry":
+                return self._send(200, {"accepted": True})
+            return self._send(404, {"error": path})
+
+    bot_srv = HTTPServer(("127.0.0.1", 0), BotHandler)
+    bot_port = bot_srv.server_address[1]
+    t_bot = threading.Thread(target=bot_srv.serve_forever, daemon=True)
+    t_bot.start()
+
+    try:
+        monkeypatch.setenv("STEWARD_GRASPNET_URL", f"http://127.0.0.1:{cgn_port}")
+        rt = UniversalEgoRuntime(
+            DirectRobotLink(f"http://127.0.0.1:{bot_port}"),
+            body="libero-mounted-panda",
+            out_dir=tmp_path / "gn_pick",
+        )
+        assert rt._graspnet_enabled() is True
+
+        # Seed a tracked object and a live RGB-D frame (distant background so T_grasp is collision-free).
+        from steward.ego.universal_runtime import _TrackedObject
+        depth_m = np.full((32, 32), 2.5, dtype=np.float64)
+        rt._last_rgbd["agentview"] = {
+            "rgb": np.full((32, 32, 3), 120, dtype=np.uint8),
+            "depth": depth_m,
+            "fovy": 45.0,
+            "header": rt._read_proprio(),
+        }
+        obj = _TrackedObject(
+            id="e:1",
+            category="bowl",
+            categories={"bowl": 0.95},
+            prompts=("bowl",),
+            prompt_scores={"bowl": 0.95},
+            center=np.array([0.48, 0.05, 0.02]),
+            size=np.array([0.10, 0.10, 0.05]),
+            yaw=0.0,
+            top_z=0.045,
+            bottom_z=-0.005,
+            interior_z=0.005,
+            rim_z=0.045,
+            color=np.array([0.5, 0.5, 0.5]),
+            confidence=0.95,
+            uncertainty_m=0.005,
+            points=np.array([[0.48, 0.05, 0.02], [0.50, 0.05, 0.02], [0.46, 0.05, 0.02]]),
+            last_seen=rt.stamp,
+            affordances=("graspable", "container"),
+        )
+        rt.objects["e:1"] = obj
+
+        pred = rt.predict("pick", {"target": "e:1"})
+        assert pred["feasible"] is True, f"predict failed: {pred}"
+        res = rt.run(pred["id"])
+        job_id = res.get("id") or res.get("jobId")
+        st = rt.wait(job_id, timeout=10.0)
+        assert st["state"] == "succeeded", f"pick failed: {st}"
+        assert st["postcondition"]["grasp_mode"] == "graspnet_6dof"
+        assert state["ik_calls"] == 1
+        tcp_cmds = [c for c in state["cmds"] if "tcp" in c]
+        planar_cmds = [c for c in state["cmds"] if "lift" in c or "reach" in c]
+        assert len(tcp_cmds) >= 3
+        assert len(planar_cmds) == 0
+    finally:
+        cgn_srv.shutdown()
+        bot_srv.shutdown()
