@@ -183,8 +183,8 @@ def _propose_prompts(instruction: str, rgb: np.ndarray) -> List[str]:
         "List concise noun phrases for every task-relevant object, container, drawer handle, "
         "stove/button, and destination visible or needed for the robot instruction.\n"
         "ALWAYS include BOTH specific descriptions AND simple short base nouns "
-        "(e.g. for 'black bowl in the top drawer', include 'black bowl', 'bowl', 'plate', 'drawer handle'; "
-        "for 'alphabet soup', include 'can', 'soup can', 'basket'; for 'cream cheese', include 'blue box', 'box', 'cream cheese').\n"
+        "(e.g. for 'red cup in the top drawer', include 'red cup', 'cup', 'tray', 'drawer handle'; "
+        "for 'tin can', include 'can', 'tin can', 'container'; for 'small box', include 'blue box', 'box', 'package').\n"
         "Output STRICT JSON only: {\"prompts\": [\"phrase1\", \"phrase2\", ...]}"
     )
     res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", [("agentview", rgb)])
@@ -220,7 +220,9 @@ def _choose_skill(
         "- done: {\"reason\": \"...\"}\n"
         "Use each object's img_xy ([x_left_to_right, y_top_to_bottom] in 0..1) together with the images to resolve left/right "
         "and front/back accurately (smaller x is farther left, larger x is farther right).\n"
-        "Pick the exact visual object matching labels/spatial/color cues (e.g. 'between the plate and the ramekin'). "
+        "For multi-compartment organizers/containers, check each compartment's img_xy carefully: "
+        "smaller y is back (farther), larger y is front (closer), smaller x is left, larger x is right.\n"
+        "Pick the exact visual object matching labels/spatial/color cues (e.g. 'between the cup and the tray'). "
         "If holding the right object, place it directly onto/into/beside the destination ID.\n"
         "Before outputting 'done', visually verify EVERY subtask in the instruction is physically complete "
         "(all requested objects placed in their requested locations, knobs turned on/off, doors/drawers closed if requested).\n"

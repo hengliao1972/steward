@@ -159,12 +159,41 @@ def _make_tool_frame(approach_axis: np.ndarray, ref_up: Optional[np.ndarray] = N
     return np.column_stack([x, y, z])
 
 
-def _estimate_outward_normal_xy(obj_pts_base: np.ndarray, obj_center: np.ndarray, cam_pos: np.ndarray) -> np.ndarray:
-    """Estimate unit horizontal outward normal pointing from object face toward camera/robot."""
+def _estimate_outward_normal_xy(
+    obj_pts_base: np.ndarray,
+    obj_center: np.ndarray,
+    cam_pos: np.ndarray,
+    scene_pts_base: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Estimate unit horizontal outward normal pointing away from neighboring cabinet mass toward open air."""
     to_cam = np.array([cam_pos[0] - obj_center[0], cam_pos[1] - obj_center[1]], dtype=np.float64)
     if float(np.linalg.norm(to_cam)) < 1e-4:
         to_cam = np.array([-1.0, 0.0], dtype=np.float64)
     to_cam /= float(np.linalg.norm(to_cam))
+
+    ref_dir = to_cam
+    has_mass_dir = False
+    if scene_pts_base is not None and scene_pts_base.shape[0] >= 30:
+        sc = np.asarray(scene_pts_base, dtype=np.float64).reshape(-1, 3)
+        if obj_pts_base is not None and obj_pts_base.shape[0] >= 6:
+            z_lo = float(np.percentile(obj_pts_base[:, 2], 5)) - 0.02
+            z_hi = float(np.percentile(obj_pts_base[:, 2], 95)) + 0.18
+        else:
+            z_lo = float(obj_center[2]) - 0.05
+            z_hi = float(obj_center[2]) + 0.18
+        d_xy = np.linalg.norm(sc[:, :2] - obj_center[:2], axis=1)
+        band = (sc[:, 2] >= z_lo) & (sc[:, 2] <= z_hi) & (d_xy >= 0.06) & (d_xy <= 0.36)
+        nbr = sc[band]
+        if nbr.shape[0] >= 10 and obj_pts_base is not None and obj_pts_base.shape[0] >= 6:
+            tree = cKDTree(np.asarray(obj_pts_base, dtype=np.float64).reshape(-1, 3))
+            dists, _ = tree.query(nbr, k=1)
+            nbr = nbr[dists > 0.025]
+        if nbr.shape[0] >= 25:
+            away_mass = np.asarray(obj_center[:2], dtype=np.float64) - np.mean(nbr[:, :2], axis=0)
+            m_norm = float(np.linalg.norm(away_mass))
+            if m_norm >= 0.04:
+                ref_dir = away_mass / m_norm
+                has_mass_dir = True
 
     if obj_pts_base is not None and obj_pts_base.shape[0] >= 12:
         xy = obj_pts_base[:, :2] - np.mean(obj_pts_base[:, :2], axis=0, keepdims=True)
@@ -173,9 +202,11 @@ def _estimate_outward_normal_xy(obj_pts_base: np.ndarray, obj_center: np.ndarray
         if vals[1] > 2.2 * max(vals[0], 1e-8):
             # Elongated handle/front edge: normal is orthogonal to major horizontal axis.
             n_cand = vecs[:, 0].copy()
-            if float(np.dot(n_cand, to_cam)) < 0.0:
+            if float(np.dot(n_cand, ref_dir)) < 0.0:
                 n_cand = -n_cand
             return np.array([n_cand[0], n_cand[1], 0.0], dtype=np.float64)
+    if has_mass_dir:
+        return np.array([ref_dir[0], ref_dir[1], 0.0], dtype=np.float64)
     return np.array([to_cam[0], to_cam[1], 0.0], dtype=np.float64)
 
 
@@ -574,6 +605,9 @@ class GraspNetRuntime:
         primary_camera: str = "agentview",
         wrist_camera: str = "robot0_eye_in_hand",
         sam_threshold: float = 0.35,
+        ws_x_range: Tuple[float, float] = (0.06, 0.95),
+        ws_max_radius_m: float = 0.98,
+        ws_z_range: Tuple[float, float] = (-0.15, 0.62),
     ):
         self.port = port
         self.sam_client = sam_client
@@ -581,9 +615,13 @@ class GraspNetRuntime:
         self.primary_camera = primary_camera
         self.wrist_camera = wrist_camera
         self.sam_threshold = float(sam_threshold)
+        self.ws_x_range = (float(ws_x_range[0]), float(ws_x_range[1]))
+        self.ws_max_radius_m = float(ws_max_radius_m)
+        self.ws_z_range = (float(ws_z_range[0]), float(ws_z_range[1]))
 
         self.objects: Dict[int, TrackedObj] = {}
         self._next_obj_id: int = 0
+        self._home_tcp: Optional[np.ndarray] = None
         self.last_rgb: Optional[np.ndarray] = None
         self.last_som_rgb: Optional[np.ndarray] = None
         self.last_crop_grid_rgb: Optional[np.ndarray] = None
@@ -624,7 +662,10 @@ class GraspNetRuntime:
         stride = 2 if max(h, w) >= 512 else 1
         pts_cv, pts_base = _unproject_opencv_cloud(depth, fovy, T_bc, stride=stride)
         # Drop points belonging to the robot arm very close to the current TCP when not holding.
-        tcp_p = self.port.tcp_pose(cap["header"])[:3, 3]
+        tcp_T = self.port.tcp_pose(cap["header"])
+        if self._home_tcp is None:
+            self._home_tcp = tcp_T.copy()
+        tcp_p = tcp_T[:3, 3]
         if pts_base.shape[0] > 0 and self.held_id is None:
             near_tcp = np.linalg.norm(pts_base - tcp_p, axis=1) < 0.045
             if int(np.count_nonzero(~near_tcp)) >= 50:
@@ -680,6 +721,18 @@ class GraspNetRuntime:
                     continue
                 center, size, bmin = _robust_bbox(o_pts)
                 bmax = bmin + size
+                cx_b, cy_b, cz_b = float(center[0]), float(center[1]), float(center[2])
+                rad_xy = math.hypot(cx_b, cy_b)
+                # Filter out unreachable background structures (walls/rear cabinets) and robot pedestal.
+                if (
+                    cx_b < self.ws_x_range[0]
+                    or cx_b > self.ws_x_range[1]
+                    or rad_xy > self.ws_max_radius_m
+                    or cz_b < self.ws_z_range[0]
+                    or cz_b > self.ws_z_range[1]
+                    or (rad_xy < 0.16 and cz_b > 0.08)
+                ):
+                    continue
                 x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
                 img_xy = (
                     float(0.5 * (x0 + x1) / max(w, 1)),
@@ -944,6 +997,13 @@ class GraspNetRuntime:
                 self.port.move_tcp_6dof(gp.T_pre, tol_pos=0.020, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=16)
 
         self.port.set_gripper("open")
+        # Retract to a safe high/home TCP so missed picks never trap local IK in a twisted low pose.
+        if self._home_tcp is not None:
+            T_ret = self._home_tcp.copy()
+        else:
+            T_ret = T_cur.copy()
+            T_ret[2, 3] = max(float(T_cur[2, 3]) + 0.18, 0.32)
+        self.port.move_tcp_6dof(T_ret, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.09, max_steps_per_wp=14)
         self.held_id = None
         self.held_label = None
         self.held_size = None
@@ -1048,7 +1108,9 @@ class GraspNetRuntime:
                 ceil_pts = self.scene_pts_base[near_c & (self.scene_pts_base[:, 2] >= float(dest.bottom_z) + 0.14)]
                 if ceil_pts.shape[0] >= 12:
                     is_roofed = True
-                    n_out = _estimate_outward_normal_xy(dest.pts_base, dest.center, self.T_base_cam_cv[:3, 3])
+                    n_out = _estimate_outward_normal_xy(
+                        dest.pts_base, dest.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
+                    )
                     if dest.pts_base is not None and dest.pts_base.shape[0] >= 10:
                         proj_n = (dest.pts_base[:, :2] - dest.center[:2]) @ n_out[:2]
                         front_d = float(np.clip(np.percentile(proj_n, 95), 0.04, 0.25))
@@ -1158,7 +1220,9 @@ class GraspNetRuntime:
             return {"ok": False, "skill": "open", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
         obj_pts = self._augment_with_wrist_view(obj)
-        n_out = _estimate_outward_normal_xy(obj_pts, obj.center, self.T_base_cam_cv[:3, 3])
+        n_out = _estimate_outward_normal_xy(
+            obj_pts, obj.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
+        )
 
         # Try GraspNet 6-DoF proposals on the handle/drawer region first.
         obj_pts_cv = _world_to_opencv(obj_pts, self.T_base_cam_cv)
@@ -1230,29 +1294,36 @@ class GraspNetRuntime:
             "message": f"open [{target_id}] {obj.label} via {mode} pulled={pulled:.3f}m",
         }
 
-    def close_articulated(self, target_id: int, push_dist_m: float = 0.24) -> dict:
+    def close_articulated(self, target_id: int, push_dist_m: float = 0.26) -> dict:
         if target_id not in self.objects:
             return {"ok": False, "skill": "close", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
-        n_out = _estimate_outward_normal_xy(obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3])
+        n_out = _estimate_outward_normal_xy(
+            obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
+        )
         if obj.pts_base is not None and obj.pts_base.shape[0] >= 10:
             proj_n = (obj.pts_base[:, :2] - obj.center[:2]) @ n_out[:2]
             front_d = float(np.clip(np.percentile(proj_n, 95), 0.0, 0.25))
         else:
             front_d = 0.0
         p_front = obj.center + front_d * n_out
+        p_front[2] = max(float(obj.center[2]), float(obj.bottom_z) + 0.035)
         T_start = np.eye(4, dtype=np.float64)
         T_start[:3, :3] = _make_tool_frame(-n_out)
         T_start[:3, 3] = p_front + 0.06 * n_out
-        T_end = T_start.copy()
-        T_end[:3, 3] = p_front - float(push_dist_m) * n_out
 
         bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.02)
         self.port.set_gripper("close")
         self.port.move_tcp_collision_free(T_start, bg_pts, prefer_high_transit=True, step_m=0.09, tol_pos=0.020)
         p0 = self.port.tcp_pose()[:3, 3].copy()
-        self.port.move_tcp_6dof(T_end, tol_pos=0.020, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=18)
-        pushed = float(np.dot(p0 - self.port.tcp_pose()[:3, 3], n_out))
+        pushed = 0.0
+        for step_d in (0.08, 0.17, float(push_dist_m)):
+            T_push = T_start.copy()
+            T_push[:3, 3] = p_front - float(step_d) * n_out
+            reached, _ = self.port.move_tcp_6dof(T_push, tol_pos=0.020, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=16)
+            pushed = float(np.dot(p0 - self.port.tcp_pose()[:3, 3], n_out))
+            if not reached and step_d >= 0.14:
+                break
         self.port.move_tcp_6dof(T_start, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
         return {
             "ok": pushed >= 0.03,

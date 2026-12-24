@@ -125,6 +125,8 @@ class LiberoPort:
         self.site = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, "gripper0_grip_site")
         self.arm_names = [f"robot0_joint{i}" for i in range(1, 8)]
         self.finger_names = ["gripper0_finger_joint1", "gripper0_finger_joint2"]
+        _arm_jids = [m.joint(n).id for n in self.arm_names]
+        self._arm_home_qpos = np.array([float(self.d.qpos[m.jnt_qposadr[j]]) for j in _arm_jids], dtype=np.float64)
         self.arm_goal = None
         self.closed = None
         self.telemetry_frames = 0
@@ -450,15 +452,26 @@ class LiberoPort:
                 "joint_margin": max(0.0, min(0.5, joint_margin)),
             }
 
-        results = []
-        for chain in chains:
+        def _eval_chain(chain_in, seed_qpos_arm) -> list:
             scratch.qpos[:] = self.d.qpos[:]
-            pose_res = []
-            for T_raw in chain:
+            if seed_qpos_arm is not None:
+                scratch.qpos[qpos_adrs] = seed_qpos_arm
+            out_r = []
+            for T_raw in chain_in:
                 T_b = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
                 p_w = p0 + R0 @ T_b[:3, 3]
                 R_w = R0 @ T_b[:3, :3]
-                pose_res.append(_solve_one(p_w, R_w))
+                out_r.append(_solve_one(p_w, R_w))
+            return out_r
+
+        results = []
+        for chain in chains:
+            pose_res = _eval_chain(chain, None)
+            n_ok = sum(1 for r in pose_res if r["reachable"])
+            if n_ok < len(pose_res) and getattr(self, "_arm_home_qpos", None) is not None:
+                home_res = _eval_chain(chain, self._arm_home_qpos)
+                if sum(1 for r in home_res if r["reachable"]) > n_ok:
+                    pose_res = home_res
             results.append(pose_res)
         return {"results": results}
 

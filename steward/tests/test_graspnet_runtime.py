@@ -538,7 +538,6 @@ def test_place_into_rejects_small_handle_and_inserts_horizontally_in_roofed_encl
         mw = rt.objects[mw_id]
         mw.size = np.array([0.24, 0.28, 0.24], dtype=np.float64)
         mw.top_z = mw.bottom_z + 0.24
-        n_out = _estimate_outward_normal_xy(mw.pts_base, mw.center, T_bc[:3, 3])
         rng = np.random.default_rng(11)
         ceil_pts = np.column_stack([
             mw.center[0] + rng.uniform(-0.04, 0.04, 30),
@@ -546,6 +545,7 @@ def test_place_into_rejects_small_handle_and_inserts_horizontally_in_roofed_encl
             np.full(30, mw.bottom_z + 0.20, dtype=np.float64),
         ])
         rt.scene_pts_base = np.concatenate([rt.scene_pts_base, ceil_pts], axis=0)
+        n_out = _estimate_outward_normal_xy(mw.pts_base, mw.center, T_bc[:3, 3], scene_pts_base=rt.scene_pts_base)
         state["cmds"].clear()
 
         ok_res = rt.place(mw_id, mode="into")
@@ -678,6 +678,92 @@ def test_observe_preserves_persistent_ids_and_filters_huge_background_mask():
         obs2 = rt.observe(["table", "left mug", "right mug"])
         labels2 = {o["label"]: o["id"] for o in obs2["objects"]}
         assert labels2 == labels1
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_observe_filters_out_of_workspace_background_objects():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_table_obj = np.zeros((64, 64), dtype=bool)
+    m_table_obj[28:38, 26:36] = True
+    depth_mm[m_table_obj] = 1000  # inside workspace
+    m_bg_wall = np.zeros((64, 64), dtype=bool)
+    m_bg_wall[4:14, 24:38] = True
+    depth_mm[m_bg_wall] = 2200  # behind robot pedestal (x < 0)
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, _state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _MockSam3([("bowl", 0.92, m_table_obj), ("wall cabinet", 0.95, m_bg_wall)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["bowl", "wall cabinet"])
+        labels = [o["label"] for o in obs["objects"]]
+        assert "bowl" in labels
+        assert "wall cabinet" not in labels
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_estimate_outward_normal_points_away_from_neighbor_cabinet_mass():
+    rng = np.random.default_rng(19)
+    # Square drawer centered at (0.5, 0.2, 0.15) with cabinet body on its -Y side.
+    drawer_pts = np.column_stack([
+        0.5 + rng.uniform(-0.04, 0.04, 40),
+        0.2 + rng.uniform(-0.04, 0.04, 40),
+        0.15 + rng.uniform(-0.03, 0.03, 40),
+    ])
+    drawer_center = np.array([0.5, 0.2, 0.15], dtype=np.float64)
+    cab_pts = np.column_stack([
+        0.5 + rng.uniform(-0.08, 0.08, 80),
+        0.02 + rng.uniform(-0.06, 0.06, 80),
+        0.15 + rng.uniform(-0.05, 0.10, 80),
+    ])
+    cam_pos = np.array([1.3, 0.2, 0.7], dtype=np.float64)  # camera looks along -X (orthogonal to slide axis +Y!)
+    n_out = _estimate_outward_normal_xy(drawer_pts, drawer_center, cam_pos, scene_pts_base=cab_pts)
+    assert n_out[1] > 0.9
+    assert abs(n_out[0]) < 0.25
+
+
+def test_failed_pick_retracts_to_home_tcp():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_obj = np.zeros((64, 64), dtype=bool)
+    m_obj[26:36, 26:36] = True
+    depth_mm[m_obj] = 1000
+
+    _, obj_pts = _unproject_opencv_cloud(depth_mm / 1000.0, 45.0, T_bc, mask=m_obj)
+    obj_c = 0.5 * (np.percentile(obj_pts, 3, axis=0) + np.percentile(obj_pts, 97, axis=0))
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = _tool_down()
+    T_grasp[:3, 3] = obj_c
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.34]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_grasp])
+    try:
+        sam = _MockSam3([("bowl", 0.90, m_obj)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        rt.is_holding = lambda: False
+        rt.observe(["bowl"])
+        res = rt.pick(0)
+        assert res["ok"] is False
+        assert float(np.linalg.norm(state["T"][:3, 3] - T_init[:3, 3])) < 0.03
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
