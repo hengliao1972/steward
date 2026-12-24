@@ -113,6 +113,9 @@ def _call_deepseek_skill(
         "- turn_on: {\"target\": \"e:ID\"}\n"
         "- turn_off: {\"target\": \"e:ID\"}\n"
         "- done: {\"reason\": \"...\"}\n"
+        "Objects are already observed at episode start and after every pick/place. "
+        "Do NOT call observe again unless a required object is genuinely missing from state.objects; "
+        "act directly with pick/place/open/close.\n"
         "Pick the most direct skill toward completing the task. If holding the right object, place it directly."
     )
     user_payload = {
@@ -409,7 +412,10 @@ def run_one_episode(
                 obs_res = _observe_full(params)
                 n_obj = len(obs_res.get("objects") or [])
                 print(f"  [{mode}] {suite} t{task_id} #{step_idx} observe({params}) -> {n_obj} objs", flush=True)
-                history.append({"skill": "observe", "params": params, "objects_found": n_obj})
+                entry_obs: dict[str, Any] = {"skill": "observe", "params": params, "objects_found": n_obj}
+                if history and history[-1].get("skill") == "observe" and n_obj > 0:
+                    entry_obs["note"] = "objects already listed above; select pick/place/open now"
+                history.append(entry_obs)
                 rec["skill_trace"].append({"skill": "observe", "params": params, "objects_found": n_obj})
                 continue
 

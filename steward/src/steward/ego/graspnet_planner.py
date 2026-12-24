@@ -217,6 +217,43 @@ def slerp_rot(R_a: np.ndarray, R_b: np.ndarray, alpha: float) -> np.ndarray:
     return step_R @ Ra
 
 
+def level_approach_rotation(R_cur: np.ndarray, max_tilt_deg: float = 40.0) -> np.ndarray:
+    """Minimally rotate ``R_cur`` so local ``+Z`` points straight down if tilted past ``max_tilt_deg``.
+
+    Preserves jaw yaw around world Z instead of snapping to a hardcoded orientation.
+    """
+    R = np.asarray(R_cur, dtype=np.float64).reshape(3, 3)
+    app = R[:, 2]
+    norm_a = float(np.linalg.norm(app))
+    if norm_a < 1e-8:
+        return R.copy()
+    app = app / norm_a
+    down = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    cos_t = max(-1.0, min(1.0, float(np.dot(app, down))))
+    tilt_deg = math.degrees(math.acos(cos_t))
+    if tilt_deg <= float(max_tilt_deg):
+        return R.copy()
+    axis = np.cross(app, down)
+    axis_n = float(np.linalg.norm(axis))
+    if axis_n < 1e-6:
+        # Antiparallel (+Z pointing straight up): rotate 180° around local +X.
+        axis = R[:, 0] / max(float(np.linalg.norm(R[:, 0])), 1e-12)
+        theta = math.pi
+    else:
+        axis = axis / axis_n
+        theta = math.acos(cos_t)
+    K = np.array(
+        [
+            [0.0, -axis[2], axis[1]],
+            [axis[2], 0.0, -axis[0]],
+            [-axis[1], axis[0], 0.0],
+        ],
+        dtype=np.float64,
+    )
+    R_align = np.eye(3) + math.sin(theta) * K + (1.0 - math.cos(theta)) * (K @ K)
+    return R_align @ R
+
+
 # ---------------------------------------------------------------------------
 # Contact-GraspNet HTTP client
 # ---------------------------------------------------------------------------
@@ -260,42 +297,48 @@ class GraspNetClient:
                 obj = obj[idx_o]
             obj_list = np.round(obj, 5).tolist()
 
-        payload = {
-            "scene_pts_cam": np.round(scene, 5).tolist(),
-            "obj_pts_cam": obj_list,
-            "T_base_cam": np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4).tolist(),
-            "local_region": bool(local_region),
-            "score_thresh": float(score_thresh),
-            "filter_dist_m": float(filter_dist_m),
-            "max_grasps": int(max_grasps),
-            "shift_to_pinch": bool(shift_to_pinch),
-        }
-        body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            f"{self.base_url}/predict",
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-            return []
+        def _request(f_dist: float, s_thresh: float) -> List[GraspCandidate]:
+            payload = {
+                "scene_pts_cam": np.round(scene, 5).tolist(),
+                "obj_pts_cam": obj_list,
+                "T_base_cam": np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4).tolist(),
+                "local_region": bool(local_region),
+                "score_thresh": float(s_thresh),
+                "filter_dist_m": float(f_dist),
+                "max_grasps": int(max_grasps),
+                "shift_to_pinch": bool(shift_to_pinch),
+            }
+            body = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                f"{self.base_url}/predict",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                return []
 
-        grasps = data.get("grasps_base") or []
-        scores = data.get("scores") or []
-        widths = data.get("widths_m") or []
-        contacts = data.get("contact_pts_base") or []
-        out: List[GraspCandidate] = []
-        for i, g_raw in enumerate(grasps):
-            T = np.asarray(g_raw, dtype=np.float64)
-            if T.shape != (4, 4) or not np.all(np.isfinite(T)):
-                continue
-            sc = float(scores[i]) if i < len(scores) else 0.0
-            wd = float(widths[i]) if i < len(widths) else 0.04
-            cp = np.asarray(contacts[i], dtype=np.float64) if i < len(contacts) else None
-            out.append(GraspCandidate(T_base_tcp=T, score=sc, width_m=wd, contact_pt=cp))
+            grasps = data.get("grasps_base") or []
+            scores = data.get("scores") or []
+            widths = data.get("widths_m") or []
+            contacts = data.get("contact_pts_base") or []
+            out: List[GraspCandidate] = []
+            for i, g_raw in enumerate(grasps):
+                T = np.asarray(g_raw, dtype=np.float64)
+                if T.shape != (4, 4) or not np.all(np.isfinite(T)):
+                    continue
+                sc = float(scores[i]) if i < len(scores) else 0.0
+                wd = float(widths[i]) if i < len(widths) else 0.04
+                cp = np.asarray(contacts[i], dtype=np.float64) if i < len(contacts) else None
+                out.append(GraspCandidate(T_base_tcp=T, score=sc, width_m=wd, contact_pt=cp))
+            return out
+
+        out = _request(filter_dist_m, score_thresh)
+        if not out and obj_list is not None:
+            out = _request(max(0.040, float(filter_dist_m) * 2.0), min(0.05, float(score_thresh)))
         return out
 
 
@@ -438,6 +481,8 @@ def plan_6dof_grasps(
     ik_check_fn: Optional[Callable[[list], Optional[dict]]] = None,
     pre_backoff_m: float = 0.09,
     lift_m: float = 0.12,
+    ik_retry_backoff_m: float = 0.05,
+    ik_retry_lift_m: float = 0.07,
     max_tol_pts: int = 2,
     max_ik_candidates: int = 24,
     max_plans: int = 3,
@@ -451,6 +496,7 @@ def plan_6dof_grasps(
         "nms": 0,
         "ik_checked": 0,
         "ik_ok": 0,
+        "ik_relaxed": False,
     }
     if not candidates:
         return [], stats
@@ -506,15 +552,25 @@ def plan_6dof_grasps(
 
     final_entries: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
     if ik_check_fn is not None and nms_cands:
-        chains = []
-        for c in nms_cands:
-            tp, tl = pose_map[id(c)]
-            chains.append([tp.tolist(), c.T_base_tcp.tolist(), tl.tolist()])
-        ik_resp = ik_check_fn(chains)
-        results = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
-        if isinstance(results, list) and len(results) == len(nms_cands):
-            stats["ik_checked"] = len(nms_cands)
-            partial_fallback: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
+        def _eval_ik(backoff_val: float, lift_val: float, *, rot_tol_deg: Optional[float] = None):
+            local_poses = {}
+            chains = []
+            for c in nms_cands:
+                tp, tl = _make_pre_and_lift(c.T_base_tcp, backoff_val, lift_val)
+                local_poses[id(c)] = (tp, tl)
+                chains.append([tp.tolist(), c.T_base_tcp.tolist(), tl.tolist()])
+            if rot_tol_deg is not None:
+                try:
+                    ik_resp = ik_check_fn(chains, rot_tol_deg=rot_tol_deg)
+                except TypeError:
+                    ik_resp = ik_check_fn(chains)
+            else:
+                ik_resp = ik_check_fn(chains)
+            results = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
+            if not (isinstance(results, list) and len(results) == len(nms_cands)):
+                return None, local_poses
+            full_ok: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
+            part_ok: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
             for c, chain_res in zip(nms_cands, results):
                 if len(chain_res) < 3:
                     continue
@@ -536,16 +592,24 @@ def plan_6dof_grasps(
                     + 0.10 * down_align
                     - 0.10 * (c.rot_delta_deg / 180.0)
                 )
-                tp, tl = pose_map[id(c)]
+                tp, tl = local_poses[id(c)]
                 if ok_lift:
-                    final_entries.append((c, tp, tl))
+                    full_ok.append((c, tp, tl))
                 else:
-                    # Lower lift slightly if only high ceiling failed IK.
                     tl_low = c.T_base_tcp.copy()
-                    tl_low[2, 3] = float(tl_low[2, 3]) + 0.5 * float(lift_m)
-                    partial_fallback.append((c, tp, tl_low))
-            if not final_entries and partial_fallback:
-                final_entries = partial_fallback
+                    tl_low[2, 3] = float(tl_low[2, 3]) + 0.5 * float(lift_val)
+                    part_ok.append((c, tp, tl_low))
+            return (full_ok if full_ok else part_ok), local_poses
+
+        entries, _ = _eval_ik(pre_backoff_m, lift_m)
+        if entries is not None:
+            stats["ik_checked"] = len(nms_cands)
+            if not entries:
+                entries_retry, _ = _eval_ik(ik_retry_backoff_m, ik_retry_lift_m, rot_tol_deg=15.0)
+                if entries_retry:
+                    entries = entries_retry
+                    stats["ik_relaxed"] = True
+            final_entries = entries
             stats["ik_ok"] = len(final_entries)
         else:
             final_entries = [(c, *pose_map[id(c)]) for c in nms_cands]

@@ -1971,6 +1971,7 @@ class NativeEgoRuntime:
         self._graspnet_url: str = os.environ.get("STEWARD_GRASPNET_URL", "").strip()
         self._graspnet_client: Any = None
         self._last_grasp_T: np.ndarray | None = None
+        self._held_obj_offset_tcp: np.ndarray | None = None
 
         self.perception_mode = "rgbd-segmenter" if segmenter is not None else "sensors"
         self.segmentation = {
@@ -16692,6 +16693,8 @@ class NativeEgoRuntime:
 
         holding = False
         chosen_plan = None
+        chosen_offset_tcp: np.ndarray | None = None
+        chosen_grasp_local: tuple[float, float] | None = None
         for idx, gp in enumerate(plans, start=1):
             job.log.append(
                 f"graspnet attempt {idx}/{len(plans)}: score={gp.score:.3f} "
@@ -16707,6 +16710,11 @@ class NativeEgoRuntime:
             )
             self._move_tcp_6dof(gp.T_grasp, tol_pos=0.010, tol_rot_rad=0.10, step_m=0.04, max_steps_per_wp=22)
             grip = self._set_gripper("close")
+            T_close = self._current_tcp_pose()
+            raw_off_tcp = T_close[:3, :3].T @ (before_pos - T_close[:3, 3])
+            cand_off_tcp = raw_off_tcp.copy() if float(np.linalg.norm(raw_off_tcp)) <= 0.15 else None
+            diff_xy_w = before_pos[:2] - T_close[:2, 3]
+            cand_gl = (float(diff_xy_w[0]), float(diff_xy_w[1])) if float(np.linalg.norm(diff_xy_w)) <= 0.15 else None
             pre_lift_holding = bool(self._arm_holding_check(grip, None) or grip.get("holding") is True)
             self._move_tcp_6dof(gp.T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=20)
             hdr_after = self._read_proprio()
@@ -16719,12 +16727,15 @@ class NativeEgoRuntime:
                 holding = bool(self._arm_holding_check(grip, None) or grip.get("holding") is True)
             if holding:
                 chosen_plan = gp
+                chosen_offset_tcp = cand_off_tcp
+                chosen_grasp_local = cand_gl
                 break
             if idx < len(plans):
                 self._set_gripper("open")
                 self._move_tcp_6dof(gp.T_pre, tol_pos=0.020, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=18)
 
         if not holding or chosen_plan is None:
+            self._held_obj_offset_tcp = None
             self._set_gripper("open")
             self._safe_post_motion_reobserve(run_vlm=False)
             with self._lock:
@@ -16748,10 +16759,15 @@ class NativeEgoRuntime:
             return True
 
         self._last_grasp_T = chosen_plan.T_grasp.copy()
+        self._held_obj_offset_tcp = chosen_offset_tcp
         with self._lock:
             if tid in self.objects:
                 obj_cur = self.objects[tid]
-                new_c = self._current_tcp_pose()[:3, 3]
+                T_now_p = self._current_tcp_pose()
+                if chosen_offset_tcp is not None:
+                    new_c = T_now_p[:3, 3] + T_now_p[:3, :3] @ chosen_offset_tcp
+                else:
+                    new_c = T_now_p[:3, 3]
                 delta_p = new_c - obj_cur.center
                 obj_cur.center = new_c
                 obj_cur.top_z += float(delta_p[2])
@@ -16763,7 +16779,7 @@ class NativeEgoRuntime:
                 if obj_cur.points is not None and len(obj_cur.points) > 0:
                     obj_cur.points = obj_cur.points + delta_p
                 obj_cur.on = None
-            self._set_arm_held(None, tid, None)
+            self._set_arm_held(None, tid, chosen_grasp_local)
         self._safe_post_motion_reobserve(run_vlm=False)
         with self._lock:
             after_arr = self.objects[tid].center.copy() if tid in self.objects else self._current_tcp_pose()[:3, 3]
@@ -16784,7 +16800,18 @@ class NativeEgoRuntime:
         return True
 
     def _execute_place_6dof(self, job: _SkillJob, plan: dict) -> None:
-        """Execute collision-aware 6-DoF place using direct ``{"tcp": 4x4}`` commands."""
+        """Execute collision-aware 6-DoF place with rigid-body rim-offset compensation & IK fallback."""
+        from steward.ego.graspnet_planner import extract_background_cloud, level_approach_rotation
+
+        hdr0 = self._read_proprio()
+        grip0 = hdr0.get("gripper") or {}
+        holding_now = bool(self._arm_holding_check(grip0, None) or grip0.get("holding") is True)
+        if not holding_now and self.held_id is None:
+            job.state = "failed"
+            job.message = "place_6dof: gripper is empty before transit"
+            job.postcondition = {"released": None, "holding_after": False, "place_mode": "graspnet_6dof"}
+            return
+
         grip_spot = plan.get("gripSpot") or plan["spot"]
         sx, sy, sz = (float(v) for v in grip_spot)
         obj_spot = plan.get("objectSpot") or plan["spot"]
@@ -16797,24 +16824,56 @@ class NativeEgoRuntime:
             held_xy_span = float(max(held_obj.size[0], held_obj.size[1])) if held_obj is not None else 0.06
             dest_obj = self.objects.get(sup_id) if isinstance(sup_id, str) else None
             dest_pts = dest_obj.points.copy() if (dest_obj is not None and dest_obj.points is not None and len(dest_obj.points) > 0) else None
-            # Keep actual destination height even if slightly negative on tabletop robot0_base.
+            dest_top_z = float(dest_obj.top_z) if dest_obj is not None else None
             if dest_obj is not None and sz <= self.spec.lift_min + 0.001 and float(dest_obj.top_z) < sz:
                 held_h = float(held_obj.size[2]) if held_obj is not None else 0.05
                 sz = float(dest_obj.top_z) + 0.015 + 0.4 * held_h
 
-        T_cur = self._current_tcp_pose()
-        R_place = T_cur[:3, :3].copy()
-        # Gently align severely tilted approach axis toward vertical-down for stable tabletop release.
-        app = R_place[:, 2]
-        down = np.array([0.0, 0.0, -1.0], dtype=float)
-        if float(np.dot(app, down)) < math.cos(math.radians(35.0)):
-            R_place = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=float)
+        T_cur = self._current_tcp_pose(hdr0)
+        R_place = level_approach_rotation(T_cur[:3, :3], max_tilt_deg=40.0)
+        offset_tcp = self._held_obj_offset_tcp.copy() if self._held_obj_offset_tcp is not None else None
 
-        T_place = np.eye(4, dtype=float)
-        T_place[:3, :3] = R_place
-        T_place[:3, 3] = [sx, sy, sz]
-        T_hover = T_place.copy()
-        T_hover[2, 3] = sz + 0.10
+        def _build_place_poses(R_try: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            if offset_tcp is not None:
+                world_off = R_try @ offset_tcp
+                px = ox_tgt - float(world_off[0])
+                py = oy_tgt - float(world_off[1])
+                pz = sz - float(np.clip(world_off[2], -0.06, 0.035))
+            else:
+                px, py, pz = sx, sy, sz
+                world_off = np.array([ox_tgt - sx, oy_tgt - sy, 0.0], dtype=float)
+            T_pl = np.eye(4, dtype=float)
+            T_pl[:3, :3] = R_try
+            T_pl[:3, 3] = [px, py, pz]
+            hover_z = max(pz + 0.10, (dest_top_z + 0.12) if dest_top_z is not None else (pz + 0.10))
+            T_hov = T_pl.copy()
+            T_hov[2, 3] = hover_z
+            return T_hov, T_pl, world_off
+
+        T_hover, T_place, applied_off = _build_place_poses(R_place)
+
+        # Verify IK reachability of [T_hover, T_place]; if unreachable try minimal yaw rotations around base Z.
+        ik_fn = self.link.ik_check if callable(getattr(self.link, "ik_check", None)) else None
+        if ik_fn is not None:
+            yaw_cands = [0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 180.0]
+            try_poses = []
+            chains = []
+            for deg in yaw_cands:
+                rad = math.radians(deg)
+                c_y, s_y = math.cos(rad), math.sin(rad)
+                Rz = np.array([[c_y, -s_y, 0.0], [s_y, c_y, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+                th, tp, wo = _build_place_poses(Rz @ R_place)
+                try_poses.append((deg, th, tp, wo))
+                chains.append([th.tolist(), tp.tolist()])
+            ik_resp = ik_fn(chains)
+            res_list = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
+            if isinstance(res_list, list) and len(res_list) == len(try_poses):
+                for (deg, th, tp, wo), ch_res in zip(try_poses, res_list):
+                    if len(ch_res) >= 2 and bool(ch_res[0].get("reachable")) and bool(ch_res[1].get("reachable")):
+                        if deg != 0.0:
+                            job.log.append(f"place_6dof: rotated wrist yaw by {deg:+.0f}deg for IK reachability")
+                        T_hover, T_place, applied_off = th, tp, wo
+                        break
 
         obs_pts = None
         cloud = self._live_scene_cloud()
@@ -16825,11 +16884,15 @@ class NativeEgoRuntime:
                 keep = np.linalg.norm(obs_pts - T_cur[:3, 3], axis=1) > max(0.08, 0.5 * held_xy_span + 0.04)
                 obs_pts = obs_pts[keep]
             if dest_pts is not None and obs_pts.shape[0] > 0:
-                from steward.ego.graspnet_planner import extract_background_cloud
                 obs_pts = extract_background_cloud(obs_pts, dest_pts, exclude_radius_m=0.020)
 
         horiz_r = max(0.06, 0.5 * held_xy_span + 0.02)
-        job.log.append(f"place_6dof: transit to hover ({sx:.3f}, {sy:.3f}, {T_hover[2, 3]:.3f}), lower to z={sz:.3f}")
+        job.log.append(
+            f"place_6dof: obj_tgt=({ox_tgt:.3f},{oy_tgt:.3f},{sz:.3f}) "
+            f"off_xy=({float(applied_off[0]):+.3f},{float(applied_off[1]):+.3f}) "
+            f"tcp_tgt=({T_place[0, 3]:.3f},{T_place[1, 3]:.3f},{T_place[2, 3]:.3f}) "
+            f"hover_z={T_hover[2, 3]:.3f}"
+        )
         self._move_tcp_collision_free(
             T_hover,
             obs_pts,
@@ -16846,7 +16909,7 @@ class NativeEgoRuntime:
             tol_rot_rad=0.15,
             step_m=0.04,
             max_steps_per_wp=22,
-            contact_stop_z=sz,
+            contact_stop_z=T_place[2, 3],
         )
         self._set_gripper("open")
         retract_ok, _ = self._move_tcp_6dof(T_hover, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=18)
@@ -16862,6 +16925,7 @@ class NativeEgoRuntime:
                     p_obj.on = sup_id if isinstance(sup_id, str) else None
                 self._set_arm_held(None, None, None)
             self._last_grasp_T = None
+            self._held_obj_offset_tcp = None
 
         obs_t = self._safe_post_motion_reobserve(run_vlm=False)
         with self._lock:
@@ -16887,7 +16951,7 @@ class NativeEgoRuntime:
             "on": sup_id,
             "into": bool(plan.get("into", False)),
             "spot": [round(ox_tgt, 4), round(oy_tgt, 4), round(sz, 4)],
-            "gripSpot": [round(sx, 4), round(sy, 4), round(sz, 4)],
+            "gripSpot": [round(float(T_place[0, 3]), 4), round(float(T_place[1, 3]), 4), round(float(T_place[2, 3]), 4)],
             "place_mode": "graspnet_6dof",
             "contactStop": contact_stopped,
             "holding_after": holding_after,

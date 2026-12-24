@@ -25,6 +25,7 @@ from steward.ego.graspnet_planner import (
     check_gripper_collision,
     extract_background_cloud,
     grasp_rot_diff_deg,
+    level_approach_rotation,
     plan_6dof_grasps,
     plan_collision_free_waypoints,
     slerp_rot,
@@ -387,6 +388,205 @@ def test_universal_runtime_graspnet_pick_mock_http(tmp_path: Path, monkeypatch: 
         planar_cmds = [c for c in state["cmds"] if "lift" in c or "reach" in c]
         assert len(tcp_cmds) >= 3
         assert len(planar_cmds) == 0
+    finally:
+        cgn_srv.shutdown()
+        bot_srv.shutdown()
+
+
+def test_level_approach_rotation_preserves_yaw_and_levels_tilt():
+    # Mild tilt (20 deg <= 40 deg) is kept unchanged.
+    a_small = math.radians(20.0)
+    Rx_small = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(a_small), -math.sin(a_small)], [0.0, math.sin(a_small), math.cos(a_small)]])
+    R_mild = _rot_z(0.6) @ Rx_small @ _tool_down(0.0)
+    assert np.allclose(level_approach_rotation(R_mild, max_tilt_deg=40.0), R_mild, atol=1e-12)
+
+    # Steep tilt (65 deg > 40 deg) is leveled so local +Z points straight down while preserving jaw yaw.
+    a_big = math.radians(65.0)
+    Rx_big = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(a_big), -math.sin(a_big)], [0.0, math.sin(a_big), math.cos(a_big)]])
+    R_steep = _rot_z(0.5) @ Rx_big @ _tool_down(0.0)
+    R_lvl = level_approach_rotation(R_steep, max_tilt_deg=40.0)
+    assert np.allclose(R_lvl[:, 2], [0.0, 0.0, -1.0], atol=1e-9)
+    assert np.isclose(np.linalg.det(R_lvl), 1.0, atol=1e-9)
+    # Jaw opening axis (+X) stays aligned with the original horizontal projection of R_steep[:, 0].
+    orig_x_xy = R_steep[:2, 0] / np.linalg.norm(R_steep[:2, 0])
+    assert float(np.dot(R_lvl[:2, 0], orig_x_xy)) > 0.9
+
+
+def test_plan_6dof_grasps_ik_retry_recovers_constrained_pose():
+    Tg = np.eye(4, dtype=np.float64)
+    Tg[:3, :3] = _tool_down(0.0)
+    Tg[:3, 3] = [0.60, 0.0, 0.10]
+    cands = [GraspCandidate(T_base_tcp=Tg, score=0.80, width_m=0.04)]
+
+    # Reject any pre-grasp backed off more than 0.07m above Tg; accept 0.05m retry.
+    calls = []
+
+    def constrained_ik(chains, **kwargs):
+        calls.append(kwargs)
+        results = []
+        for ch in chains:
+            pre_z = ch[0][2][3]
+            ok = pre_z <= 0.17
+            results.append([
+                {"reachable": ok, "manipulability": 0.08, "joint_margin": 0.20}
+                for _ in ch
+            ])
+        return {"results": results}
+
+    plans, stats = plan_6dof_grasps(
+        cands, np.zeros((0, 3)), R_ref=_tool_down(0.0), ik_check_fn=constrained_ik,
+        pre_backoff_m=0.09, lift_m=0.12, ik_retry_backoff_m=0.05, ik_retry_lift_m=0.07,
+    )
+    assert stats["ik_relaxed"] is True
+    assert stats["ik_ok"] == 1
+    assert len(plans) == 1
+    assert np.isclose(plans[0].T_pre[2, 3], 0.15, atol=1e-9)
+    assert len(calls) == 2
+    assert calls[1].get("rot_tol_deg") == 15.0
+
+
+def test_universal_runtime_rim_grasp_place_offset_compensation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Rim grasp 4.5cm off-center must shift place_6dof TCP by +0.045m so object center lands on plate."""
+    # Bowl center at [0.48, 0.05, 0.02]; GraspNet picks rim at [0.525, 0.05, 0.04].
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = _tool_down(0.0)
+    T_grasp[:3, 3] = [0.525, 0.05, 0.04]
+
+    class CgnHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            _ = json.loads(self.rfile.read(n))
+            body = json.dumps({
+                "grasps_base": [T_grasp.tolist()],
+                "scores": [0.90],
+                "widths_m": [0.04],
+                "contact_pts_base": [T_grasp[:3, 3].tolist()],
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    cgn_srv = HTTPServer(("127.0.0.1", 0), CgnHandler)
+    cgn_port = cgn_srv.server_address[1]
+    threading.Thread(target=cgn_srv.serve_forever, daemon=True).start()
+
+    state = {"T": np.eye(4, dtype=np.float64), "closed": False, "t": 0.0, "release_tcp": None}
+    state["T"][:3, :3] = _tool_down(0.0)
+    state["T"][:3, 3] = [0.40, 0.0, 0.25]
+
+    class BotHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, data, ctype="application/json"):
+            raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _proprio(self):
+            g = {"state": "closed" if state["closed"] else "open", "holding": bool(state["closed"])}
+            return {
+                "stamp": state["t"],
+                "episode": "mock-rim",
+                "joints": {"lift": float(state["T"][2, 3]), "reach": float(state["T"][0, 3]), "wrist_yaw": 0.0, "wrist_roll": 0.0, "wrist_pitch": 0.0},
+                "gripper": g,
+                "grippers": {"gripper": g},
+                "tcp": state["T"].tolist(),
+                "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0, "sigma": {"pos": 0.0, "yaw": 0.0}},
+            }
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path == "/identity":
+                return self._send(200, {"robotId": "r1", "embodiment": "libero-mounted-panda"})
+            if path == "/sensors/proprioception":
+                return self._send(200, self._proprio())
+            if path == "/sensors":
+                p = self._proprio()
+                p["cameras"] = [{"id": "agentview", "intrinsics": {"width": 32, "height": 32, "fovy": 45.0}}]
+                p["imaging"] = "rgbd"
+                return self._send(200, p)
+            if path == "/tcp":
+                return self._send(200, {"tcp": state["T"].tolist()})
+            return self._send(404, {"error": path})
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if path == "/command":
+                if "tcp" in body:
+                    state["T"] = np.asarray(body["tcp"], dtype=float).reshape(4, 4)
+                if "gripper" in body:
+                    if body["gripper"] == "open" and state["closed"]:
+                        state["release_tcp"] = state["T"][:3, 3].copy()
+                    state["closed"] = body["gripper"] == "close"
+                return self._send(200, {"ok": True, "t": state["t"]})
+            if path == "/ik":
+                chains = body.get("chains") or []
+                return self._send(200, {"results": [[{"reachable": True, "manipulability": 0.08, "joint_margin": 0.25} for _ in ch] for ch in chains]})
+            if path == "/clock/wait":
+                state["t"] += 0.05
+                return self._send(200, {"t": state["t"]})
+            if path == "/telemetry":
+                return self._send(200, {"accepted": True})
+            return self._send(404, {"error": path})
+
+    bot_srv = HTTPServer(("127.0.0.1", 0), BotHandler)
+    bot_port = bot_srv.server_address[1]
+    threading.Thread(target=bot_srv.serve_forever, daemon=True).start()
+
+    try:
+        monkeypatch.setenv("STEWARD_GRASPNET_URL", f"http://127.0.0.1:{cgn_port}")
+        rt = UniversalEgoRuntime(DirectRobotLink(f"http://127.0.0.1:{bot_port}"), body="libero-mounted-panda", out_dir=tmp_path / "rim")
+        from steward.ego.universal_runtime import _TrackedObject
+        rt._last_rgbd["agentview"] = {
+            "rgb": np.full((32, 32, 3), 120, dtype=np.uint8),
+            "depth": np.full((32, 32), 2.5, dtype=np.float64),
+            "fovy": 45.0,
+            "header": rt._read_proprio(),
+        }
+        rt.objects["e:1"] = _TrackedObject(
+            id="e:1", category="bowl", categories={"bowl": 0.95}, prompts=("bowl",), prompt_scores={"bowl": 0.95},
+            center=np.array([0.48, 0.05, 0.02]), size=np.array([0.10, 0.10, 0.05]), yaw=0.0,
+            top_z=0.045, bottom_z=-0.005, interior_z=0.005, rim_z=0.045,
+            color=np.array([0.2, 0.2, 0.2]), confidence=0.95, uncertainty_m=0.005,
+            points=np.array([[0.48, 0.05, 0.02], [0.525, 0.05, 0.04], [0.435, 0.05, 0.04]]),
+            last_seen=rt.stamp, affordances=("graspable", "container"),
+        )
+        rt.objects["e:2"] = _TrackedObject(
+            id="e:2", category="plate", categories={"plate": 0.95}, prompts=("plate",), prompt_scores={"plate": 0.95},
+            center=np.array([0.70, 0.20, 0.005]), size=np.array([0.18, 0.18, 0.015]), yaw=0.0,
+            top_z=0.012, bottom_z=-0.003, interior_z=None, rim_z=None,
+            color=np.array([0.9, 0.9, 0.9]), confidence=0.95, uncertainty_m=0.005,
+            points=np.array([[0.70, 0.20, 0.012], [0.78, 0.20, 0.012], [0.62, 0.20, 0.012]]),
+            last_seen=rt.stamp, affordances=("support-surface",),
+        )
+
+        # 1. Pick bowl on rim.
+        p1 = rt.predict("pick", {"target": "e:1"})
+        assert p1["feasible"] is True
+        st1 = rt.wait(rt.run(p1["id"])["id"], timeout=10.0)
+        assert st1["state"] == "succeeded", st1
+        assert rt._held_obj_offset_tcp is not None
+
+        # 2. Place bowl onto plate at [0.70, 0.20].
+        p2 = rt.predict("place", {"on": "e:2"})
+        assert p2["feasible"] is True, p2
+        st2 = rt.wait(rt.run(p2["id"])["id"], timeout=10.0)
+        assert st2["state"] == "succeeded", st2
+        assert state["release_tcp"] is not None
+        # Since TCP grasped rim at +0.045m in X from bowl center, TCP must release at 0.70 + 0.045 = 0.745m.
+        assert abs(float(state["release_tcp"][0]) - 0.745) < 0.005, f"release_tcp={state['release_tcp']}"
+        assert abs(float(state["release_tcp"][1]) - 0.200) < 0.005, f"release_tcp={state['release_tcp']}"
     finally:
         cgn_srv.shutdown()
         bot_srv.shutdown()
