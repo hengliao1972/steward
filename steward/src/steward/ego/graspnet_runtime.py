@@ -823,8 +823,23 @@ class GraspNetRuntime:
         )
         return arr[keep]
 
-    def observe(self, prompts: Sequence[str], *, threshold: Optional[float] = None) -> dict:
+    def observe(
+        self,
+        prompts: Sequence[str],
+        *,
+        threshold: Optional[float] = None,
+        active_recenter: bool = False,
+    ) -> dict:
         """Segment task-relevant open-vocab phrases across primary (+ wrist) views and fuse in 3D."""
+        if active_recenter and self.held_id is None and self._home_tcp is not None:
+            try:
+                T_now = self.port.tcp_pose()
+                if float(np.linalg.norm(T_now[:3, 3] - self._home_tcp[:3, 3])) > 0.08:
+                    self.port.move_tcp_6dof(
+                        self._home_tcp, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.10, max_steps_per_wp=14
+                    )
+            except Exception:
+                pass
         clean_prompts = [p.strip() for p in prompts if str(p).strip()]
         if not clean_prompts and self.last_prompts:
             clean_prompts = list(self.last_prompts)

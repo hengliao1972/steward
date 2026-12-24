@@ -990,3 +990,37 @@ def test_dual_view_keeps_small_object_on_large_support_separate():
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
+
+
+def test_observe_active_recenter_unoccludes_when_empty_handed():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+
+    T_home = np.eye(4, dtype=np.float64)
+    T_home[:3, :3] = _tool_down()
+    T_home[:3, 3] = [0.40, 0.0, 0.35]
+
+    bot_srv, bot_url, state = _make_mock_port(T_home, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), _MockSam3([]), GraspNetClient(cgn_url))
+        rt.observe(["cup"])
+        assert rt._home_tcp is not None
+
+        # Park arm far away -> active_recenter=True returns to home when empty-handed.
+        T_far = T_home.copy()
+        T_far[:3, 3] = [0.55, 0.25, 0.12]
+        state["T"] = T_far.copy()
+        rt.observe(["cup"], active_recenter=True)
+        assert float(np.linalg.norm(state["T"][:3, 3] - T_home[:3, 3])) < 0.03
+
+        # While holding an object, active_recenter=True must NOT move the arm.
+        state["T"] = T_far.copy()
+        rt.held_id = 1
+        rt.observe(["cup"], active_recenter=True)
+        assert float(np.linalg.norm(state["T"][:3, 3] - T_far[:3, 3])) < 1e-6
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()

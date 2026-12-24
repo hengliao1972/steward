@@ -426,7 +426,7 @@ def run_one_episode(
             if skill == "observe":
                 new_p = params.get("prompts") or []
                 merged_p = list(dict.fromkeys([*rt.last_prompts, *(str(x).strip() for x in new_p if str(x).strip())]))
-                obs = rt.observe(merged_p)
+                obs = rt.observe(merged_p, active_recenter=True)
                 Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
                 if obs.get("wrist_som_rgb") is not None:
                     Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")
