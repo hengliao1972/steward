@@ -1196,16 +1196,16 @@ class GraspNetRuntime:
             "message": f"open [{target_id}] {obj.label} via {mode} pulled={pulled:.3f}m",
         }
 
-    def close_articulated(self, target_id: int, push_dist_m: float = 0.22) -> dict:
+    def close_articulated(self, target_id: int, push_dist_m: float = 0.24) -> dict:
         if target_id not in self.objects:
             return {"ok": False, "skill": "close", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
         n_out = _estimate_outward_normal_xy(obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3])
         T_start = np.eye(4, dtype=np.float64)
         T_start[:3, :3] = _make_tool_frame(-n_out)
-        T_start[:3, 3] = obj.center + 0.10 * n_out
+        T_start[:3, 3] = obj.center + 0.06 * n_out
         T_end = T_start.copy()
-        T_end[:3, 3] = obj.center - (float(push_dist_m) - 0.10) * n_out
+        T_end[:3, 3] = obj.center - float(push_dist_m) * n_out
 
         bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.02)
         self.port.set_gripper("close")

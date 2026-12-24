@@ -223,7 +223,9 @@ def _choose_skill(
         "Pick the exact visual object matching labels/spatial/color cues (e.g. 'between the plate and the ramekin'). "
         "If holding the right object, place it directly onto/into/beside the destination ID.\n"
         "Before outputting 'done', visually verify EVERY subtask in the instruction is physically complete "
-        "(all requested objects placed in their requested locations, knobs turned on/off, doors/drawers closed if requested)."
+        "(all requested objects placed in their requested locations, knobs turned on/off, doors/drawers closed if requested).\n"
+        "If recent_history already shows a successful turn_on/turn_off (ok=True) on the target control, do NOT repeat turn_on/turn_off "
+        "— immediately proceed to the next subtask! Never target detections located on the robot arm itself."
     )
     user_text = json.dumps(
         {
@@ -319,7 +321,7 @@ def run_one_episode(
     }
     try:
         ready = False
-        for _ in range(180):
+        for _ in range(420):
             if proc.poll() is not None:
                 rec["failure_reason"] = f"port_exit_{proc.returncode}: " + port_log_path.read_text(errors="ignore")[-400:]
                 return rec
