@@ -209,14 +209,21 @@ def _choose_skill(
         "Reply with STRICT JSON only: {\"skill\": \"...\", \"params\": {...}}\n"
         "Allowed skills:\n"
         "- pick: {\"target_id\": INT}\n"
-        "- place: {\"dest_id\": INT, \"mode\": \"on\"|\"into\"}\n"
+        "- place: {\"dest_id\": INT, \"mode\": \"on\"|\"into\"|\"front\"|\"back\"|\"left\"|\"right\"}\n"
+        "  ('on'=directly on top of surface/plate/stove; 'into'=inside bowl/basket/drawer/caddy/microwave cavity — "
+        "NEVER target a small handle for 'into'!; 'left'|'right'|'front'|'back'=beside destination on the table in image coordinates)\n"
         "- open: {\"target_id\": INT}  (only if the drawer/door is actually CLOSED)\n"
         "- close: {\"target_id\": INT}\n"
-        "- turn_on: {\"target_id\": INT}  (for stove knobs/buttons)\n"
+        "- turn_on: {\"target_id\": INT}  (for stove knobs/dials/switches)\n"
+        "- turn_off: {\"target_id\": INT}  (for stove knobs/dials/switches)\n"
         "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
         "- done: {\"reason\": \"...\"}\n"
+        "Use each object's img_xy ([x_left_to_right, y_top_to_bottom] in 0..1) together with the images to resolve left/right "
+        "and front/back accurately (smaller x is farther left, larger x is farther right).\n"
         "Pick the exact visual object matching labels/spatial/color cues (e.g. 'between the plate and the ramekin'). "
-        "If holding the right object, place it directly onto/into the destination ID."
+        "If holding the right object, place it directly onto/into/beside the destination ID.\n"
+        "Before outputting 'done', visually verify EVERY subtask in the instruction is physically complete "
+        "(all requested objects placed in their requested locations, knobs turned on/off, doors/drawers closed if requested)."
     )
     user_text = json.dumps(
         {
@@ -402,7 +409,9 @@ def run_one_episode(
                 elif skill == "close":
                     res = rt.close_articulated(int(params["target_id"]))
                 elif skill in ("turn_on", "press"):
-                    res = rt.press(int(params["target_id"]))
+                    res = rt.toggle_control(int(params["target_id"]), state="on")
+                elif skill == "turn_off":
+                    res = rt.toggle_control(int(params["target_id"]), state="off")
                 else:
                     res = {"ok": False, "skill": skill, "message": f"unknown skill {skill}"}
             except Exception as exc:
@@ -480,6 +489,7 @@ def main() -> None:
     ap.add_argument("--max-calls", type=int, default=10)
     ap.add_argument("--npu-cards", default="3,5,6,7")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--resume", action="store_true")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -487,12 +497,69 @@ def main() -> None:
     side_ld = _side_ld_library_path()
     out_root = Path(args.out)
     out_root.mkdir(parents=True, exist_ok=True)
-    task_ids = [int(x) for x in args.tasks.split(",") if x.strip() != ""]
+    if args.tasks.strip().lower() == "all":
+        os.environ.setdefault("LIBERO_CONFIG_PATH", DEFAULT_LIBERO_CONFIG)
+        if DEFAULT_LIBERO_ROOT not in sys.path:
+            sys.path.insert(0, DEFAULT_LIBERO_ROOT)
+        from libero.libero import benchmark as libero_bench
+
+        n_tasks = int(libero_bench.get_benchmark_dict()[args.suite]().n_tasks)
+        task_ids = list(range(n_tasks))
+    else:
+        task_ids = [int(x) for x in args.tasks.split(",") if x.strip() != ""]
     cards = [int(x) for x in args.npu_cards.split(",") if x.strip() != ""]
 
+    def _write_summary(cur_results: List[dict]) -> Path:
+        cur_sorted = sorted(cur_results, key=lambda r: r["task_id"])
+        n_ok = sum(1 for r in cur_sorted if r["success"])
+        p_ok = sum(r.get("pick_succeeded", 0) for r in cur_sorted)
+        p_all = sum(r.get("pick_calls", 0) for r in cur_sorted)
+        pl_ok = sum(r.get("place_succeeded", 0) for r in cur_sorted)
+        pl_all = sum(r.get("place_calls", 0) for r in cur_sorted)
+        summary = {
+            "mode": "route_a",
+            "suite": args.suite,
+            "total": len(cur_sorted),
+            "success": n_ok,
+            "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),
+            "pick_succeeded": p_ok,
+            "pick_calls": p_all,
+            "place_succeeded": pl_ok,
+            "place_calls": pl_all,
+            "results": cur_sorted,
+        }
+        out_f = out_root / f"summary_route_a_{args.suite}.json"
+        out_f.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        return out_f
+
     results: List[dict] = []
+    pending_task_ids: List[int] = []
+    if args.resume:
+        for tid in task_ids:
+            res_path = out_root / f"{args.suite}_t{tid}_i{args.init}" / "result.json"
+            loaded = _read_eval_json(res_path) if res_path.exists() else {}
+            fr = str(loaded.get("failure_reason") or "")
+            if (
+                loaded
+                and "task_id" in loaded
+                and "success" in loaded
+                and "port_exit_" not in fr
+                and "port_start_timeout" not in fr
+            ):
+                results.append(loaded)
+            else:
+                pending_task_ids.append(tid)
+        if results:
+            print(
+                f"[route_a] {args.suite} resume: loaded {len(results)} done, running {len(pending_task_ids)} remaining",
+                flush=True,
+            )
+            _write_summary(results)
+    else:
+        pending_task_ids = list(task_ids)
+
     if args.workers <= 1:
-        for i, tid in enumerate(task_ids):
+        for i, tid in enumerate(pending_task_ids):
             r = run_one_episode(
                 suite=args.suite, task_id=tid, init=args.init,
                 npu_card=cards[i % len(cards)], graspnet_url=args.graspnet_url,
@@ -501,13 +568,14 @@ def main() -> None:
                 out_root=out_root, side_ld=side_ld,
             )
             results.append(r)
+            _write_summary(results)
             print(
                 f"[route_a] {args.suite} t{tid}: success={r['success']} steps={r['steps']} "
                 f"picks={r['pick_succeeded']}/{r['pick_calls']} places={r['place_succeeded']}/{r['place_calls']} "
                 f"wall={r['wall_s']}s | {r['failure_reason'][:90]}",
                 flush=True,
             )
-    else:
+    elif pending_task_ids:
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             futs = [
                 pool.submit(
@@ -518,11 +586,12 @@ def main() -> None:
                     max_steps=args.max_steps, max_calls=args.max_calls,
                     out_root=out_root, side_ld=side_ld,
                 )
-                for i, tid in enumerate(task_ids)
+                for i, tid in enumerate(pending_task_ids)
             ]
             for fut in as_completed(futs):
                 r = fut.result()
                 results.append(r)
+                _write_summary(results)
                 print(
                     f"[route_a] {args.suite} t{r['task_id']}: success={r['success']} steps={r['steps']} "
                     f"picks={r['pick_succeeded']}/{r['pick_calls']} places={r['place_succeeded']}/{r['place_calls']} "
@@ -532,24 +601,11 @@ def main() -> None:
 
     results.sort(key=lambda r: r["task_id"])
     n_ok = sum(1 for r in results if r["success"])
-    p_ok = sum(r["pick_succeeded"] for r in results)
-    p_all = sum(r["pick_calls"] for r in results)
-    pl_ok = sum(r["place_succeeded"] for r in results)
-    pl_all = sum(r["place_calls"] for r in results)
-    summary = {
-        "mode": "route_a",
-        "suite": args.suite,
-        "total": len(results),
-        "success": n_ok,
-        "success_rate": round(n_ok / max(1, len(results)), 4),
-        "pick_succeeded": p_ok,
-        "pick_calls": p_all,
-        "place_succeeded": pl_ok,
-        "place_calls": pl_all,
-        "results": results,
-    }
-    out_file = out_root / f"summary_route_a_{args.suite}.json"
-    out_file.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    p_ok = sum(r.get("pick_succeeded", 0) for r in results)
+    p_all = sum(r.get("pick_calls", 0) for r in results)
+    pl_ok = sum(r.get("place_succeeded", 0) for r in results)
+    pl_all = sum(r.get("place_calls", 0) for r in results)
+    out_file = _write_summary(results)
     print(f"DONE route_a {args.suite}: {n_ok}/{len(results)} (picks {p_ok}/{p_all}, places {pl_ok}/{pl_all}) -> {out_file}", flush=True)
 
 

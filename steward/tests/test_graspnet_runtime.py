@@ -21,6 +21,7 @@ from steward.ego.graspnet_planner import GraspNetClient, R_ST_FROM_CV
 from steward.ego.graspnet_runtime import (
     Direct6DoFPort,
     GraspNetRuntime,
+    _camera_horizontal_axes,
     _estimate_outward_normal_xy,
     _unproject_opencv_cloud,
 )
@@ -375,6 +376,269 @@ def test_flat_object_arms_minor_axis_fallback_after_cgn_misses():
         res = rt.pick(0)
         assert res["ok"] is True, res
         assert res["stats"].get("minor_axis_fallback_armed") is True
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_img_xy_and_relative_place_right():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_obj = np.zeros((64, 64), dtype=bool)
+    m_obj[24:34, 16:26] = True
+    depth_mm[m_obj] = 1000
+    m_plate = np.zeros((64, 64), dtype=bool)
+    m_plate[26:38, 34:46] = True
+    depth_mm[m_plate] = 1050
+
+    _, obj_pts = _unproject_opencv_cloud(depth_mm / 1000.0, 45.0, T_bc, mask=m_obj)
+    obj_c = 0.5 * (np.percentile(obj_pts, 3, axis=0) + np.percentile(obj_pts, 97, axis=0))
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = _tool_down()
+    T_grasp[:3, 3] = obj_c
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_grasp])
+    try:
+        sam = _MockSam3([("pudding", 0.92, m_obj), ("plate", 0.90, m_plate)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["pudding", "plate"])
+        by_lbl = {o["label"]: o for o in obs["objects"]}
+        assert "img_xy" in by_lbl["pudding"] and "img_xy" in by_lbl["plate"]
+        assert by_lbl["pudding"]["img_xy"][0] < by_lbl["plate"]["img_xy"][0]
+
+        pudding_id = by_lbl["pudding"]["id"]
+        plate_id = by_lbl["plate"]["id"]
+        plate_c = rt.objects[plate_id].center.copy()
+        right_xy, _ = _camera_horizontal_axes(T_bc)
+
+        assert rt.pick(pudding_id)["ok"] is True
+        res = rt.place(plate_id, mode="right")
+        assert res["ok"] is True and res["mode"] == "right"
+        assert state["release_tcp"] is not None
+        delta_xy = state["release_tcp"][:2] - plate_c[:2]
+        assert float(np.dot(delta_xy, right_xy)) > 0.06
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_place_on_occupied_surface_shifts_to_free_spot():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_pot = np.zeros((64, 64), dtype=bool)
+    m_pot[16:26, 16:26] = True
+    depth_mm[m_pot] = 1000
+    m_stove = np.zeros((64, 64), dtype=bool)
+    m_stove[28:48, 28:48] = True
+    depth_mm[m_stove] = 1050
+
+    _, pot_pts = _unproject_opencv_cloud(depth_mm / 1000.0, 45.0, T_bc, mask=m_pot)
+    pot_c = 0.5 * (np.percentile(pot_pts, 3, axis=0) + np.percentile(pot_pts, 97, axis=0))
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = _tool_down()
+    T_grasp[:3, 3] = pot_c
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_grasp])
+    try:
+        sam = _MockSam3([("moka pot", 0.90, m_pot), ("stove", 0.88, m_stove)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["moka pot", "stove"])
+        pot_id = next(o["id"] for o in obs["objects"] if o["label"] == "moka pot")
+        stove_id = next(o["id"] for o in obs["objects"] if o["label"] == "stove")
+
+        stove = rt.objects[stove_id]
+        # Make stove wide and place a simulated first moka pot blocking the exact center.
+        gx, gy = np.meshgrid(np.linspace(-0.12, 0.12, 8), np.linspace(-0.12, 0.12, 8))
+        stove_pts = np.column_stack([
+            stove.center[0] + gx.ravel(),
+            stove.center[1] + gy.ravel(),
+            np.full(gx.size, stove.top_z, dtype=np.float64),
+        ])
+        stove.pts_base = stove_pts
+        stove.size = np.array([0.24, 0.24, 0.05], dtype=np.float64)
+        occ_rng = np.random.default_rng(7)
+        occ_pts = np.column_stack([
+            stove.center[0] + occ_rng.uniform(-0.015, 0.015, 40),
+            stove.center[1] + occ_rng.uniform(-0.015, 0.015, 40),
+            stove.top_z + occ_rng.uniform(0.05, 0.12, 40),
+        ])
+        rt.scene_pts_base = np.concatenate([rt.scene_pts_base, stove_pts, occ_pts], axis=0)
+
+        assert rt.pick(pot_id)["ok"] is True
+        res = rt.place(stove_id, mode="on")
+        assert res["ok"] is True
+        assert res["free_spot_shifted"] is True
+        assert float(np.linalg.norm(state["release_tcp"][:2] - stove.center[:2])) > 0.03
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_place_into_rejects_small_handle_and_inserts_horizontally_in_roofed_enclosure():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_mug = np.zeros((64, 64), dtype=bool)
+    m_mug[18:28, 18:28] = True
+    depth_mm[m_mug] = 1000
+    m_handle = np.zeros((64, 64), dtype=bool)
+    m_handle[30:35, 30:38] = True
+    depth_mm[m_handle] = 950
+    m_mw = np.zeros((64, 64), dtype=bool)
+    m_mw[24:46, 36:56] = True
+    depth_mm[m_mw] = 1100
+
+    _, mug_pts = _unproject_opencv_cloud(depth_mm / 1000.0, 45.0, T_bc, mask=m_mug)
+    mug_c = 0.5 * (np.percentile(mug_pts, 3, axis=0) + np.percentile(mug_pts, 97, axis=0))
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = _tool_down()
+    T_grasp[:3, 3] = mug_c
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_grasp])
+    try:
+        sam = _MockSam3([("mug", 0.90, m_mug), ("microwave handle", 0.85, m_handle), ("microwave", 0.88, m_mw)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["mug", "microwave handle", "microwave"])
+        mug_id = next(o["id"] for o in obs["objects"] if o["label"] == "mug")
+        handle_id = next(o["id"] for o in obs["objects"] if o["label"] == "microwave handle")
+        mw_id = next(o["id"] for o in obs["objects"] if o["label"] == "microwave")
+
+        assert rt.pick(mug_id)["ok"] is True
+
+        # Small handle must be rejected while keeping the mug held.
+        rt.objects[handle_id].size = np.array([0.04, 0.08, 0.04], dtype=np.float64)
+        bad_res = rt.place(handle_id, mode="into")
+        assert bad_res["ok"] is False and "handle" in bad_res["message"].lower()
+        assert rt.is_holding() is True
+
+        # Roofed enclosure must approach horizontally from +n_out standoff.
+        mw = rt.objects[mw_id]
+        mw.size = np.array([0.24, 0.28, 0.24], dtype=np.float64)
+        mw.top_z = mw.bottom_z + 0.24
+        n_out = _estimate_outward_normal_xy(mw.pts_base, mw.center, T_bc[:3, 3])
+        rng = np.random.default_rng(11)
+        ceil_pts = np.column_stack([
+            mw.center[0] + rng.uniform(-0.04, 0.04, 30),
+            mw.center[1] + rng.uniform(-0.04, 0.04, 30),
+            np.full(30, mw.bottom_z + 0.20, dtype=np.float64),
+        ])
+        rt.scene_pts_base = np.concatenate([rt.scene_pts_base, ceil_pts], axis=0)
+        state["cmds"].clear()
+
+        ok_res = rt.place(mw_id, mode="into")
+        assert ok_res["ok"] is True
+        assert ok_res["horizontal_insert"] is True
+        tcp_positions = [np.asarray(c["tcp"])[:3, 3] for c in state["cmds"] if "tcp" in c]
+        rel_z = float(state["release_tcp"][2])
+        # At least one approach pose must sit well in front of the enclosure along +n_out near release Z.
+        has_front_standoff = any(
+            float(np.dot(p[:2] - mw.center[:2], n_out[:2])) > 0.12 and abs(float(p[2]) - rel_z) < 0.04
+            for p in tcp_positions
+        )
+        assert has_front_standoff
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_toggle_control_pinch_rotate_and_tangential_sweep():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_knob = np.zeros((64, 64), dtype=bool)
+    m_knob[30:35, 30:35] = True
+    depth_mm[m_knob] = 1000
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _MockSam3([("stove knob", 0.90, m_knob)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["stove knob"])
+        kid = obs["objects"][0]["id"]
+        right_xy, _ = _camera_horizontal_axes(T_bc)
+
+        # Phase A: pinch & rotate when holding.
+        res_on = rt.toggle_control(kid, state="on")
+        assert res_on["ok"] is True and res_on["mode"] == "pinch_rotate"
+        assert res_on["skill"] == "turn_on"
+
+        # Phase B: tangential sweep fallback when knob wasn't pinched; off reverses sweep direction.
+        rt.is_holding = lambda: False
+        state["cmds"].clear()
+        res_sw_on = rt.toggle_control(kid, state="on")
+        assert res_sw_on["ok"] is True and res_sw_on["mode"] == "tangential_sweep"
+        pts_on = [np.asarray(c["tcp"])[:3, 3] for c in state["cmds"] if "tcp" in c]
+        max_on = max(float(np.dot(p[:2] - rt.objects[kid].center[:2], right_xy)) for p in pts_on)
+        min_on = min(float(np.dot(p[:2] - rt.objects[kid].center[:2], right_xy)) for p in pts_on)
+        assert max_on > 0.04 and min_on < -0.03
+
+        state["cmds"].clear()
+        res_sw_off = rt.toggle_control(kid, state="off")
+        assert res_sw_off["ok"] is True and res_sw_off["skill"] == "turn_off"
+        pts_off = [np.asarray(c["tcp"])[:3, 3] for c in state["cmds"] if "tcp" in c]
+        # Verify final low sweep endpoint is on the -right_xy side for turn_off.
+        low_off = [p for p in pts_off if p[2] < rt.objects[kid].top_z + 0.02]
+        assert float(np.dot(low_off[-1][:2] - rt.objects[kid].center[:2], right_xy)) < -0.03
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_pick_relaxed_retry_and_tall_object_geometric_fallback():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_tall = np.zeros((64, 64), dtype=bool)
+    m_tall[26:38, 28:36] = True
+    depth_mm[m_tall] = 1000
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, _state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _MockSam3([("box", 0.85, m_tall)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["box"])
+        assert len(obs["objects"]) == 1
+        rt.objects[0].size = np.array([0.06, 0.07, 0.08], dtype=np.float64)
+        res = rt.pick(0)
+        assert res["ok"] is True, res
+        assert res["stats"].get("geometric_fallback") is True
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
