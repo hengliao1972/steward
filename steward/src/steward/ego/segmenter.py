@@ -180,16 +180,21 @@ def load_config(path: Path = DEFAULT_PATH) -> SegmenterConfig:
     return config
 
 
+def _raw_options(raw_prompts: list[dict], threshold: float) -> str:
+    """The ``options`` field for text, box, or point prompts on ``/api/segment``."""
+    return json.dumps({
+        "prompts": raw_prompts,
+        "threshold": float(threshold),
+        "outputs": ["prompt", "scores"],
+    })
+
+
 def _options(prompts: list[str], threshold: float) -> str:
     """The ``options`` field of a ``/api/segment`` request.
 
     Always asks for ``prompt`` and ``scores`` alongside the service's default masks (matching
     upstream's default; ``STEWARD_SAM_OUTPUTS_FIX`` is retained as a no-op opt-in alias)."""
-    return json.dumps({
-        "prompts": [{"text": p} for p in prompts],
-        "threshold": threshold,
-        "outputs": ["prompt", "scores"],
-    })
+    return _raw_options([{"text": p} for p in prompts], threshold)
 
 
 class _NotTheService(Exception):
@@ -367,16 +372,55 @@ class Sam3Client:
         self._probe_urls()
         self._probed_at = time.monotonic()
 
-    def _segment_once(self, png: bytes, prompts: list[str], threshold: float) -> list[tuple[str, float, np.ndarray]]:
-        """Every detection as ``(prompt, score, mask)``, the mask a boolean array of the image's size.
+    def segment_box(
+        self,
+        png: bytes,
+        box_xyxy: Sequence[float],
+        label: str = "target",
+        threshold: float = 0.25,
+    ) -> list[tuple[str, float, np.ndarray]]:
+        """Promptable segmentation from a single ``[x1, y1, x2, y2]`` pixel box."""
+        x1, y1, x2, y2 = (float(v) for v in box_xyxy)
+        return self._segment_raw_once(png, [{"boxes": [[x1, y1, x2, y2]]}], threshold, default_label=label)
 
-        Request prompt and score metadata alongside the service's default masks. Connection failures
-        and non-service replies try the next URL, starting with the last URL whose reply decoded
-        successfully. Service errors and invalid replies raise ``SegmenterError``."""
+    def segment_point(
+        self,
+        png: bytes,
+        u: float,
+        v: float,
+        label: str = "target",
+        neg_points: Optional[Sequence[tuple[float, float]]] = None,
+        threshold: float = 0.25,
+    ) -> list[tuple[str, float, np.ndarray]]:
+        """Promptable segmentation from a foreground pixel ``(u, v)`` and optional negative points."""
+        pts = [[float(u), float(v)]]
+        lbs = [1]
+        if neg_points:
+            for nu, nv in neg_points:
+                pts.append([float(nu), float(nv)])
+                lbs.append(0)
+        return self._segment_raw_once(png, [{"points": pts, "labels": lbs}], threshold, default_label=label)
+
+    def _segment_once(self, png: bytes, prompts: list[str], threshold: float) -> list[tuple[str, float, np.ndarray]]:
+        """Every detection as ``(prompt, score, mask)``, the mask a boolean array of the image's size."""
+        return self._segment_raw_once(png, [{"text": p} for p in prompts], threshold, default_label="target")
+
+    def _segment_raw_once(
+        self,
+        png: bytes,
+        raw_prompts: list[dict],
+        threshold: float,
+        *,
+        default_label: str = "target",
+    ) -> list[tuple[str, float, np.ndarray]]:
+        """Send text, box, or point prompts via ``POST /api/segment`` with URL failover.
+
+        Connection failures and non-service replies try the next URL, starting with the last URL
+        whose reply decoded successfully. Service errors and invalid replies raise ``SegmenterError``."""
         if self._probe_pending and not self.pinned:
             self._probe_urls()
         boundary = uuid.uuid4().hex
-        options = _options(prompts, threshold)
+        options = _raw_options(raw_prompts, threshold)
         body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"frame.png\"\r\n"
                 f"Content-Type: image/png\r\n\r\n").encode() + png + \
                (f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"options\"\r\n\r\n{options}\r\n"
@@ -418,8 +462,11 @@ class Sam3Client:
         except ValueError as exc:
             raise SegmenterError(f"{self.service.name}: malformed reply ({exc})") from None
         try:
-            detections = [(r["prompt"]["text"], float(score), _decode_mask(png_b64))
-                          for r in reply["results"] for score, png_b64 in zip(r["scores"], r["masks"], strict=True)]
+            detections = [
+                (str((r.get("prompt") or {}).get("text") or default_label), float(score), _decode_mask(png_b64))
+                for r in reply["results"]
+                for score, png_b64 in zip(r["scores"], r["masks"], strict=True)
+            ]
         except (KeyError, TypeError, ValueError) as exc:
             raise SegmenterError(f"{self.service.name}: malformed reply ({type(exc).__name__}: {exc})") from None
         if chosen is not None:

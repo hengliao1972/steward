@@ -24,6 +24,7 @@ from steward.ego.graspnet_runtime import (
     _camera_horizontal_axes,
     _estimate_outward_normal_xy,
     _unproject_opencv_cloud,
+    render_coord_grid,
     render_som_image,
 )
 from steward.math3d import matrix_from_quat
@@ -1356,4 +1357,227 @@ def test_toggle_control_rejects_oversized_stove_body():
         assert len(state["cmds"]) == 0
     finally:
         bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_render_coord_grid_scales_128px_to_384px():
+    rgb = np.full((128, 128, 3), 120, dtype=np.uint8)
+    grid = render_coord_grid(rgb, (), min_side=384)
+    assert grid.shape == (384, 384, 3)
+    assert grid.dtype == np.uint8
+    # Grid lines and numeric ticks must differ from uniform flat grey background.
+    assert not np.all(grid == 120)
+
+
+def test_vlm_box_point_cascade_recovers_missed_128px_object_and_rejects_floor_slice():
+    from PIL import Image
+
+    class _PromptableMockSam:
+        def __init__(self):
+            self.box_calls = 0
+
+        def segment(self, png: bytes, prompts: list[str], threshold: float):
+            return []  # Text segmentation completely misses 128px dark bowl!
+
+        def segment_box(self, png: bytes, box_xyxy, label: str = "target", threshold: float = 0.25):
+            self.box_calls += 1
+            arr = np.asarray(Image.open(io.BytesIO(png)))
+            h, w = arr.shape[:2]
+            m = np.zeros((h, w), dtype=bool)
+            if label == "black bowl":
+                # Valid compact bowl mask in the center of the upscaled frame.
+                m[int(0.42 * h) : int(0.58 * h), int(0.42 * w) : int(0.58 * w)] = True
+                return [(label, 0.78, m)]
+            # Wide thin tabletop/floor slice covering middle horizontal band at constant depth.
+            m[int(0.60 * h) : int(0.75 * h), int(0.05 * w) : int(0.95 * w)] = True
+            return [(label, 0.85, m)]
+
+        def segment_point(self, png: bytes, u: float, v: float, label: str = "target", neg_points=None, threshold: float = 0.25):
+            return []
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+    # True horizontal plane at z = 0.0m in world frame (constant depth on tilted camera is NOT horizontal!).
+    f_px = (128 / 2.0) / math.tan(math.radians(45.0) / 2.0)
+    yy, xx = np.mgrid[0:128, 0:128]
+    dirs_cv = np.stack([(xx - 63.5) / f_px, (yy - 63.5) / f_px, np.ones_like(xx)], axis=-1)
+    dirs_w = dirs_cv @ T_bc[:3, :3].T
+    t_hit = np.where(dirs_w[..., 2] < -1e-4, -float(T_bc[2, 3]) / dirs_w[..., 2], 2.5)
+    t_hit = np.clip(t_hit, 0.2, 3.0)
+    depth_mm = np.round(t_hit * 1000.0).astype(np.uint16)
+    # Center bowl rises 6cm above the horizontal plane.
+    depth_mm[53:74, 53:74] = np.maximum(300, depth_mm[53:74, 53:74] - 60)
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.35]
+
+    bot_srv, bot_url, _state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _PromptableMockSam()
+        rt = GraspNetRuntime(
+            Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url),
+            enable_dual_view=False, sam_min_px=512, som_min_px=384,
+        )
+        obs = rt.observe(["black bowl"])
+        assert len(obs["objects"]) == 0  # text missed it completely
+
+        gr = rt.ground_vlm_targets(
+            [
+                {"label": "black bowl", "box_1000": [400, 400, 600, 600], "point_1000": [500, 500]},
+                {"label": "table_noise", "box_1000": [50, 600, 950, 750], "point_1000": [500, 675]},
+            ],
+            camera="agentview",
+        )
+        assert sam.box_calls >= 2
+        assert gr["ok"] is True
+        assert gr["n_added"] == 1
+        assert gr["total_objs"] == 1
+        labels = [o.label for o in rt.objects.values()]
+        assert labels == ["black bowl"]
+        assert len(gr["failed_points_1000"]) == 1  # rejected floor slice reported!
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_inspect_wrist_compensates_camera_offset_fuses_incrementally_and_enforces_caps():
+    # Set up live wrist camera mounted +0.05m ahead of TCP along TCP +X (base +Y for _tool_down).
+    cam_off_tcp = np.array([0.05, 0.0, 0.0], dtype=np.float64)
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_pri = np.full((64, 64), 2500, dtype=np.uint16)
+    m_pri = np.zeros((64, 64), dtype=bool)
+    m_pri[26:36, 12:22] = True
+    depth_pri[m_pri] = 1000
+
+    depth_wri = np.full((64, 64), 1200, dtype=np.uint16)
+    m_wri = np.zeros((64, 64), dtype=bool)
+    m_wri[26:38, 26:38] = True
+    depth_wri[m_wri] = 250
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.35]
+
+    state = {"T": T_init.copy(), "closed": False, "gap": 0.08, "t": 0.0, "cmds": []}
+
+    def _wrist_T_from_tcp(T_tcp: np.ndarray) -> np.ndarray:
+        Tw = np.eye(4, dtype=np.float64)
+        Tw[:3, :3] = T_tcp[:3, :3]
+        Tw[:3, 3] = T_tcp[:3, 3] + T_tcp[:3, :3] @ cam_off_tcp
+        return Tw
+
+    class DynamicWristHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, data, ctype="application/json"):
+            raw = data if isinstance(data, bytes) else json.dumps(data).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _proprio(self):
+            hg = state["gap"] * 0.5
+            return {
+                "stamp": state["t"], "episode": "mock-insp", "joints": {},
+                "gripper": {"state": "closed" if state["closed"] else "open", "holding": None, "fingerQpos": [hg, -hg]},
+                "tcp": state["T"].tolist(), "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
+            }
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path == "/identity":
+                return self._send(200, {"robotId": "r1", "embodiment": "libero-mounted-panda"})
+            if path == "/sensors/proprioception":
+                return self._send(200, self._proprio())
+            if path == "/sensors/kinematics":
+                Tw = _wrist_T_from_tcp(state["T"])
+                return self._send(200, {
+                    "stamp": state["t"], "reference_camera": "agentview",
+                    "views": {
+                        "agentview": {"camera_to_base": T_bc_pri.tolist(), "fovy": 45.0, "width": 64, "height": 64},
+                        "robot0_eye_in_hand": {"camera_to_base": Tw.tolist(), "fovy": 60.0, "width": 64, "height": 64},
+                    },
+                })
+            if path == "/sensors/rgbd":
+                qs = parse_qs(urlparse(self.path).query)
+                cam = (qs.get("camera") or ["agentview"])[0]
+                c_rgb = np.full((64, 64, 3), 120 if cam == "robot0_eye_in_hand" else 160, dtype=np.uint8)
+                c_dep = depth_wri if cam == "robot0_eye_in_hand" else depth_pri
+                c_fov = 60.0 if cam == "robot0_eye_in_hand" else 45.0
+                buf = io.BytesIO()
+                np.savez_compressed(buf, camera=np.array(cam), rgb=c_rgb, depth=c_dep, fovy=np.float32(c_fov), header=np.array(json.dumps(self._proprio())))
+                return self._send(200, buf.getvalue(), "application/octet-stream")
+            return self._send(404, {"error": path})
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if path == "/command":
+                state["cmds"].append(body)
+                if "tcp" in body:
+                    state["T"] = np.asarray(body["tcp"], dtype=np.float64).reshape(4, 4)
+                return self._send(200, {"ok": True, "t": state["t"]})
+            if path == "/ik":
+                chains = body.get("chains") or []
+                return self._send(200, {"results": [[{"reachable": True, "manipulability": 0.08, "joint_margin": 0.25} for _ in ch] for ch in chains]})
+            if path == "/clock/wait":
+                state["t"] += 0.05
+                return self._send(200, {"t": state["t"]})
+            return self._send(404, {"error": path})
+
+    srv = HTTPServer(("127.0.0.1", 0), DynamicWristHandler)
+    bot_url = f"http://127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _PerViewMockSam3([("plate", 0.90, m_pri)], [("stove_dial", 0.88, m_wri)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url), enable_dual_view=True, max_wrist_inspects=2)
+        obs = rt.observe(["plate"])
+        assert len(obs["objects"]) == 1
+        plate_id = obs["objects"][0]["id"]
+
+        # Put a real surface depth at center pixel (500, 500) so point_1000 backprojects to [0.54, 0.0, 0.07].
+        depth_pri[30:34, 30:34] = 1000
+        rt._last_primary_depth = depth_pri / 1000.0
+        _, ctr_pt = _unproject_opencv_cloud(rt._last_primary_depth, 45.0, T_bc_pri, mask=np.pad(np.ones((1, 1), bool), ((31, 32), (31, 32))))
+        p_tgt = ctr_pt[0]
+
+        res1 = rt.inspect_wrist(point_1000=[500, 500], prompts=["stove_dial"])
+        assert res1["ok"] is True, res1
+        # Live offset compensation: wrist camera (NOT TCP!) must be centered above p_tgt.
+        Tw_after = _wrist_T_from_tcp(state["T"])
+        assert float(np.linalg.norm(Tw_after[:2, 3] - p_tgt[:2])) < 0.025, (Tw_after[:2, 3], p_tgt[:2])
+        # Existing plate must NOT be wiped when stove_dial is added incrementally.
+        assert plate_id in rt.objects
+        assert any(o.label == "stove_dial" for o in rt.objects.values())
+
+        # Duplicate region (< 0.12m) must be rejected.
+        res_dup = rt.inspect_wrist(point_1000=[500, 500], prompts=["stove_dial"])
+        assert res_dup["ok"] is False and "already inspected" in res_dup["message"]
+
+        # Distant region succeeds (2nd/2 inspect), then 3rd hits budget cap.
+        depth_pri[20:24, 48:52] = 1000
+        rt._last_primary_depth = depth_pri / 1000.0
+        res2 = rt.inspect_wrist(point_1000=[780, 340], prompts=["stove_dial"])
+        assert res2["ok"] is True, res2
+        res3 = rt.inspect_wrist(point_1000=[200, 700], prompts=["stove_dial"])
+        assert res3["ok"] is False and "budget" in res3["message"]
+
+        # Holding check rejects inspect while holding.
+        state["closed"] = True
+        state["gap"] = 0.032
+        res_hold = rt.inspect_wrist(point_1000=[200, 700], prompts=["stove_dial"])
+        assert res_hold["ok"] is False and "holding" in res_hold["message"]
+    finally:
+        srv.shutdown()
         cgn_srv.shutdown()

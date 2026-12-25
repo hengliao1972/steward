@@ -227,18 +227,36 @@ class _RetryingSamClient:
     def __init__(self, inner: Any):
         self._inner = inner
 
-    def segment(self, png_bytes: bytes, prompts: Sequence[str], threshold: float):
+    def _call_retry(self, fn_name: str, *args, **kwargs):
+        fn = getattr(self._inner, fn_name)
         for attempt, delay in enumerate((0.0, 1.5, 3.0)):
             if delay > 0.0:
                 time.sleep(delay)
             try:
-                return self._inner.segment(png_bytes, prompts, threshold)
+                return fn(*args, **kwargs)
             except Exception as exc:
                 msg = str(exc)
                 transient = any(t in msg for t in ("502", "503", "504", "timed out", "Timeout", "Bad Gateway"))
                 if transient and attempt < 2:
                     continue
                 raise
+
+    def segment(self, png_bytes: bytes, prompts: Sequence[str], threshold: float):
+        return self._call_retry("segment", png_bytes, prompts, threshold)
+
+    def segment_box(self, png_bytes: bytes, box_xyxy: Sequence[float], label: str = "target", threshold: float = 0.25):
+        return self._call_retry("segment_box", png_bytes, box_xyxy, label=label, threshold=threshold)
+
+    def segment_point(
+        self,
+        png_bytes: bytes,
+        u: float,
+        v: float,
+        label: str = "target",
+        neg_points: Optional[Sequence[Tuple[float, float]]] = None,
+        threshold: float = 0.25,
+    ):
+        return self._call_retry("segment_point", png_bytes, u, v, label=label, neg_points=neg_points, threshold=threshold)
 
 
 def _make_sam_client(sam3_url: str):
@@ -287,6 +305,52 @@ def _propose_prompts(instruction: str, rgb: np.ndarray, wrist_rgb: Optional[np.n
     return list(dict.fromkeys(out))[:14]
 
 
+def _vlm_ground_missing_objects(
+    instruction: str,
+    rgb: np.ndarray,
+    coord_grid: np.ndarray,
+    existing_objs: Sequence[dict],
+    *,
+    view_label: str = "agentview",
+) -> List[dict]:
+    """Ask VLM to locate missed task-relevant objects on a normalized ``0..1000`` grid."""
+    img_show = rgb
+    if max(rgb.shape[:2]) < 384:
+        sc = 384.0 / float(max(rgb.shape[:2]))
+        img_show = np.asarray(
+            Image.fromarray(np.asarray(rgb, dtype=np.uint8)).resize(
+                (max(1, int(round(rgb.shape[1] * sc))), max(1, int(round(rgb.shape[0] * sc)))),
+                Image.BILINEAR,
+            ),
+            dtype=np.uint8,
+        )
+    sys_p = (
+        "You are a precise robotic visual grounding expert. Reply ONLY with strict JSON.\n"
+        "You are given two images: a clean RGB view and the same view with a normalized 0..1000 coordinate grid "
+        "(x: left=0..right=1000, y: top=0..bottom=1000). Existing colored boxes show already-segmented objects.\n"
+        "Locate every task-relevant object, bowl, box, mug, drawer handle, stove knob/button, shelf, or destination "
+        "needed for the instruction that is MISSING a box (do NOT duplicate already-boxed objects).\n"
+        "Return tight normalized boxes \"box_1000\": [x1, y1, x2, y2] and an interior point \"point_1000\": [u, v] "
+        "ON the visible object surface (not empty tabletop).\n"
+        "Output STRICT JSON: {\"objects\": [{\"label\": \"...\", \"box_1000\": [x1,y1,x2,y2], \"point_1000\": [u,v]}]}"
+    )
+    user_t = json.dumps(
+        {
+            "task": instruction,
+            "already_detected": [{"id": o.get("id"), "label": o.get("label"), "img_xy": o.get("img_xy")} for o in existing_objs],
+        },
+        ensure_ascii=False,
+    )
+    res = _call_deepseek_vision_json(sys_p, user_t, [(view_label, img_show), ("coord_grid_1000", coord_grid)])
+    out: List[dict] = []
+    for it in (res.get("objects") or []):
+        if isinstance(it, dict) and (it.get("box_1000") or it.get("point_1000")):
+            lbl = str(it.get("label") or it.get("query") or "object").strip()
+            if lbl:
+                out.append({"label": lbl, "box_1000": it.get("box_1000"), "point_1000": it.get("point_1000")})
+    return out[:6]
+
+
 def _choose_skill(
     instruction: str,
     som_rgb: np.ndarray,
@@ -315,6 +379,8 @@ def _choose_skill(
         "- turn_on: {\"target_id\": INT}  (for stove knobs/dials/switches)\n"
         "- turn_off: {\"target_id\": INT}  (for stove knobs/dials/switches)\n"
         "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
+        "- inspect: {\"target_id\": INT, \"prompts\": [...]} or {\"point_1000\": [u, v], \"prompts\": [...]}  "
+        "(fly wrist camera close above a blurry/missing area or knob to inspect fine details; u,v in 0..1000 matching img_xy*1000; max 2 per episode)\n"
         "- done: {\"reason\": \"...\"}\n"
         "Use agentview_som and each object's img_xy ([x_left_to_right, y_top_to_bottom] in 0..1) to resolve left/right "
         "and front/back accurately (smaller x is farther left, larger x is farther right).\n"
@@ -456,7 +522,7 @@ def run_one_episode(
         rec["lang"] = instruction
 
         from steward.ego.graspnet_planner import GraspNetClient
-        from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime
+        from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime, render_coord_grid
 
         rt = GraspNetRuntime(
             Direct6DoFPort(f"http://127.0.0.1:{port}"),
@@ -478,7 +544,44 @@ def run_one_episode(
         prompts = _propose_prompts(instruction, cap0["rgb"], wrist_rgb=cap0_w_rgb)
         rec["prompts"] = prompts
         obs = rt.observe(prompts)
-        Image.fromarray(obs["som_rgb"]).save(ep_dir / "som_0.png")
+        def _wri_ground_cb(w_rgb: np.ndarray, w_grid: np.ndarray) -> List[dict]:
+            return _vlm_ground_missing_objects(
+                instruction, w_rgb, w_grid, [], view_label="wrist_closeup"
+            )
+
+        # Automatic Tier 2 (VLM 0..1000 + SAM box/point cascade) & Tier 3 (wrist close-up) on sparse init.
+        sparse_thr = 5 if img_size <= 256 else 4
+        if len(obs["objects"]) < sparse_thr and rt.last_rgb is not None:
+            try:
+                cg0 = render_coord_grid(rt.last_rgb, list(rt.objects.values()), min_side=384)
+                grounded = _vlm_ground_missing_objects(
+                    instruction, rt.last_rgb, cg0, [o.to_summary() for o in rt.objects.values()]
+                )
+                if grounded:
+                    gr = rt.ground_vlm_targets(grounded, camera=rt.primary_camera)
+                    print(
+                        f"  [route_a] {suite} t{task_id} tier2_ground {len(grounded)} items -> "
+                        f"+{gr['n_added']} ~{gr['n_updated']} total={gr['total_objs']} failed={len(gr['failed_points_1000'])}",
+                        flush=True,
+                    )
+                    if enable_dual_view and (gr["total_objs"] == 0 or gr["failed_points_1000"]):
+                        fp = gr["failed_points_1000"][0] if gr["failed_points_1000"] else (grounded[0].get("point_1000") or [500, 500])
+                        ir = rt.inspect_wrist(point_1000=fp, prompts=prompts, vlm_ground_fn=_wri_ground_cb)
+                        print(f"  [route_a] {suite} t{task_id} tier3_auto_inspect -> ok={ir['ok']} {ir['message']}", flush=True)
+                elif enable_dual_view and len(rt.objects) == 0:
+                    ir = rt.inspect_wrist(point_1000=[500, 500], prompts=prompts, vlm_ground_fn=_wri_ground_cb)
+                    print(f"  [route_a] {suite} t{task_id} tier3_auto_inspect -> ok={ir['ok']} {ir['message']}", flush=True)
+                obs = {
+                    "objects": [o.to_summary() for o in rt.objects.values()],
+                    "som_rgb": rt.last_som_rgb,
+                    "wrist_som_rgb": rt.last_wrist_som_rgb,
+                    "crop_grid_rgb": rt.last_crop_grid_rgb,
+                }
+            except Exception as exc:
+                print(f"  [route_a] {suite} t{task_id} tier2/3 init warn: {str(exc)[:140]}", flush=True)
+
+        if obs.get("som_rgb") is not None:
+            Image.fromarray(obs["som_rgb"]).save(ep_dir / "som_0.png")
         if obs.get("wrist_som_rgb") is not None:
             Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / "wrist_som_0.png")
         if obs.get("crop_grid_rgb") is not None:
@@ -543,6 +646,34 @@ def run_one_episode(
                 )
                 continue
 
+            if skill == "inspect":
+                tid_arg = int(params["target_id"]) if params.get("target_id") is not None else None
+                pt_arg = params.get("point_1000")
+                p_arg = params.get("prompts") or rt.last_prompts
+                try:
+                    ir = rt.inspect_wrist(
+                        target_id=tid_arg, point_1000=pt_arg, prompts=p_arg, vlm_ground_fn=_wri_ground_cb
+                    )
+                except Exception as exc:
+                    ir = {"ok": False, "skill": "inspect", "message": str(exc)[:180]}
+                if rt.last_som_rgb is not None:
+                    Image.fromarray(rt.last_som_rgb).save(ep_dir / f"som_{idx+1}.png")
+                if rt.last_wrist_som_rgb is not None:
+                    Image.fromarray(rt.last_wrist_som_rgb).save(ep_dir / f"wrist_som_{idx+1}.png")
+                entry = {
+                    "skill": "inspect",
+                    "params": params,
+                    "ok": bool(ir.get("ok")),
+                    "message": str(ir.get("message") or "")[:200],
+                }
+                history.append(entry)
+                rec["skill_trace"].append(entry)
+                print(
+                    f"  [route_a] {suite} t{task_id} #{idx} inspect({params}) -> ok={entry['ok']} {entry['message'][:110]}",
+                    flush=True,
+                )
+                continue
+
             try:
                 if skill == "pick":
                     rec["pick_calls"] += 1
@@ -602,6 +733,30 @@ def run_one_episode(
             ev_mid = _read_eval_json(ep_dir / "eval.json")
             if ev_mid.get("success") or int(ev_mid.get("steps", 0)) >= max_steps:
                 break
+
+            # Auto-inspect oversized stove rejections to recover tiny knobs via close-up wrist view.
+            if (
+                skill in ("turn_on", "turn_off", "press")
+                and (not entry["ok"])
+                and "too wide" in entry["message"].lower()
+                and enable_dual_view
+                and len(rt._wrist_inspect_pts) < rt.max_wrist_inspects
+            ):
+                try:
+                    ir = rt.inspect_wrist(
+                        target_id=int(params["target_id"]),
+                        prompts=["stove knob", "black knob", "knob", "dial", "switch", "button"],
+                        vlm_ground_fn=_wri_ground_cb,
+                    )
+                    if rt.last_som_rgb is not None:
+                        Image.fromarray(rt.last_som_rgb).save(ep_dir / f"som_{idx+1}.png")
+                    if rt.last_wrist_som_rgb is not None:
+                        Image.fromarray(rt.last_wrist_som_rgb).save(ep_dir / f"wrist_som_{idx+1}.png")
+                    history.append({"skill": "auto_inspect_knob", "ok": bool(ir.get("ok")), "message": str(ir.get("message") or "")[:180]})
+                    print(f"  [route_a] {suite} t{task_id} #{idx} auto_inspect_knob -> ok={ir.get('ok')} {ir.get('message')}", flush=True)
+                    continue
+                except Exception:
+                    pass
 
             # Refresh SoM view after action so VLM sees updated object positions.
             obs = rt.observe(rt.last_prompts)

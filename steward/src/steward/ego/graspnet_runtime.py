@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -472,6 +472,77 @@ class TrackedObj:
         }
 
 
+def _is_floor_slice(o_pts: np.ndarray, scene_pts_base: Optional[np.ndarray]) -> bool:
+    """Reject wide, ultra-thin bare floor/tabletop slices accidentally segmented by box/point prompts."""
+    pts = np.asarray(o_pts, dtype=np.float64).reshape(-1, 3)
+    if pts.shape[0] < 10:
+        return False
+    bmin = np.percentile(pts, 3, axis=0)
+    bmax = np.percentile(pts, 97, axis=0)
+    size = bmax - bmin
+    if float(size[2]) >= 0.012 or float(max(size[0], size[1])) <= 0.20:
+        return False
+    if scene_pts_base is not None and scene_pts_base.shape[0] >= 50:
+        floor_z = float(np.percentile(scene_pts_base[:, 2], 25))
+        return bool(float(bmax[2]) <= floor_z + 0.015)
+    return True
+
+
+def _resize_mask_to(mask: np.ndarray, shape_hw: Tuple[int, int]) -> Optional[np.ndarray]:
+    m_arr = np.asarray(mask, dtype=bool)
+    if m_arr.ndim != 2 or m_arr.size == 0:
+        return None
+    if m_arr.shape == shape_hw:
+        return m_arr
+    m_img = Image.fromarray(m_arr.astype(np.uint8) * 255).resize((shape_hw[1], shape_hw[0]), Image.NEAREST)
+    return np.asarray(m_img, dtype=np.uint8) > 127
+
+
+def render_coord_grid(
+    rgb: np.ndarray,
+    objs: Sequence[TrackedObj] = (),
+    *,
+    min_side: int = 384,
+) -> np.ndarray:
+    """Render normalized ``0..1000`` coordinate grid overlay for VLM coarse box/point grounding."""
+    img = Image.fromarray(np.asarray(rgb, dtype=np.uint8).copy())
+    h0, w0 = img.height, img.width
+    scale = 1.0
+    if int(min_side) > 0 and max(h0, w0) > 0 and max(h0, w0) < int(min_side):
+        scale = float(min_side) / float(max(h0, w0))
+        img = img.resize(
+            (max(1, int(round(w0 * scale))), max(1, int(round(h0 * scale)))),
+            Image.BILINEAR,
+        )
+    draw = ImageDraw.Draw(img)
+    w, h = img.width, img.height
+    for tick in range(0, 1000, 100):
+        x = int(round(w * tick / 1000.0))
+        y = int(round(h * tick / 1000.0))
+        if tick > 0:
+            draw.line([(x, 0), (x, h - 1)], fill=(210, 210, 210), width=1)
+            draw.line([(0, y), (w - 1, y)], fill=(210, 210, 210), width=1)
+        draw.rectangle([x + 1, 1, x + 24, 12], fill=(20, 20, 20))
+        draw.text((x + 2, 1), str(tick), fill=(255, 235, 90))
+        if tick > 0:
+            draw.rectangle([1, y + 1, 24, y + 12], fill=(20, 20, 20))
+            draw.text((2, y + 1), str(tick), fill=(255, 235, 90))
+    for o in objs:
+        if not o.has_primary_box:
+            continue
+        x0, y0, x1, y1 = o.box_xyxy
+        if scale != 1.0:
+            x0, y0, x1, y1 = (
+                int(round(x0 * scale)),
+                int(round(y0 * scale)),
+                int(round(x1 * scale)),
+                int(round(y1 * scale)),
+            )
+        col = _SOM_PALETTE[o.id % len(_SOM_PALETTE)]
+        draw.rectangle([x0, y0, x1, y1], outline=col, width=1)
+    return np.asarray(img, dtype=np.uint8)
+
+
 def render_som_image(
     rgb: np.ndarray,
     objs: Sequence[TrackedObj],
@@ -864,6 +935,7 @@ class GraspNetRuntime:
         embodiment: Optional[EmbodimentSpec] = None,
         som_min_px: int = 0,
         sam_min_px: int = 0,
+        max_wrist_inspects: int = 2,
     ):
         self.port = port
         self.sam_client = sam_client
@@ -873,6 +945,7 @@ class GraspNetRuntime:
         self.sam_threshold = float(sam_threshold)
         self.som_min_px = int(som_min_px)
         self.sam_min_px = int(sam_min_px)
+        self.max_wrist_inspects = int(max_wrist_inspects)
         self.embodiment = embodiment or DEFAULT_EMBODIMENT
         if embodiment is not None:
             self.ws_x_range = (float(embodiment.ws_x_range[0]), float(embodiment.ws_x_range[1]))
@@ -904,6 +977,10 @@ class GraspNetRuntime:
         self.held_size: Optional[np.ndarray] = None
         self.held_obj_offset_tcp: Optional[np.ndarray] = None
         self._last_gripper_closed: bool = False
+        self._wrist_inspect_pts: List[np.ndarray] = []
+        self._last_primary_depth: Optional[np.ndarray] = None
+        self._last_primary_fovy: float = 45.0
+        self._last_wrist_cap: Optional[dict] = None
 
     def capture_raw(self, camera: Optional[str] = None, *, kin: Optional[dict] = None) -> dict:
         cam = camera or self.primary_camera
@@ -975,6 +1052,8 @@ class GraspNetRuntime:
         cap_pri = self.capture_raw(self.primary_camera, kin=kin)
         rgb, depth, fovy, T_bc = cap_pri["rgb"], cap_pri["depth"], cap_pri["fovy"], cap_pri["T_base_cam_cv"]
         h, w = rgb.shape[:2]
+        self._last_primary_depth = depth
+        self._last_primary_fovy = float(fovy)
 
         cap_wri: Optional[dict] = None
         if self.enable_dual_view and self.wrist_camera and self.wrist_camera in (kin.get("views") or {}):
@@ -982,6 +1061,7 @@ class GraspNetRuntime:
                 cap_wri = self.capture_raw(self.wrist_camera, kin=kin)
             except Exception:
                 cap_wri = None
+        self._last_wrist_cap = cap_wri
 
         tcp_T = self.port.tcp_pose(cap_pri["header"])
         if self._home_tcp is None:
@@ -1425,6 +1505,568 @@ class GraspNetRuntime:
             "wrist_som_rgb": self.last_wrist_som_rgb,
             "crop_grid_rgb": self.last_crop_grid_rgb,
             "dual_view": bool(cap_wri is not None),
+        }
+
+    def _sam_png_with_scale(self, arr: np.ndarray) -> Tuple[bytes, float]:
+        ah, aw = arr.shape[:2]
+        if self.sam_min_px > 0 and max(ah, aw) > 0 and max(ah, aw) < self.sam_min_px:
+            sc = float(self.sam_min_px) / float(max(ah, aw))
+            up = Image.fromarray(np.asarray(arr, dtype=np.uint8)).resize(
+                (max(1, int(round(aw * sc))), max(1, int(round(ah * sc)))),
+                Image.BILINEAR,
+            )
+            return _png_bytes(np.asarray(up, dtype=np.uint8)), sc
+        return _png_bytes(arr), 1.0
+
+    def _segment_box_point_cascade(
+        self,
+        rgb: np.ndarray,
+        box_1000: Optional[Sequence[float]],
+        point_1000: Optional[Sequence[float]],
+        label: str,
+        threshold: float = 0.22,
+    ) -> List[Tuple[str, float, np.ndarray]]:
+        """3-tier promptable SAM 3.1 cascade: full-frame box -> point -> zoomed 256x256 crop."""
+        has_box_fn = callable(getattr(self.sam_client, "segment_box", None))
+        has_pt_fn = callable(getattr(self.sam_client, "segment_point", None))
+        if not (has_box_fn or has_pt_fn):
+            return []
+        h, w = rgb.shape[:2]
+        min_mask_px = max(6, int(round(16.0 * (h * w) / (512.0 * 512.0))))
+        max_mask_px = int(0.45 * h * w)
+        png_full, scale = self._sam_png_with_scale(rgb)
+        sw, sh = max(1.0, w * scale), max(1.0, h * scale)
+
+        box_px: Optional[Tuple[float, float, float, float]] = None
+        if box_1000 is not None and len(box_1000) == 4:
+            x1, y1, x2, y2 = (float(np.clip(v, 0.0, 1000.0)) for v in box_1000)
+            if x2 > x1 + 4.0 and y2 > y1 + 4.0:
+                box_px = (x1 / 1000.0 * sw, y1 / 1000.0 * sh, x2 / 1000.0 * sw, y2 / 1000.0 * sh)
+        pt_px: Optional[Tuple[float, float]] = None
+        if point_1000 is not None and len(point_1000) == 2:
+            pu, pv = (float(np.clip(v, 0.0, 1000.0)) for v in point_1000)
+            pt_px = (pu / 1000.0 * sw, pv / 1000.0 * sh)
+        elif box_px is not None:
+            pt_px = (0.5 * (box_px[0] + box_px[2]), 0.5 * (box_px[1] + box_px[3]))
+
+        def _filter_dets(dets_in: Sequence[Any]) -> List[Tuple[str, float, np.ndarray]]:
+            kept: List[Tuple[str, float, np.ndarray]] = []
+            for d in dets_in:
+                try:
+                    _dl, dsc, dm = d[0], float(d[1]), d[2]
+                except Exception:
+                    continue
+                m_nat = _resize_mask_to(dm, (h, w))
+                if m_nat is None:
+                    continue
+                area = int(np.count_nonzero(m_nat))
+                if min_mask_px <= area <= max_mask_px:
+                    kept.append((label, dsc, m_nat))
+            kept.sort(key=lambda t: t[1], reverse=True)
+            return kept
+
+        # Tier 1: full-frame box prompt.
+        if has_box_fn and box_px is not None:
+            try:
+                kept = _filter_dets(self.sam_client.segment_box(png_full, box_px, label=label, threshold=threshold))
+                if kept:
+                    return kept
+            except Exception:
+                pass
+
+        # Tier 2: full-frame point prompt (with outside-box negative corners).
+        if has_pt_fn and pt_px is not None:
+            neg_pts: List[Tuple[float, float]] = []
+            if box_px is not None:
+                bx1, by1, bx2, by2 = box_px
+                pad = max(8.0, 0.25 * max(bx2 - bx1, by2 - by1))
+                for nx, ny in ((bx1 - pad, by1 - pad), (bx2 + pad, by1 - pad), (bx1 - pad, by2 + pad), (bx2 + pad, by2 + pad)):
+                    if 0.0 <= nx < sw and 0.0 <= ny < sh:
+                        neg_pts.append((nx, ny))
+            try:
+                kept = _filter_dets(
+                    self.sam_client.segment_point(
+                        png_full, pt_px[0], pt_px[1], label=label, neg_points=neg_pts or None, threshold=threshold
+                    )
+                )
+                if kept:
+                    return kept
+            except Exception:
+                pass
+
+        # Tier 3: zoomed 256x256 bicubic crop around box/point mapped back to native (h, w).
+        if box_1000 is not None and len(box_1000) == 4:
+            x1, y1, x2, y2 = (float(np.clip(v, 0.0, 1000.0)) / 1000.0 for v in box_1000)
+            cx1, cy1, cx2, cy2 = x1 * w, y1 * h, x2 * w, y2 * h
+        elif point_1000 is not None and len(point_1000) == 2:
+            pu, pv = (float(np.clip(v, 0.0, 1000.0)) / 1000.0 for v in point_1000)
+            cx1, cy1, cx2, cy2 = pu * w - 0.14 * w, pv * h - 0.14 * h, pu * w + 0.14 * w, pv * h + 0.14 * h
+        else:
+            return []
+        span = max(cx2 - cx1, cy2 - cy1, 16.0)
+        half = 0.5 * span * 1.7
+        mx, my = 0.5 * (cx1 + cx2), 0.5 * (cy1 + cy2)
+        sx0 = max(0, int(math.floor(mx - half)))
+        sy0 = max(0, int(math.floor(my - half)))
+        sx1 = min(w, int(math.ceil(mx + half)))
+        sy1 = min(h, int(math.ceil(my + half)))
+        if sx1 - sx0 < 8 or sy1 - sy0 < 8:
+            return []
+        crop_arr = np.asarray(
+            Image.fromarray(np.asarray(rgb[sy0:sy1, sx0:sx1], dtype=np.uint8)).resize((256, 256), Image.BICUBIC),
+            dtype=np.uint8,
+        )
+        crop_png = _png_bytes(crop_arr)
+        cw, ch = float(sx1 - sx0), float(sy1 - sy0)
+        raw_crop: list = []
+        try:
+            if has_box_fn and box_1000 is not None and len(box_1000) == 4:
+                cbx1 = float(np.clip((cx1 - sx0) / cw * 256.0, 0.0, 255.0))
+                cby1 = float(np.clip((cy1 - sy0) / ch * 256.0, 0.0, 255.0))
+                cbx2 = float(np.clip((cx2 - sx0) / cw * 256.0, 0.0, 255.0))
+                cby2 = float(np.clip((cy2 - sy0) / ch * 256.0, 0.0, 255.0))
+                if cbx2 > cbx1 + 2.0 and cby2 > cby1 + 2.0:
+                    raw_crop = self.sam_client.segment_box(crop_png, (cbx1, cby1, cbx2, cby2), label=label, threshold=threshold)
+            if not raw_crop and has_pt_fn and pt_px is not None:
+                pu_nat = (pt_px[0] / scale) - sx0
+                pv_nat = (pt_px[1] / scale) - sy0
+                cpu = float(np.clip(pu_nat / cw * 256.0, 0.0, 255.0))
+                cpv = float(np.clip(pv_nat / ch * 256.0, 0.0, 255.0))
+                raw_crop = self.sam_client.segment_point(crop_png, cpu, cpv, label=label, threshold=threshold)
+        except Exception:
+            return []
+        kept_crop: List[Tuple[str, float, np.ndarray]] = []
+        for d in raw_crop:
+            cm = _resize_mask_to(d[2], (sy1 - sy0, sx1 - sx0))
+            if cm is None:
+                continue
+            full_m = np.zeros((h, w), dtype=bool)
+            full_m[sy0:sy1, sx0:sx1] = cm
+            area = int(np.count_nonzero(full_m))
+            if min_mask_px <= area <= max_mask_px:
+                kept_crop.append((label, float(d[1]), full_m))
+        kept_crop.sort(key=lambda t: t[1], reverse=True)
+        return kept_crop
+
+    def _incremental_fuse_objects(
+        self,
+        new_objs: List[TrackedObj],
+        *,
+        is_wrist: bool,
+    ) -> Tuple[int, int]:
+        """Incrementally merge newly detected objects into ``self.objects`` without wiping old ones."""
+        n_added = 0
+        n_updated = 0
+        pri_rgb = self.last_rgb
+        pri_h, pri_w = (pri_rgb.shape[0], pri_rgb.shape[1]) if pri_rgb is not None else (128, 128)
+        for no in new_objs:
+            n_bmin = np.array([no.center[0] - 0.5 * no.size[0], no.center[1] - 0.5 * no.size[1], no.bottom_z])
+            n_bmax = n_bmin + no.size
+            best_oid: Optional[int] = None
+            best_d = float("inf")
+            for oid, eo in self.objects.items():
+                e_bmin = np.array([eo.center[0] - 0.5 * eo.size[0], eo.center[1] - 0.5 * eo.size[1], eo.bottom_z])
+                e_bmax = e_bmin + eo.size
+                d3 = float(np.linalg.norm(eo.center - no.center))
+                dxy = float(np.linalg.norm(eo.center[:2] - no.center[:2]))
+                z_ov = (eo.bottom_z <= no.top_z + 0.03) and (no.bottom_z <= eo.top_z + 0.03)
+                iou3 = _aabb_iou_3d(e_bmin, e_bmax, n_bmin, n_bmax)
+                matched = (d3 <= 0.065) or (dxy <= 0.055 and z_ov) or (iou3 >= 0.25)
+                if (not matched) and is_wrist and no.wrist_clipped and no.pts_base.shape[0] > 0:
+                    in_e = np.all((no.pts_base >= e_bmin - 0.03) & (no.pts_base <= e_bmax + 0.03), axis=1)
+                    if float(np.mean(in_e)) >= 0.50:
+                        matched = True
+                if matched and d3 < best_d:
+                    best_d = d3
+                    best_oid = oid
+            if best_oid is not None:
+                eo = self.objects[best_oid]
+                fused = _merge_two_view_clouds(
+                    eo.pts_base,
+                    no.pts_base,
+                    pri_clipped=eo.primary_clipped,
+                    wri_clipped=no.wrist_clipped if is_wrist else no.primary_clipped,
+                    voxel_m=0.003,
+                )
+                center, size, bmin = _robust_bbox(fused)
+                bmax = bmin + size
+                eo.pts_base = fused
+                eo.center = center
+                eo.size = size
+                eo.bottom_z = float(bmin[2])
+                eo.top_z = float(bmax[2])
+                eo.is_hollow = is_truly_hollow(fused, center[:2], size[:2], float(bmin[2]), float(bmax[2]))
+                for kl, vs in no.labels.items():
+                    eo.labels[kl] = max(eo.labels.get(kl, 0.0), float(vs))
+                if no.score > eo.score + 0.05:
+                    eo.label = no.label
+                    eo.score = no.score
+                if is_wrist:
+                    eo.wrist_mask = no.wrist_mask
+                    eo.wrist_box_xyxy = no.wrist_box_xyxy
+                    eo.wrist_img_xy = no.wrist_img_xy
+                    eo.wrist_clipped = no.wrist_clipped
+                    if self.wrist_camera not in eo.views:
+                        eo.views = (*eo.views, self.wrist_camera)
+                else:
+                    if no.has_primary_box:
+                        eo.box_xyxy = no.box_xyxy
+                        eo.img_xy = no.img_xy
+                        eo.has_primary_box = True
+                        eo.primary_projected = False
+                        eo.mask = no.mask
+                    if self.primary_camera not in eo.views:
+                        eo.views = (self.primary_camera, *eo.views)
+                n_updated += 1
+            else:
+                oid = self._next_obj_id
+                self._next_obj_id += 1
+                no.id = oid
+                if is_wrist:
+                    uv, z_cam = _project_base_to_opencv(
+                        no.pts_base, self.T_base_cam_cv, self._last_primary_fovy, pri_w, pri_h
+                    )
+                    ok_uv = np.isfinite(z_cam) & (z_cam > 0.05) & np.all(np.isfinite(uv), axis=1)
+                    if int(np.count_nonzero(ok_uv)) >= 3:
+                        uu = np.clip(uv[ok_uv, 0], 0.0, float(pri_w - 1))
+                        vv = np.clip(uv[ok_uv, 1], 0.0, float(pri_h - 1))
+                        no.box_xyxy = (
+                            int(np.percentile(uu, 3)),
+                            int(np.percentile(vv, 3)),
+                            int(np.percentile(uu, 97)),
+                            int(np.percentile(vv, 97)),
+                        )
+                        no.has_primary_box = True
+                        no.primary_projected = True
+                        no.img_xy = (
+                            float(0.5 * (no.box_xyxy[0] + no.box_xyxy[2]) / max(pri_w, 1)),
+                            float(0.5 * (no.box_xyxy[1] + no.box_xyxy[3]) / max(pri_h, 1)),
+                        )
+                    else:
+                        c_uv, c_z = _project_base_to_opencv(
+                            no.center.reshape(1, 3), self.T_base_cam_cv, self._last_primary_fovy, pri_w, pri_h
+                        )
+                        no.has_primary_box = False
+                        no.primary_projected = False
+                        if c_z.size == 1 and math.isfinite(float(c_z[0])) and float(c_z[0]) > 0.05:
+                            no.img_xy = (
+                                float(np.clip(c_uv[0, 0] / max(pri_w, 1), 0.0, 1.0)),
+                                float(np.clip(c_uv[0, 1] / max(pri_h, 1), 0.0, 1.0)),
+                            )
+                        else:
+                            no.img_xy = (0.5, 0.5)
+                    no.views = (self.wrist_camera,)
+                else:
+                    no.views = (self.primary_camera,)
+                self.objects[oid] = no
+                n_added += 1
+        obj_list = list(self.objects.values())
+        if self.last_rgb is not None:
+            self.last_som_rgb = render_som_image(self.last_rgb, obj_list, use_wrist=False, min_side=self.som_min_px)
+        w_rgb_use = self._last_wrist_cap["rgb"] if self._last_wrist_cap is not None else self.last_wrist_rgb
+        if w_rgb_use is not None:
+            self.last_wrist_som_rgb = render_som_image(w_rgb_use, obj_list, use_wrist=True, min_side=self.som_min_px)
+        if self.last_rgb is not None:
+            self.last_crop_grid_rgb = render_crop_grid(self.last_rgb, obj_list, wrist_rgb=w_rgb_use)
+        return n_added, n_updated
+
+    def _build_objs_from_dets(
+        self,
+        dets: Sequence[Tuple[str, float, np.ndarray, Dict[str, float]]],
+        cam_name: str,
+        cam_depth: np.ndarray,
+        cam_fovy: float,
+        cam_T_bc: np.ndarray,
+        img_h: int,
+        img_w: int,
+        tcp_T: np.ndarray,
+        *,
+        is_wrist: bool,
+        currently_holding: bool,
+        reject_floor_slices: bool = False,
+    ) -> List[TrackedObj]:
+        out_objs: List[TrackedObj] = []
+        max_area_frac = 0.50 if is_wrist else 0.45
+        min_d, max_d = (0.07, 1.8) if is_wrist else (0.05, 4.0)
+        edge_px = max(2, int(round(0.01 * min(img_w, img_h))))
+        for idx, (label, score, m_bool, lbl_map) in enumerate(dets):
+            ys, xs = np.nonzero(m_bool)
+            if ys.size == 0:
+                continue
+            if float(ys.size) / float(max(img_h * img_w, 1)) > max_area_frac:
+                continue
+            if is_wrist and float(np.median(ys)) >= 0.88 * float(img_h):
+                continue
+            _, o_pts = _unproject_opencv_cloud(cam_depth, cam_fovy, cam_T_bc, mask=m_bool, min_depth=min_d, max_depth=max_d)
+            if o_pts.shape[0] < 12:
+                continue
+            if is_wrist:
+                o_pts = _filter_gripper_points(o_pts, tcp_T, holding=currently_holding)
+                if o_pts.shape[0] < 12:
+                    continue
+            o_pts = _trim_depth_outliers(o_pts)
+            o_pts = _voxel_downsample(o_pts, voxel_m=0.003)
+            if o_pts.shape[0] < 10:
+                continue
+            if reject_floor_slices and _is_floor_slice(o_pts, self.scene_pts_base):
+                continue
+            center, size, bmin = _robust_bbox(o_pts)
+            bmax = bmin + size
+            if not self._in_workspace(center):
+                continue
+            x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+            clipped = (x0 <= edge_px or y0 <= edge_px or x1 >= img_w - 1 - edge_px or y1 >= img_h - 1 - edge_px)
+            if is_wrist and y1 >= int(0.86 * img_h):
+                clipped = True
+            hollow_flag = is_truly_hollow(o_pts, center[:2], size[:2], float(bmin[2]), float(bmax[2]))
+            c_xy = (float(0.5 * (x0 + x1) / max(img_w, 1)), float(0.5 * (y0 + y1) / max(img_h, 1)))
+            if is_wrist:
+                out_objs.append(
+                    TrackedObj(
+                        id=idx, label=label, score=score, center=center, size=size,
+                        top_z=float(bmax[2]), bottom_z=float(bmin[2]), box_xyxy=(0, 0, 0, 0),
+                        mask=m_bool, pts_base=o_pts, img_xy=c_xy, labels=dict(lbl_map),
+                        views=(cam_name,), primary_projected=False, has_primary_box=False,
+                        wrist_mask=m_bool, wrist_box_xyxy=(x0, y0, x1, y1), wrist_img_xy=c_xy,
+                        wrist_clipped=clipped, is_hollow=hollow_flag,
+                    )
+                )
+            else:
+                out_objs.append(
+                    TrackedObj(
+                        id=idx, label=label, score=score, center=center, size=size,
+                        top_z=float(bmax[2]), bottom_z=float(bmin[2]), box_xyxy=(x0, y0, x1, y1),
+                        mask=m_bool, pts_base=o_pts, img_xy=c_xy, labels=dict(lbl_map),
+                        views=(cam_name,), primary_projected=False, has_primary_box=True,
+                        primary_clipped=clipped, is_hollow=hollow_flag,
+                    )
+                )
+        return out_objs
+
+    def ground_vlm_targets(
+        self,
+        items: Sequence[dict],
+        *,
+        camera: Optional[str] = None,
+        threshold: float = 0.22,
+    ) -> dict:
+        """Segment VLM-grounded ``0..1000`` boxes/points via SAM 3.1 cascade and fuse incrementally."""
+        cam = camera or self.primary_camera
+        is_wrist = cam == self.wrist_camera
+        if is_wrist:
+            if self._last_wrist_cap is None:
+                return {"ok": False, "n_added": 0, "n_updated": 0, "total_objs": len(self.objects), "failed_points_1000": []}
+            cap = self._last_wrist_cap
+        else:
+            if self.last_rgb is None or self._last_primary_depth is None:
+                return {"ok": False, "n_added": 0, "n_updated": 0, "total_objs": len(self.objects), "failed_points_1000": []}
+            cap = {"rgb": self.last_rgb, "depth": self._last_primary_depth, "fovy": self._last_primary_fovy, "T_base_cam_cv": self.T_base_cam_cv}
+        rgb, depth, fovy, T_bc = cap["rgb"], cap["depth"], float(cap["fovy"]), cap["T_base_cam_cv"]
+        h, w = rgb.shape[:2]
+        tcp_T = self.port.tcp_pose(cap.get("header"))
+        currently_holding = self.is_holding() if self.held_id is not None else False
+
+        valid_dets: List[Tuple[str, float, np.ndarray, Dict[str, float]]] = []
+        failed_pts: List[List[float]] = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            lbl = str(it.get("label") or it.get("query") or "object").strip()
+            box_1000 = it.get("box_1000")
+            pt_1000 = it.get("point_1000")
+            if not lbl or (box_1000 is None and pt_1000 is None):
+                continue
+            cands = self._segment_box_point_cascade(rgb, box_1000, pt_1000, lbl, threshold=threshold)
+            built_ok = False
+            for c_lbl, c_sc, c_mask in cands:
+                built = self._build_objs_from_dets(
+                    [(c_lbl, c_sc, c_mask, {c_lbl: c_sc})], cam, depth, fovy, T_bc, h, w, tcp_T,
+                    is_wrist=is_wrist, currently_holding=currently_holding, reject_floor_slices=True,
+                )
+                if built:
+                    valid_dets.append((c_lbl, c_sc, c_mask, {c_lbl: c_sc}))
+                    built_ok = True
+                    break
+            if not built_ok:
+                if pt_1000 is not None and len(pt_1000) == 2:
+                    failed_pts.append([float(pt_1000[0]), float(pt_1000[1])])
+                elif box_1000 is not None and len(box_1000) == 4:
+                    failed_pts.append([0.5 * (float(box_1000[0]) + float(box_1000[2])), 0.5 * (float(box_1000[1]) + float(box_1000[3]))])
+
+        new_objs = self._build_objs_from_dets(
+            valid_dets, cam, depth, fovy, T_bc, h, w, tcp_T,
+            is_wrist=is_wrist, currently_holding=currently_holding, reject_floor_slices=True,
+        )
+        n_added, n_updated = self._incremental_fuse_objects(new_objs, is_wrist=is_wrist) if new_objs else (0, 0)
+        return {
+            "ok": (n_added + n_updated) > 0,
+            "n_added": n_added,
+            "n_updated": n_updated,
+            "total_objs": len(self.objects),
+            "failed_points_1000": failed_pts,
+        }
+
+    def inspect_wrist(
+        self,
+        *,
+        target_id: Optional[int] = None,
+        point_1000: Optional[Sequence[float]] = None,
+        prompts: Optional[Sequence[str]] = None,
+        vlm_ground_fn: Optional[Callable[[np.ndarray, np.ndarray], Sequence[dict]]] = None,
+        height_m: float = 0.25,
+    ) -> dict:
+        """Fly the wrist camera straight above a blurry/missing target using live camera-to-TCP offset."""
+        if (not self.enable_dual_view) or (not self.wrist_camera):
+            return {"ok": False, "skill": "inspect", "message": "wrist camera unavailable"}
+        if self.is_holding():
+            return {"ok": False, "skill": "inspect", "message": "cannot inspect with wrist camera while holding an object"}
+        if len(self._wrist_inspect_pts) >= self.max_wrist_inspects:
+            return {"ok": False, "skill": "inspect", "message": f"wrist inspect budget exhausted ({self.max_wrist_inspects})"}
+
+        p_tgt: Optional[np.ndarray] = None
+        if target_id is not None and target_id in self.objects:
+            o = self.objects[target_id]
+            p_tgt = np.array([float(o.center[0]), float(o.center[1]), float(o.top_z)], dtype=np.float64)
+        elif point_1000 is not None and len(point_1000) == 2 and self._last_primary_depth is not None:
+            dh, dw = self._last_primary_depth.shape[:2]
+            u = int(np.clip(round(float(point_1000[0]) / 1000.0 * (dw - 1)), 0, dw - 1))
+            v = int(np.clip(round(float(point_1000[1]) / 1000.0 * (dh - 1)), 0, dh - 1))
+            d_val = 0.0
+            for rad in (1, 2, 4):
+                patch = self._last_primary_depth[max(0, v - rad) : min(dh, v + rad + 1), max(0, u - rad) : min(dw, u + rad + 1)]
+                good = patch[np.isfinite(patch) & (patch > 0.05) & (patch < 4.0)]
+                if good.size > 0:
+                    d_val = float(np.median(good))
+                    break
+            if d_val > 0.05:
+                f = (dh / 2.0) / math.tan(math.radians(self._last_primary_fovy) / 2.0)
+                cx, cy = (dw - 1) / 2.0, (dh - 1) / 2.0
+                p_cv = np.array([(u - cx) * d_val / f, (v - cy) * d_val / f, d_val], dtype=np.float64)
+                p_tgt = self.T_base_cam_cv[:3, :3] @ p_cv + self.T_base_cam_cv[:3, 3]
+        if p_tgt is None:
+            return {"ok": False, "skill": "inspect", "message": "could not resolve 3D target for wrist inspect"}
+        if any(float(np.linalg.norm(prev[:2] - p_tgt[:2])) < 0.12 for prev in self._wrist_inspect_pts):
+            return {"ok": False, "skill": "inspect", "message": "already inspected this region"}
+
+        kin = self.port.kinematics()
+        w_view = (kin.get("views") or {}).get(self.wrist_camera)
+        if not w_view:
+            return {"ok": False, "skill": "inspect", "message": "wrist camera missing from kinematics"}
+        T_bc_wri = np.asarray(w_view["camera_to_base"], dtype=np.float64).reshape(4, 4)
+        T_tcp_now = self.port.tcp_pose()
+        p_cam_in_tcp = T_tcp_now[:3, :3].T @ (T_bc_wri[:3, 3] - T_tcp_now[:3, 3])
+        R_scan = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+        cam_off_base = R_scan @ p_cam_in_tcp
+        z_scan = float(np.clip(p_tgt[2] + float(height_m), 0.24, min(0.46, self.embodiment.z_ceiling_m - 0.05)))
+        x_lo, x_hi = max(0.24, self.ws_x_range[0] + 0.12), min(0.78, self.ws_x_range[1] - 0.12)
+        p_tcp_goal = np.array([
+            float(np.clip(p_tgt[0] - cam_off_base[0], x_lo, x_hi)),
+            float(np.clip(p_tgt[1] - cam_off_base[1], -0.38, 0.38)),
+            z_scan,
+        ], dtype=np.float64)
+
+        def _make_T(xy: np.ndarray) -> np.ndarray:
+            T = np.eye(4, dtype=np.float64)
+            T[:3, :3] = R_scan
+            T[:3, 3] = np.array([float(xy[0]), float(xy[1]), z_scan], dtype=np.float64)
+            return T
+
+        T_scan = _make_T(p_tcp_goal[:2])
+        ik_resp = self.port.ik_check([[T_scan.tolist()]])
+        res_l = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
+        if isinstance(res_l, list) and res_l and res_l[0] and not bool(res_l[0][0].get("reachable")):
+            inward_xy = 0.75 * p_tcp_goal[:2] + 0.25 * np.array([0.45, 0.0], dtype=np.float64)
+            T_try = _make_T(inward_xy)
+            ik2 = self.port.ik_check([[T_try.tolist()]])
+            r2 = (ik2 or {}).get("results") if isinstance(ik2, dict) else None
+            if isinstance(r2, list) and r2 and r2[0] and bool(r2[0][0].get("reachable")):
+                T_scan = T_try
+            else:
+                return {"ok": False, "skill": "inspect", "message": "wrist inspect pose unreachable by IK"}
+
+        self._wrist_inspect_pts.append(p_tgt.copy())
+        bg_obs = self.scene_pts_base
+        if bg_obs.shape[0] > 0:
+            bg_obs = bg_obs[np.linalg.norm(bg_obs - T_tcp_now[:3, 3], axis=1) > 0.08]
+        self.port.move_tcp_collision_free(
+            T_scan, bg_obs, prefer_high_transit=True,
+            z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.12, tol_pos=0.022,
+        )
+        cap_w = self.capture_raw(self.wrist_camera)
+        self._last_wrist_cap = cap_w
+        self.last_wrist_rgb = cap_w["rgb"]
+        wh, ww = cap_w["rgb"].shape[:2]
+        w_stride = 2 if max(wh, ww) >= 256 else 1
+        _, w_pts_base = _unproject_opencv_cloud(
+            cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"], min_depth=0.07, max_depth=1.8, stride=w_stride
+        )
+        tcp_after = self.port.tcp_pose(cap_w["header"])
+        if w_pts_base.shape[0] > 0:
+            w_pts_base = _filter_gripper_points(w_pts_base, tcp_after, holding=False)
+            w_pts_base = self._clip_points_to_workspace(w_pts_base)
+            if w_pts_base.shape[0] > 0:
+                if self.scene_pts_base.shape[0] > 0:
+                    self.scene_pts_base = _voxel_downsample(np.concatenate([self.scene_pts_base, w_pts_base], axis=0), voxel_m=0.004)
+                else:
+                    self.scene_pts_base = _voxel_downsample(w_pts_base, voxel_m=0.004)
+                pts_cv_all = _world_to_opencv(self.scene_pts_base, self.T_base_cam_cv)
+                self.scene_pts_cv = pts_cv_all[pts_cv_all[:, 2] > 0.05] if pts_cv_all.shape[0] > 0 else np.zeros((0, 3))
+
+        scan_p = [str(p).strip() for p in (prompts or self.last_prompts) if str(p).strip()]
+        seen_l = {p.lower() for p in scan_p}
+        scan_p.extend(p for p in _FALLBACK_OPEN_PROMPTS if p not in seen_l)
+        scan_p = list(dict.fromkeys(scan_p))[:24]
+        png_w, _ = self._sam_png_with_scale(cap_w["rgb"])
+        raw_w: list = []
+        for i in range(0, len(scan_p), 16):
+            try:
+                raw_w.extend(self.sam_client.segment(png_w, scan_p[i : i + 16], 0.22))
+            except Exception:
+                continue
+        min_mask_px = max(6, int(round(16.0 * (wh * ww) / (512.0 * 512.0))))
+        merged_w: List[Tuple[str, float, np.ndarray, Dict[str, float]]] = []
+        for d_lbl, d_sc, d_mask in sorted(raw_w, key=lambda d: float(d[1]), reverse=True):
+            m_b = _resize_mask_to(d_mask, (wh, ww))
+            if m_b is None or int(np.count_nonzero(m_b)) < min_mask_px:
+                continue
+            dup = False
+            for _ml, _ms, mm, mlm in merged_w:
+                if _mask_iou(m_b, mm) >= 0.65:
+                    mlm[str(d_lbl)] = max(mlm.get(str(d_lbl), 0.0), float(d_sc))
+                    dup = True
+                    break
+            if not dup:
+                merged_w.append((str(d_lbl), float(d_sc), m_b, {str(d_lbl): float(d_sc)}))
+        wri_objs = self._build_objs_from_dets(
+            merged_w, self.wrist_camera, cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"],
+            wh, ww, tcp_after, is_wrist=True, currently_holding=False, reject_floor_slices=False,
+        )
+        n_added, n_updated = self._incremental_fuse_objects(wri_objs, is_wrist=True) if wri_objs else (0, 0)
+        if vlm_ground_fn is not None and (n_added + n_updated) == 0:
+            try:
+                cg = render_coord_grid(cap_w["rgb"], (), min_side=384)
+                items = list(vlm_ground_fn(cap_w["rgb"], cg) or [])
+                if items:
+                    gr = self.ground_vlm_targets(items, camera=self.wrist_camera, threshold=0.20)
+                    n_added += int(gr.get("n_added", 0))
+                    n_updated += int(gr.get("n_updated", 0))
+            except Exception:
+                pass
+        if (n_added + n_updated) == 0:
+            # Ensure wrist SOM/crop previews still refresh with the new close-up frame.
+            obj_list = list(self.objects.values())
+            self.last_wrist_som_rgb = render_som_image(cap_w["rgb"], obj_list, use_wrist=True, min_side=self.som_min_px)
+            if self.last_rgb is not None:
+                self.last_crop_grid_rgb = render_crop_grid(self.last_rgb, obj_list, wrist_rgb=cap_w["rgb"])
+
+        return {
+            "ok": True,
+            "skill": "inspect",
+            "n_added": n_added,
+            "n_updated": n_updated,
+            "total_objs": len(self.objects),
+            "objects": [o.to_summary() for o in self.objects.values()],
+            "message": f"inspected wrist close-up (+{n_added} new, ~{n_updated} updated, total={len(self.objects)})",
         }
 
     def _augment_with_wrist_view(self, obj: TrackedObj) -> np.ndarray:
