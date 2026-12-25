@@ -1581,3 +1581,265 @@ def test_inspect_wrist_compensates_camera_offset_fuses_incrementally_and_enforce
     finally:
         srv.shutdown()
         cgn_srv.shutdown()
+
+
+def test_sticky_grounded_objects_survive_empty_observe_and_invalidate_on_pick_and_filter_held():
+    from PIL import Image
+
+    class _LocalPromptableMockSam:
+        def segment(self, png: bytes, prompts: list[str], threshold: float):
+            return []
+
+        def segment_box(self, png: bytes, box_xyxy, label: str = "target", threshold: float = 0.25):
+            arr = np.asarray(Image.open(io.BytesIO(png)))
+            h, w = arr.shape[:2]
+            m = np.zeros((h, w), dtype=bool)
+            m[int(0.42 * h) : int(0.58 * h), int(0.42 * w) : int(0.58 * w)] = True
+            return [(label, 0.80, m)]
+
+        def segment_point(self, png: bytes, u: float, v: float, label: str = "target", neg_points=None, threshold: float = 0.25):
+            return []
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    f_px = (128 / 2.0) / math.tan(math.radians(45.0) / 2.0)
+    yy, xx = np.mgrid[0:128, 0:128]
+    dirs_cv = np.stack([(xx - 63.5) / f_px, (yy - 63.5) / f_px, np.ones_like(xx)], axis=-1)
+    dirs_w = dirs_cv @ T_bc[:3, :3].T
+    t_hit = np.where(dirs_w[..., 2] < -1e-4, -float(T_bc[2, 3]) / dirs_w[..., 2], 2.5)
+    t_hit = np.clip(t_hit, 0.2, 3.0)
+    depth_mm = np.round(t_hit * 1000.0).astype(np.uint16)
+    depth_mm[53:74, 53:74] = np.maximum(300, depth_mm[53:74, 53:74] - 60)
+
+    m_obj = np.zeros((128, 128), dtype=bool)
+    m_obj[53:74, 53:74] = True
+    _, obj_pts = _unproject_opencv_cloud(depth_mm / 1000.0, 45.0, T_bc, mask=m_obj)
+    obj_c = 0.5 * (np.percentile(obj_pts, 3, axis=0) + np.percentile(obj_pts, 97, axis=0))
+
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = _tool_down()
+    T_grasp[:3, 3] = obj_c
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.35]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_grasp])
+    try:
+        sam = _LocalPromptableMockSam()
+        rt = GraspNetRuntime(
+            Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url),
+            enable_dual_view=False, sam_min_px=512, som_min_px=384,
+        )
+        obs0 = rt.observe(["black bowl"])
+        assert len(obs0["objects"]) == 0
+
+        # Tier-2 grounding marks recovered object sticky.
+        gr = rt.ground_vlm_targets(
+            [{"label": "black bowl", "box_1000": [400, 400, 600, 600], "point_1000": [500, 500]}],
+            camera="agentview",
+        )
+        assert gr["ok"] is True and gr["n_added"] == 1
+        bid = next(iter(rt.objects.keys()))
+        assert rt.objects[bid].sticky_grounded is True
+
+        # Subsequent observe() where text-SAM returns [] must preserve the sticky object and keep its ID.
+        obs1 = rt.observe(["black bowl"])
+        assert len(obs1["objects"]) == 1
+        assert obs1["objects"][0]["id"] == bid
+        assert rt.objects[bid].sticky_grounded is True
+
+        # Picking invalidates sticky flag so observe() after pick drops it instead of ghosting.
+        pick_res = rt.pick(bid)
+        assert pick_res["ok"] is True, pick_res
+        assert bid in rt._invalidated_sticky_ids
+        assert rt.objects[bid].sticky_grounded is False
+
+        # While holding, detections near the TCP must be suppressed as fake tabletop targets.
+        sam_held = _MockSam3([("package", 0.92, m_obj)])
+        rt.sam_client = sam_held
+        state["T"][:3, 3] = obj_c  # TCP sits right at held object center (< 0.11m)
+        state["closed"] = True
+        state["gap"] = 0.032
+        obs2 = rt.observe(["black bowl", "package"])
+        assert len(obs2["objects"]) == 0, f"held object should be suppressed, got {obs2['objects']}"
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_inspect_wrist_reprojects_or_clears_stale_wrist_boxes():
+    cam_off_tcp = np.array([0.05, 0.0, 0.0], dtype=np.float64)
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_pri = np.full((64, 64), 2500, dtype=np.uint16)
+    m_pri = np.zeros((64, 64), dtype=bool)
+    m_pri[26:36, 12:22] = True
+    depth_pri[m_pri] = 1000
+    _, pri_pts = _unproject_opencv_cloud(depth_pri / 1000.0, 45.0, T_bc_pri, mask=m_pri)
+    pri_center = 0.5 * (np.percentile(pri_pts, 3, axis=0) + np.percentile(pri_pts, 97, axis=0))
+
+    depth_wri = np.full((64, 64), 1200, dtype=np.uint16)
+    m_wri = np.zeros((64, 64), dtype=bool)
+    m_wri[26:38, 26:38] = True
+    depth_wri[m_wri] = 250
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.35]
+
+    state = {"T": T_init.copy(), "closed": False, "gap": 0.08, "t": 0.0}
+
+    def _wrist_T_from_tcp(T_tcp: np.ndarray) -> np.ndarray:
+        Tw = np.eye(4, dtype=np.float64)
+        Tw[:3, :3] = T_tcp[:3, :3]
+        Tw[:3, 3] = T_tcp[:3, 3] + T_tcp[:3, :3] @ cam_off_tcp
+        return Tw
+
+    class InspectReprojHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, data, ctype="application/json"):
+            raw = data if isinstance(data, bytes) else json.dumps(data).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _proprio(self):
+            hg = state["gap"] * 0.5
+            return {
+                "stamp": state["t"], "episode": "mock-reproj", "joints": {},
+                "gripper": {"state": "closed" if state["closed"] else "open", "holding": None, "fingerQpos": [hg, -hg]},
+                "tcp": state["T"].tolist(), "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
+            }
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path == "/identity":
+                return self._send(200, {"robotId": "r1", "embodiment": "libero-mounted-panda"})
+            if path == "/sensors/proprioception":
+                return self._send(200, self._proprio())
+            if path == "/sensors/kinematics":
+                Tw = _wrist_T_from_tcp(state["T"])
+                return self._send(200, {
+                    "stamp": state["t"], "reference_camera": "agentview",
+                    "views": {
+                        "agentview": {"camera_to_base": T_bc_pri.tolist(), "fovy": 45.0, "width": 64, "height": 64},
+                        "robot0_eye_in_hand": {"camera_to_base": Tw.tolist(), "fovy": 60.0, "width": 64, "height": 64},
+                    },
+                })
+            if path == "/sensors/rgbd":
+                qs = parse_qs(urlparse(self.path).query)
+                cam = (qs.get("camera") or ["agentview"])[0]
+                c_rgb = np.full((64, 64, 3), 120 if cam == "robot0_eye_in_hand" else 160, dtype=np.uint8)
+                c_dep = depth_wri if cam == "robot0_eye_in_hand" else depth_pri
+                c_fov = 60.0 if cam == "robot0_eye_in_hand" else 45.0
+                buf = io.BytesIO()
+                np.savez_compressed(buf, camera=np.array(cam), rgb=c_rgb, depth=c_dep, fovy=np.float32(c_fov), header=np.array(json.dumps(self._proprio())))
+                return self._send(200, buf.getvalue(), "application/octet-stream")
+            return self._send(404, {"error": path})
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if path == "/command":
+                if "tcp" in body:
+                    state["T"] = np.asarray(body["tcp"], dtype=np.float64).reshape(4, 4)
+                return self._send(200, {"ok": True, "t": state["t"]})
+            if path == "/ik":
+                chains = body.get("chains") or []
+                return self._send(200, {"results": [[{"reachable": True, "manipulability": 0.08, "joint_margin": 0.25} for _ in ch] for ch in chains]})
+            if path == "/clock/wait":
+                state["t"] += 0.05
+                return self._send(200, {"t": state["t"]})
+            return self._send(404, {"error": path})
+
+    srv = HTTPServer(("127.0.0.1", 0), InspectReprojHandler)
+    bot_url = f"http://127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _PerViewMockSam3([("plate", 0.90, m_pri)], [])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url), enable_dual_view=True)
+        obs = rt.observe(["plate"])
+        plate_id = obs["objects"][0]["id"]
+
+        # Inject a second object right under the inspect target so it stays in FoV, and give the far plate a stale wrist box.
+        in_fov_pts = np.stack(
+            np.meshgrid(np.linspace(0.51, 0.56, 4), np.linspace(0.24, 0.29, 4), [0.02]),
+            axis=-1,
+        ).reshape(-1, 3)
+        from steward.ego.graspnet_runtime import TrackedObj
+
+        rt.objects[plate_id].wrist_box_xyxy = (10, 10, 30, 30)  # stale box
+        rt.objects[plate_id].wrist_mask = m_wri.copy()
+        rt.objects[99] = TrackedObj(
+            id=99, label="target_bowl", score=0.9,
+            center=np.mean(in_fov_pts, axis=0), size=np.array([0.05, 0.05, 0.02]),
+            top_z=0.02, bottom_z=0.0, pts_base=in_fov_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(20, 20, 30, 30),
+            wrist_box_xyxy=(0, 0, 10, 10), wrist_mask=m_wri.copy(),
+        )
+        rt._next_obj_id = 100
+
+        # Ensure far plate is well outside the close-up FoV centered at [0.535, 0.265].
+        assert float(np.linalg.norm(pri_center[:2] - np.array([0.535, 0.265]))) > 0.20
+        res = rt.inspect_wrist(target_id=99, prompts=["target_bowl"])
+        assert res["ok"] is True, res
+        # Out-of-view plate must have stale wrist_box_xyxy cleared (no ghost box!).
+        assert rt.objects[plate_id].wrist_box_xyxy is None
+        assert rt.objects[plate_id].wrist_mask is None
+        # In-view target_bowl must be reprojected into the new close-up wrist frame (stale mask cleared).
+        assert rt.objects[99].wrist_box_xyxy is not None
+        assert rt.objects[99].wrist_mask is None
+        assert rt.objects[99].wrist_box_xyxy != (0, 0, 10, 10)
+    finally:
+        srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_needs_tier2_grounding_catches_handle_padded_missing_target():
+    from eval_libero_route_a import _needs_tier2_grounding
+
+    # t15-like: 1 cabinet + 3 drawer handles + 1 pink plate = 5 boxes, but 0 bowls!
+    t15_objs = [
+        {"label": "cabinet"},
+        {"label": "drawer handle"},
+        {"label": "drawer handle"},
+        {"label": "drawer handle"},
+        {"label": "pink plate"},
+    ]
+    assert _needs_tier2_grounding("put the middle black bowl on top of the cabinet", t15_objs, 128) is True
+
+    # spatial t0-like: 2 drawers + 3 handles + 1 pink plate = 6 boxes, missing bowl & ramekin!
+    sp0_objs = [
+        {"label": "drawer"},
+        {"label": "drawer"},
+        {"label": "handle"},
+        {"label": "handle"},
+        {"label": "handle"},
+        {"label": "pink plate"},
+    ]
+    assert _needs_tier2_grounding(
+        "pick up the black bowl between the plate and the ramekin and place it on the plate", sp0_objs, 128
+    ) is True
+
+    # Full coverage with >= 4 distinct labels -> no Tier 2 needed.
+    good_objs = [
+        {"label": "black bowl", "labels": {"black bowl": 0.8, "bowl": 0.7}},
+        {"label": "pink plate"},
+        {"label": "ramekin"},
+        {"label": "drawer"},
+    ]
+    assert _needs_tier2_grounding(
+        "pick up the black bowl between the plate and the ramekin and place it on the plate", good_objs, 128
+    ) is False

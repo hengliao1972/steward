@@ -413,6 +413,58 @@ def _choose_skill(
     return {"skill": skill, "params": params}
 
 
+_TIER2_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "into", "onto", "from", "over", "under", "between",
+    "next", "beside", "near", "behind", "front", "back", "left", "right", "top",
+    "bottom", "middle", "center", "side", "both", "all", "then", "its", "them",
+    "this", "that", "put", "place", "pick", "grab", "take", "move", "set", "drop",
+    "open", "close", "shut", "turn", "off", "push", "pull", "press", "toggle",
+    "black", "white", "red", "blue", "green", "yellow", "pink", "brown", "gray",
+    "grey", "silver", "orange", "purple", "dark", "light", "wooden", "metal",
+    "plastic", "ceramic", "glass", "small", "big", "large", "tiny", "tall", "short",
+    "flat", "round", "closed",
+})
+
+
+def _extract_core_tokens(text: str) -> List[str]:
+    return [tok for tok in re.findall(r"[a-z]+", str(text).lower()) if len(tok) >= 3 and tok not in _TIER2_STOPWORDS]
+
+
+def _obj_label_corpus(objs: Sequence[Any]) -> str:
+    parts: List[str] = []
+    for o in objs:
+        if isinstance(o, dict):
+            lbl = o.get("label")
+            lbls = o.get("labels")
+        else:
+            lbl = getattr(o, "label", None)
+            lbls = getattr(o, "labels", None)
+        if lbl:
+            parts.append(str(lbl).lower())
+        if isinstance(lbls, dict):
+            parts.extend(str(k).lower() for k in lbls.keys())
+    return " ".join(parts)
+
+
+def _needs_tier2_grounding(instruction: str, objs: Sequence[Any], img_size: int) -> bool:
+    """Return True if distinct labels are sparse or any instruction target noun is missing."""
+    distinct_labels: set[str] = set()
+    for o in objs:
+        raw_lbl = o.get("label") if isinstance(o, dict) else getattr(o, "label", None)
+        s = str(raw_lbl or "").strip().lower()
+        if s:
+            distinct_labels.add(s)
+    min_distinct = 4 if int(img_size) <= 256 else 3
+    if len(distinct_labels) < min_distinct:
+        return True
+    corpus = _obj_label_corpus(objs)
+    for tok in _extract_core_tokens(instruction):
+        stem = tok.rstrip("s")
+        if tok not in corpus and (len(stem) < 3 or stem not in corpus):
+            return True
+    return False
+
+
 def _view_counts_tag(objects: Sequence[dict]) -> str:
     n_dual = sum(1 for o in objects if len(o.get("views") or ()) >= 2)
     n_wri = sum(1 for o in objects if (o.get("views") or []) == ["robot0_eye_in_hand"])
@@ -549,9 +601,11 @@ def run_one_episode(
                 instruction, w_rgb, w_grid, [], view_label="wrist_closeup"
             )
 
-        # Automatic Tier 2 (VLM 0..1000 + SAM box/point cascade) & Tier 3 (wrist close-up) on sparse init.
-        sparse_thr = 5 if img_size <= 256 else 4
-        if len(obs["objects"]) < sparse_thr and rt.last_rgb is not None:
+        # Automatic Tier 2 (VLM 0..1000 + SAM box/point cascade) & Tier 3 (wrist close-up) when targets are missing.
+        tier2_calls = 0
+        max_tier2_calls = 3
+        if rt.last_rgb is not None and _needs_tier2_grounding(instruction, list(rt.objects.values()), img_size):
+            tier2_calls += 1
             try:
                 cg0 = render_coord_grid(rt.last_rgb, list(rt.objects.values()), min_side=384)
                 grounded = _vlm_ground_missing_objects(
@@ -626,6 +680,37 @@ def run_one_episode(
                 new_p = params.get("prompts") or []
                 merged_p = list(dict.fromkeys([*rt.last_prompts, *(str(x).strip() for x in new_p if str(x).strip())]))
                 obs = rt.observe(merged_p, active_recenter=True)
+                if tier2_calls < max_tier2_calls and rt.last_rgb is not None:
+                    cur_objs = list(rt.objects.values())
+                    cur_corpus = _obj_label_corpus(cur_objs)
+                    req_tokens = [t for ph in new_p for t in _extract_core_tokens(str(ph))]
+                    req_missing = any(
+                        (tok not in cur_corpus and (len(tok.rstrip("s")) < 3 or tok.rstrip("s") not in cur_corpus))
+                        for tok in req_tokens
+                    )
+                    if req_missing or len(obs["objects"]) == 0 or _needs_tier2_grounding(instruction, cur_objs, img_size):
+                        tier2_calls += 1
+                        try:
+                            cg_obs = render_coord_grid(rt.last_rgb, cur_objs, min_side=384)
+                            grounded_obs = _vlm_ground_missing_objects(
+                                instruction, rt.last_rgb, cg_obs, [o.to_summary() for o in cur_objs]
+                            )
+                            if grounded_obs:
+                                gr_obs = rt.ground_vlm_targets(grounded_obs, camera=rt.primary_camera)
+                                print(
+                                    f"  [route_a] {suite} t{task_id} #{idx} tier2_observe_ground {len(grounded_obs)} items -> "
+                                    f"+{gr_obs['n_added']} ~{gr_obs['n_updated']} total={gr_obs['total_objs']} "
+                                    f"failed={len(gr_obs['failed_points_1000'])}",
+                                    flush=True,
+                                )
+                                obs = {
+                                    "objects": [o.to_summary() for o in rt.objects.values()],
+                                    "som_rgb": rt.last_som_rgb,
+                                    "wrist_som_rgb": rt.last_wrist_som_rgb,
+                                    "crop_grid_rgb": rt.last_crop_grid_rgb,
+                                }
+                        except Exception as exc:
+                            print(f"  [route_a] {suite} t{task_id} #{idx} tier2_observe warn: {str(exc)[:140]}", flush=True)
                 Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
                 if obs.get("wrist_som_rgb") is not None:
                     Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")

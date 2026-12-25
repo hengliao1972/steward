@@ -456,6 +456,7 @@ class TrackedObj:
     primary_clipped: bool = False
     wrist_clipped: bool = False
     is_hollow: bool = False
+    sticky_grounded: bool = False
 
     def to_summary(self) -> dict:
         return {
@@ -981,6 +982,74 @@ class GraspNetRuntime:
         self._last_primary_depth: Optional[np.ndarray] = None
         self._last_primary_fovy: float = 45.0
         self._last_wrist_cap: Optional[dict] = None
+        self._invalidated_sticky_ids: set[int] = set()
+
+    def _reproject_obj_boxes(
+        self,
+        obj: TrackedObj,
+        *,
+        pri_cap: Optional[dict] = None,
+        wri_cap: Optional[dict] = None,
+        update_primary: bool = True,
+    ) -> None:
+        """Reproject an existing object's 3D points into current primary/wrist cameras."""
+        pts = obj.pts_base
+        if update_primary and pri_cap is not None and pts is not None and pts.shape[0] > 0:
+            ph, pw = pri_cap["rgb"].shape[:2]
+            uv, pz = _project_base_to_opencv(pts, pri_cap["T_base_cam_cv"], float(pri_cap["fovy"]), pw, ph)
+            valid = (
+                np.isfinite(pz)
+                & (pz > 0.05)
+                & (uv[:, 0] >= 0.0)
+                & (uv[:, 0] < float(pw))
+                & (uv[:, 1] >= 0.0)
+                & (uv[:, 1] < float(ph))
+            )
+            if int(np.count_nonzero(valid)) >= 4:
+                u_in, v_in = uv[valid, 0], uv[valid, 1]
+                x0 = int(max(0, math.floor(float(np.percentile(u_in, 3)))))
+                y0 = int(max(0, math.floor(float(np.percentile(v_in, 3)))))
+                x1 = int(min(pw - 1, math.ceil(float(np.percentile(u_in, 97)))))
+                y1 = int(min(ph - 1, math.ceil(float(np.percentile(v_in, 97)))))
+                obj.box_xyxy = (x0, y0, max(x0 + 1, x1), max(y0 + 1, y1))
+                obj.has_primary_box = True
+                obj.primary_projected = True
+                obj.img_xy = (
+                    float(0.5 * (obj.box_xyxy[0] + obj.box_xyxy[2]) / max(pw, 1)),
+                    float(0.5 * (obj.box_xyxy[1] + obj.box_xyxy[3]) / max(ph, 1)),
+                )
+        if wri_cap is not None:
+            wh, ww = wri_cap["rgb"].shape[:2]
+            if pts is not None and pts.shape[0] > 0:
+                uv_w, wz = _project_base_to_opencv(pts, wri_cap["T_base_cam_cv"], float(wri_cap["fovy"]), ww, wh)
+                valid_w = (
+                    np.isfinite(wz)
+                    & (wz > 0.05)
+                    & (uv_w[:, 0] >= 0.0)
+                    & (uv_w[:, 0] < float(ww))
+                    & (uv_w[:, 1] >= 0.0)
+                    & (uv_w[:, 1] < float(wh))
+                )
+                if int(np.count_nonzero(valid_w)) >= 6:
+                    u_w, v_w = uv_w[valid_w, 0], uv_w[valid_w, 1]
+                    x0 = int(max(0, math.floor(float(np.percentile(u_w, 3)))))
+                    y0 = int(max(0, math.floor(float(np.percentile(v_w, 3)))))
+                    x1 = int(min(ww - 1, math.ceil(float(np.percentile(u_w, 97)))))
+                    y1 = int(min(wh - 1, math.ceil(float(np.percentile(v_w, 97)))))
+                    obj.wrist_box_xyxy = (x0, y0, max(x0 + 1, x1), max(y0 + 1, y1))
+                    obj.wrist_img_xy = (
+                        float(0.5 * (obj.wrist_box_xyxy[0] + obj.wrist_box_xyxy[2]) / max(ww, 1)),
+                        float(0.5 * (obj.wrist_box_xyxy[1] + obj.wrist_box_xyxy[3]) / max(wh, 1)),
+                    )
+                    obj.wrist_mask = None
+                else:
+                    obj.wrist_box_xyxy = None
+                    obj.wrist_img_xy = None
+                    obj.wrist_mask = None
+            else:
+                obj.wrist_box_xyxy = None
+                obj.wrist_img_xy = None
+                obj.wrist_mask = None
 
     def capture_raw(self, camera: Optional[str] = None, *, kin: Optional[dict] = None) -> dict:
         cam = camera or self.primary_camera
@@ -1452,9 +1521,20 @@ class GraspNetRuntime:
                         )
                     new_list = _build_and_fuse()
 
-        # Persistent 3D object ID tracking across observe() turns (greedy nearest within 6.5 cm).
-        if self.objects and new_list:
-            prev_items = list(self.objects.items())
+        # Suppress held-object self-detection near the gripper so it never becomes a fake target/destination.
+        if currently_holding and new_list:
+            new_list = [
+                nobj
+                for nobj in new_list
+                if float(np.linalg.norm(nobj.center - tcp_T[:3, 3])) >= 0.11
+            ]
+
+        # Persistent 3D object ID tracking across observe() turns (greedy nearest within 6.5 cm),
+        # while keeping un-invalidated sticky Tier-2/3 objects alive if text-SAM temporarily misses them.
+        prev_items = list(self.objects.items())
+        tracked: Dict[int, TrackedObj] = {}
+        used_prev: set[int] = set()
+        if prev_items and new_list:
             pairs: List[Tuple[float, int, int]] = []
             for ni, nobj in enumerate(new_list):
                 for pid, pobj in prev_items:
@@ -1463,31 +1543,66 @@ class GraspNetRuntime:
                         pairs.append((dist, ni, pid))
             pairs.sort(key=lambda t: t[0])
             used_new: set[int] = set()
-            used_prev: set[int] = set()
             assigned: Dict[int, int] = {}
+            prev_map = dict(prev_items)
             for _dist, ni, pid in pairs:
                 if ni in used_new or pid in used_prev:
                     continue
                 used_new.add(ni)
                 used_prev.add(pid)
                 assigned[ni] = pid
-            tracked: Dict[int, TrackedObj] = {}
             for ni, nobj in enumerate(new_list):
                 oid = assigned.get(ni)
                 if oid is None:
                     oid = self._next_obj_id
                     self._next_obj_id += 1
+                else:
+                    pobj = prev_map[oid]
+                    if pobj.sticky_grounded:
+                        nobj.sticky_grounded = True
+                        for kl, vs in pobj.labels.items():
+                            nobj.labels[kl] = max(nobj.labels.get(kl, 0.0), float(vs))
+                        if nobj.score <= pobj.score + 0.05 and pobj.label:
+                            nobj.label = pobj.label
                 nobj.id = oid
                 tracked[oid] = nobj
-            self.objects = dict(sorted(tracked.items(), key=lambda kv: kv[0]))
         else:
-            tracked = {}
             for nobj in new_list:
                 oid = self._next_obj_id
                 self._next_obj_id += 1
                 nobj.id = oid
                 tracked[oid] = nobj
-            self.objects = tracked
+
+        for pid, pobj in prev_items:
+            if pid in used_prev:
+                continue
+            if (not pobj.sticky_grounded) or pid == self.held_id or pid in self._invalidated_sticky_ids:
+                continue
+            if currently_holding and float(np.linalg.norm(pobj.center - tcp_T[:3, 3])) < 0.11:
+                continue
+            p_bmin = np.array([pobj.center[0] - 0.5 * pobj.size[0], pobj.center[1] - 0.5 * pobj.size[1], pobj.bottom_z])
+            p_bmax = p_bmin + pobj.size
+            dup = False
+            for tobj in tracked.values():
+                if float(np.linalg.norm(tobj.center - pobj.center)) <= 0.065:
+                    dup = True
+                    break
+                t_bmin = np.array([tobj.center[0] - 0.5 * tobj.size[0], tobj.center[1] - 0.5 * tobj.size[1], tobj.bottom_z])
+                t_bmax = t_bmin + tobj.size
+                if _aabb_iou_3d(p_bmin, p_bmax, t_bmin, t_bmax) >= 0.25:
+                    dup = True
+                    break
+            if dup:
+                continue
+            self._reproject_obj_boxes(
+                pobj,
+                pri_cap=cap_pri,
+                wri_cap=cap_wri,
+                update_primary=(not pobj.has_primary_box or pobj.primary_projected),
+            )
+            tracked[pid] = pobj
+
+        self.objects = dict(sorted(tracked.items(), key=lambda kv: kv[0]))
         obj_list = list(self.objects.values())
         self.last_som_rgb = render_som_image(rgb, obj_list, use_wrist=False, min_side=self.som_min_px)
         self.last_wrist_som_rgb = (
@@ -1653,6 +1768,7 @@ class GraspNetRuntime:
         new_objs: List[TrackedObj],
         *,
         is_wrist: bool,
+        mark_sticky: bool = False,
     ) -> Tuple[int, int]:
         """Incrementally merge newly detected objects into ``self.objects`` without wiping old ones."""
         n_added = 0
@@ -1717,11 +1833,17 @@ class GraspNetRuntime:
                         eo.mask = no.mask
                     if self.primary_camera not in eo.views:
                         eo.views = (self.primary_camera, *eo.views)
+                if mark_sticky:
+                    eo.sticky_grounded = True
+                    self._invalidated_sticky_ids.discard(best_oid)
                 n_updated += 1
             else:
                 oid = self._next_obj_id
                 self._next_obj_id += 1
                 no.id = oid
+                if mark_sticky:
+                    no.sticky_grounded = True
+                    self._invalidated_sticky_ids.discard(oid)
                 if is_wrist:
                     uv, z_cam = _project_base_to_opencv(
                         no.pts_base, self.T_base_cam_cv, self._last_primary_fovy, pri_w, pri_h
@@ -1897,7 +2019,11 @@ class GraspNetRuntime:
             valid_dets, cam, depth, fovy, T_bc, h, w, tcp_T,
             is_wrist=is_wrist, currently_holding=currently_holding, reject_floor_slices=True,
         )
-        n_added, n_updated = self._incremental_fuse_objects(new_objs, is_wrist=is_wrist) if new_objs else (0, 0)
+        n_added, n_updated = (
+            self._incremental_fuse_objects(new_objs, is_wrist=is_wrist, mark_sticky=True)
+            if new_objs
+            else (0, 0)
+        )
         return {
             "ok": (n_added + n_updated) > 0,
             "n_added": n_added,
@@ -1995,6 +2121,8 @@ class GraspNetRuntime:
         cap_w = self.capture_raw(self.wrist_camera)
         self._last_wrist_cap = cap_w
         self.last_wrist_rgb = cap_w["rgb"]
+        for eo in self.objects.values():
+            self._reproject_obj_boxes(eo, pri_cap=None, wri_cap=cap_w, update_primary=False)
         wh, ww = cap_w["rgb"].shape[:2]
         w_stride = 2 if max(wh, ww) >= 256 else 1
         _, w_pts_base = _unproject_opencv_cloud(
@@ -2041,7 +2169,11 @@ class GraspNetRuntime:
             merged_w, self.wrist_camera, cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"],
             wh, ww, tcp_after, is_wrist=True, currently_holding=False, reject_floor_slices=False,
         )
-        n_added, n_updated = self._incremental_fuse_objects(wri_objs, is_wrist=True) if wri_objs else (0, 0)
+        n_added, n_updated = (
+            self._incremental_fuse_objects(wri_objs, is_wrist=True, mark_sticky=True)
+            if wri_objs
+            else (0, 0)
+        )
         if vlm_ground_fn is not None and (n_added + n_updated) == 0:
             try:
                 cg = render_coord_grid(cap_w["rgb"], (), min_side=384)
@@ -2382,6 +2514,9 @@ class GraspNetRuntime:
                 self.held_label = obj.label
                 self.held_size = obj.size.copy()
                 self.held_obj_offset_tcp = cand_off
+                self._invalidated_sticky_ids.add(target_id)
+                if target_id in self.objects:
+                    self.objects[target_id].sticky_grounded = False
                 return {
                     "ok": True,
                     "skill": "pick",
@@ -2689,6 +2824,8 @@ class GraspNetRuntime:
         T_back[:3, :3] = R_hold
         T_back[:3, 3] = self.port.tcp_pose()[:3, 3] + 0.08 * n_out
         self.port.move_tcp_6dof(T_back, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
+        self._invalidated_sticky_ids.add(target_id)
+        obj.sticky_grounded = False
         return {
             "ok": pulled >= 0.04,
             "skill": "open",
@@ -2726,6 +2863,8 @@ class GraspNetRuntime:
         self.port.move_tcp_6dof(T_end, tol_pos=0.020, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=18)
         pushed = float(np.dot(p0 - self.port.tcp_pose()[:3, 3], n_out))
         self.port.move_tcp_6dof(T_start, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
+        self._invalidated_sticky_ids.add(target_id)
+        obj.sticky_grounded = False
         return {
             "ok": pushed >= 0.03,
             "skill": "close",
