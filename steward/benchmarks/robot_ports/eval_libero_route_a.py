@@ -36,10 +36,105 @@ DEFAULT_GY_ENV = Path("/mnt/sfs_turbo/guzhai/code/gy_rua/.env")
 DEFAULT_CONDA_LIB = "/mnt/sfs_turbo/guzhai/code/gy_rua/.conda_env/lib"
 DEFAULT_LIBERO_ROOT = "/mnt/sfs_turbo/guzhai/code/gy_rua/third_party/LIBERO"
 DEFAULT_LIBERO_CONFIG = "/mnt/sfs_turbo/guzhai/code/gy_rua/config/libero"
+DEFAULT_LIBERO_PRO_ROOT = "/mnt/sfs_turbo/guzhai/code/gy_rua/third_party/LIBERO-PRO"
+DEFAULT_LIBERO_PRO_CONFIG = "/mnt/sfs_turbo/guzhai/code/gy_rua/config/libero_pro_local"
+DEFAULT_LIBERO_PLUS_ROOT = "/mnt/sfs_turbo/guzhai/code/gy_rua/third_party/LIBERO-plus"
+DEFAULT_LIBERO_PLUS_CONFIG = "/mnt/sfs_turbo/guzhai/code/gy_rua/config/libero_plus_local"
+DEFAULT_MAGICK_HOME = Path("/mnt/sfs_turbo/guzhai/code/gy_rua/.magick_env")
 DEFAULT_SIDE_PY = "/public/apps/miniforge3/envs/cosmos/bin/python"
 DEFAULT_CANN_ROOT = "/usr/local/Ascend/cann-9.1.0"
 DEFAULT_SAM3_URL = "http://115.120.57.9/sam3"
 DEFAULT_SPLITS_JSON = SRC_DIR / "steward" / "benchmark-splits.v2.1.json"
+
+
+def _resolve_benchmark_env(benchmark: str) -> Tuple[str, str, str, dict[str, str]]:
+    """Return ``(port_script_name, libero_root, libero_config, extra_env)`` for a LIBERO benchmark."""
+    b = str(benchmark or "libero").strip().lower()
+    if b == "libero_pro":
+        return "libero_pro_port.py", DEFAULT_LIBERO_PRO_ROOT, DEFAULT_LIBERO_PRO_CONFIG, {}
+    if b == "libero_plus":
+        extra: dict[str, str] = {}
+        if DEFAULT_MAGICK_HOME.exists():
+            extra["MAGICK_HOME"] = str(DEFAULT_MAGICK_HOME)
+        return "libero_plus_port.py", DEFAULT_LIBERO_PLUS_ROOT, DEFAULT_LIBERO_PLUS_CONFIG, extra
+    if b == "libero":
+        return "libero_port.py", DEFAULT_LIBERO_ROOT, DEFAULT_LIBERO_CONFIG, {}
+    raise ValueError(f"unsupported benchmark: {benchmark!r}")
+
+
+def _extract_pro_base_suite(suite: str, perturbation: str) -> str:
+    """Strip ONLY the trailing ``_{perturbation}`` suffix (keeps ``libero_object_object`` -> ``libero_object``)."""
+    suffix = f"_{perturbation}"
+    if perturbation and suite.endswith(suffix):
+        return suite[: -len(suffix)]
+    return suite
+
+
+def _load_steward_test_specs(benchmark: str, suite_filter: Optional[str] = None) -> List[dict]:
+    """Load official Steward v2.1 held-out test task specs for ``libero_pro`` or ``libero_plus``."""
+    b = str(benchmark or "").strip().lower()
+    if b == "libero_pro":
+        target_scenario = "libero-pro"
+    elif b == "libero_plus":
+        target_scenario = "libero-plus"
+    else:
+        raise ValueError(f"test specs only defined for libero_pro/libero_plus, got {benchmark!r}")
+    if not DEFAULT_SPLITS_JSON.exists():
+        raise FileNotFoundError(f"missing split manifest: {DEFAULT_SPLITS_JSON}")
+    data = json.loads(DEFAULT_SPLITS_JSON.read_text(encoding="utf-8"))
+    rows = ((data.get("benchmarks") or {}).get("libero") or {}).get("test") or []
+    out: List[dict] = []
+    idx = 0
+    for item in rows:
+        if item.get("scenario") != target_scenario:
+            continue
+        suite = str(item["suite"])
+        pert = str(item.get("perturbation", "unknown"))
+        spec: dict[str, Any] = {
+            "index": idx,
+            "suite": suite,
+            "task_id": int(item["task-id"]),
+            "init": int(item["init"]),
+            "task_name": str(item.get("task_name", "")),
+            "perturbation": pert,
+        }
+        if b == "libero_pro":
+            spec["base_suite"] = _extract_pro_base_suite(suite, pert)
+        else:
+            spec["difficulty"] = str(item.get("difficulty", "unknown"))
+        idx += 1
+        if suite_filter and suite != suite_filter:
+            continue
+        out.append(spec)
+    return out
+
+
+def _parse_indices(spec: str, n_total: int) -> List[int]:
+    """Parse ``all``, ranges like ``0-9``, or comma-separated indices like ``0,8,43,46``."""
+    raw = str(spec or "").strip()
+    if not raw or raw.lower() == "all":
+        return list(range(int(n_total)))
+    out: List[int] = []
+    seen: set[int] = set()
+    for part in raw.replace(" ", ",").split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            lo_s, hi_s = tok.split("-", 1)
+            lo, hi = int(lo_s.strip()), int(hi_s.strip())
+            if hi < lo:
+                lo, hi = hi, lo
+            for i in range(lo, hi + 1):
+                if 0 <= i < n_total and i not in seen:
+                    seen.add(i)
+                    out.append(i)
+        else:
+            i = int(tok)
+            if 0 <= i < n_total and i not in seen:
+                seen.add(i)
+                out.append(i)
+    return out
 
 
 def _load_steward_split_tasks(suite: str, split: str) -> List[int]:
@@ -533,6 +628,8 @@ def run_one_episode(
     max_calls: int,
     out_root: Path,
     side_ld: str,
+    benchmark: str = "libero",
+    task_meta: Optional[dict] = None,
     enable_dual_view: bool = True,
     save_video: bool = False,
     frame_dt: float = 0.25,
@@ -543,17 +640,24 @@ def run_one_episode(
     ep_dir.mkdir(parents=True, exist_ok=True)
     port = _free_port()
 
+    port_script, libero_root, libero_config, extra_env = _resolve_benchmark_env(benchmark)
+    ld_path = DEFAULT_CONDA_LIB
+    magick_lib = DEFAULT_MAGICK_HOME / "lib"
+    if benchmark == "libero_plus" and magick_lib.exists():
+        ld_path = f"{ld_path}:{magick_lib}"
+
     env = os.environ.copy()
     env.update({
         "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPATH": f"{HERE}:{SRC_DIR}:{DEFAULT_LIBERO_ROOT}" + (f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""),
-        "LIBERO_CONFIG_PATH": env.get("LIBERO_CONFIG_PATH") or DEFAULT_LIBERO_CONFIG,
+        "PYTHONPATH": f"{HERE}:{SRC_DIR}:{libero_root}" + (f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""),
+        "LIBERO_CONFIG_PATH": libero_config,
+        "TORCH_DEVICE_BACKEND_AUTOLOAD": "0",
         "STEWARD_BENCH_RENDERER": "tex_lit",
         "LB_IMG": str(img_size),
         "LB_FRAME_DT": str(frame_dt) if save_video else "0",
         "LB_SIDE_PY": DEFAULT_SIDE_PY,
         "LB_SIDE_LD_LIBRARY_PATH": side_ld,
-        "LD_LIBRARY_PATH": DEFAULT_CONDA_LIB,
+        "LD_LIBRARY_PATH": ld_path,
         "ASCEND_RT_VISIBLE_DEVICES": str(npu_card),
         "ASCEND_OPP_PATH": f"{DEFAULT_CANN_ROOT}/opp",
         "ASCEND_AICPU_PATH": DEFAULT_CANN_ROOT,
@@ -563,6 +667,7 @@ def run_one_episode(
         "MUJOCO_GL": "osmesa",
         "PYOPENGL_PLATFORM": "osmesa",
     })
+    env.update(extra_env)
     # Explicitly strip STEWARD_PROFILE_PATH so libero_port runs multi-arena with dynamic camera_to_base.
     env.pop("STEWARD_PROFILE_PATH", None)
 
@@ -570,7 +675,7 @@ def run_one_episode(
     port_log = open(port_log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [
-            sys.executable, "-u", str(HERE / "libero_port.py"),
+            sys.executable, "-u", str(HERE / port_script),
             "--suite", suite, "--task-id", str(task_id), "--init", str(init),
             "--max-steps", str(max_steps), "--port", str(port), "--out", str(ep_dir),
         ],
@@ -583,6 +688,7 @@ def run_one_episode(
 
     rec: dict[str, Any] = {
         "mode": "route_a",
+        "benchmark": benchmark,
         "suite": suite,
         "task_id": task_id,
         "init": init,
@@ -601,6 +707,10 @@ def run_one_episode(
         "max_wrist_only": 0,
         "max_dual_objs": 0,
     }
+    if task_meta:
+        for k in ("index", "perturbation", "base_suite", "difficulty", "task_name"):
+            if k in task_meta:
+                rec[k] = task_meta[k]
     try:
         ready = False
         for _ in range(420):
@@ -939,8 +1049,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--graspnet-url", default="http://127.0.0.1:18250")
     ap.add_argument("--sam3-url", default=DEFAULT_SAM3_URL)
-    ap.add_argument("--suite", default="libero_spatial")
+    ap.add_argument("--benchmark", default="libero", choices=("libero", "libero_pro", "libero_plus"))
+    ap.add_argument("--suite", default=None)
     ap.add_argument("--split", default=None, choices=("train", "validation", "test"))
+    ap.add_argument("--indices", default=None)
     ap.add_argument("--tasks", default=None)
     ap.add_argument("--init", type=int, default=0)
     ap.add_argument("--img-size", type=int, default=128)
@@ -960,33 +1072,81 @@ def main() -> None:
     side_ld = _side_ld_library_path()
     out_root = Path(args.out)
     out_root.mkdir(parents=True, exist_ok=True)
+    benchmark = str(args.benchmark).strip().lower()
     tasks_arg = (args.tasks or "").strip()
-    if args.split and (not tasks_arg or tasks_arg.lower() == "split"):
-        task_ids = _load_steward_split_tasks(args.suite, args.split)
-        print(f"[info] split={args.split} suite={args.suite} tasks={task_ids}", flush=True)
-    elif tasks_arg.lower() == "all":
-        os.environ.setdefault("LIBERO_CONFIG_PATH", DEFAULT_LIBERO_CONFIG)
-        if DEFAULT_LIBERO_ROOT not in sys.path:
-            sys.path.insert(0, DEFAULT_LIBERO_ROOT)
-        from libero.libero import benchmark as libero_bench
+    suite_arg = (args.suite or "").strip() or None
+    indices_arg = (args.indices or "").strip() or None
 
-        n_tasks = int(libero_bench.get_benchmark_dict()[args.suite]().n_tasks)
-        task_ids = list(range(n_tasks))
+    task_specs: List[dict] = []
+    summary_tag = benchmark
+    if benchmark in ("libero_pro", "libero_plus") and (
+        args.split == "test" or indices_arg is not None or suite_arg is None or suite_arg.lower() == "all"
+    ):
+        suite_filter = suite_arg if (suite_arg and suite_arg.lower() != "all") else None
+        all_specs = _load_steward_test_specs(benchmark, suite_filter=suite_filter)
+        if indices_arg is not None:
+            chosen = _parse_indices(indices_arg, len(all_specs))
+            task_specs = [all_specs[i] for i in chosen]
+        else:
+            task_specs = all_specs
+        summary_tag = suite_filter or benchmark
+        print(
+            f"[info] benchmark={benchmark} split=test suite={suite_filter or 'all'} "
+            f"tasks={len(task_specs)}/{len(all_specs)}",
+            flush=True,
+        )
     else:
-        raw_tasks = tasks_arg or "0,1,2,3,4"
-        task_ids = [int(x) for x in raw_tasks.split(",") if x.strip() != ""]
+        eff_suite = suite_arg or "libero_spatial"
+        summary_tag = eff_suite
+        if args.split and (not tasks_arg or tasks_arg.lower() == "split"):
+            task_ids = _load_steward_split_tasks(eff_suite, args.split)
+            print(f"[info] benchmark={benchmark} split={args.split} suite={eff_suite} tasks={task_ids}", flush=True)
+        elif tasks_arg.lower() == "all":
+            _, libero_root, libero_config, _ = _resolve_benchmark_env(benchmark)
+            os.environ["LIBERO_CONFIG_PATH"] = libero_config
+            if libero_root not in sys.path:
+                sys.path.insert(0, libero_root)
+            from libero.libero import benchmark as libero_bench
+
+            n_tasks = int(libero_bench.get_benchmark_dict()[eff_suite]().n_tasks)
+            task_ids = list(range(n_tasks))
+        else:
+            raw_tasks = tasks_arg or "0,1,2,3,4"
+            task_ids = [int(x) for x in raw_tasks.split(",") if x.strip() != ""]
+        task_specs = [{"suite": eff_suite, "task_id": tid, "init": args.init} for tid in task_ids]
     cards = [int(x) for x in args.npu_cards.split(",") if x.strip() != ""]
 
+    def _group_stats(rows: List[dict], key: str) -> dict[str, dict]:
+        buckets: dict[str, List[dict]] = {}
+        for r in rows:
+            val = r.get(key)
+            if val is None or val == "":
+                continue
+            buckets.setdefault(str(val), []).append(r)
+        out_g: dict[str, dict] = {}
+        for k in sorted(buckets):
+            grp = buckets[k]
+            ok = sum(1 for r in grp if r.get("success"))
+            out_g[k] = {
+                "passed": ok,
+                "total": len(grp),
+                "success_rate": round(ok / max(1, len(grp)), 4),
+                "avg_steps": round(sum(int(r.get("steps", 0)) for r in grp) / max(1, len(grp)), 1),
+            }
+        return out_g
+
     def _write_summary(cur_results: List[dict]) -> Path:
-        cur_sorted = sorted(cur_results, key=lambda r: r["task_id"])
+        cur_sorted = sorted(cur_results, key=lambda r: (r.get("index", 10**9), r["suite"], r["task_id"]))
         n_ok = sum(1 for r in cur_sorted if r["success"])
         p_ok = sum(r.get("pick_succeeded", 0) for r in cur_sorted)
         p_all = sum(r.get("pick_calls", 0) for r in cur_sorted)
         pl_ok = sum(r.get("place_succeeded", 0) for r in cur_sorted)
         pl_all = sum(r.get("place_calls", 0) for r in cur_sorted)
-        summary = {
+        summary: dict[str, Any] = {
             "mode": "route_a",
-            "suite": args.suite,
+            "benchmark": benchmark,
+            "suite": summary_tag,
+            "img_size": args.img_size,
             "total": len(cur_sorted),
             "success": n_ok,
             "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),
@@ -994,17 +1154,26 @@ def main() -> None:
             "pick_calls": p_all,
             "place_succeeded": pl_ok,
             "place_calls": pl_all,
-            "results": cur_sorted,
         }
-        out_f = out_root / f"summary_route_a_{args.suite}.json"
-        out_f.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        if any("perturbation" in r for r in cur_sorted):
+            summary["by_perturbation"] = _group_stats(cur_sorted, "perturbation")
+        if any("base_suite" in r for r in cur_sorted):
+            summary["by_base_suite"] = _group_stats(cur_sorted, "base_suite")
+        if any("difficulty" in r for r in cur_sorted):
+            summary["by_difficulty"] = _group_stats(cur_sorted, "difficulty")
+        summary["by_suite"] = _group_stats(cur_sorted, "suite")
+        summary["results"] = cur_sorted
+        out_f = out_root / f"summary_route_a_{summary_tag}.json"
+        tmp_f = out_root / f".summary_route_a_{summary_tag}.{os.getpid()}.tmp"
+        tmp_f.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_f, out_f)
         return out_f
 
     results: List[dict] = []
-    pending_task_ids: List[int] = []
+    pending_specs: List[dict] = []
     if args.resume:
-        for tid in task_ids:
-            res_path = out_root / f"{args.suite}_t{tid}_i{args.init}" / "result.json"
+        for spec in task_specs:
+            res_path = out_root / f"{spec['suite']}_t{spec['task_id']}_i{spec['init']}" / "result.json"
             loaded = _read_eval_json(res_path) if res_path.exists() else {}
             fr = str(loaded.get("failure_reason") or "")
             if (
@@ -1016,24 +1185,36 @@ def main() -> None:
             ):
                 results.append(loaded)
             else:
-                pending_task_ids.append(tid)
+                pending_specs.append(spec)
         if results:
             print(
-                f"[route_a] {args.suite} resume: loaded {len(results)} done, running {len(pending_task_ids)} remaining",
+                f"[route_a] {summary_tag} resume: loaded {len(results)} done, running {len(pending_specs)} remaining",
                 flush=True,
             )
             _write_summary(results)
     else:
-        pending_task_ids = list(task_ids)
+        pending_specs = list(task_specs)
+
+    def _log_ep(r: dict) -> None:
+        idx_tag = f"#{r['index']:03d} " if "index" in r else ""
+        pert_tag = f" ({r['perturbation']})" if r.get("perturbation") else ""
+        print(
+            f"[route_a] {idx_tag}{r['suite']} t{r['task_id']}{pert_tag}: success={r['success']} steps={r['steps']} "
+            f"picks={r['pick_succeeded']}/{r['pick_calls']} places={r['place_succeeded']}/{r['place_calls']} "
+            f"wall={r['wall_s']}s | {r['failure_reason'][:90]}",
+            flush=True,
+        )
 
     if args.workers <= 1:
-        for i, tid in enumerate(pending_task_ids):
+        for i, spec in enumerate(pending_specs):
             r = run_one_episode(
-                suite=args.suite, task_id=tid, init=args.init,
+                suite=spec["suite"], task_id=spec["task_id"], init=spec["init"],
                 npu_card=cards[i % len(cards)], graspnet_url=args.graspnet_url,
                 sam3_url=args.sam3_url, img_size=args.img_size,
                 max_steps=args.max_steps, max_calls=args.max_calls,
                 out_root=out_root, side_ld=side_ld,
+                benchmark=benchmark,
+                task_meta=spec,
                 enable_dual_view=not args.no_dual_view,
                 save_video=args.save_video,
                 frame_dt=args.frame_dt,
@@ -1041,48 +1222,43 @@ def main() -> None:
             )
             results.append(r)
             _write_summary(results)
-            print(
-                f"[route_a] {args.suite} t{tid}: success={r['success']} steps={r['steps']} "
-                f"picks={r['pick_succeeded']}/{r['pick_calls']} places={r['place_succeeded']}/{r['place_calls']} "
-                f"wall={r['wall_s']}s | {r['failure_reason'][:90]}",
-                flush=True,
-            )
-    elif pending_task_ids:
+            _log_ep(r)
+    elif pending_specs:
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             futs = [
                 pool.submit(
                     run_one_episode,
-                    suite=args.suite, task_id=tid, init=args.init,
+                    suite=spec["suite"], task_id=spec["task_id"], init=spec["init"],
                     npu_card=cards[i % len(cards)], graspnet_url=args.graspnet_url,
                     sam3_url=args.sam3_url, img_size=args.img_size,
                     max_steps=args.max_steps, max_calls=args.max_calls,
                     out_root=out_root, side_ld=side_ld,
+                    benchmark=benchmark,
+                    task_meta=spec,
                     enable_dual_view=not args.no_dual_view,
                     save_video=args.save_video,
                     frame_dt=args.frame_dt,
                     video_fps=args.video_fps,
                 )
-                for i, tid in enumerate(pending_task_ids)
+                for i, spec in enumerate(pending_specs)
             ]
             for fut in as_completed(futs):
                 r = fut.result()
                 results.append(r)
                 _write_summary(results)
-                print(
-                    f"[route_a] {args.suite} t{r['task_id']}: success={r['success']} steps={r['steps']} "
-                    f"picks={r['pick_succeeded']}/{r['pick_calls']} places={r['place_succeeded']}/{r['place_calls']} "
-                    f"wall={r['wall_s']}s | {r['failure_reason'][:90]}",
-                    flush=True,
-                )
+                _log_ep(r)
 
-    results.sort(key=lambda r: r["task_id"])
+    results.sort(key=lambda r: (r.get("index", 10**9), r["suite"], r["task_id"]))
     n_ok = sum(1 for r in results if r["success"])
     p_ok = sum(r.get("pick_succeeded", 0) for r in results)
     p_all = sum(r.get("pick_calls", 0) for r in results)
     pl_ok = sum(r.get("place_succeeded", 0) for r in results)
     pl_all = sum(r.get("place_calls", 0) for r in results)
     out_file = _write_summary(results)
-    print(f"DONE route_a {args.suite}: {n_ok}/{len(results)} (picks {p_ok}/{p_all}, places {pl_ok}/{pl_all}) -> {out_file}", flush=True)
+    print(
+        f"DONE route_a {summary_tag}: {n_ok}/{len(results)} (picks {p_ok}/{p_all}, places {pl_ok}/{pl_all}) -> {out_file}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

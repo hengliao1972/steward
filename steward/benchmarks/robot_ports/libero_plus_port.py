@@ -89,6 +89,43 @@ def _camera_size(bddl_file: str) -> tuple[int, int]:
     return w, h
 
 
+def _patch_fog_for_resolution(ew=None) -> None:
+    """Scale LIBERO-Plus ``fog()`` ``plasma_fractal`` mapsize for resolutions above 256px (e.g. 360/512)."""
+    if ew is None:
+        from libero.libero.envs import env_wrapper as ew
+    orig_fog = getattr(ew, "fog", None)
+    if orig_fog is None or getattr(orig_fog, "_steward_res_patched", False):
+        return
+
+    _fog_cfg = [
+        (0.5, 3),
+        (1.0, 2.8),
+        (1.5, 2.5),
+        (2.0, 2.2),
+        (2.5, 2.0),
+        (3.0, 1.8),
+        (3.5, 1.6),
+        (4.0, 1.5),
+        (4.5, 1.4),
+        (5.0, 1.3),
+    ]
+
+    def _fog_patched(x, severity=1):
+        arr_u8 = np.asarray(x)
+        h, w = int(arr_u8.shape[0]), int(arr_u8.shape[1])
+        if max(h, w) <= 256:
+            return orig_fog(x, severity=severity)
+        c = _fog_cfg[int(severity) - 1]
+        arr = arr_u8 / 255.0
+        max_val = arr.max()
+        mapsize = 1 << (max(h, w) - 1).bit_length()
+        arr = arr + c[0] * ew.plasma_fractal(mapsize=mapsize, wibbledecay=c[1])[:h, :w][..., np.newaxis]
+        return np.clip(arr * max_val / (max_val + c[0]), 0.0, 1.0) * 255.0
+
+    _fog_patched._steward_res_patched = True
+    ew.fog = _fog_patched
+
+
 class LiberoPlusPort(lb.LiberoPort):
     """Reuses ``LiberoPort``'s sensor, imaging, OSC_POSE command translation and clock stepping on LIBERO-Plus."""
 
@@ -120,6 +157,8 @@ class LiberoPlusPort(lb.LiberoPort):
         self.env = OffScreenRenderEnv(**kw)
         self.instruction = getattr(self.env, "language_instruction", None) or task.language
         self.noise = int(getattr(self.env, "noise", 0) or 0)
+        if self.noise != 0:
+            _patch_fog_for_resolution()
         if not native and self.noise != 0:
             # OffScreenRenderEnv.step applies sensor noise to obs["agentview_image"], which is absent when
             # use_camera_obs=False; defer the exact same LIBERO-Plus corruption to image("agentview") on NPU frames.
@@ -208,6 +247,7 @@ class LiberoPlusPort(lb.LiberoPort):
             elif n <= 30:
                 corrupted = ew.zoom_blur(pil_image, severity=n - 20)
             elif n <= 40:
+                _patch_fog_for_resolution(ew)
                 corrupted = ew.fog(pil_image, severity=n - 30)
             elif n <= 50:
                 corrupted = ew.glass_blur(pil_image, severity=n - 40)
