@@ -2942,41 +2942,202 @@ class GraspNetRuntime:
             "message": f"open [{target_id}] {obj.label} via {mode} pulled={pulled:.3f}m",
         }
 
-    def close_articulated(self, target_id: int, push_dist_m: float = 0.24) -> dict:
+    def push_object(
+        self,
+        obj: TrackedObj,
+        push_dir_xy: Sequence[float],
+        distance_m: float = 0.26,
+        *,
+        contact_z: Optional[float] = None,
+        clearance_m: float = 0.045,
+        stop_on_stall: bool = True,
+    ) -> dict:
+        """General non-prehensile push primitive (upright paddle + overhead-block tilted fallback + IK check)."""
+        d_raw = np.asarray(push_dir_xy, dtype=np.float64).ravel()[:2]
+        d_norm = float(np.linalg.norm(d_raw))
+        if d_norm < 1e-6:
+            return {"ok": False, "mode": "none", "pushed_m": 0.0, "message": "push direction norm too small"}
+        dirn = d_raw / d_norm
+        dirn_3 = np.array([dirn[0], dirn[1], 0.0], dtype=np.float64)
+
+        obj_r_max = 0.5 * float(max(obj.size[0], obj.size[1]))
+        pts = np.asarray(obj.pts_base, dtype=np.float64).reshape(-1, 3) if obj.pts_base is not None else np.zeros((0, 3))
+        if pts.shape[0] >= 8:
+            proj = (pts[:, :2] - obj.center[:2]) @ dirn
+            back_proj = float(np.percentile(proj, 5))
+            surface_back_dist = float(np.clip(-back_proj, 0.01, max(0.01, obj_r_max)))
+        else:
+            proj = None
+            back_proj = -obj_r_max
+            surface_back_dist = max(0.01, obj_r_max)
+
+        if contact_z is not None:
+            push_z = float(contact_z)
+        elif float(obj.size[2]) < 0.045:
+            push_z = max(0.008, min(float(obj.center[2]) + 0.006, float(obj.top_z) - 0.002))
+        else:
+            z_lo = max(0.02, float(obj.bottom_z) + 0.025)
+            z_hi = max(0.03, float(obj.top_z) - 0.020)
+            if pts.shape[0] >= 8 and proj is not None:
+                face_mask = proj <= (back_proj + 0.040)
+                z_est = float(np.median(pts[face_mask, 2])) if int(np.count_nonzero(face_mask)) >= 4 else float(obj.center[2])
+            else:
+                z_est = float(obj.center[2])
+            push_z = float(np.clip(z_est, min(z_lo, z_hi), max(z_lo, z_hi)))
+
+        max_r = min(0.84, float(self.ws_max_radius_m) - 0.06)
+        behind_xy = obj.center[:2] - dirn * (surface_back_dist + float(clearance_m))
+        total_sweep = float(distance_m) + float(clearance_m)
+        end_xy = behind_xy + dirn * total_sweep
+        if float(np.linalg.norm(behind_xy)) > max_r:
+            behind_xy = behind_xy * (max_r / float(np.linalg.norm(behind_xy)))
+        if float(np.linalg.norm(end_xy)) > max_r:
+            end_xy = end_xy * (max_r / float(np.linalg.norm(end_xy)))
+
+        T_cur = self.port.tcp_pose()
+        bg_obs = _filter_robot_arm_points(self.scene_pts_base, T_cur, self.embodiment, holding=False)
+        if bg_obs.shape[0] > 0:
+            bg_obs = extract_background_cloud(bg_obs, obj.pts_base, exclude_radius_m=0.02)
+
+        has_overhead_block = False
+        if bg_obs.shape[0] > 0:
+            mid_xy = 0.5 * (behind_xy + end_xy)
+            d_b = np.linalg.norm(bg_obs[:, :2] - behind_xy, axis=1)
+            d_m = np.linalg.norm(bg_obs[:, :2] - mid_xy, axis=1)
+            in_z = (bg_obs[:, 2] >= push_z + 0.05) & (bg_obs[:, 2] <= push_z + 0.17)
+            if int(np.count_nonzero(((d_b <= 0.055) | (d_m <= 0.055)) & in_z)) >= 12:
+                has_overhead_block = True
+
+        # Upright closed-finger paddle aligns local X perpendicular to push direction.
+        R_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+        push_ang = math.atan2(float(dirn[1]), float(dirn[0]))
+        ref_ang = math.atan2(float(R_down[1, 0]), float(R_down[0, 0]))
+        paddle_rad = math.atan2(
+            math.sin(push_ang + 0.5 * math.pi - ref_ang),
+            math.cos(push_ang + 0.5 * math.pi - ref_ang),
+        )
+
+        def _rz(rad: float) -> np.ndarray:
+            c, s = math.cos(rad), math.sin(rad)
+            return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+        R_up = _rz(paddle_rad) @ R_down
+        R_up_flip = _rz(paddle_rad + math.pi) @ R_down
+        R_tilt40 = _make_tool_frame(np.array([dirn[0], dirn[1], -math.tan(math.radians(40.0))], dtype=np.float64))
+        R_tilt28 = _make_tool_frame(np.array([dirn[0], dirn[1], -math.tan(math.radians(28.0))], dtype=np.float64))
+        cand_specs = (
+            [("tilted_40", R_tilt40), ("tilted_28", R_tilt28), ("upright_paddle", R_up), ("upright_paddle_flip", R_up_flip)]
+            if has_overhead_block
+            else [("upright_paddle", R_up), ("upright_paddle_flip", R_up_flip), ("tilted_40", R_tilt40), ("tilted_28", R_tilt28)]
+        )
+
+        def _build_chain(R_c: np.ndarray, e_xy: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+            T_st = np.eye(4, dtype=np.float64)
+            T_st[:3, :3] = R_c
+            T_st[:3, 3] = [float(behind_xy[0]), float(behind_xy[1]), push_z]
+            T_pr = T_st.copy()
+            pre_xy = behind_xy - dirn * 0.045
+            if float(np.linalg.norm(pre_xy)) > max_r:
+                pre_xy = pre_xy * (max_r / float(np.linalg.norm(pre_xy)))
+            T_pr[:3, 3] = [float(pre_xy[0]), float(pre_xy[1]), push_z]
+            T_en = T_st.copy()
+            T_en[:3, 3] = [float(e_xy[0]), float(e_xy[1]), push_z]
+            return T_pr, T_st, T_en
+
+        chains: List[list] = []
+        built_cands: List[Tuple[str, np.ndarray, np.ndarray, np.ndarray]] = []
+        for m_name, R_c in cand_specs:
+            tp, ts, te = _build_chain(R_c, end_xy)
+            built_cands.append((m_name, tp, ts, te))
+            chains.append([tp.tolist(), ts.tolist(), te.tolist()])
+
+        chosen: Optional[Tuple[str, np.ndarray, np.ndarray, np.ndarray]] = None
+        ik_resp = self.port.ik_check(chains)
+        res_list = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
+        if isinstance(res_list, list) and len(res_list) == len(built_cands):
+            for (m_name, tp, ts, te), ch in zip(built_cands, res_list):
+                if len(ch) >= 3 and bool(ch[0].get("reachable")) and bool(ch[1].get("reachable")) and bool(ch[2].get("reachable")):
+                    chosen = (m_name, tp, ts, te)
+                    break
+            if chosen is None:
+                short_xy = behind_xy + dirn * (0.65 * total_sweep)
+                if float(np.linalg.norm(short_xy)) > max_r:
+                    short_xy = short_xy * (max_r / float(np.linalg.norm(short_xy)))
+                for (m_name, tp, ts, _te), ch in zip(built_cands, res_list):
+                    if len(ch) >= 2 and bool(ch[1].get("reachable")):
+                        te_s = ts.copy()
+                        te_s[:2, 3] = short_xy
+                        chosen = (m_name, tp, ts, te_s)
+                        break
+            if chosen is None:
+                return {"ok": False, "mode": "none", "pushed_m": 0.0, "message": "push start pose unreachable by IK"}
+        else:
+            chosen = built_cands[0]
+
+        chosen_mode, T_pre, T_start, T_end = chosen
+        self.port.set_gripper("close")
+        self.port.move_tcp_collision_free(
+            T_pre,
+            bg_obs,
+            prefer_high_transit=bool(float(T_cur[2, 3]) > push_z + 0.05),
+            z_ceiling_m=self.embodiment.z_ceiling_m,
+            step_m=0.10,
+            tol_pos=0.018,
+        )
+        self.port.move_tcp_6dof(T_start, tol_pos=0.014, tol_rot_rad=0.18, step_m=0.05, max_steps_per_wp=18)
+        p0 = self.port.tcp_pose()[:3, 3].copy()
+        start_err = float(np.linalg.norm(p0 - T_start[:3, 3]))
+        if start_err > 0.055:
+            return {
+                "ok": False,
+                "mode": chosen_mode,
+                "pushed_m": 0.0,
+                "message": f"failed to reach push start via {chosen_mode} (err={start_err:.3f}m)",
+            }
+
+        self.port.move_tcp_6dof(T_end, tol_pos=0.015, tol_rot_rad=0.22, step_m=0.04, max_steps_per_wp=24)
+        p_end = self.port.tcp_pose()[:3, 3].copy()
+        pushed = float(np.dot(p_end[:2] - p0[:2], dirn))
+
+        # Horizontal backoff before lifting so the pushed drawer/object is never dragged back out.
+        T_back = np.eye(4, dtype=np.float64)
+        T_back[:3, :3] = T_end[:3, :3]
+        back_p = p_end - 0.055 * dirn_3
+        T_back[:3, 3] = back_p
+        self.port.move_tcp_6dof(T_back, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=12)
+        T_up = T_back.copy()
+        T_up[2, 3] = min(float(self.embodiment.z_ceiling_m), float(back_p[2]) + 0.08)
+        self.port.move_tcp_6dof(T_up, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=12)
+
+        ok = bool(pushed >= 0.04)
+        return {
+            "ok": ok,
+            "mode": chosen_mode,
+            "pushed_m": round(pushed, 3),
+            "message": f"push [{obj.id}] {obj.label} via {chosen_mode} pushed={pushed:.3f}m",
+        }
+
+    def close_articulated(self, target_id: int, push_dist_m: float = 0.26) -> dict:
         if target_id not in self.objects:
             return {"ok": False, "skill": "close", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
         n_out = _estimate_outward_normal_xy(
             obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
         )
-        if obj.pts_base is not None and obj.pts_base.shape[0] >= 10:
-            proj_n = (obj.pts_base[:, :2] - obj.center[:2]) @ n_out[:2]
-            front_d = float(np.clip(np.percentile(proj_n, 95), 0.0, 0.25))
-        else:
-            front_d = 0.0
-        p_front = obj.center + front_d * n_out
-        p_front[2] = max(float(obj.center[2]), float(obj.bottom_z) + 0.035)
-        T_start = np.eye(4, dtype=np.float64)
-        T_start[:3, :3] = _make_tool_frame(-n_out)
-        T_start[:3, 3] = p_front + 0.06 * n_out
-        T_end = T_start.copy()
-        T_end[:3, 3] = p_front - float(push_dist_m) * n_out
-
-        bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.02)
-        self.port.set_gripper("close")
-        self.port.move_tcp_collision_free(T_start, bg_pts, prefer_high_transit=True, step_m=0.09, tol_pos=0.020)
-        p0 = self.port.tcp_pose()[:3, 3].copy()
-        self.port.move_tcp_6dof(T_end, tol_pos=0.020, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=18)
-        pushed = float(np.dot(p0 - self.port.tcp_pose()[:3, 3], n_out))
-        self.port.move_tcp_6dof(T_start, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
+        res = self.push_object(obj, -n_out[:2], distance_m=push_dist_m, clearance_m=0.045, stop_on_stall=True)
         self._invalidated_sticky_ids.add(target_id)
         obj.sticky_grounded = False
         return {
-            "ok": pushed >= 0.03,
+            "ok": bool(res["ok"]),
             "skill": "close",
             "target_id": target_id,
-            "pushed_m": round(pushed, 3),
-            "message": f"close [{target_id}] {obj.label} pushed={pushed:.3f}m",
+            "mode": res["mode"],
+            "pushed_m": res["pushed_m"],
+            "message": (
+                f"close [{target_id}] {obj.label} via {res['mode']} pushed={res['pushed_m']:.3f}m"
+                if res["ok"]
+                else str(res["message"])
+            ),
         }
 
     def toggle_control(self, target_id: int, state: str = "on") -> dict:

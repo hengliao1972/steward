@@ -2042,3 +2042,111 @@ def test_verify_holding_three_tier_and_eih_vlm_thin_rim_recovery_and_geo_priorit
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
+
+
+def test_close_articulated_uses_upright_paddle_push_and_backs_off_horizontally():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.35]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), _MockSam3([]), GraspNetClient(cgn_url))
+        # Open drawer pulling out toward +Y (cabinet mass behind it in -Y).
+        dx, dy, dz = np.meshgrid(np.linspace(0.42, 0.54, 5), np.linspace(-0.16, -0.02, 5), np.linspace(0.10, 0.22, 4))
+        drawer_pts = np.stack([dx.ravel(), dy.ravel(), dz.ravel()], axis=1)
+        cx, cy, cz = np.meshgrid(np.linspace(0.40, 0.56, 6), np.linspace(-0.34, -0.22, 6), np.linspace(0.08, 0.30, 5))
+        cab_pts = np.stack([cx.ravel(), cy.ravel(), cz.ravel()], axis=1)
+        rt.scene_pts_base = np.concatenate([drawer_pts, cab_pts], axis=0)
+        rt.T_base_cam_cv = T_bc.copy()
+        rt.objects[2] = TrackedObj(
+            id=2, label="open drawer", score=0.9,
+            center=np.mean(drawer_pts, axis=0), size=np.array([0.12, 0.14, 0.12]),
+            top_z=0.22, bottom_z=0.10, pts_base=drawer_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 30, 30),
+            sticky_grounded=True,
+        )
+
+        res = rt.close_articulated(2, push_dist_m=0.20)
+        assert res["ok"] is True, res
+        assert res["mode"].startswith("upright_paddle"), res
+        assert res["pushed_m"] >= 0.18, res
+        assert 2 in rt._invalidated_sticky_ids
+
+        # Every commanded TCP orientation must stay strictly upright (never 0-deg horizontal twist).
+        tcp_cmds = [np.asarray(c["tcp"], dtype=np.float64) for c in state["cmds"] if "tcp" in c]
+        assert tcp_cmds
+        for T_c in tcp_cmds:
+            assert float(T_c[2, 2]) < -0.95, f"expected upright tool-down push, got z_z={T_c[2, 2]:.3f}"
+        # Last command must be lifted above the push contact height after horizontal backoff.
+        assert float(tcp_cmds[-1][2, 3]) > float(tcp_cmds[-3][2, 3]) + 0.05
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_push_object_falls_back_to_tilted_on_overhead_block_and_rejects_unreachable_start():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.35]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        port = Direct6DoFPort(bot_url)
+        rt = GraspNetRuntime(port, _MockSam3([]), GraspNetClient(cgn_url))
+        dx, dy, dz = np.meshgrid(np.linspace(0.42, 0.54, 4), np.linspace(-0.08, 0.04, 4), np.linspace(0.08, 0.16, 4))
+        drawer_pts = np.stack([dx.ravel(), dy.ravel(), dz.ravel()], axis=1)
+        # Overhead lip right above the push start zone (z = 0.22..0.25) -> triggers tilted fallback!
+        ox, oy, oz = np.meshgrid(np.linspace(0.44, 0.52, 4), np.linspace(-0.14, 0.06, 4), np.linspace(0.22, 0.26, 3))
+        over_pts = np.stack([ox.ravel(), oy.ravel(), oz.ravel()], axis=1)
+        rt.scene_pts_base = np.concatenate([drawer_pts, over_pts], axis=0)
+        obj = TrackedObj(
+            id=5, label="lower drawer", score=0.9,
+            center=np.mean(drawer_pts, axis=0), size=np.array([0.12, 0.12, 0.08]),
+            top_z=0.16, bottom_z=0.08, pts_base=drawer_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 30, 30),
+        )
+
+        res_tilt = rt.push_object(obj, [0.0, -1.0], distance_m=0.18)
+        assert res_tilt["ok"] is True, res_tilt
+        assert res_tilt["mode"].startswith("tilted_"), res_tilt
+
+        # Unreachable IK across all candidates -> must return ok=False without commanding arm motion.
+        state["cmds"].clear()
+        orig_ik = port.ik_check
+        port.ik_check = lambda chains, **kw: {"results": [[{"reachable": False} for _ in ch] for ch in chains]}
+        res_ik_fail = rt.push_object(obj, [0.0, -1.0], distance_m=0.18)
+        assert res_ik_fail["ok"] is False and "unreachable" in res_ik_fail["message"].lower()
+        assert len(state["cmds"]) == 0
+
+        # Arrival guard: if arm never gets close to T_start (> 5.5cm), must NOT fake pushed_m.
+        port.ik_check = orig_ik
+        orig_move6 = port.move_tcp_6dof
+        orig_move_cf = port.move_tcp_collision_free
+        port.move_tcp_collision_free = lambda *a, **kw: False
+        port.move_tcp_6dof = lambda *a, **kw: (False, False)
+        state["T"][:3, 3] = [0.20, 0.35, 0.40]  # far from T_start
+        res_stuck = rt.push_object(obj, [0.0, -1.0], distance_m=0.18)
+        assert res_stuck["ok"] is False and res_stuck["pushed_m"] == 0.0
+        assert "failed to reach push start" in res_stuck["message"].lower()
+        port.move_tcp_6dof = orig_move6
+        port.move_tcp_collision_free = orig_move_cf
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
