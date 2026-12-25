@@ -182,8 +182,28 @@ def _call_deepseek_vision_json(
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=60.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        last_exc: Optional[BaseException] = None
+        data: dict[str, Any] = {}
+        for attempt, delay in enumerate((0.0, 1.5, 3.0)):
+            if delay > 0.0:
+                time.sleep(delay)
+            try:
+                with urllib.request.urlopen(req, timeout=60.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                last_exc = None
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (502, 503, 504) and attempt < 2:
+                    last_exc = exc
+                    continue
+                raise
+            except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
+                if attempt < 2:
+                    last_exc = exc
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
         blocks = data.get("content") or []
         text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
         return text, str(data.get("stop_reason") or "")
@@ -199,6 +219,26 @@ def _call_deepseek_vision_json(
         return parsed if isinstance(parsed, dict) else {}
     except json.JSONDecodeError:
         return {}
+
+
+class _RetryingSamClient:
+    """Wrap Sam3Client with 2 lightweight retries on transient 502/503/504/timeout errors."""
+
+    def __init__(self, inner: Any):
+        self._inner = inner
+
+    def segment(self, png_bytes: bytes, prompts: Sequence[str], threshold: float):
+        for attempt, delay in enumerate((0.0, 1.5, 3.0)):
+            if delay > 0.0:
+                time.sleep(delay)
+            try:
+                return self._inner.segment(png_bytes, prompts, threshold)
+            except Exception as exc:
+                msg = str(exc)
+                transient = any(t in msg for t in ("502", "503", "504", "timed out", "Timeout", "Bad Gateway"))
+                if transient and attempt < 2:
+                    continue
+                raise
 
 
 def _make_sam_client(sam3_url: str):
@@ -217,7 +257,7 @@ def _make_sam_client(sam3_url: str):
         openapi="",
         capabilities="",
     )
-    return Sam3Client(svc)
+    return _RetryingSamClient(Sam3Client(svc))
 
 
 def _read_eval_json(path: Path) -> dict:
@@ -424,6 +464,7 @@ def run_one_episode(
             GraspNetClient(graspnet_url),
             enable_dual_view=enable_dual_view,
             som_min_px=384 if img_size < 384 else 0,
+            sam_min_px=512 if img_size < 512 else 0,
         )
 
         # Turn 0: ask VLM only for open-vocab object phrases to segment.

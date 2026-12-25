@@ -46,6 +46,7 @@ class EmbodimentSpec:
     ws_max_radius_m: float = 0.98
     ws_z_range: Tuple[float, float] = (-0.15, 0.62)
     z_ceiling_m: float = 0.55
+    min_hold_gap_m: float = 0.008
 
 
 DEFAULT_EMBODIMENT = EmbodimentSpec()
@@ -444,10 +445,10 @@ def is_truly_hollow(
     z_max: float,
     hollow_span_thresh_m: float = 0.072,
 ) -> bool:
-    """Return True when geometry matches a wide, low, open-topped rim/cavity."""
+    """Return True when geometry matches an open-topped rim/cavity (bowls, cups, tall mugs)."""
     min_span = float(min(xy_span[0], xy_span[1]))
     height = float(z_max - z_min)
-    if min_span <= float(hollow_span_thresh_m) or height >= 0.09:
+    if min_span <= float(hollow_span_thresh_m) or height >= 0.16:
         return False
     pts = np.asarray(obj_pts, dtype=np.float64).reshape(-1, 3)
     if pts.shape[0] < 12:
@@ -513,7 +514,7 @@ def propose_geometric_grasps(
                 T = np.eye(4, dtype=np.float64)
                 T[:3, :3] = R_use
                 T[:3, 3] = grasp_pos
-                sc = float(np.clip(0.50 + 0.16 * density_sc + 0.12 * reach_sc - (0.06 if tilt > 0.0 else 0.0), 0.50, 0.78))
+                sc = float(np.clip(0.42 + 0.12 * density_sc + 0.08 * reach_sc - (0.05 if tilt > 0.0 else 0.0), 0.38, 0.62))
                 cands.append(GraspCandidate(T_base_tcp=T, score=sc, width_m=0.015, contact_pt=rim_xyz.copy(), source="geometric_rim"))
         return cands
 
@@ -566,7 +567,7 @@ def propose_geometric_grasps(
             T = np.eye(4, dtype=np.float64)
             T[:3, :3] = R_solid
             T[:3, 3] = np.array([float(p_xy[0]), float(p_xy[1]), float(gz)], dtype=np.float64)
-            sc = float(np.clip(0.58 + 0.16 * width_fit - off_pen, 0.52, 0.76))
+            sc = float(np.clip(0.44 + 0.14 * width_fit - off_pen, 0.38, 0.60))
             cands.append(GraspCandidate(T_base_tcp=T, score=sc, width_m=est_w, contact_pt=T[:3, 3].copy(), source="geometric_solid"))
     return cands
 
@@ -846,9 +847,20 @@ def plan_6dof_grasps(
     k_lim = max(1, int(max_plans))
     if diverse_top_k and len(final_entries) > k_lim:
         selected: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = [final_entries[0]]
+        # Guarantee source diversity (CGN vs geometric) when both families survive IK.
+        if k_lim >= 2:
+            lead_is_cgn = final_entries[0][0].source == "cgn"
+            opp_item = next(
+                (it for it in final_entries[1:] if (it[0].source == "cgn") != lead_is_cgn),
+                None,
+            )
+            if opp_item is not None:
+                selected.append(opp_item)
         for item in final_entries[1:]:
             if len(selected) >= k_lim:
                 break
+            if any(id(item[0]) == id(s[0]) for s in selected):
+                continue
             c = item[0]
             if all(
                 (float(np.linalg.norm(c.T_base_tcp[:3, 3] - s[0].T_base_tcp[:3, 3])) >= 0.025)

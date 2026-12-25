@@ -1231,3 +1231,129 @@ def test_128px_som_scaling_and_relative_sliver_threshold():
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
+
+
+def test_128px_sam_upscale_and_mask_downsample_alignment():
+    from PIL import Image
+
+    seen_sizes = []
+
+    class _UpscaleCheckSam:
+        def segment(self, png: bytes, prompts: list[str], threshold: float):
+            arr = np.asarray(Image.open(io.BytesIO(png)))
+            seen_sizes.append(arr.shape[:2])
+            # Return a 512x512 mask aligned to the upscaled RGB input.
+            m = np.zeros((arr.shape[0], arr.shape[1]), dtype=bool)
+            m[192:320, 192:320] = True
+            return [("bowl", 0.91, m)]
+
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+    depth_pri = np.full((128, 128), 2500, dtype=np.uint16)
+    depth_pri[48:80, 48:80] = 1000
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.20, 0.25, 0.45]
+
+    bot_srv, bot_url, _state = _make_mock_port(T_init, T_bc_pri, depth_pri, fovy=45.0)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        rt = GraspNetRuntime(
+            Direct6DoFPort(bot_url), _UpscaleCheckSam(), GraspNetClient(cgn_url),
+            enable_dual_view=False, sam_min_px=512, som_min_px=384,
+        )
+        obs = rt.observe(["bowl"])
+        assert seen_sizes and seen_sizes[0] == (512, 512)
+        assert len(obs["objects"]) == 1
+        assert rt.last_rgb.shape == (128, 128, 3)
+        assert obs["som_rgb"].shape == (384, 384, 3)
+        # Box coords must remain mapped onto native 128x128 pixel grid (~[48, 48, 79, 79]).
+        bx0, by0, bx1, by1 = rt.objects[obs["objects"][0]["id"]].box_xyxy
+        assert 44 <= bx0 <= 52 and 75 <= bx1 <= 83
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_empty_closed_residual_gap_not_holding_and_transit_drop_aborts_place():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_obj = np.zeros((64, 64), dtype=bool)
+    m_obj[24:34, 20:30] = True
+    depth_mm[m_obj] = 1000
+    m_plate = np.zeros((64, 64), dtype=bool)
+    m_plate[34:46, 34:46] = True
+    depth_mm[m_plate] = 1050
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _MockSam3([("box", 0.90, m_obj), ("plate", 0.90, m_plate)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["box", "plate"])
+        bid = next(o["id"] for o in obs["objects"] if o["label"] == "box")
+        pid = next(o["id"] for o in obs["objects"] if o["label"] == "plate")
+
+        # Residual closed gap of 6mm (< 8mm min_hold_gap_m) must NOT count as holding.
+        state["closed"] = True
+        state["gap"] = 0.006
+        assert rt.is_holding() is False
+
+        # Genuine grasp (gap=32mm), then drop during transit -> place() must abort with ok=False.
+        state["gap"] = 0.032
+        rt.held_id = bid
+        rt.held_label = "box"
+        rt.held_size = rt.objects[bid].size.copy()
+        orig_move_cf = rt.port.move_tcp_collision_free
+
+        def _drop_during_transit(*args, **kwargs):
+            res = orig_move_cf(*args, **kwargs)
+            state["gap"] = 0.005  # slipped out in mid-air!
+            return res
+
+        rt.port.move_tcp_collision_free = _drop_during_transit
+        res_pl = rt.place(pid, mode="on")
+        assert res_pl["ok"] is False
+        assert "slipped" in res_pl["message"].lower()
+        assert rt.held_id is None
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_toggle_control_rejects_oversized_stove_body():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_stove = np.zeros((64, 64), dtype=bool)
+    m_stove[20:44, 20:44] = True
+    depth_mm[m_stove] = 1000
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), _MockSam3([("stove", 0.90, m_stove)]), GraspNetClient(cgn_url))
+        obs = rt.observe(["stove"])
+        sid = obs["objects"][0]["id"]
+        rt.objects[sid].size = np.array([0.24, 0.24, 0.05], dtype=np.float64)
+        state["cmds"].clear()
+        res = rt.toggle_control(sid, state="on")
+        assert res["ok"] is False
+        assert "too wide" in res["message"].lower()
+        assert len(state["cmds"]) == 0
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()

@@ -39,7 +39,7 @@ from steward.ego.graspnet_planner import (
 )
 
 FINGER_SETTLE_M = 0.0005
-FINGER_HOLD_GAP_M = 0.004
+FINGER_HOLD_GAP_M = 0.008
 
 _SOM_PALETTE = (
     (255, 70, 70),
@@ -643,23 +643,29 @@ class Direct6DoFPort:
         fq = (prop.get("gripper") or {}).get("fingerQpos") or []
         return float(sum(abs(float(q)) for q in fq))
 
-    def set_gripper(self, action: str, max_settle_steps: int = 10) -> dict:
+    def set_gripper(
+        self,
+        action: str,
+        max_settle_steps: int = 12,
+        min_hold_gap_m: float = FINGER_HOLD_GAP_M,
+    ) -> dict:
         self.command({"gripper": action})
         prev_gap: Optional[float] = None
         settled_cnt = 0
         gap = 0.0
+        min_steps = 4 if action == "close" else 2
         for step_i in range(max_settle_steps):
             self.step(0.05)
             prop = self.proprioception()
             gap = self.finger_gap(prop)
             if prev_gap is not None and abs(gap - prev_gap) < FINGER_SETTLE_M:
                 settled_cnt += 1
-                if step_i >= 2 and settled_cnt >= 2:
+                if step_i >= min_steps and settled_cnt >= 2:
                     break
             else:
                 settled_cnt = 0
             prev_gap = gap
-        holding = bool(action == "close" and gap > FINGER_HOLD_GAP_M)
+        holding = bool(action == "close" and gap > float(min_hold_gap_m))
         return {"state": action, "gap_m": round(gap, 5), "holding": holding}
 
     def move_tcp_6dof(
@@ -857,6 +863,7 @@ class GraspNetRuntime:
         enable_dual_view: bool = True,
         embodiment: Optional[EmbodimentSpec] = None,
         som_min_px: int = 0,
+        sam_min_px: int = 0,
     ):
         self.port = port
         self.sam_client = sam_client
@@ -865,6 +872,7 @@ class GraspNetRuntime:
         self.wrist_camera = wrist_camera
         self.sam_threshold = float(sam_threshold)
         self.som_min_px = int(som_min_px)
+        self.sam_min_px = int(sam_min_px)
         self.embodiment = embodiment or DEFAULT_EMBODIMENT
         if embodiment is not None:
             self.ws_x_range = (float(embodiment.ws_x_range[0]), float(embodiment.ws_x_range[1]))
@@ -982,7 +990,7 @@ class GraspNetRuntime:
         currently_holding = bool(
             self.held_id is not None
             and grip_info.get("state") == "closed"
-            and self.port.finger_gap(cap_pri["header"]) > FINGER_HOLD_GAP_M
+            and self.port.finger_gap(cap_pri["header"]) > float(self.embodiment.min_hold_gap_m)
         )
 
         # Dual-view 3D scene point cloud.
@@ -1023,8 +1031,20 @@ class GraspNetRuntime:
                 self.scene_pts_cv = pts_cv_pri
 
         thr = self.sam_threshold if threshold is None else float(threshold)
-        png_pri = _png_bytes(rgb)
-        png_wri = _png_bytes(cap_wri["rgb"]) if cap_wri is not None else None
+
+        def _sam_png(arr: np.ndarray) -> bytes:
+            ah, aw = arr.shape[:2]
+            if self.sam_min_px > 0 and max(ah, aw) > 0 and max(ah, aw) < self.sam_min_px:
+                sc = float(self.sam_min_px) / float(max(ah, aw))
+                up = Image.fromarray(np.asarray(arr, dtype=np.uint8)).resize(
+                    (max(1, int(round(aw * sc))), max(1, int(round(ah * sc)))),
+                    Image.BILINEAR,
+                )
+                return _png_bytes(np.asarray(up, dtype=np.uint8))
+            return _png_bytes(arr)
+
+        png_pri = _sam_png(rgb)
+        png_wri = _sam_png(cap_wri["rgb"]) if cap_wri is not None else None
 
         def _segment_image(png_bytes: bytes, prompt_list: Sequence[str], thr_val: float) -> list:
             if not prompt_list:
@@ -1057,10 +1077,21 @@ class GraspNetRuntime:
             existing: Optional[list] = None,
         ) -> List[Tuple[str, float, np.ndarray, Dict[str, float]]]:
             out_m = list(existing or [])
+            min_mask_px = max(6, int(round(16.0 * (shape_hw[0] * shape_hw[1]) / (512.0 * 512.0))))
             dets_sorted = sorted(dets_in, key=lambda d: float(d[1]), reverse=True)
             for label, score, mask in dets_sorted:
-                m_bool = np.asarray(mask, dtype=bool)
-                if m_bool.shape != shape_hw or int(np.count_nonzero(m_bool)) < 16:
+                m_arr = np.asarray(mask, dtype=bool)
+                if m_arr.shape != shape_hw:
+                    if m_arr.ndim != 2 or m_arr.size == 0:
+                        continue
+                    m_img = Image.fromarray(m_arr.astype(np.uint8) * 255).resize(
+                        (shape_hw[1], shape_hw[0]),
+                        Image.NEAREST,
+                    )
+                    m_bool = np.asarray(m_img, dtype=np.uint8) > 127
+                else:
+                    m_bool = m_arr
+                if int(np.count_nonzero(m_bool)) < min_mask_px:
                     continue
                 dup = False
                 for _m_lbl, _m_sc, m_mask, m_lbls in out_m:
@@ -1423,11 +1454,36 @@ class GraspNetRuntime:
         except Exception:
             return obj.pts_base
 
+    def _has_wrist_held_points(self) -> Optional[bool]:
+        """Check wrist depth for object points right between/ahead of fingertips after lift."""
+        if (not self.enable_dual_view) or (not self.wrist_camera):
+            return None
+        try:
+            cap_w = self.capture_raw(self.wrist_camera)
+            w_stride = 2 if max(cap_w["depth"].shape[:2]) >= 256 else 1
+            _, w_pts = _unproject_opencv_cloud(
+                cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"],
+                min_depth=0.05, max_depth=0.35, stride=w_stride,
+            )
+            if w_pts.shape[0] == 0:
+                return False
+            T_tcp = self.port.tcp_pose(cap_w["header"])
+            pts_tcp = (w_pts - T_tcp[:3, 3]) @ T_tcp[:3, :3]
+            in_hold = (
+                (np.abs(pts_tcp[:, 0]) <= 0.045)
+                & (np.abs(pts_tcp[:, 1]) <= 0.045)
+                & (pts_tcp[:, 2] >= 0.005)
+                & (pts_tcp[:, 2] <= 0.085)
+            )
+            return bool(int(np.count_nonzero(in_hold)) >= 8)
+        except Exception:
+            return None
+
     def is_holding(self) -> bool:
         prop = self.port.proprioception()
         gap = self.port.finger_gap(prop)
         st = (prop.get("gripper") or {}).get("state")
-        return bool(st == "closed" and gap > FINGER_HOLD_GAP_M)
+        return bool(st == "closed" and gap > float(self.embodiment.min_hold_gap_m))
 
     def state_summary(self) -> dict:
         prop = self.port.proprioception()
@@ -1643,7 +1699,7 @@ class GraspNetRuntime:
             self.port.move_tcp_6dof(
                 T_grasp_exec, tol_pos=desc_tol_p, tol_rot_rad=desc_tol_r, step_m=desc_step, max_steps_per_wp=22
             )
-            grip_close = self.port.set_gripper("close")
+            grip_close = self.port.set_gripper("close", min_hold_gap_m=self.embodiment.min_hold_gap_m)
             T_close = self.port.tcp_pose()
             ref_xy = updated_cxy if updated_cxy is not None else obj.center[:2]
             ref_c3 = np.array([ref_xy[0], ref_xy[1], float(obj.center[2])], dtype=np.float64)
@@ -1656,7 +1712,17 @@ class GraspNetRuntime:
             T_lift = gp.T_lift.copy()
             T_lift[:2, 3] = T_grasp_exec[:2, 3]
             self.port.move_tcp_6dof(T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.11, max_steps_per_wp=18)
-            holding = self.is_holding()
+            prop_lift = self.port.proprioception()
+            lift_gap = self.port.finger_gap(prop_lift)
+            holding = bool(
+                (prop_lift.get("gripper") or {}).get("state") == "closed"
+                and lift_gap > float(self.embodiment.min_hold_gap_m)
+            )
+            wrist_chk: Optional[bool] = None
+            if holding and lift_gap < 0.015:
+                wrist_chk = self._has_wrist_held_points()
+                if wrist_chk is False:
+                    holding = False
             attempts_log.append({
                 "attempt": idx,
                 "source": gp.meta.get("source", "cgn"),
@@ -1665,6 +1731,8 @@ class GraspNetRuntime:
                 "ik_ok": gp.ik_ok,
                 "eih_delta_mm": round(eih_mm, 1),
                 "close_gap_m": grip_close["gap_m"],
+                "lift_gap_m": round(lift_gap, 5),
+                "wrist_hold_ok": wrist_chk,
                 "holding": holding,
             })
             if holding:
@@ -1860,6 +1928,16 @@ class GraspNetRuntime:
             T_approach, obs_pts, horiz_radius_m=horiz_r, z_below_m=0.05, z_above_m=0.14,
             z_ceiling_m=self.embodiment.z_ceiling_m, prefer_high_transit=True, step_m=0.11, tol_pos=0.018,
         )
+        if not self.is_holding():
+            self.held_id = None
+            self.held_label = None
+            self.held_size = None
+            self.held_obj_offset_tcp = None
+            return {
+                "ok": False,
+                "skill": "place",
+                "message": "object slipped from gripper during transit",
+            }
         if is_roofed:
             self.port.move_tcp_6dof(T_place, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.05, max_steps_per_wp=18)
         else:
@@ -2021,6 +2099,16 @@ class GraspNetRuntime:
         if target_id not in self.objects:
             return {"ok": False, "skill": skill_name, "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
+        max_xy_span = float(max(obj.size[0], obj.size[1]))
+        if max_xy_span > 0.15:
+            return {
+                "ok": False,
+                "skill": skill_name,
+                "message": (
+                    f"[{target_id}] {obj.label} is too wide ({max_xy_span:.2f}m) to be a knob/switch; "
+                    "select the smaller knob/dial instead"
+                ),
+            }
         sign = 1.0 if st == "on" else -1.0
         right_xy, _ = _camera_horizontal_axes(self.T_base_cam_cv)
         bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.015)

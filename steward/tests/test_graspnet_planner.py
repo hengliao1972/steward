@@ -683,3 +683,43 @@ def test_plan_6dof_grasps_post_place_bonus_and_3dof_embodiment():
     assert len(cands_3) >= 1
     for c in cands_3:
         assert np.allclose(c.T_base_tcp[:3, :3], R_lock, atol=1e-9)
+
+
+def test_tall_hollow_mug_and_hybrid_source_quota():
+    rng = np.random.default_rng(123)
+    # 12 cm tall open-topped mug (radius ~0.048m -> span ~0.096m, height 0.12m).
+    thetas = np.linspace(-math.pi, math.pi, 160, endpoint=False)
+    radii = rng.uniform(0.042, 0.050, size=thetas.size)
+    zs = rng.uniform(0.01, 0.12, size=thetas.size)
+    wall = np.column_stack([0.50 + radii * np.cos(thetas), 0.0 + radii * np.sin(thetas), zs])
+    cr = rng.uniform(0.0, 0.015, size=20)
+    ct = rng.uniform(-math.pi, math.pi, size=20)
+    bottom = np.column_stack([0.50 + cr * np.cos(ct), 0.0 + cr * np.sin(ct), np.full(20, 0.01)])
+    mug_pts = np.concatenate([wall, bottom], axis=0)
+    assert is_truly_hollow(mug_pts, np.array([0.50, 0.0]), np.array([0.10, 0.10]), 0.01, 0.12) is True
+
+    # 12 cm tall solid closed-top cylinder -> NOT hollow.
+    top_cap = np.column_stack([0.50 + cr * np.cos(ct), 0.0 + cr * np.sin(ct), np.full(20, 0.118)])
+    solid_cyl = np.concatenate([wall, bottom, top_cap], axis=0)
+    assert is_truly_hollow(solid_cyl, np.array([0.50, 0.0]), np.array([0.10, 0.10]), 0.01, 0.12) is False
+
+    # Hybrid source quota: even when 3 geometric candidates score slightly higher than 1 CGN candidate,
+    # top-3 diverse selection must include BOTH "cgn" and "geometric_*" families.
+    cands = []
+    for i in range(3):
+        Tg = np.eye(4, dtype=np.float64)
+        Tg[:3, :3] = _tool_down(0.1 * i)
+        Tg[:3, 3] = [0.46 + 0.04 * i, 0.0, 0.06]
+        cands.append(GraspCandidate(T_base_tcp=Tg, score=0.60 - 0.01 * i, width_m=0.04, source="geometric_solid"))
+    Tc = np.eye(4, dtype=np.float64)
+    Tc[:3, :3] = _tool_down(0.4)
+    Tc[:3, 3] = [0.50, 0.05, 0.08]
+    cands.append(GraspCandidate(T_base_tcp=Tc, score=0.45, width_m=0.04, source="cgn"))
+
+    plans, _ = plan_6dof_grasps(
+        cands, np.zeros((0, 3)), R_ref=_tool_down(0.0), max_plans=3, diverse_top_k=True
+    )
+    assert len(plans) == 3
+    sources = {p.meta["source"] for p in plans}
+    assert "cgn" in sources
+    assert any(s.startswith("geometric_") for s in sources)
