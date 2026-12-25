@@ -24,6 +24,7 @@ from steward.ego.graspnet_runtime import (
     _camera_horizontal_axes,
     _estimate_outward_normal_xy,
     _unproject_opencv_cloud,
+    render_som_image,
 )
 from steward.math3d import matrix_from_quat
 
@@ -1178,6 +1179,55 @@ def test_pre_grasp_eih_refinement_shifts_grasp_onto_close_up_object():
         assert float(T_ref[1, 3]) > float(T_grasp[1, 3]) + 0.005
         # Shift must respect the 25mm XY clamp.
         assert float(np.linalg.norm(T_ref[:2, 3] - T_grasp[:2, 3])) <= 0.025 + 1e-6
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_128px_som_scaling_and_relative_sliver_threshold():
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    # Official Steward LIBERO 128x128 RGB-D resolution.
+    depth_pri = np.full((128, 128), 2500, dtype=np.uint16)
+    m_pri = np.zeros((128, 128), dtype=bool)
+    m_pri[48:80, 44:84] = True
+    depth_pri[m_pri] = 1000
+
+    T_bc_wri = np.eye(4, dtype=np.float64)
+    T_bc_wri[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T_bc_wri[:3, 3] = [0.54, 0.0, 0.40]
+    depth_wri = np.full((128, 128), 1200, dtype=np.uint16)
+    m_wri = np.zeros((128, 128), dtype=bool)
+    m_wri[46:82, 46:82] = True
+    depth_wri[m_wri] = 330
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.20, 0.25, 0.45]
+
+    bot_srv, bot_url, _state = _make_mock_port(
+        T_init, T_bc_pri, depth_pri, fovy=45.0,
+        wrist_T_bc=T_bc_wri, wrist_depth_mm=depth_wri, wrist_fovy=60.0,
+    )
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _PerViewMockSam3([("bowl", 0.90, m_pri)], [("bowl", 0.90, m_wri)])
+        rt = GraspNetRuntime(
+            Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url),
+            enable_dual_view=True, som_min_px=384,
+        )
+        obs = rt.observe(["bowl"])
+        assert len(obs["objects"]) == 1
+        assert obs["som_rgb"].shape == (384, 384, 3)
+        assert obs["wrist_som_rgb"].shape == (384, 384, 3)
+        assert rt.last_rgb.shape == (128, 128, 3)
+        # Default min_side=0 preserves native image size.
+        raw_som = render_som_image(rt.last_rgb, list(rt.objects.values()), use_wrist=False)
+        assert raw_som.shape == (128, 128, 3)
+        # 128x128 uses stride=1 for full density wrist cloud.
+        assert obs["n_scene_pts"] > 2000
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()

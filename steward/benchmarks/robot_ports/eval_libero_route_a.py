@@ -54,8 +54,13 @@ def _load_steward_split_tasks(suite: str, split: str) -> List[int]:
     return tids
 
 
-def _encode_frames_to_mp4(frames_dir: Path, out_mp4: Path, fps: float = 8.0) -> Optional[Path]:
-    """Encode ``libero_port.py`` side-by-side RGB JPEGs into an ``.mp4`` using OpenCV."""
+def _encode_frames_to_webm(
+    frames_dir: Path,
+    out_webm: Path,
+    fps: float = 8.0,
+    min_height: int = 256,
+) -> Optional[Path]:
+    """Encode ``libero_port.py`` side-by-side RGB JPEGs into VP8 ``.webm`` (playable in VS Code/Chromium)."""
     frame_paths = sorted(frames_dir.glob("*.jpg"))
     if not frame_paths:
         return None
@@ -65,20 +70,25 @@ def _encode_frames_to_mp4(frames_dir: Path, out_mp4: Path, fps: float = 8.0) -> 
     if first is None:
         return None
     h, w = first.shape[:2]
-    out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    vw = cv2.VideoWriter(str(out_mp4), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (w, h))
+    out_h, out_w = h, w
+    if min_height > 0 and h < min_height:
+        scale = float(min_height) / float(h)
+        out_h = int(round(h * scale))
+        out_w = int(round(w * scale))
+    out_webm.parent.mkdir(parents=True, exist_ok=True)
+    vw = cv2.VideoWriter(str(out_webm), cv2.VideoWriter_fourcc(*"VP80"), float(fps), (out_w, out_h))
     if not vw.isOpened():
         return None
     try:
         for p in frame_paths:
             img = cv2.imread(str(p))
             if img is not None:
-                if img.shape[0] != h or img.shape[1] != w:
-                    img = cv2.resize(img, (w, h))
+                if img.shape[0] != out_h or img.shape[1] != out_w:
+                    img = cv2.resize(img, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
                 vw.write(img)
     finally:
         vw.release()
-    return out_mp4 if out_mp4.exists() and out_mp4.stat().st_size > 0 else None
+    return out_webm if out_webm.exists() and out_webm.stat().st_size > 0 else None
 
 
 def _free_port() -> int:
@@ -413,6 +423,7 @@ def run_one_episode(
             _make_sam_client(sam3_url),
             GraspNetClient(graspnet_url),
             enable_dual_view=enable_dual_view,
+            som_min_px=384 if img_size < 384 else 0,
         )
 
         # Turn 0: ask VLM only for open-vocab object phrases to segment.
@@ -582,14 +593,14 @@ def run_one_episode(
                 proc.kill()
         port_log.close()
         if save_video:
-            mp4 = _encode_frames_to_mp4(ep_dir / "frames", ep_dir / "video.mp4", fps=video_fps)
-            if mp4 is not None:
+            webm = _encode_frames_to_webm(ep_dir / "frames", ep_dir / "video.webm", fps=video_fps)
+            if webm is not None:
                 tag = "PASS" if rec.get("success") else "FAIL"
                 videos_dir = out_root / "videos"
                 videos_dir.mkdir(parents=True, exist_ok=True)
-                named_mp4 = videos_dir / f"{suite}_t{task_id}_i{init}_{tag}.mp4"
-                shutil.copy2(mp4, named_mp4)
-                rec["video_path"] = str(named_mp4)
+                named_webm = videos_dir / f"{suite}_t{task_id}_i{init}_{tag}.webm"
+                shutil.copy2(webm, named_webm)
+                rec["video_path"] = str(named_webm)
         (ep_dir / "result.json").write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -601,7 +612,7 @@ def main() -> None:
     ap.add_argument("--split", default=None, choices=("train", "validation", "test"))
     ap.add_argument("--tasks", default=None)
     ap.add_argument("--init", type=int, default=0)
-    ap.add_argument("--img-size", type=int, default=512)
+    ap.add_argument("--img-size", type=int, default=128)
     ap.add_argument("--max-steps", type=int, default=600)
     ap.add_argument("--max-calls", type=int, default=10)
     ap.add_argument("--npu-cards", default="3,5,6,7")

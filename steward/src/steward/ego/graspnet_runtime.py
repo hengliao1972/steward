@@ -472,9 +472,23 @@ class TrackedObj:
         }
 
 
-def render_som_image(rgb: np.ndarray, objs: Sequence[TrackedObj], *, use_wrist: bool = False) -> np.ndarray:
+def render_som_image(
+    rgb: np.ndarray,
+    objs: Sequence[TrackedObj],
+    *,
+    use_wrist: bool = False,
+    min_side: int = 0,
+) -> np.ndarray:
     """Render clean Set-of-Mark overlay with true-color pixels, colored boxes, and ``[id]`` tags."""
     img = Image.fromarray(np.asarray(rgb, dtype=np.uint8).copy())
+    h0, w0 = img.height, img.width
+    scale = 1.0
+    if int(min_side) > 0 and max(h0, w0) > 0 and max(h0, w0) < int(min_side):
+        scale = float(min_side) / float(max(h0, w0))
+        img = img.resize(
+            (max(1, int(round(w0 * scale))), max(1, int(round(h0 * scale)))),
+            Image.BILINEAR,
+        )
     draw = ImageDraw.Draw(img)
     h, w = img.height, img.width
     for o in objs:
@@ -488,6 +502,11 @@ def render_som_image(rgb: np.ndarray, objs: Sequence[TrackedObj], *, use_wrist: 
                 continue
             x0, y0, x1, y1 = o.box_xyxy
             tag = f"[{o.id}] {o.label}*" if o.primary_projected else f"[{o.id}] {o.label}"
+        if scale != 1.0:
+            x0 = int(round(x0 * scale))
+            y0 = int(round(y0 * scale))
+            x1 = int(round(x1 * scale))
+            y1 = int(round(y1 * scale))
         col = _SOM_PALETTE[o.id % len(_SOM_PALETTE)]
         draw.rectangle([x0, y0, x1, y1], outline=col, width=2)
         tx = max(2, min(x0, w - 90))
@@ -529,7 +548,9 @@ def render_crop_grid(
             wx0, wy0, wx1, wy1 = o.wrist_box_xyxy
             pb = max(px1 - px0, py1 - py0)
             wb = max(wx1 - wx0, wy1 - wy0)
-            if (not o.has_primary_box) or o.primary_projected or (pb < 32 and wb >= 48):
+            pb_small = max(8, int(round(0.06 * max(h, w))))
+            wb_good = max(12, int(round(0.09 * max(w_src.height, w_src.width))))
+            if (not o.has_primary_box) or o.primary_projected or (pb < pb_small and wb >= wb_good):
                 use_w = True
         if use_w and w_src is not None and o.wrist_box_xyxy is not None:
             img_use = w_src
@@ -540,8 +561,8 @@ def render_crop_grid(
             ih, iw = h, w
             x0, y0, x1, y1 = o.box_xyxy
         bw, bh = max(1, x1 - x0), max(1, y1 - y0)
-        pad_x = max(8, int(round(0.18 * bw)))
-        pad_y = max(8, int(round(0.18 * bh)))
+        pad_x = max(3, int(round(0.18 * bw)))
+        pad_y = max(3, int(round(0.18 * bh)))
         cx0 = max(0, x0 - pad_x)
         cy0 = max(0, y0 - pad_y)
         cx1 = min(iw, x1 + pad_x)
@@ -835,6 +856,7 @@ class GraspNetRuntime:
         ws_z_range: Tuple[float, float] = (-0.15, 0.62),
         enable_dual_view: bool = True,
         embodiment: Optional[EmbodimentSpec] = None,
+        som_min_px: int = 0,
     ):
         self.port = port
         self.sam_client = sam_client
@@ -842,6 +864,7 @@ class GraspNetRuntime:
         self.primary_camera = primary_camera
         self.wrist_camera = wrist_camera
         self.sam_threshold = float(sam_threshold)
+        self.som_min_px = int(som_min_px)
         self.embodiment = embodiment or DEFAULT_EMBODIMENT
         if embodiment is not None:
             self.ws_x_range = (float(embodiment.ws_x_range[0]), float(embodiment.ws_x_range[1]))
@@ -975,7 +998,7 @@ class GraspNetRuntime:
                 cap_wri["rgb"], cap_wri["depth"], cap_wri["fovy"], cap_wri["T_base_cam_cv"]
             )
             wh, ww = w_rgb.shape[:2]
-            stride_wri = 3 if max(wh, ww) >= 512 else 2
+            stride_wri = 3 if max(wh, ww) >= 512 else (2 if max(wh, ww) >= 256 else 1)
             _, w_pts_base = _unproject_opencv_cloud(
                 w_depth, w_fovy, w_T_bc, min_depth=0.07, max_depth=2.0, stride=stride_wri
             )
@@ -1095,7 +1118,8 @@ class GraspNetRuntime:
                 if not self._in_workspace(center):
                     continue
                 x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
-                clipped = (x0 <= 4 or y0 <= 4 or x1 >= img_w - 5 or y1 >= img_h - 5)
+                edge_px = max(2, int(round(0.01 * min(img_w, img_h))))
+                clipped = (x0 <= edge_px or y0 <= edge_px or x1 >= img_w - 1 - edge_px or y1 >= img_h - 1 - edge_px)
                 if is_wrist and y1 >= int(0.86 * img_h):
                     clipped = True
                 hollow_flag = is_truly_hollow(o_pts, center[:2], size[:2], float(bmin[2]), float(bmax[2]))
@@ -1248,7 +1272,12 @@ class GraspNetRuntime:
                     )
                     # Drop tiny border-clipped wrist slivers that already sit inside a primary object box.
                     w_area = int(np.count_nonzero(wo.wrist_mask)) if wo.wrist_mask is not None else 0
-                    if wo.wrist_clipped and w_area < 500:
+                    sliver_max_px = (
+                        max(20, int(round(0.002 * cap_wri["rgb"].shape[0] * cap_wri["rgb"].shape[1])))
+                        if cap_wri is not None
+                        else 500
+                    )
+                    if wo.wrist_clipped and w_area < sliver_max_px:
                         bx0, by0, bx1, by1 = wo.box_xyxy
                         b_area = max(1, (bx1 - bx0) * (by1 - by0))
                         redundant = False
@@ -1349,9 +1378,11 @@ class GraspNetRuntime:
                 tracked[oid] = nobj
             self.objects = tracked
         obj_list = list(self.objects.values())
-        self.last_som_rgb = render_som_image(rgb, obj_list, use_wrist=False)
+        self.last_som_rgb = render_som_image(rgb, obj_list, use_wrist=False, min_side=self.som_min_px)
         self.last_wrist_som_rgb = (
-            render_som_image(cap_wri["rgb"], obj_list, use_wrist=True) if cap_wri is not None else None
+            render_som_image(cap_wri["rgb"], obj_list, use_wrist=True, min_side=self.som_min_px)
+            if cap_wri is not None
+            else None
         )
         self.last_crop_grid_rgb = render_crop_grid(
             rgb, obj_list, wrist_rgb=cap_wri["rgb"] if cap_wri is not None else None
@@ -1379,7 +1410,8 @@ class GraspNetRuntime:
             return obj.pts_base
         try:
             cap_w = self.capture_raw(self.wrist_camera)
-            _, w_pts = _unproject_opencv_cloud(cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"], stride=2)
+            w_stride = 2 if max(cap_w["depth"].shape[:2]) >= 256 else 1
+            _, w_pts = _unproject_opencv_cloud(cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"], stride=w_stride)
             if w_pts.shape[0] == 0:
                 return obj.pts_base
             lo = np.percentile(obj.pts_base, 3, axis=0) - 0.025
@@ -1459,8 +1491,9 @@ class GraspNetRuntime:
             cap_w = self.capture_raw(self.wrist_camera)
         except Exception:
             return T_c.copy(), None, 0.0
+        w_stride = 2 if max(cap_w["depth"].shape[:2]) >= 256 else 1
         _, w_pts = _unproject_opencv_cloud(
-            cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"], min_depth=0.06, max_depth=0.45, stride=2
+            cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"], min_depth=0.06, max_depth=0.45, stride=w_stride
         )
         if w_pts.shape[0] < 20:
             return T_c.copy(), None, 0.0
