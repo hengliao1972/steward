@@ -358,7 +358,9 @@ def test_pick_geometric_fallback_for_small_flat_box():
         rt.objects[0].size[2] = 0.030
         res = rt.pick(0)
         assert res["ok"] is True, res
-        assert res["stats"].get("geometric_fallback") is True
+        assert res["stats"].get("cgn_raw") == 0
+        assert res["stats"].get("geo_raw", 0) >= 1
+        assert res["attempts"][0]["source"].startswith("geometric_")
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
@@ -396,7 +398,9 @@ def test_flat_object_arms_minor_axis_fallback_after_cgn_misses():
         rt.objects[0].size[2] = 0.030
         res = rt.pick(0)
         assert res["ok"] is True, res
-        assert res["stats"].get("minor_axis_fallback_armed") is True
+        assert res["stats"].get("cgn_raw") == 2
+        assert res["stats"].get("geo_raw", 0) >= 1
+        assert res["stats"]["raw"] == res["stats"]["cgn_raw"] + res["stats"]["geo_raw"]
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
@@ -659,7 +663,9 @@ def test_pick_relaxed_retry_and_tall_object_geometric_fallback():
         rt.objects[0].size = np.array([0.06, 0.07, 0.08], dtype=np.float64)
         res = rt.pick(0)
         assert res["ok"] is True, res
-        assert res["stats"].get("geometric_fallback") is True
+        assert res["stats"].get("cgn_raw") == 0
+        assert res["stats"].get("geo_raw", 0) >= 1
+        assert res["attempts"][0]["source"].startswith("geometric_")
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
@@ -1021,6 +1027,157 @@ def test_observe_active_recenter_unoccludes_when_empty_handed():
         rt.held_id = 1
         rt.observe(["cup"], active_recenter=True)
         assert float(np.linalg.norm(state["T"][:3, 3] - T_far[:3, 3])) < 1e-6
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_dual_view_border_clipped_wrist_sliver_does_not_shift_plate_center():
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    # Unclipped wide plate in primary view.
+    depth_pri = np.full((64, 64), 2500, dtype=np.uint16)
+    m_pri = np.zeros((64, 64), dtype=bool)
+    m_pri[24:40, 20:44] = True
+    depth_pri[m_pri] = 1000
+    _, pri_pts = _unproject_opencv_cloud(depth_pri / 1000.0, 45.0, T_bc_pri, mask=m_pri)
+    pri_center = 0.5 * (np.percentile(pri_pts, 3, axis=0) + np.percentile(pri_pts, 97, axis=0))
+
+    # Wrist camera shifted so only the far +X rim of the plate appears clipped at the bottom border.
+    T_bc_wri = np.eye(4, dtype=np.float64)
+    T_bc_wri[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T_bc_wri[:3, 3] = [pri_center[0] - 0.10, pri_center[1], pri_center[2] + 0.30]
+    depth_wri = np.full((64, 64), 1200, dtype=np.uint16)
+    m_wri = np.zeros((64, 64), dtype=bool)
+    # Touches bottom border (y >= 0.86*64) -> flagged wrist_clipped=True.
+    m_wri[48:64, 24:40] = True
+    depth_wri[m_wri] = 300
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.20, 0.25, 0.45]
+
+    bot_srv, bot_url, _state = _make_mock_port(
+        T_init, T_bc_pri, depth_pri, fovy=45.0,
+        wrist_T_bc=T_bc_wri, wrist_depth_mm=depth_wri, wrist_fovy=60.0,
+    )
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sam = _PerViewMockSam3([("plate", 0.90, m_pri)], [("plate", 0.92, m_wri)])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url), enable_dual_view=True)
+        obs = rt.observe(["plate"])
+        assert len(obs["objects"]) == 1, f"expected 1 fused plate, got {obs['objects']}"
+        plate = rt.objects[obs["objects"][0]["id"]]
+        assert plate.wrist_clipped is True
+        # Border-clipped wrist sliver must not shift plate center significantly.
+        shift_xy = float(np.linalg.norm(plate.center[:2] - pri_center[:2]))
+        assert shift_xy < 0.012, f"clipped wrist sliver shifted plate center by {shift_xy*1000:.1f}mm"
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_continuous_fly_through_move_path_and_tight_grasp_offset():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+    m_obj = np.zeros((64, 64), dtype=bool)
+    m_obj[28:36, 28:36] = True
+    depth_mm[m_obj] = 1000
+    _, obj_pts = _unproject_opencv_cloud(depth_mm / 1000.0, 45.0, T_bc, mask=m_obj)
+    obj_c = 0.5 * (np.percentile(obj_pts, 3, axis=0) + np.percentile(obj_pts, 97, axis=0))
+
+    # Intentionally wild off-center grasp (+0.11m away in X) to verify held_obj_offset_tcp clamp.
+    T_wild = np.eye(4, dtype=np.float64)
+    T_wild[:3, :3] = _tool_down()
+    T_wild[:3, 3] = obj_c + np.array([0.11, 0.0, 0.0])
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.35, -0.15, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_wild])
+    try:
+        port = Direct6DoFPort(bot_url)
+        # Verify continuous fly-through move_path_6dof traverses all waypoints in sequence.
+        wp1 = T_init.copy(); wp1[:3, 3] = [0.40, 0.0, 0.38]
+        wp2 = T_init.copy(); wp2[:3, 3] = [0.50, 0.10, 0.36]
+        wp3 = T_init.copy(); wp3[:3, 3] = [0.55, 0.12, 0.25]
+        ok_path = port.move_path_6dof([wp1, wp2, wp3], tol_pos=0.015)
+        assert ok_path is True
+        assert float(np.linalg.norm(state["T"][:3, 3] - wp3[:3, 3])) < 0.015
+        assert len([c for c in state["cmds"] if "tcp" in c]) == 3
+
+        # Now pick with wild grasp -> held_obj_offset_tcp XY must be tightly clamped to max(0.015, obj_xy_rad + 0.010).
+        sam = _MockSam3([("cube", 0.90, m_obj)])
+        rt = GraspNetRuntime(port, sam, GraspNetClient(cgn_url))
+        obs = rt.observe(["cube"])
+        cid = obs["objects"][0]["id"]
+        obj = rt.objects[cid]
+        res = rt.pick(cid)
+        assert res["ok"] is True, res
+        assert rt.held_obj_offset_tcp is not None
+        max_xy = max(0.015, 0.5 * float(max(obj.size[0], obj.size[1])) + 0.010)
+        assert float(np.linalg.norm(rt.held_obj_offset_tcp[:2])) <= max_xy + 1e-6
+        assert -0.05 - 1e-6 <= float(rt.held_obj_offset_tcp[2]) <= 0.03 + 1e-6
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+
+def test_pre_grasp_eih_refinement_shifts_grasp_onto_close_up_object():
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+
+    depth_pri = np.full((64, 64), 2500, dtype=np.uint16)
+    m_pri = np.zeros((64, 64), dtype=bool)
+    m_pri[28:36, 28:36] = True
+    depth_pri[m_pri] = 1000
+    _, pri_pts = _unproject_opencv_cloud(depth_pri / 1000.0, 45.0, T_bc_pri, mask=m_pri)
+    obj_c = 0.5 * (np.percentile(pri_pts, 3, axis=0) + np.percentile(pri_pts, 97, axis=0))
+
+    # Wrist close-up sees the real object shifted by (+0.018m, +0.012m) from the primary grasp estimate.
+    T_bc_wri = np.eye(4, dtype=np.float64)
+    T_bc_wri[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    real_xy = obj_c[:2] + np.array([0.018, 0.012])
+    T_bc_wri[:3, 3] = [real_xy[0], real_xy[1], obj_c[2] + 0.25]
+    depth_wri = np.full((64, 64), 900, dtype=np.uint16)
+    # Centered patch right under wrist camera at real_xy, ~0.04m tall around obj_c[2].
+    depth_wri[24:40, 24:40] = 240  # z = obj_c[2] + 0.01
+
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = _tool_down()
+    T_grasp[:3, 3] = obj_c
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.35]
+
+    bot_srv, bot_url, _state = _make_mock_port(
+        T_init, T_bc_pri, depth_pri, fovy=45.0,
+        wrist_T_bc=T_bc_wri, wrist_depth_mm=depth_wri, wrist_fovy=60.0,
+    )
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [T_grasp])
+    try:
+        sam = _PerViewMockSam3([("box", 0.90, m_pri)], [])
+        rt = GraspNetRuntime(Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url), enable_dual_view=True)
+        obs = rt.observe(["box"])
+        bid = obs["objects"][0]["id"]
+        obj = rt.objects[bid]
+
+        T_ref, updated_cxy, delta_mm = rt._refine_grasp_with_wrist(T_grasp, obj, False, obj.bottom_z - 0.01)
+        assert updated_cxy is not None
+        assert delta_mm > 5.0, f"expected EIH refinement > 5mm, got {delta_mm:.2f}mm"
+        assert float(T_ref[0, 3]) > float(T_grasp[0, 3]) + 0.005
+        assert float(T_ref[1, 3]) > float(T_grasp[1, 3]) + 0.005
+        # Shift must respect the 25mm XY clamp.
+        assert float(np.linalg.norm(T_ref[:2, 3] - T_grasp[:2, 3])) <= 0.025 + 1e-6
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()

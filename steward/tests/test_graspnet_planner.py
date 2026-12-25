@@ -19,15 +19,18 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from steward.ego.graspnet_planner import (
+    EmbodimentSpec,
     R_ST_FROM_CV,
     GraspCandidate,
     canonicalize_grasp_pose,
     check_gripper_collision,
     extract_background_cloud,
     grasp_rot_diff_deg,
+    is_truly_hollow,
     level_approach_rotation,
     plan_6dof_grasps,
     plan_collision_free_waypoints,
+    propose_geometric_grasps,
     slerp_rot,
     steward_cam_pose_to_opencv_T,
     unproject_depth_to_clouds,
@@ -590,3 +593,93 @@ def test_universal_runtime_rim_grasp_place_offset_compensation(tmp_path: Path, m
     finally:
         cgn_srv.shutdown()
         bot_srv.shutdown()
+
+
+def test_propose_geometric_grasps_hollow_rim_and_flat_solid():
+    rng = np.random.default_rng(42)
+
+    # 1. Hollow bowl ring (radius ~0.07m, height 0.05m, empty center interior).
+    thetas = np.linspace(-math.pi, math.pi, 180, endpoint=False)
+    radii = rng.uniform(0.062, 0.075, size=thetas.size)
+    zs = rng.uniform(0.025, 0.050, size=thetas.size)
+    ring_pts = np.column_stack([0.50 + radii * np.cos(thetas), 0.05 + radii * np.sin(thetas), zs])
+    # Low center base so core Z is clearly below rim Z.
+    c_r = rng.uniform(0.0, 0.02, size=20)
+    c_t = rng.uniform(-math.pi, math.pi, size=20)
+    base_pts = np.column_stack([0.50 + c_r * np.cos(c_t), 0.05 + c_r * np.sin(c_t), np.full(20, 0.005)])
+    bowl_pts = np.concatenate([ring_pts, base_pts], axis=0)
+
+    assert is_truly_hollow(bowl_pts, np.array([0.50, 0.05]), np.array([0.145, 0.145]), 0.005, 0.050) is True
+    rim_cands = propose_geometric_grasps(bowl_pts)
+    assert len(rim_cands) >= 6
+    assert all(c.source == "geometric_rim" for c in rim_cands)
+    assert any(np.linalg.norm(c.T_base_tcp[:2, 3] - np.array([0.50, 0.05])) > 0.05 for c in rim_cands)
+
+    # 2. Flat narrow solid bar (long along X, short 0.036m along Y, thin 0.014m height).
+    xs = rng.uniform(-0.06, 0.06, 120)
+    ys = rng.uniform(-0.018, 0.018, 120)
+    zs_bar = rng.uniform(0.006, 0.020, 120)
+    bar_pts = np.column_stack([0.45 + xs, -0.05 + ys, zs_bar])
+    solid_cands = propose_geometric_grasps(bar_pts, support_z=0.0)
+    assert len(solid_cands) >= 2
+    assert all(c.source == "geometric_solid" for c in solid_cands)
+    # Jaw opening axis (+X of TCP) must align with the short Y axis of the bar.
+    assert abs(float(solid_cands[0].T_base_tcp[1, 0])) > 0.9
+    # Support-aware height must place grasp near table clearance, not above bar top.
+    assert all(0.004 <= float(c.T_base_tcp[2, 3]) <= 0.018 for c in solid_cands)
+
+
+def test_plan_6dof_grasps_post_place_bonus_and_3dof_embodiment():
+    # Candidate A slightly higher raw score, but 4th (post-place) pose is unreachable.
+    Ta = np.eye(4, dtype=np.float64)
+    Ta[:3, :3] = _tool_down(0.0)
+    Ta[:3, 3] = [0.48, 0.0, 0.06]
+    # Candidate B slightly lower raw score, but 4th (post-place) pose is reachable.
+    Tb = np.eye(4, dtype=np.float64)
+    Tb[:3, :3] = _tool_down(0.5)
+    Tb[:3, 3] = [0.52, 0.04, 0.06]
+
+    cands = [
+        GraspCandidate(T_base_tcp=Ta, score=0.82, width_m=0.04, source="cgn"),
+        GraspCandidate(T_base_tcp=Tb, score=0.80, width_m=0.04, source="cgn"),
+    ]
+    seen_lens = []
+
+    def mock_ik_post(chains):
+        results = []
+        for ch in chains:
+            seen_lens.append(len(ch))
+            # Candidate B sits at x=0.52 (post-place reachable); A sits at x=0.48 (post-place unreachable).
+            post_ok = float(ch[1][0][3]) > 0.50
+            results.append([
+                {"reachable": (True if i < 3 else post_ok), "manipulability": 0.08, "joint_margin": 0.20}
+                for i in range(len(ch))
+            ])
+        return {"results": results}
+
+    plans, _stats = plan_6dof_grasps(
+        cands,
+        np.zeros((0, 3)),
+        R_ref=_tool_down(0.0),
+        ik_check_fn=mock_ik_post,
+        post_place_center=np.array([0.65, 0.20, 0.04]),
+        diverse_top_k=True,
+    )
+    assert seen_lens and all(n == 4 for n in seen_lens)
+    assert len(plans) == 2
+    assert np.allclose(plans[0].T_grasp[:3, 3], Tb[:3, 3], atol=1e-9)
+    assert plans[0].meta["source"] == "cgn"
+
+    # 3-DoF locked-wrist embodiment must preserve R_locked on every geometric grasp.
+    spec_3dof = EmbodimentSpec(name="metaworld_3dof", max_width_m=0.08, dof=3)
+    R_lock = _tool_down(0.35)
+    rng = np.random.default_rng(7)
+    bar_pts = np.column_stack([
+        0.50 + rng.uniform(-0.04, 0.04, 80),
+        0.00 + rng.uniform(-0.018, 0.018, 80),
+        rng.uniform(0.005, 0.035, 80),
+    ])
+    cands_3 = propose_geometric_grasps(bar_pts, embodiment=spec_3dof, R_locked=R_lock)
+    assert len(cands_3) >= 1
+    for c in cands_3:
+        assert np.allclose(c.T_base_tcp[:3, :3], R_lock, atol=1e-9)

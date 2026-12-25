@@ -33,6 +33,24 @@ R_ST_FROM_CV = np.array(
 _R_FLIP_Z = np.diag([-1.0, -1.0, 1.0])
 
 
+@dataclass(frozen=True)
+class EmbodimentSpec:
+    """Data-driven embodiment limits and gripper envelope for cross-simulator portability."""
+
+    name: str = "panda_6dof"
+    max_width_m: float = 0.080
+    finger_thick_m: float = 0.018
+    dof: int = 6
+    mobile_base: bool = False
+    ws_x_range: Tuple[float, float] = (0.06, 0.95)
+    ws_max_radius_m: float = 0.98
+    ws_z_range: Tuple[float, float] = (-0.15, 0.62)
+    z_ceiling_m: float = 0.55
+
+
+DEFAULT_EMBODIMENT = EmbodimentSpec()
+
+
 @dataclass
 class GraspCandidate:
     """Raw 6-DoF grasp proposal in the robot root/base frame."""
@@ -46,6 +64,7 @@ class GraspCandidate:
     ik_score: float = 0.0
     rot_delta_deg: float = 0.0
     total_score: float = 0.0
+    source: str = "cgn"
 
 
 @dataclass
@@ -368,13 +387,202 @@ def extract_background_cloud(
     return bg
 
 
-def _panda_boxes_local(width_m: float) -> List[Tuple[str, np.ndarray, np.ndarray]]:
+def _orthonormal_frame_from_zx(z_axis: np.ndarray, x_hint: np.ndarray) -> np.ndarray:
+    """Build right-handed ``R = [x, y, z]`` with ``+Z`` along approach and ``+X`` aligned to ``x_hint``."""
+    z = np.asarray(z_axis, dtype=np.float64).reshape(3)
+    z = z / max(float(np.linalg.norm(z)), 1e-12)
+    x = np.asarray(x_hint, dtype=np.float64).reshape(3)
+    x = x - float(np.dot(x, z)) * z
+    if float(np.linalg.norm(x)) < 1e-6:
+        fb = np.array([1.0, 0.0, 0.0], dtype=np.float64) if abs(z[0]) < 0.9 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        x = fb - float(np.dot(fb, z)) * z
+    x = x / max(float(np.linalg.norm(x)), 1e-12)
+    y = np.cross(z, x)
+    y = y / max(float(np.linalg.norm(y)), 1e-12)
+    return np.column_stack([x, y, z])
+
+
+def _tilt_about_y(R: np.ndarray, tilt_deg: float) -> np.ndarray:
+    th = math.radians(float(tilt_deg))
+    c, s = math.cos(th), math.sin(th)
+    Ry = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+    return R @ Ry
+
+
+def estimate_local_support_z(
+    bg_pts_base: Optional[np.ndarray],
+    obj_center: np.ndarray,
+    obj_size: np.ndarray,
+    obj_bottom_z: float,
+) -> Optional[float]:
+    """Estimate local supporting surface height in an XY annulus around the object."""
+    if bg_pts_base is None:
+        return None
+    pts = np.asarray(bg_pts_base, dtype=np.float64).reshape(-1, 3)
+    if pts.shape[0] < 10:
+        return None
+    c_xy = np.asarray(obj_center, dtype=np.float64).reshape(3)[:2]
+    r_obj = 0.5 * float(max(obj_size[0], obj_size[1]))
+    d_xy = np.linalg.norm(pts[:, :2] - c_xy, axis=1)
+    in_ring = (
+        (d_xy >= r_obj + 0.01)
+        & (d_xy <= r_obj + 0.14)
+        & (pts[:, 2] >= float(obj_bottom_z) - 0.06)
+        & (pts[:, 2] <= float(obj_bottom_z) + 0.03)
+    )
+    ring_z = pts[in_ring, 2]
+    if ring_z.size < 10:
+        return None
+    return float(np.percentile(ring_z, 25))
+
+
+def is_truly_hollow(
+    obj_pts: np.ndarray,
+    center_xy: np.ndarray,
+    xy_span: np.ndarray,
+    z_min: float,
+    z_max: float,
+    hollow_span_thresh_m: float = 0.072,
+) -> bool:
+    """Return True when geometry matches a wide, low, open-topped rim/cavity."""
+    min_span = float(min(xy_span[0], xy_span[1]))
+    height = float(z_max - z_min)
+    if min_span <= float(hollow_span_thresh_m) or height >= 0.09:
+        return False
+    pts = np.asarray(obj_pts, dtype=np.float64).reshape(-1, 3)
+    if pts.shape[0] < 12:
+        return True
+    r_core = 0.40 * (0.5 * min_span)
+    d_xy = np.linalg.norm(pts[:, :2] - np.asarray(center_xy, dtype=np.float64).reshape(1, 2), axis=1)
+    core_pts = pts[d_xy <= r_core]
+    if core_pts.shape[0] < 5:
+        return True
+    return bool(float(np.percentile(core_pts[:, 2], 80)) < (float(z_max) - 0.012))
+
+
+def propose_geometric_grasps(
+    obj_pts_base: np.ndarray,
+    *,
+    support_z: Optional[float] = None,
+    embodiment: Optional[EmbodimentSpec] = None,
+    R_locked: Optional[np.ndarray] = None,
+) -> List[GraspCandidate]:
+    """Synthesize pure-3D geometric top-down rim (hollow) or minor-axis (solid/flat) grasps."""
+    pts = np.asarray(obj_pts_base, dtype=np.float64).reshape(-1, 3)
+    if pts.shape[0] < 10:
+        return []
+    spec = embodiment or DEFAULT_EMBODIMENT
+    bmin = np.percentile(pts, 3, axis=0)
+    bmax = np.percentile(pts, 97, axis=0)
+    center_xy = 0.5 * (bmin[:2] + bmax[:2])
+    xy_span = bmax[:2] - bmin[:2]
+    z_min, z_max = float(bmin[2]), float(bmax[2])
+    height = z_max - z_min
+    down = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    cands: List[GraspCandidate] = []
+
+    if is_truly_hollow(pts, center_xy, xy_span, z_min, z_max):
+        rim_pts = pts[pts[:, 2] >= (z_max - 0.015)]
+        if rim_pts.shape[0] < 10:
+            rim_pts = pts[np.argsort(pts[:, 2])[-min(48, pts.shape[0]) :]]
+        angles = np.arctan2(rim_pts[:, 1] - center_xy[1], rim_pts[:, 0] - center_xy[0])
+        edges = np.linspace(-math.pi, math.pi, 13)
+        for s_idx in range(12):
+            sec_pts = rim_pts[(angles >= edges[s_idx]) & (angles < edges[s_idx + 1])]
+            if sec_pts.shape[0] < 3:
+                continue
+            rim_xyz = np.median(sec_pts, axis=0)
+            radial_xy = rim_xyz[:2] - center_xy
+            r_norm = float(np.linalg.norm(radial_xy))
+            if r_norm < 1e-4:
+                continue
+            radial = np.array([radial_xy[0] / r_norm, radial_xy[1] / r_norm, 0.0], dtype=np.float64)
+            grasp_z = max(z_min + 0.012, float(rim_xyz[2]) - 0.015)
+            grasp_pos = np.array([float(rim_xyz[0]), float(rim_xyz[1]), grasp_z], dtype=np.float64)
+            density_sc = min(1.0, sec_pts.shape[0] / 25.0)
+            base_dist = float(np.linalg.norm(grasp_pos[:2]))
+            reach_sc = max(0.0, 1.0 - max(0.0, base_dist - 0.45) / 0.45)
+            R_vert = _orthonormal_frame_from_zx(down, radial)
+            for tilt in (0.0, 12.0):
+                if spec.dof == 3 and R_locked is not None:
+                    R_use = np.asarray(R_locked, dtype=np.float64).reshape(3, 3).copy()
+                    if abs(tilt) > 1e-3:
+                        continue
+                else:
+                    R_use = _tilt_about_y(R_vert, tilt)
+                T = np.eye(4, dtype=np.float64)
+                T[:3, :3] = R_use
+                T[:3, 3] = grasp_pos
+                sc = float(np.clip(0.50 + 0.16 * density_sc + 0.12 * reach_sc - (0.06 if tilt > 0.0 else 0.0), 0.50, 0.78))
+                cands.append(GraspCandidate(T_base_tcp=T, score=sc, width_m=0.015, contact_pt=rim_xyz.copy(), source="geometric_rim"))
+        return cands
+
+    # Solid / flat / narrow object: PCA minor axis for jaw opening.
+    centered_xy = pts[:, :2] - center_xy
+    cov = (centered_xy.T @ centered_xy) / max(1, centered_xy.shape[0])
+    _, eigvecs = np.linalg.eigh(cov)
+    short_2d, long_2d = eigvecs[:, 0], eigvecs[:, 1]
+    short_axis = np.array([short_2d[0], short_2d[1], 0.0], dtype=np.float64)
+    long_axis = np.array([long_2d[0], long_2d[1], 0.0], dtype=np.float64)
+    short_span = float(np.percentile(centered_xy @ short_2d, 96) - np.percentile(centered_xy @ short_2d, 4))
+    long_span = float(np.percentile(centered_xy @ long_2d, 96) - np.percentile(centered_xy @ long_2d, 4))
+    if short_span > spec.max_width_m + 0.025:
+        return []
+
+    if support_z is not None and (z_max - float(support_z)) < 0.05:
+        eff_z_min = min(z_min, float(support_z))
+    elif height < 0.014:
+        eff_z_min = z_max - 0.016
+    else:
+        eff_z_min = z_min
+    eff_h = max(0.004, z_max - eff_z_min)
+
+    if eff_h < 0.035:
+        z_lo = eff_z_min + 0.004
+        z_hi = max(z_lo, z_max - 0.003)
+        z_levels = sorted({
+            float(np.clip(eff_z_min + 0.45 * eff_h, z_lo, z_hi)),
+            float(np.clip(z_max - 0.005, z_lo, z_hi)),
+        })
+    else:
+        z_hi = max(z_min + 0.015, z_max - 0.004)
+        z_levels = sorted({
+            float(np.clip(max(z_min + 0.015, z_max - 0.020), z_min + 0.004, z_hi)),
+            float(np.clip(max(z_min + 0.015, z_min + 0.55 * height), z_min + 0.004, z_hi)),
+        })
+
+    offsets = [-0.22 * long_span, 0.0, 0.22 * long_span] if long_span > 0.08 else [0.0]
+    width_fit = max(0.0, 1.0 - max(0.0, short_span - 0.04) / max(spec.max_width_m, 1e-4))
+    if spec.dof == 3 and R_locked is not None:
+        R_solid = np.asarray(R_locked, dtype=np.float64).reshape(3, 3).copy()
+    else:
+        R_solid = _orthonormal_frame_from_zx(down, short_axis)
+    est_w = float(min(spec.max_width_m - 0.004, max(0.012, short_span + 0.004)))
+
+    for off in offsets:
+        p_xy = center_xy + off * long_axis[:2]
+        off_pen = 0.05 if abs(off) > 1e-4 else 0.0
+        for gz in z_levels:
+            T = np.eye(4, dtype=np.float64)
+            T[:3, :3] = R_solid
+            T[:3, 3] = np.array([float(p_xy[0]), float(p_xy[1]), float(gz)], dtype=np.float64)
+            sc = float(np.clip(0.58 + 0.16 * width_fit - off_pen, 0.52, 0.76))
+            cands.append(GraspCandidate(T_base_tcp=T, score=sc, width_m=est_w, contact_pt=T[:3, 3].copy(), source="geometric_solid"))
+    return cands
+
+
+def _panda_boxes_local(
+    width_m: float,
+    spec: Optional[EmbodimentSpec] = None,
+) -> List[Tuple[str, np.ndarray, np.ndarray]]:
     """Simplified 4-box parallel-jaw gripper OBBs in ``gripper0_grip_site`` frame.
 
     Convention: local ``+Z`` = approach toward fingertips, local ``+X`` = finger opening.
     """
-    half_open = min(0.039, max(0.022, 0.5 * float(width_m) + 0.012))
-    f_thick = 0.018
+    s = spec or DEFAULT_EMBODIMENT
+    max_half = max(0.025, 0.5 * float(s.max_width_m) - 0.001)
+    half_open = min(max_half, max(0.022, 0.5 * float(width_m) + 0.012))
+    f_thick = float(s.finger_thick_m)
     return [
         (
             "left_finger",
@@ -404,6 +612,7 @@ def check_gripper_collision(
     bg_pts_base: Optional[np.ndarray],
     width_m: float = 0.04,
     max_tol_pts: int = 2,
+    embodiment: Optional[EmbodimentSpec] = None,
 ) -> Tuple[bool, int, float]:
     """Check 4-box parallel-jaw gripper against background point cloud.
 
@@ -424,7 +633,7 @@ def check_gripper_collision(
 
     total_hits = 0
     min_dist = 0.15
-    for _name, mins, maxs in _panda_boxes_local(width_m):
+    for _name, mins, maxs in _panda_boxes_local(width_m, spec=embodiment):
         inside = np.all((pts >= mins) & (pts <= maxs), axis=1)
         total_hits += int(np.sum(inside))
         dx = np.maximum(np.maximum(mins[0] - pts[:, 0], 0.0), pts[:, 0] - maxs[0])
@@ -487,6 +696,9 @@ def plan_6dof_grasps(
     max_ik_candidates: int = 24,
     max_plans: int = 3,
     target_center: Optional[np.ndarray] = None,
+    post_place_center: Optional[np.ndarray] = None,
+    embodiment: Optional[EmbodimentSpec] = None,
+    diverse_top_k: bool = True,
 ) -> Tuple[List[GraspPlan], dict]:
     """Canonicalize, collision-filter, NMS, IK-verify, and rank 6-DoF grasp plans."""
     stats = {
@@ -506,10 +718,14 @@ def plan_6dof_grasps(
         for raw in candidates:
             T_g = canonicalize_grasp_pose(raw.T_base_tcp, R_ref)
             T_pre, T_lift = _make_pre_and_lift(T_g, pre_backoff_m, lift_m)
-            ok_g, _, clr_g = check_gripper_collision(T_g, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol)
+            ok_g, _, clr_g = check_gripper_collision(
+                T_g, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol, embodiment=embodiment
+            )
             if not ok_g:
                 continue
-            ok_p, _, clr_p = check_gripper_collision(T_pre, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol)
+            ok_p, _, clr_p = check_gripper_collision(
+                T_pre, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol, embodiment=embodiment
+            )
             if not ok_p:
                 continue
             rot_d = grasp_rot_diff_deg(T_g[:3, :3], R_ref, symmetric_z=False) if R_ref is not None else 0.0
@@ -520,6 +736,7 @@ def plan_6dof_grasps(
                 contact_pt=raw.contact_pt,
                 clearance_m=min(clr_g, clr_p),
                 rot_delta_deg=rot_d,
+                source=str(getattr(raw, "source", "cgn") or "cgn"),
             )
             down_align = max(0.0, float(np.dot(T_g[:3, 2], np.array([0.0, 0.0, -1.0]))))
             center_bonus = 0.0
@@ -558,7 +775,14 @@ def plan_6dof_grasps(
             for c in nms_cands:
                 tp, tl = _make_pre_and_lift(c.T_base_tcp, backoff_val, lift_val)
                 local_poses[id(c)] = (tp, tl)
-                chains.append([tp.tolist(), c.T_base_tcp.tolist(), tl.tolist()])
+                chain = [tp.tolist(), c.T_base_tcp.tolist(), tl.tolist()]
+                if post_place_center is not None:
+                    plc = np.asarray(post_place_center, dtype=np.float64).reshape(3)
+                    T_post = np.eye(4, dtype=np.float64)
+                    T_post[:3, :3] = level_approach_rotation(c.T_base_tcp[:3, :3], max_tilt_deg=40.0)
+                    T_post[:3, 3] = plc + np.array([0.0, 0.0, 0.055], dtype=np.float64)
+                    chain.append(T_post.tolist())
+                chains.append(chain)
             if rot_tol_deg is not None:
                 try:
                     ik_resp = ik_check_fn(chains, rot_tol_deg=rot_tol_deg)
@@ -579,6 +803,7 @@ def plan_6dof_grasps(
                 ok_lift = bool(chain_res[2].get("reachable"))
                 if not (ok_pre and ok_grasp):
                     continue
+                post_bonus = 0.08 if (post_place_center is not None and len(chain_res) >= 4 and bool(chain_res[3].get("reachable"))) else 0.0
                 manip = min(float(r.get("manipulability", 0.0)) for r in chain_res[:2])
                 j_margin = min(float(r.get("joint_margin", 0.0)) for r in chain_res[:2])
                 ik_q = min(1.0, 0.5 * min(1.0, manip / 0.06) + 0.5 * min(1.0, j_margin / 0.15))
@@ -590,6 +815,7 @@ def plan_6dof_grasps(
                     + 0.20 * min(1.0, c.clearance_m / 0.05)
                     + 0.15 * ik_q
                     + 0.10 * down_align
+                    + post_bonus
                     - 0.10 * (c.rot_delta_deg / 180.0)
                 )
                 tp, tl = local_poses[id(c)]
@@ -617,6 +843,30 @@ def plan_6dof_grasps(
         final_entries = [(c, *pose_map[id(c)]) for c in nms_cands]
 
     final_entries.sort(key=lambda item: item[0].total_score, reverse=True)
+    k_lim = max(1, int(max_plans))
+    if diverse_top_k and len(final_entries) > k_lim:
+        selected: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = [final_entries[0]]
+        for item in final_entries[1:]:
+            if len(selected) >= k_lim:
+                break
+            c = item[0]
+            if all(
+                (float(np.linalg.norm(c.T_base_tcp[:3, 3] - s[0].T_base_tcp[:3, 3])) >= 0.025)
+                or (grasp_rot_diff_deg(c.T_base_tcp[:3, :3], s[0].T_base_tcp[:3, :3]) >= 25.0)
+                or (c.source != s[0].source)
+                for s in selected
+            ):
+                selected.append(item)
+        if len(selected) < k_lim:
+            used_ids = {id(s[0]) for s in selected}
+            for item in final_entries:
+                if id(item[0]) not in used_ids:
+                    selected.append(item)
+                    if len(selected) >= k_lim:
+                        break
+    else:
+        selected = final_entries[:k_lim]
+
     plans = [
         GraspPlan(
             T_pre=tp,
@@ -627,12 +877,13 @@ def plan_6dof_grasps(
             clearance_m=c.clearance_m,
             ik_ok=c.ik_ok,
             meta={
+                "source": c.source,
                 "cgn_score": round(c.score, 4),
                 "ik_score": round(c.ik_score, 4),
                 "rot_delta_deg": round(c.rot_delta_deg, 1),
             },
         )
-        for c, tp, tl in final_entries[:max(1, int(max_plans))]
+        for c, tp, tl in selected
     ]
     return plans, stats
 
