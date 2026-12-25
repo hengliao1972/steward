@@ -305,6 +305,55 @@ def _propose_prompts(instruction: str, rgb: np.ndarray, wrist_rgb: Optional[np.n
     return list(dict.fromkeys(out))[:14]
 
 
+def _vlm_verify_holding(
+    wrist_rgb: np.ndarray,
+    pri_rgb: Optional[np.ndarray],
+    label: str,
+) -> Optional[bool]:
+    """Ask DeepSeek Vision whether an object is physically held between the gripper pads."""
+    def _upscale(arr: np.ndarray) -> np.ndarray:
+        if max(arr.shape[:2]) < 384:
+            sc = 384.0 / float(max(arr.shape[:2]))
+            return np.asarray(
+                Image.fromarray(np.asarray(arr, dtype=np.uint8)).resize(
+                    (max(1, int(round(arr.shape[1] * sc))), max(1, int(round(arr.shape[0] * sc)))),
+                    Image.BILINEAR,
+                ),
+                dtype=np.uint8,
+            )
+        return np.asarray(arr, dtype=np.uint8)
+
+    sys_p = (
+        "You verify whether a parallel-jaw robot gripper is currently HOLDING an object in mid-air.\n"
+        "Look closely at the eye-in-hand camera image (the two gripper finger pads sit at the very BOTTOM edge). "
+        "When an object IS held, part of it (e.g. a bowl rim, plate edge, box, bottle, or handle) physically touches "
+        "or is pinched between the finger pads at the bottom edge AND rises with the gripper.\n"
+        "An object merely sitting far below on the table with empty air/table visible directly between the finger pads "
+        "is NOT held. Use the agentview image as a cross-check.\n"
+        "Output STRICT JSON only: {\"holding\": true/false, \"reason\": \"short phrase\"}"
+    )
+    imgs: List[Tuple[str, np.ndarray]] = [("eye_in_hand_closeup", _upscale(wrist_rgb))]
+    if pri_rgb is not None:
+        imgs.append(("agentview", _upscale(pri_rgb)))
+    res = _call_deepseek_vision_json(
+        sys_p,
+        f"Expected held object: {label or 'object'}. Is the gripper currently holding it?",
+        imgs,
+    )
+    if "holding" not in res:
+        return None
+    val = res.get("holding")
+    if isinstance(val, bool):
+        verdict = val
+    elif isinstance(val, str):
+        verdict = val.strip().lower() in ("true", "yes", "1")
+    else:
+        return None
+    reason = str(res.get("reason") or "")[:100]
+    print(f"  [route_a] eih_vlm_hold({label or 'object'}) -> {verdict} ({reason})", flush=True)
+    return verdict
+
+
 def _vlm_ground_missing_objects(
     instruction: str,
     rgb: np.ndarray,
@@ -583,6 +632,7 @@ def run_one_episode(
             enable_dual_view=enable_dual_view,
             som_min_px=384 if img_size < 384 else 0,
             sam_min_px=512 if img_size < 512 else 0,
+            vlm_hold_fn=_vlm_verify_holding,
         )
 
         # Turn 0: ask VLM only for open-vocab object phrases to segment.

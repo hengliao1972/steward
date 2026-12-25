@@ -45,8 +45,13 @@ class EmbodimentSpec:
     ws_x_range: Tuple[float, float] = (0.06, 0.95)
     ws_max_radius_m: float = 0.98
     ws_z_range: Tuple[float, float] = (-0.15, 0.62)
-    z_ceiling_m: float = 0.55
+    z_ceiling_m: float = 0.45
     min_hold_gap_m: float = 0.008
+    base_exclusion_radius_m: float = 0.24
+    base_exclusion_z_min_m: float = 0.04
+    shoulder_z_m: float = 0.36
+    tcp_exclusion_radius_m: float = 0.14
+    forearm_capsule_radius_m: float = 0.11
 
 
 DEFAULT_EMBODIMENT = EmbodimentSpec()
@@ -700,6 +705,8 @@ def plan_6dof_grasps(
     post_place_center: Optional[np.ndarray] = None,
     embodiment: Optional[EmbodimentSpec] = None,
     diverse_top_k: bool = True,
+    prefer_geometric: bool = False,
+    max_cgn_tilt_deg: Optional[float] = None,
 ) -> Tuple[List[GraspPlan], dict]:
     """Canonicalize, collision-filter, NMS, IK-verify, and rank 6-DoF grasp plans."""
     stats = {
@@ -714,9 +721,25 @@ def plan_6dof_grasps(
     if not candidates:
         return [], stats
 
+    # Soft tilt guard for noisy CGN proposals (falls back to keeping all if nothing passes).
+    work_cands = list(candidates)
+    if max_cgn_tilt_deg is not None:
+        tilt_filtered: List[GraspCandidate] = []
+        for raw in work_cands:
+            src = str(getattr(raw, "source", "cgn") or "cgn")
+            if src != "cgn":
+                tilt_filtered.append(raw)
+                continue
+            T_g_chk = canonicalize_grasp_pose(raw.T_base_tcp, R_ref)
+            tilt_deg = math.degrees(math.acos(float(np.clip(-float(T_g_chk[2, 2]), -1.0, 1.0))))
+            if tilt_deg <= float(max_cgn_tilt_deg):
+                tilt_filtered.append(raw)
+        if tilt_filtered:
+            work_cands = tilt_filtered
+
     def _filter_col(tol: int) -> List[Tuple[GraspCandidate, np.ndarray, np.ndarray]]:
         passed: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
-        for raw in candidates:
+        for raw in work_cands:
             T_g = canonicalize_grasp_pose(raw.T_base_tcp, R_ref)
             T_pre, T_lift = _make_pre_and_lift(T_g, pre_backoff_m, lift_m)
             ok_g, _, clr_g = check_gripper_collision(
@@ -845,18 +868,31 @@ def plan_6dof_grasps(
 
     final_entries.sort(key=lambda item: item[0].total_score, reverse=True)
     k_lim = max(1, int(max_plans))
-    if diverse_top_k and len(final_entries) > k_lim:
-        selected: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = [final_entries[0]]
-        # Guarantee source diversity (CGN vs geometric) when both families survive IK.
-        if k_lim >= 2:
-            lead_is_cgn = final_entries[0][0].source == "cgn"
-            opp_item = next(
-                (it for it in final_entries[1:] if (it[0].source == "cgn") != lead_is_cgn),
+    if diverse_top_k and (len(final_entries) > k_lim or (prefer_geometric and len(final_entries) > 1)):
+        selected: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
+        if prefer_geometric:
+            geo_lead = next(
+                (it for it in final_entries if it[0].source != "cgn" and float(it[0].total_score) >= 0.42),
                 None,
             )
-            if opp_item is not None:
-                selected.append(opp_item)
-        for item in final_entries[1:]:
+            if geo_lead is not None:
+                selected.append(geo_lead)
+                if k_lim >= 2:
+                    cgn_lead = next((it for it in final_entries if it[0].source == "cgn"), None)
+                    if cgn_lead is not None:
+                        selected.append(cgn_lead)
+        if not selected:
+            selected.append(final_entries[0])
+            # Guarantee source diversity (CGN vs geometric) when both families survive IK.
+            if k_lim >= 2:
+                lead_is_cgn = final_entries[0][0].source == "cgn"
+                opp_item = next(
+                    (it for it in final_entries[1:] if (it[0].source == "cgn") != lead_is_cgn),
+                    None,
+                )
+                if opp_item is not None:
+                    selected.append(opp_item)
+        for item in final_entries:
             if len(selected) >= k_lim:
                 break
             if any(id(item[0]) == id(s[0]) for s in selected):
@@ -987,7 +1023,7 @@ def plan_collision_free_waypoints(
     horiz_radius_m: float = 0.06,
     z_below_m: float = 0.04,
     z_above_m: float = 0.14,
-    z_ceiling_m: float = 0.55,
+    z_ceiling_m: float = 0.45,
     max_tol_pts: int = 3,
     prefer_high_transit: bool = False,
     xy_bounds: Tuple[Tuple[float, float], Tuple[float, float]] = ((0.20, 0.85), (-0.48, 0.48)),

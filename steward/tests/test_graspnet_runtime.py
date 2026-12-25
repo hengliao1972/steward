@@ -244,13 +244,15 @@ def test_route_a_observe_pick_place_with_rim_offset():
         assert res_pick["ok"] is True, res_pick
         assert rt.is_holding() is True
         assert rt.held_obj_offset_tcp is not None
+        held_off = rt.held_obj_offset_tcp.copy()
+        assert float(np.linalg.norm(held_off[:2])) > 0.03
 
         res_place = rt.place(plate_id, mode="on")
         assert res_place["ok"] is True, res_place
         assert state["release_tcp"] is not None
-        # Rim offset (+0.045m in X) must shift release TCP by +0.045m relative to plate center.
-        assert abs(float(state["release_tcp"][0]) - (plate_center[0] + 0.045)) < 0.006
-        assert abs(float(state["release_tcp"][1]) - plate_center[1]) < 0.006
+        # Rim offset must shift release TCP exactly by -(R_place @ held_obj_offset_tcp) relative to plate center.
+        expected_xy = plate_center[:2] - (state["T"][:3, :3] @ held_off)[:2]
+        assert float(np.linalg.norm(np.asarray(state["release_tcp"][:2]) - expected_xy)) < 0.006
 
         # Pure 6-DoF commands only (zero planar lift/reach/base).
         for c in state["cmds"]:
@@ -1843,3 +1845,200 @@ def test_needs_tier2_grounding_catches_handle_padded_missing_target():
     assert _needs_tier2_grounding(
         "pick up the black bowl between the plate and the ramekin and place it on the plate", good_objs, 128
     ) is False
+
+
+def test_filter_robot_arm_points_strips_base_tcp_and_forearm_capsule_preserving_table_objects():
+    from steward.ego.graspnet_planner import DEFAULT_EMBODIMENT
+    from steward.ego.graspnet_runtime import _filter_robot_arm_points
+
+    T_tcp = np.eye(4, dtype=np.float64)
+    T_tcp[:3, :3] = _tool_down()
+    T_tcp[:3, 3] = [0.45, 0.0, 0.25]
+
+    pts = np.array(
+        [
+            [0.05, 0.02, 0.20],   # pedestal cylinder -> DROP
+            [0.46, 0.01, 0.26],   # TCP sphere -> DROP
+            [0.22, 0.00, 0.36],   # shoulder-to-wrist forearm capsule -> DROP
+            [0.55, 0.18, 0.05],   # tabletop bowl -> KEEP
+            [0.45, -0.25, 0.08],  # side plate -> KEEP
+            [0.05, 0.02, 0.01],   # floor under base (z <= 0.04) -> KEEP
+        ],
+        dtype=np.float64,
+    )
+    kept = _filter_robot_arm_points(pts, T_tcp, DEFAULT_EMBODIMENT, holding=False)
+    assert kept.shape == (3, 3), kept
+    assert np.allclose(kept[0], [0.55, 0.18, 0.05])
+    assert np.allclose(kept[1], [0.45, -0.25, 0.08])
+    assert np.allclose(kept[2], [0.05, 0.02, 0.01])
+
+    # Holding mode widens TCP sphere to >= 0.16m to strip the held object too.
+    pts_held = np.array([[0.45, 0.15, 0.25], [0.65, 0.15, 0.05]], dtype=np.float64)
+    kept_h = _filter_robot_arm_points(pts_held, T_tcp, DEFAULT_EMBODIMENT, holding=True)
+    assert kept_h.shape == (1, 3) and np.allclose(kept_h[0], [0.65, 0.15, 0.05])
+
+
+def test_move_path_6dof_subdivides_large_rotation_and_keeps_short_hops():
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [1.3186, 0.0, 0.6983]
+    depth_mm = np.full((64, 64), 2500, dtype=np.uint16)
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.35, 0.0, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    try:
+        port = Direct6DoFPort(bot_url)
+        # 90-degree wrist twist over a single waypoint MUST be subdivided (> 2 TCP commands).
+        R_rot90 = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64) @ _tool_down()
+        T_big = T_init.copy()
+        T_big[:3, :3] = R_rot90
+        T_big[:3, 3] = [0.45, 0.05, 0.30]
+        T_wp2 = T_big.copy()
+        T_wp2[:3, 3] = [0.50, 0.08, 0.30]
+        ok = port.move_path_6dof([T_big, T_wp2], tol_pos=0.02, tol_rot_rad=0.20, step_m=0.11)
+        assert ok is True
+        tcp_cmds = [c for c in state["cmds"] if "tcp" in c]
+        assert len(tcp_cmds) >= 5, f"expected smooth SLERP subdivision >=5 cmds, got {len(tcp_cmds)}"
+        assert float(np.linalg.norm(state["T"][:3, 3] - T_wp2[:3, 3])) < 0.02
+    finally:
+        bot_srv.shutdown()
+
+
+def test_estimate_outward_normal_handle_uses_cabinet_mass_over_camera():
+    # Side-facing elongated drawer handle at (0.50, -0.10, 0.22), pulling out along +Y
+    # while cabinet mass sits behind it at (0.50, -0.25, 0.22) and camera sits at (1.30, 0.0, 0.70).
+    hy = np.linspace(-0.105, -0.095, 4)
+    hx = np.linspace(0.45, 0.55, 8)
+    hz = np.linspace(0.21, 0.23, 3)
+    h_grid = np.stack(np.meshgrid(hx, hy, hz), axis=-1).reshape(-1, 3)
+    h_center = np.mean(h_grid, axis=0)
+
+    # Cabinet mass behind handle in -Y (plus tabletop points at z=0.02).
+    cab_x, cab_y, cab_z = np.meshgrid(
+        np.linspace(0.40, 0.60, 6),
+        np.linspace(-0.32, -0.18, 6),
+        np.linspace(0.12, 0.32, 5),
+    )
+    cab_pts = np.stack([cab_x.ravel(), cab_y.ravel(), cab_z.ravel()], axis=1)
+    tbl_x, tbl_y = np.meshgrid(np.linspace(0.30, 0.70, 8), np.linspace(-0.40, 0.40, 8))
+    tbl_pts = np.stack([tbl_x.ravel(), tbl_y.ravel(), np.full(tbl_x.size, 0.02)], axis=1)
+    scene_pts = np.concatenate([cab_pts, tbl_pts, h_grid], axis=0)
+
+    cam_pos = np.array([1.30, -0.50, 0.70], dtype=np.float64)  # camera is on -Y side (cabinet side)!
+    n_out = _estimate_outward_normal_xy(h_grid, h_center, cam_pos, scene_pts_base=scene_pts)
+    # Must point in +Y (away from cabinet mass), NOT -Y (toward camera / into cabinet wall).
+    assert float(n_out[1]) > 0.90, n_out
+
+
+def test_verify_holding_three_tier_and_eih_vlm_thin_rim_recovery_and_geo_priority():
+    from steward.ego.graspnet_planner import GraspCandidate, plan_6dof_grasps
+
+    # 1) Verify prefer_geometric=True + max_cgn_tilt_deg=48.0 puts top-down geometric before tilted CGN.
+    T_top = np.eye(4, dtype=np.float64)
+    T_top[:3, :3] = _tool_down()
+    T_top[:3, 3] = [0.50, 0.0, 0.10]
+    c_geo = GraspCandidate(T_base_tcp=T_top.copy(), score=0.58, width_m=0.04, source="geometric_rim")
+
+    # 30-deg tilted CGN with higher raw score (0.75) vs 70-deg crazy CGN (0.95).
+    th30 = math.radians(30.0)
+    T_cgn30 = T_top.copy()
+    T_cgn30[:3, :3] = _tool_down() @ np.array([[math.cos(th30), 0.0, math.sin(th30)], [0.0, 1.0, 0.0], [-math.sin(th30), 0.0, math.cos(th30)]])
+    th70 = math.radians(70.0)
+    T_cgn70 = T_top.copy()
+    T_cgn70[:3, :3] = _tool_down() @ np.array([[math.cos(th70), 0.0, math.sin(th70)], [0.0, 1.0, 0.0], [-math.sin(th70), 0.0, math.cos(th70)]])
+    plans, _ = plan_6dof_grasps(
+        [
+            GraspCandidate(T_base_tcp=T_cgn70, score=0.95, width_m=0.04, source="cgn"),
+            GraspCandidate(T_base_tcp=T_cgn30, score=0.75, width_m=0.04, source="cgn"),
+            c_geo,
+        ],
+        np.zeros((0, 3), dtype=np.float64),
+        R_ref=_tool_down(),
+        prefer_geometric=True,
+        max_cgn_tilt_deg=48.0,
+    )
+    assert len(plans) == 2  # 70-deg CGN filtered out!
+    assert plans[0].meta["source"] == "geometric_rim"
+    assert plans[1].meta["source"] == "cgn"
+
+    # 2) Verify 3-tier verify_holding skips VLM on wide/flush gaps, calls EIH+VLM on thin-rim 6mm gap,
+    #    and keeps place() from falsely aborting mid-air when EIH+VLM confirms holding=True.
+    T_bc_pri = np.eye(4, dtype=np.float64)
+    T_bc_pri[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc_pri[:3, 3] = [1.3186, 0.0, 0.6983]
+    depth_pri = np.full((64, 64), 2500, dtype=np.uint16)
+    m_obj = np.zeros((64, 64), dtype=bool)
+    m_obj[26:34, 24:32] = True
+    depth_pri[m_obj] = 1000
+    m_plate = np.zeros((64, 64), dtype=bool)
+    m_plate[26:34, 38:46] = True
+    depth_pri[m_plate] = 1000
+
+    T_bc_wri = np.eye(4, dtype=np.float64)
+    T_bc_wri[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T_bc_wri[:3, 3] = [0.40, 0.0, 0.30]
+    depth_wri = np.full((64, 64), 800, dtype=np.uint16)
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.40, 0.0, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(
+        T_init, T_bc_pri, depth_pri, fovy=45.0,
+        wrist_T_bc=T_bc_wri, wrist_depth_mm=depth_wri, wrist_fovy=60.0,
+    )
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    vlm_calls = {"n": 0, "verdict": True}
+
+    def _mock_vlm_hold(w_rgb, p_rgb, label):
+        vlm_calls["n"] += 1
+        assert w_rgb is not None and w_rgb.shape[:2] == (64, 64)
+        return vlm_calls["verdict"]
+
+    try:
+        sam = _PerViewMockSam3([("bowl", 0.90, m_obj), ("plate", 0.90, m_plate)], [])
+        rt = GraspNetRuntime(
+            Direct6DoFPort(bot_url), sam, GraspNetClient(cgn_url),
+            enable_dual_view=True, vlm_hold_fn=_mock_vlm_hold,
+        )
+        obs = rt.observe(["bowl", "plate"])
+        bid = next(o["id"] for o in obs["objects"] if o["label"] == "bowl")
+        pid = next(o["id"] for o in obs["objects"] if o["label"] == "plate")
+
+        # Wide gap (>= 15mm) -> True without VLM.
+        state["closed"] = True
+        state["gap"] = 0.032
+        assert rt.verify_holding(label="bowl") == (True, "gap_wide")
+        assert vlm_calls["n"] == 0
+
+        # Flush empty gap (<= 2mm, no wrist depth) -> False without VLM.
+        state["gap"] = 0.001
+        assert rt.verify_holding(label="bowl") == (False, "gap_flush")
+        assert vlm_calls["n"] == 0
+
+        # Ambiguous thin-rim gap (6mm): EIH+VLM True overrides old 8mm cutoff!
+        state["gap"] = 0.006
+        vlm_calls["verdict"] = True
+        assert rt.verify_holding(label="bowl") == (True, "eih_vlm")
+        assert vlm_calls["n"] == 1
+
+        # place() with thin-rim 6mm gap must SUCCEED (not falsely drop bowl in mid-air)!
+        rt.held_id = bid
+        rt.held_label = "bowl"
+        rt.held_size = rt.objects[bid].size.copy()
+        res_pl = rt.place(pid, mode="on")
+        assert res_pl["ok"] is True, res_pl
+        assert vlm_calls["n"] == 3  # entry + post-transit both verified via EIH+VLM
+
+        # EIH+VLM False catches phantom empty hold even at 6mm gap.
+        state["closed"] = True
+        state["gap"] = 0.006
+        vlm_calls["verdict"] = False
+        assert rt.verify_holding(label="bowl") == (False, "eih_vlm")
+        assert vlm_calls["n"] == 4
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
