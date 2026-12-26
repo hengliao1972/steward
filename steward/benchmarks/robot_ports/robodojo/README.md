@@ -71,7 +71,7 @@ The `cpu-usd` rasterizer samples USD base colors, material subsets and a dome ma
 
 ### PhysX stacking pilot
 
-Both PhysX backends read the X5 surface materials, camera housings and stand. Keep the full `material_0122` directory with its MDL, base color, normal and ORM textures. Filtered HDR reflections, contact shadows and edge smoothing approximate the studio lighting. Depth uses the visible geometry before RGB filtering. The 54-configuration gallery uses `cpu-usd`.
+Both PhysX backends read the X5 surface materials, camera housings and stand. Keep the full `material_0122` directory with its MDL, base color, normal and ORM textures. Layouts with the Fineline ground also require the complete `material_0564` directory. Filtered HDR reflections, contact shadows and edge smoothing approximate the studio lighting. Depth uses the visible geometry before RGB filtering. The 54-configuration gallery uses `cpu-usd`.
 
 Use CMake and the standalone PhysX SDK for `--bench-set backend=physx`. For `--bench-set backend=isaac-cpu`, apply the included [Isaac Sim 5.1 source](https://github.com/isaac-sim/IsaacSim/tree/v5.1.0) patch in an isolated checkout. The patched application runs the CPU scene via a custom SimulationApp lifecycle. Native Kit, RTX and Isaac Lab remain outside this path. Follow the upstream license for each component.
 

@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from pxr import Usd, UsdGeom, UsdShade
 
+from fineline import ground_lighting, rear_aperture
 from physx_light import normalized
 from physx_stack import mesh_in, stage_for
 from physx_view import View
@@ -125,6 +126,9 @@ class StudioView(View):
         self.overhead = self.light.sky[:12].mean(axis=(0, 1))
         self.wood = np.array([m.finish == "WoodWall" for m in self.meshes.values()])
         self.parquet = np.array([m.finish == "ParquetFloor" for m in self.meshes.values()])
+        if "room_ground" in self.meshes:
+            self.window = rear_aperture(self.meshes)
+            self.floor_key = normalized(.5 * self.light.sun + [0., .5, .12])
         self.blocks = np.array([name.startswith("block_") for name in self.meshes])
 
     def shadow_map(self, poses):
@@ -153,7 +157,7 @@ class StudioView(View):
             mask &= gap >= limit
         return np.minimum(shadow, 1.)
 
-    def shade(self, rgb, normals, rays, xyz, ids, poses):
+    def shade(self, rgb, normals, rays, xyz, ids, poses, ground):
         normals = normals.astype("f")
         base = (rgb.astype("f")/255)**2.2
         rough = self.rough[ids, None]
@@ -198,6 +202,13 @@ class StudioView(View):
         spec[room] *= .45
         spec[block] *= 1.65
         spec[floor] = fresnel[floor]*(fine[floor]*.22+broad[floor]*.06)
+        if ground is not None:
+            y, x, grain = ground
+            n = normalized(grain[:, 3:6] * 2 - 1)
+            v = view[y, x]
+            reflected = 2 * (n * v).sum(-1, keepdims=True) * n - v
+            diffuse[y, x], spec[y, x] = ground_lighting(xyz[y, x], reflected, n, v, grain,
+                                                       self.window, self.floor_key)
         if top.any():
             # Smooth the pole of the lat-long dome over the rough wood surface.
             up = np.maximum(reflection[top, 2:3], 0)

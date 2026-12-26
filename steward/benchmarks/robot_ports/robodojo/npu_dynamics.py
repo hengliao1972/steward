@@ -165,6 +165,10 @@ class NpuWorld:
     def positions(self):
         return self.host[2:18].tolist()
 
+    def drive_openings(self):
+        """Return both final rate-limited gripper targets in metres."""
+        return self.host[388:390].copy()
+
     def contacts(self):
         pairs = np.argwhere(self.host[322:388].reshape(3, 22) > 0)
         return sorted(sorted([self.names[a+1], self.names[b]]) for a, b in pairs)

@@ -239,7 +239,8 @@ def test_benchmark_launches_with_registered_extensions_and_matching_renderer(tmp
             npu_dynamics=dynamics if npu else None)
     root, scenes, _ = benchmark._catalog(SimpleNamespace(bench_root=tmp_path, split=None))
     spec = scenes["robodojo"]
-    result = {"mode": "smoke", "params": dict(spec["params"], backend=backend)}
+    result = {"scenario": "bench:robodojo", "renderer": "auto", "mode": "smoke",
+              "params": dict(spec["params"], backend=backend)}
 
     class LaunchRecorded(Exception):
         pass

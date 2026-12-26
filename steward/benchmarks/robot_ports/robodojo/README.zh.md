@@ -71,7 +71,7 @@ python -m steward.cli --root "$build/runs" up --scenario bench:robodojo --bench-
 
 ### PhysX 堆叠试验
 
-两个 PhysX 后端都读取 X5 表面材质、相机外壳和支架。请保留完整的 `material_0122` 目录，包括 MDL、基色、法线和 ORM 贴图。渲染器通过 HDR 环境反射、接触阴影和边缘平滑近似摄影棚光照。深度取自 RGB 滤波前的可见几何。54 个配置的图册使用 `cpu-usd`。
+两个 PhysX 后端都读取 X5 表面材质、相机外壳和支架。请保留完整的 `material_0122` 目录，包括 MDL、基色、法线和 ORM 贴图。使用 Fineline 地面的布局还需要完整的 `material_0564` 目录。渲染器通过 HDR 环境反射、接触阴影和边缘平滑近似摄影棚光照。深度取自 RGB 滤波前的可见几何。54 个配置的图册使用 `cpu-usd`。
 
 用 CMake 编译独立的 PhysX SDK 后可选择 `--bench-set backend=physx`。如需 `--bench-set backend=isaac-cpu`，在隔离目录对 [Isaac Sim 5.1 源码](https://github.com/isaac-sim/IsaacSim/tree/v5.1.0) 应用随附补丁。修改后的 SimulationApp 通过自定义生命周期运行 CPU 场景，这条路径未使用原生 Kit、RTX 或 Isaac Lab。各组件遵循各自的上游许可。
 

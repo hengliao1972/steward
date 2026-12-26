@@ -598,7 +598,8 @@ def _episode(args, root, spec, out, result):
                 "STEWARD_MUJOCO_SHADING", "STEWARD_RENDER_SIDECAR", "STEWARD_ASCENDSIM_DIR", "ASCEND_HOME_PATH",
                 "ASCEND_OPP_PATH", "ASCEND_CUSTOM_OPP_PATH", "STEWARD_NPU_TEX_CACHE", "STEWARD_NPU_TEX_VENDOR",
                 "ASCEND_TOOLKIT_HOME", "STEWARD_T4_RGB_SSAA", "STEWARD_NPU_TEX_CULL"):
-        if key in os.environ:
+        # RoboDojo resolves its backend-specific environment in _command.
+        if body != "robodojo-arx-x5" and key in os.environ:
             env[key] = os.environ[key]
     repo = Path(__file__).resolve().parents[3]
     if body == "robodojo-arx-x5":
