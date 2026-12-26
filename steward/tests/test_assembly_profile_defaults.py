@@ -181,11 +181,11 @@ def test_harness_default_and_profile_match_reference_sources():
     assert surface(ROOT / relative_tools, ROOT / relative_parser, STEWARD_ASSEMBLY_PROFILE='toy') == recorded
 
 
-def test_doro_call_budget_tracks_the_selected_profile():
+def test_rsi_call_budget_is_the_same_in_both_profiles():
     script = """
 import json
-from steward.doro import DEFAULT_MAX_MODEL_CALLS, DoroTask
-print(json.dumps([DEFAULT_MAX_MODEL_CALLS, DoroTask.__dataclass_fields__['max_model_calls'].default]))
+from steward.rsi import DEFAULT_MAX_MODEL_CALLS, RSITask
+print(json.dumps([DEFAULT_MAX_MODEL_CALLS, RSITask.__dataclass_fields__['max_model_calls'].default]))
 """
     assert run(script) == [100, 100]
-    assert run(script, STEWARD_ASSEMBLY_PROFILE="toy") == [300, 300]
+    assert run(script, STEWARD_ASSEMBLY_PROFILE="toy") == [100, 100]

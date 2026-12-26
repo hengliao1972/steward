@@ -29,8 +29,12 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Unable to initialize the ego profile.' }
     }
     $egoPackages = Get-Content -LiteralPath $egoManifest -Raw | ConvertFrom-Json
-    if (-not $egoPackages.dependencies.'@steward/dsh-bundle-ego') {
-        & $dshLauncher plugin --profile ego add (Join-Path $stewardRoot 'dsh/packages/dsh-bundle-ego')
+    if ($egoPackages.dependencies.'@steward/dsh-bundle-ego') {
+        & $dshLauncher plugin --profile ego remove '@steward/dsh-bundle-ego'
+        if ($LASTEXITCODE -ne 0) { throw 'Unable to remove the previous Ego bundle.' }
+    }
+    if (-not $egoPackages.dependencies.'@steward/dsh-bundle-rsi') {
+        & $dshLauncher plugin --profile ego add (Join-Path $stewardRoot 'dsh/packages/dsh-bundle-rsi')
         if ($LASTEXITCODE -ne 0) { throw 'Unable to install Ego tools.' }
     }
     & $dshLauncher plugin --profile ego add $rgbdBundle

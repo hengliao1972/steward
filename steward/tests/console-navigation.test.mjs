@@ -6,12 +6,12 @@ import vm from 'node:vm';
 
 const html = readFileSync(new URL('../src/steward/world/console.html', import.meta.url), 'utf8');
 
-test('World, Ego and Doro remember separate models and send only applicable controls', async () => {
+test('World, Ego and RSI remember separate models and send only applicable controls', async () => {
   const storage = new Map(), sent = [];
   const select = () => ({ parentElement: {}, replaceChildren(...items) { this.items = items; } });
   const controls = {
-    doroModel: select(), doroEffort: select(), doroOptions: { dataset: {} }, sys2Notice: {}, chatInput: {},
-    doroBudget: { parentElement: {}, value: '5', valueAsNumber: 5, reportValidity: () => true },
+    rsiModel: select(), rsiEffort: select(), rsiOptions: { dataset: {} }, sys2Notice: {}, chatInput: {},
+    rsiBudget: { parentElement: {}, value: '5', valueAsNumber: 5, reportValidity: () => true },
   };
   const ordinary = { available: true, modelOptions: { default: '', models: { '': [], 'sys-2': [] } } };
   const agents = { robot: ordinary, world: ordinary };
@@ -20,7 +20,7 @@ test('World, Ego and Doro remember separate models and send only applicable cont
     document: { createElement: () => ({ append(...items) { this.items = items; } }) },
     Option: class { constructor(text, value) { Object.assign(this, { text, value }); } },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-    doroFeed: null, refreshChat() {}, showError(error) { throw error; },
+    rsiFeed: null, refreshChat() {}, showError(error) { throw error; },
     api: (_method, _path, payload) => sent.push(JSON.parse(JSON.stringify(payload))),
   });
   vm.runInContext(html.slice(html.indexOf('const effortNames ='), html.indexOf('function renderStatus()'))
@@ -28,34 +28,34 @@ test('World, Ego and Doro remember separate models and send only applicable cont
   const render = target => { context.chatTarget = target; context.renderModelOptions(agents[target]); };
   const send = async () => { controls.chatInput.value = 'hello'; await context.sendChat(); };
   const choose = () => {
-    const options = controls.doroModel.items.flatMap(item => item.items ?? [item]);
+    const options = controls.rsiModel.items.flatMap(item => item.items ?? [item]);
     assert.deepEqual(options.filter(o => o.text === 'Sys-2').map(o => o.value), ['sys-2']);
-    controls.doroModel.value = 'sys-2';
-    controls.doroModel.onchange();
+    controls.rsiModel.value = 'sys-2';
+    controls.rsiModel.onchange();
     assert.equal(controls.sys2Notice.hidden, false);
-    assert.equal(controls.doroEffort.parentElement.hidden, true);
+    assert.equal(controls.rsiEffort.parentElement.hidden, true);
   };
   render('world'); choose(); await send();
   render('robot');
-  assert.equal(controls.doroModel.value, '');
-  assert.equal(controls.doroBudget.parentElement.hidden, true);
+  assert.equal(controls.rsiModel.value, '');
+  assert.equal(controls.rsiBudget.parentElement.hidden, true);
   await send();
-  context.state.controller = 'doro-bot';
+  context.state.controller = 'rsi';
   render('robot');
   await send();
   assert.equal(sent.length, 2);
   const modelOptions = JSON.parse(readFileSync(new URL('expected/doro-chat-models.json', import.meta.url)));
   agents.robot = { available: true, defaultMaxModelCalls: 100, modelOptions };
   render('robot');
-  assert.equal(controls.doroModel.value, modelOptions.default);
-  assert.equal(controls.doroBudget.parentElement.hidden, false);
+  assert.equal(controls.rsiModel.value, modelOptions.default);
+  assert.equal(controls.rsiBudget.parentElement.hidden, false);
   choose(); await send();
   render('world');
-  assert.equal(controls.doroModel.value, 'sys-2');
+  assert.equal(controls.rsiModel.value, 'sys-2');
   assert.deepEqual(sent, [
     { agent: 'world', controller: 'robot-1', message: 'hello', model: 'sys-2' },
     { agent: 'robot', controller: 'robot-1', message: 'hello' },
-    { agent: 'robot', controller: 'doro-bot', message: 'hello', model: 'sys-2', maxModelCalls: 5 },
+    { agent: 'robot', controller: 'rsi', message: 'hello', model: 'sys-2', maxModelCalls: 5 },
   ]);
 });
 
@@ -372,9 +372,9 @@ function benchmarkHarness(taxonomy) {
     clearTimeout, loadWorld: async name => calls.push(name),
   });
   vm.runInContext(html.slice(html.indexOf('function bodyLabel('), html.indexOf('function renderRobotTarget(')), context);
-  vm.runInContext(html.slice(html.indexOf('// Benchmark selections'), html.indexOf("$('reset').onclick")), context);
+  vm.runInContext(html.slice(html.indexOf('const previewSources ='), html.indexOf("$('reset').onclick")), context);
   const choose = (id, value) => { $(id).value = value; $(id).onchange(); };
-  return { $, choose, context, calls };
+  return { $, calls, context, choose };
 }
 
 test('LIBERO labels include the unified index while dispatch keeps the adapter index', async () => {
@@ -388,8 +388,105 @@ test('LIBERO labels include the unified index while dispatch keeps the adapter i
   assert.deepEqual(JSON.parse(calls[0]), { benchmark: 'libero-plus', split: 'test', index: 0, revision: 'v1', mode: 'smoke' });
 });
 
+test('CALVIN previews show the selected initial views, retry failed images and keep smoke tests separate', async () => {
+  const { $, context, choose } = benchmarkHarness();
+  const requests = [], frames = [];
+  const rows = ['lift', 'rotate'].map((job, index) => ({ name: 'calvin', index, params: { job } }));
+  const cameras = [$('previewScene'), $('previewWrist')];
+  for (const image of cameras) {
+    image.nextElementSibling = {};
+    image.removeAttribute = key => { delete image[key]; };
+    image.hasAttribute = key => key in image;
+  }
+  let poll, job = { status: 'idle' };
+  context.setTimeout = fn => { poll = fn; };
+  context.api = async (method, path, body) => {
+    if (path === '/console/benchmarks') return { revision: 'v1', groups: {
+      calvin: { preview: true, splits: { test: rows }, missing: [] },
+    } };
+    if (method === 'GET') return job;
+    requests.push(JSON.parse(JSON.stringify(body)));
+    if (path === '/console/benchmark/stop') job = { ...job, status: 'stopped' };
+    else job = { ...body, status: 'running', directory: '/preview', instruction: 'rotate the block', steps: 0, horizon: 360 };
+    return job;
+  };
+  await $('benchRefresh').onclick();
+  choose('benchGroup', 'calvin');
+  choose('benchSplit', 'test');
+  choose('benchScene', '1');
+  assert.equal($('benchLoad').textContent, '启动预览');
+  assert.equal($('benchSmoke').hidden, false);
+  assert.equal($('benchAgent').hidden, false);
+  await $('benchLoad').onclick();
+  const selection = { benchmark: 'calvin', split: 'test', index: 1, revision: 'v1' };
+  assert.deepEqual(requests[0], { ...selection, mode: 'preview' });
+  assert.equal($('benchCameras').hidden, true);
+  assert.equal($('previewCameras').hidden, false);
+  assert.equal($('benchAgent').hidden, true);
+  for (const image of cameras) frames.push(image.src.split('&')[0]);
+  const expected = JSON.parse(readFileSync(new URL('expected/console-calvin.json', import.meta.url), 'utf8'));
+  assert.deepEqual({ frames, task: $('task').textContent, hint: $('benchHint').textContent,
+    status: $('benchResult').textContent, stop: $('benchStop').textContent }, expected);
+  cameras[0].src = 'loaded';
+  cameras[1].onerror();
+  assert.match(cameras[1].nextElementSibling.textContent, /重试/);
+  await poll();
+  assert.equal(cameras[0].src, 'loaded');
+  assert.equal(cameras[1].src.split('&')[0], frames[1]);
+  choose('benchScene', '0');
+  assert.equal($('previewCameras').hidden, true);
+  assert.equal($('benchLoad').disabled, true);
+  choose('benchScene', '1');
+  await $('benchStop').onclick();
+  assert.equal($('previewCameras').hidden, true);
+  assert.equal($('benchSmoke').disabled, false);
+  await $('benchSmoke').onclick();
+  assert.deepEqual(requests[2], { ...selection, mode: 'smoke' });
+  assert.equal($('previewCameras').hidden, true);
+  assert.match($('benchHint').textContent, /自检/);
+  await $('benchStop').onclick();
+  context.confirm = () => true;
+  await $('benchAgent').onclick();
+  assert.deepEqual(requests[4], { ...selection, mode: 'agent' });
+  assert.equal($('previewCameras').hidden, true);
+  assert.match($('benchHint').textContent, /正在使用已配置的模型/);
+});
+
+test('ManiSkill restores the selected initial views and drops the hand panel for Panda without a wrist sensor', async () => {
+  const { $, context } = benchmarkHarness();
+  const rows = [{ name: 'PickCube', index: 0, params: { env: 'PickCube', seed: '0' } }];
+  const group = (...previewCameras) => ({ preview: true, previewCameras, splits: { train: rows }, missing: [] });
+  const groups = { maniskill2: group('base_camera', 'hand_camera'), maniskill3: group('base_camera') };
+  let job = { benchmark: 'maniskill2', revision: 'v1', mode: 'preview', status: 'running',
+    split: 'train', index: 0, initialViews: 'first', task: 'PickCube-v0', steps: 0, horizon: 200 };
+  context.setTimeout = () => 0;
+  context.api = async (_, path) => path === '/console/benchmarks' ? { revision: 'v1', groups } : job;
+  const images = [$('previewScene'), $('previewWrist')];
+  for (const image of images) {
+    image.nextElementSibling = {};
+    image.removeAttribute = key => { delete image[key]; };
+    image.hasAttribute = key => key in image;
+  }
+  const expected = JSON.parse(readFileSync(new URL('expected/console-maniskill.json', import.meta.url), 'utf8'));
+  const preview = () => ({
+    source: $('previewSource').textContent,
+    frames: images.slice(0, $('previewWristCard').hidden ? 1 : 2).map(image => image.src.split('&')[0]),
+    status: $('benchResult').textContent,
+  });
+  await $('benchRefresh').onclick();
+  assert.equal($('previewCameras').hidden, false);
+  assert.deepEqual(preview(), expected.maniskill2);
+  $('previewScene').src = 'previous scene';
+  job = { ...job, benchmark: 'maniskill3', initialViews: 'second', task: 'PickCube-v1', horizon: 50 };
+  await $('benchRefresh').onclick();
+  assert.deepEqual(preview(), expected.maniskill3);
+  assert.equal($('previewScene').dataset.run, 'second');
+  assert.equal($('benchCameras').hidden, true);
+  assert.equal($('worldPanels').hidden, true);
+});
+
 test('Benchmark selections reset dependent fields and dispatch the original filtered index', async () => {
-  const { $, choose, context, calls } = benchmarkHarness();
+  const { $, calls, context, choose } = benchmarkHarness();
   await $('benchRefresh').onclick();
   assert.equal($('benchGroup').value, 'steward');
   assert.equal($('benchScene').value, '0');
@@ -495,6 +592,99 @@ test('Benchmark selections reset dependent fields and dispatch the original filt
   await $('benchRefresh').onclick();
   assert.equal($('benchGroup').options[1].value, 'steward');
   assert.match($('benchError').textContent, /offline/);
+});
+
+test('ManiSkill waits for a message in Agent mode and supports manual takeover during a turn', async () => {
+  const { $, context } = benchmarkHarness();
+  const cameras = ['base_camera', 'hand_camera'];
+  const rows = [{ index: 0, params: { env: 'StackCube-v0', seed: '0' } }];
+  const groups = { maniskill2: { rua: true, nativeAgent: true, preview: true, previewCameras: cameras,
+    splits: { train: rows }, missing: [] } };
+  const expected = JSON.parse(readFileSync(new URL('expected/console-rua.json', import.meta.url), 'utf8'));
+  const calls = [];
+  let job = { benchmark: 'maniskill2', revision: 'v1', split: 'train', index: 0, steps: 0,
+    task: 'StackCube-v0', mode: 'preview', status: 'running', initialViews: 'cached' };
+  let poll;
+  context.setTimeout = fn => { poll = fn; };
+  context.renderChat = () => {};
+  context.renderPlan = () => {};
+  context.api = async (method, path, body) => {
+    if (path === '/console/benchmarks') return { revision: 'v1', groups };
+    if (method === 'GET') return job;
+    calls.push([path, JSON.parse(JSON.stringify(body))]);
+    if (path === '/console/benchmark/run') {
+      job = { ...body, status: 'running', controlId: 'sim', hasFrames: true, phase: 'starting', serial: 0 };
+    } else {
+      const phase = { agent: 'chat', send: 'agent', stop_turn: 'stopping', reset: 'resetting', rua: 'returning' }[body.action] || 'moving';
+      job = { ...job, serial: job.serial + 1, phase, mode: phase === 'moving' ? 'rua' : 'agent' };
+    }
+    return job;
+  };
+  for (const image of [$('previewScene'), $('previewWrist')]) {
+    image.nextElementSibling = {};
+    image.removeAttribute = key => { delete image[key]; };
+    image.hasAttribute = key => key in image;
+  }
+  $('ruaSize').value = 'fine';
+  await $('benchRefresh').onclick();
+  assert.equal($('benchRua').disabled, false);
+  await $('benchRua').onclick();
+  assert.equal($('armPanel').hidden, false);
+  assert.equal($('ruaPad').disabled, true);
+  job = { ...job, serial: 1, phase: 'ready', arm: { lift: .2, gap: .08 }, steps: 0 };
+  await poll();
+  const reading = () => [ $('armTitle').textContent, $('armStatus').textContent,
+    $('benchRua').textContent, $('benchAgent').textContent, $('ruaPad').disabled ];
+  assert.deepEqual(reading(), expected.ready);
+  assert.equal($('armLift').textContent, '20.0 cm');
+  const jog = () => $('ruaPad').onclick({ target: { dataset: { rua: 'lift+' } } });
+  await jog();
+  await jog();
+  assert.equal(calls.length, 2);
+  assert.equal($('ruaPad').disabled, true);
+  job = { ...job, phase: 'ready', serial: 3, steps: 1, instruction: 'stack the cubes' };
+  await poll();
+  assert.equal($('previewScene').dataset.run, 'sim/3/1');
+  context.confirm = () => assert.fail('opening chat needs no model confirmation');
+  await $('benchAgent').onclick();
+  await jog();
+  assert.deepEqual(reading(), expected.chat);
+  assert.equal($('ruaPad').hidden, true);
+  assert.equal($('armAgent').hidden, false);
+  assert.equal($('armSend').disabled, true);
+  assert.equal($('armStop').disabled, true);
+  await $('armSend').onclick();
+  $('armTask').onclick();
+  assert.equal($('armInput').value, 'stack the cubes');
+  assert.equal($('armSend').disabled, false);
+  const key = extra => $('armInput').onkeydown({ key: 'Enter', preventDefault() {}, ...extra });
+  await key({ shiftKey: true });
+  await key({ isComposing: true });
+  await poll();
+  assert.equal(calls.length, 3);
+  assert.equal($('armInput').value, 'stack the cubes');
+  $('armInput').value = '  只观察桌面  ';
+  await key({});
+  assert.equal($('armInput').value, '');
+  assert.deepEqual(reading(), expected.agent);
+  assert.equal($('armStop').disabled, false);
+  $('armInput').value = '再观察夹爪';
+  await key({});
+  assert.equal(calls.length, 4);
+  await $('armStop').onclick();
+  assert.equal($('armStop').disabled, true);
+  job = { ...job, phase: 'chat', serial: 7, chat: { agents: {}, messages: [{ text: '只观察桌面' }] } };
+  await poll();
+  assert.equal($('armInput').value, '再观察夹爪');
+  assert.equal($('armReset').disabled, false);
+  await $('armReset').onclick();
+  job = { ...job, phase: 'chat', serial: 9, chat: null };
+  await poll();
+  await $('armSend').onclick();
+  assert.deepEqual(reading(), expected.agent);
+  await $('benchRua').onclick();
+  assert.deepEqual(reading(), expected.returning);
+  assert.deepEqual(calls, expected.requests);
 });
 
 test('the recording switches opt in to failures only for the selected benchmark agent', async () => {

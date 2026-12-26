@@ -1,4 +1,4 @@
-"""Ordered Doro controls through the bound Ego routes, real inverse kinematics and MuJoCo servos."""
+"""Ordered RSI controls through the bound Ego routes, real inverse kinematics and MuJoCo servos."""
 
 import math
 from threading import Event
@@ -327,7 +327,7 @@ def test_missing_hand_sample_reports_completed_close_before_the_next_motion(monk
 
 
 def test_pose_control_exposes_checked_docking_and_paced_joint_motion_in_v9(monkeypatch):
-    monkeypatch.setenv("DORO_VERSION", "v9")
+    monkeypatch.setenv("RSI_VERSION", "v9")
     sim, runtime, guide, post, run, commands = rig(monkeypatch, "cobot-magic")
     try:
         assert guide["controls"]["navigate"]["alignment"]["enum"] == ["fine"]

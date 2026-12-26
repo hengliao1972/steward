@@ -1,28 +1,86 @@
 {
-  "camera": "head_camera",
   "t": 1,
-  "visible": [],
-  "rgbdInBase": {
-    "surfaceZ": 0.0,
-    "raised": [
-      {
-        "centerM": [0.0, 0.0, 0.09],
-        "spanM": [0.2277, 0.1226, 0.0],
-        "longYawDeg": -90.0,
-        "topM": 0.09,
-        "rgb": [255, 0, 0],
-        "edge": false
+  "camera": "head_camera",
+  "frame": "base",
+  "sizeWH": [
+    80,
+    60
+  ],
+  "objects": [
+    {
+      "id": "head_camera:7",
+      "maskId": 7,
+      "kind": "object",
+      "category": "bottle",
+      "confidence": 0.54,
+      "centerM": [
+        0.0,
+        0.0,
+        0.09
+      ],
+      "sizeM": [
+        0.2277,
+        0.1226,
+        0.0
+      ],
+      "yawDeg": -90.0,
+      "bottomM": 0.09,
+      "topM": 0.09,
+      "topXY": [
+        0.0,
+        0.0
+      ],
+      "pixelUV": [
+        40,
+        30
+      ],
+      "rangeM": 0.91,
+      "rgb": [
+        255,
+        0,
+        0
+      ],
+      "clipped": false,
+      "semantic": {
+        "category": "bottle",
+        "score": 0.9101
       }
-    ],
-    "markings": [
-      {
-        "centerM": [0.3464, 0.6736, 0.0],
-        "spanM": [0.1732, 0.1347, 0.0],
-        "longYawDeg": -90.0,
-        "topM": 0.0,
-        "rgb": [0, 0, 255],
-        "edge": true
-      }
-    ]
-  }
+    },
+    {
+      "id": "head_camera:8",
+      "maskId": null,
+      "kind": "marking",
+      "category": "unknown",
+      "confidence": 0.0,
+      "centerM": [
+        0.3464,
+        0.6736,
+        0.0
+      ],
+      "sizeM": [
+        0.1732,
+        0.1347,
+        0.0
+      ],
+      "yawDeg": -90.0,
+      "bottomM": 0.0,
+      "topM": 0.0,
+      "topXY": [
+        0.3464,
+        0.6736
+      ],
+      "pixelUV": [
+        4,
+        12
+      ],
+      "rangeM": 1.0,
+      "rgb": [
+        0,
+        0,
+        255
+      ],
+      "clipped": true
+    }
+  ],
+  "surfaceZ": 0.0
 }

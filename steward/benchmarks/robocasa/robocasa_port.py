@@ -394,6 +394,10 @@ class RoboCasaPort:
             self.obs = _reset_gr1_env(self.env)
         else:
             self.obs = self.env.reset()
+            if self.obs is None:
+                # Some tasks finish arranging fixtures after reset and omit its return value.
+                self.env.sim.forward()
+                self.obs = self.env._get_observations(force_update=True)
         self.sim = self.env.sim
         self.m, self.d = self.env.sim.model._model, self.env.sim.data._data
         m = self.m
@@ -1434,7 +1438,7 @@ def serve(backend, host: str, port: int, banner: str = "") -> None:
             self._handle("POST")
 
     server = HTTPServer((host, port), Handler)  # single thread: the GL context belongs to this thread
-    print(f"robot port up on {host}:{port} {banner}", flush=True)
+    print(f"robot port up on {host}:{server.server_port} {banner}", flush=True)
     server.serve_forever()
 
 

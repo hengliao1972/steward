@@ -143,21 +143,21 @@
                   white-space: pre-wrap; word-break: break-word; }
   .plan-trouble.stuck { background: #3a1f24; color: #ffb3b3; }
   .thinking-list { display: grid; gap: 10px; }
-  #doroEntries { max-height: 66vh; overflow: auto; scrollbar-gutter: stable; }
-  .doro-context { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px;
+  #rsiEntries { max-height: 66vh; overflow: auto; scrollbar-gutter: stable; }
+  .rsi-context { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px;
                   margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-  .doro-context[hidden] { display: none; }
-  .doro-context section { min-width: 0; }
-  .doro-context .sub { font-weight: 400; }
+  .rsi-context[hidden] { display: none; }
+  .rsi-context section { min-width: 0; }
+  .rsi-context .sub { font-weight: 400; }
   .experience-picker { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
   .experience-picker select { min-width: 0; max-width: 100%; }
-  .doro-context .thinking-list { max-height: 22rem; overflow: auto; }
-  #doroMemoryTask { margin-bottom: 6px; overflow-wrap: anywhere; }
-  #doroMemoryEntries summary { cursor: pointer; overflow-wrap: anywhere; }
-  #doroMemoryEntries pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
-  .doro-block { margin: 0; }
-  .doro-block + .doro-block { margin-top: 10px; }
-  .doro-block pre { margin: 4px 0 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .rsi-context .thinking-list { max-height: 22rem; overflow: auto; }
+  #rsiMemoryTask { margin-bottom: 6px; overflow-wrap: anywhere; }
+  #rsiMemoryEntries summary { cursor: pointer; overflow-wrap: anywhere; }
+  #rsiMemoryEntries pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+  .rsi-block { margin: 0; }
+  .rsi-block + .rsi-block { margin-top: 10px; }
+  .rsi-block pre { margin: 4px 0 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .thinking-entry { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
   .thinking-entry.active { border-color: var(--ego); }
   .thinking-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding-bottom: 8px;
@@ -210,7 +210,44 @@
   #benchHint, #benchResult { overflow-wrap: anywhere; margin-top: 8px; color: var(--muted); font-size: 13px; }
   #benchResult:not(:empty) { color: var(--text); }
   #benchStop { color: var(--ego); }
-  #benchCameras[hidden], #benchFiles[hidden], #benchCameras [hidden] { display: none; }
+  #benchCameras[hidden], #previewCameras[hidden], #benchFiles[hidden], #benchCameras [hidden] { display: none; }
+  #previewCameras { grid-template-columns: minmax(0, 560px) minmax(0, 300px); justify-content: center; align-items: start; }
+  #previewCameras.single { grid-template-columns: minmax(0, 560px); }
+  #previewCameras .viewport { aspect-ratio: 1; cursor: default; touch-action: auto; }
+  #previewCameras img[src] + .empty { display: none; }
+  #previewCameras.interactive { grid-template-columns: minmax(0, 520px) minmax(0, 250px) minmax(304px, 360px); }
+  #previewCameras.interactive.single { grid-template-columns: minmax(0, 520px) minmax(304px, 380px); }
+  #benchRua:enabled, #benchRua.on { color: #85d8ce; border-color: #438b84; }
+  #benchRua.on, #benchAgent.on { opacity: 1; color: #10171c; font-weight: 600; background: #85d8ce; }
+  #benchAgent.on { background: var(--ego); }
+  #benchRua:not([hidden]) + #benchAgent:enabled { color: #ffc080; background: #262322; font-weight: 400; }
+  #benchPanel button:disabled:not(.on), #ruaPad:disabled { opacity: .55; }
+  #benchPanel button:disabled, #ruaPad:disabled button { cursor: default; }
+  #armPanel { min-width: 0; }
+  #armPanel [hidden] { display: none; }
+  #armPanel h2 { margin-bottom: 12px; }
+  #ruaPad { padding: 0; margin: 0; border: 0; min-width: 0; }
+  #ruaPad label, #ruaPad div { display: grid; align-items: center; gap: 8px; }
+  #ruaPad label { grid-template-columns: 1fr auto; margin-bottom: 12px; color: var(--muted); }
+  #ruaPad div { grid-template-columns: 1fr 1fr 1fr; margin: 8px 0; }
+  #ruaPad button { min-height: 40px; padding-inline: 4px; touch-action: manipulation; }
+  #ruaPad button:enabled:hover { color: #b6f3eb; border-color: #438b84; }
+  #ruaPad button:active { background: #193a39; }
+  #ruaPad output { display: block; font-variant-numeric: tabular-nums; color: #9dafc1; font-size: 12px; }
+  #armFeedback { font-size: 13px; color: #acbbcc; line-height: 1.6; overflow-wrap: anywhere; }
+  #armAgent.chat { height: auto; min-height: 280px; }
+  #armAgent h2 { flex-wrap: wrap; margin: 12px 0 8px; }
+  #armAgent h2 button { font-size: 12px; padding: 4px 8px; }
+  #armMessages { flex: 1 1 auto; min-height: 190px; max-height: 310px; }
+  #armInput { min-width: 0; height: 76px; resize: vertical; }
+  #armSend { color: #141b22; background: var(--ego); border-color: var(--ego); font-weight: 600; }
+  #armHint { margin-top: 6px; font-size: 12px; color: var(--muted); }
+  #armPlanBody { font-size: 13px; overflow-wrap: anywhere; }
+  @media(max-width: 1030px) {
+    #previewCameras.interactive { grid-template-columns: minmax(0, 470px) minmax(300px, 360px); }
+    #previewCameras.interactive #armPanel { grid-column: 2; grid-row: 1 / span 2; }
+    #previewCameras.interactive #previewWristCard { max-width: 265px; }
+  }
   #benchCameras .card, #benchCameras .panes > div, #benchCameras .top, #benchCameras .grid3 { min-width: 0; }
   #benchCameras.single .chat, #benchCameras.single .robot-status, #benchCameras.single > section { display: none; }
   #benchCameras.single .top { display: contents; }
@@ -240,7 +277,10 @@
     #benchCameras .top { grid-template-columns: minmax(0, 1fr); }
     #benchCameras .grid3, #benchCameras .panes { grid-template-columns: minmax(0, 1fr); }
     #benchPanel { margin: 8px 8px 0; }
-    #benchCameras { padding: 8px; gap: 8px; }
+    #benchCameras, #previewCameras { padding: 8px; gap: 8px; }
+    #previewCameras, #previewCameras.single, #previewCameras.interactive, #previewCameras.interactive.single { grid-template-columns: minmax(0, 512px); }
+    #previewCameras.interactive #armPanel { grid-column: auto; grid-row: 2; }
+    #previewWristCard { width: min(100%, 300px); }
     #benchPanel .benchFields { gap: 6px; }
     #benchPanel .benchFields label { flex-basis: 115px; }
     #benchPanel .benchFields .benchScene { flex-basis: 100%; }
@@ -294,9 +334,10 @@
       <label class="benchScene">场景实例<select id="benchInstance" disabled></select></label>
     </div>
     <button id="benchLoad" disabled>加载场景</button>
+    <button id="benchSmoke" hidden>场景自检</button>
+    <button id="benchRua" hidden>RUA 模式</button>
     <label id="benchSaveLabel" hidden><input type="checkbox" id="benchSave" autocomplete="off">保存成功轨迹</label>
     <label id="benchSaveFailedLabel" hidden><input type="checkbox" id="benchSaveFailed" autocomplete="off">同时保存失败轨迹</label>
-    <button id="benchSmoke" hidden>场景自检</button>
     <button id="benchAgent" hidden>运行任务</button>
     <button id="benchStop" hidden>停止任务</button>
     <button id="benchRefresh" title="重新读取场景目录">刷新目录</button>
@@ -312,6 +353,54 @@
     <div class="matrixScroll"><table id="benchMatrix" aria-label="环境与主任务分布"></table></div>
   </details>
 </section>
+<div class="wrap" id="previewCameras" hidden>
+  <section class="card">
+    <h2>场景相机 <span class="pill" id="previewSource"></span></h2>
+    <div class="viewport"><img id="previewScene" alt="任务场景的工作台全景"><div class="empty" role="status">等待场景画面</div></div>
+  </section>
+  <section class="card" id="previewWristCard">
+    <h2>夹爪相机 <span class="pill">Franka Panda</span></h2>
+    <div class="viewport"><img id="previewWrist" alt="机械臂的夹爪视角"><div class="empty" role="status">等待夹爪画面</div></div>
+  </section>
+  <section class="card" id="armPanel" hidden>
+    <h2><span id="armTitle">RUA 模式</span><span class="spacer"></span><span class="pill" id="armStatus"></span></h2>
+    <fieldset id="ruaPad" aria-label="手动控制 Panda 机械臂" disabled>
+      <label>目标步幅<select id="ruaSize">
+        <option value="fine">精细 · 1 cm / 3°</option>
+        <option value="normal" selected>标准 · 3 cm / 8°</option>
+        <option value="large">大步 · 6 cm / 15°</option>
+      </select></label>
+      <div><span>升降<output id="armLift"></output></span><button data-rua="lift+">↑ 上升</button><button data-rua="lift-">↓ 下降</button></div>
+      <div><span>伸缩<output id="armReach"></output></span><button data-rua="reach+">伸出</button><button data-rua="reach-">收回</button></div>
+      <div><span>摆臂<output id="armHeading"></output></span><button data-rua="heading+">向左</button><button data-rua="heading-">向右</button></div>
+      <div><span>手腕偏航<output id="armYaw"></output></span><button data-rua="wrist_yaw+">左旋</button><button data-rua="wrist_yaw-">右旋</button></div>
+      <div><span>手腕俯仰<output id="armPitch"></output></span><button data-rua="wrist_pitch+">上仰</button><button data-rua="wrist_pitch-">下俯</button></div>
+      <div><span>手腕翻滚<output id="armRoll"></output></span><button data-rua="wrist_roll+">正转</button><button data-rua="wrist_roll-">反转</button></div>
+      <div><span>夹爪开度<output id="armGap"></output></span><button data-rua="open">张开</button><button data-rua="close">夹紧</button></div>
+    </fieldset>
+    <div id="armFeedback" role="status"></div>
+    <div class="chat" id="armAgent" hidden>
+      <div id="armPlan" hidden>
+        <h2>执行计划 <span id="armPlanState" class="pill"></span><span id="armPlanMeta"></span></h2>
+        <div id="armPlanBody"></div>
+      </div>
+      <h2>与 robot-1 对话<span class="spacer"></span>
+        <button id="armStop" title="停止本轮消息，保留场景和会话" disabled>停止</button>
+        <button id="armReset" title="清空对话，保留当前场景" disabled>新会话</button>
+      </h2>
+      <div id="armMessages" class="msgs" role="log" aria-label="robot-1 对话"></div>
+      <div class="chips">
+        <button id="armTask" disabled>填入场景任务</button>
+        <button id="armObserve">观察场景</button>
+      </div>
+      <div class="composer">
+        <textarea id="armInput" aria-label="给 robot-1 的消息" placeholder="向 robot-1 提问或描述你想让机械臂做的动作…" aria-describedby="armHint"></textarea>
+        <button id="armSend" disabled>发送</button>
+      </div>
+      <div id="armHint">Enter 发送 · Shift + Enter 换行</div>
+    </div>
+  </section>
+</div>
 <div class="wrap" id="benchCameras" hidden>
   <div class="top">
     <section class="card">
@@ -448,10 +537,10 @@
       <textarea id="chatInput"></textarea>
       <button id="chatSend">发送</button>
     </div>
-    <div class="model-options" id="doroOptions" hidden>
-      <label>模型 <select id="doroModel"></select></label>
-      <label>思考强度 <select id="doroEffort"></select></label>
-      <label>本轮调用上限 <input id="doroBudget" type="number" min="1" step="1" inputmode="numeric"></label>
+    <div class="model-options" id="rsiOptions" hidden>
+      <label>模型 <select id="rsiModel"></select></label>
+      <label>思考强度 <select id="rsiEffort"></select></label>
+      <label>本轮调用上限 <input id="rsiBudget" type="number" min="1" step="1" inputmode="numeric"></label>
       <span class="sub" id="sys2Notice" role="status" hidden>对话、工具结果和图像将发送到 Sys-2 服务。工具调用为实验功能，建议使用英文指令。</span>
     </div>
   </section>
@@ -497,25 +586,25 @@
       <h2 style="margin-top:14px">当前思考 <span class="sub" id="thinkMeta"></span></h2>
       <div id="thinkBody" class="task thinking-list"></div>
     </div>
-    <div id="doroOutputPanel" hidden>
-      <div class="doro-context" id="doroContext" hidden>
-        <section aria-labelledby="doroExperienceHeading">
-          <h2 id="doroExperienceHeading">Experience · 跨任务经验 <span class="sub" id="doroExperienceSource"></span></h2>
-          <label class="experience-picker caption">后续任务使用 <select id="doroExperienceChoice" disabled></select></label>
-          <div id="doroExperienceError" class="err" role="status"></div>
-          <div id="doroExperienceText" class="thinking-text thinking-list"></div>
+    <div id="rsiOutputPanel" hidden>
+      <div class="rsi-context" id="rsiContext" hidden>
+        <section aria-labelledby="rsiExperienceHeading">
+          <h2 id="rsiExperienceHeading">Experience · 跨任务经验 <span class="sub" id="rsiExperienceSource"></span></h2>
+          <label class="experience-picker caption">后续任务使用 <select id="rsiExperienceChoice" disabled></select></label>
+          <div id="rsiExperienceError" class="err" role="status"></div>
+          <div id="rsiExperienceText" class="thinking-text thinking-list"></div>
         </section>
-        <section aria-labelledby="doroMemoryHeading">
-          <h2 id="doroMemoryHeading">Memory · 当前任务 <span class="sub" id="doroMemoryMeta"></span></h2>
-          <div id="doroMemoryTask" class="task"></div>
-          <div id="doroMemoryEntries" class="thinking-list"></div>
+        <section aria-labelledby="rsiMemoryHeading">
+          <h2 id="rsiMemoryHeading">Memory · 当前任务 <span class="sub" id="rsiMemoryMeta"></span></h2>
+          <div id="rsiMemoryTask" class="task"></div>
+          <div id="rsiMemoryEntries" class="thinking-list"></div>
         </section>
       </div>
-      <div id="doroContextError" class="err" role="status"></div>
-      <h2>Doro 模型输出 <span class="sub" id="doroOutputMeta"></span></h2>
-      <div id="doroWait"></div>
-      <div id="doroOutputStatus" class="task" role="status"></div>
-      <div id="doroEntries" class="thinking-list" tabindex="0" aria-label="按调用顺序排列的模型输出"></div>
+      <div id="rsiContextError" class="err" role="status"></div>
+      <h2>RSI 模型输出 <span class="sub" id="rsiOutputMeta"></span></h2>
+      <div id="rsiWait"></div>
+      <div id="rsiOutputStatus" class="task" role="status"></div>
+      <div id="rsiEntries" class="thinking-list" tabindex="0" aria-label="按调用顺序排列的模型输出"></div>
     </div>
   </section>
 </div>
@@ -989,26 +1078,26 @@ document.querySelectorAll('[data-view]').forEach(btn => btn.onclick = () => {
 
 // ------------------------------------------------------------------ refresh
 const thinkingExpanded = new Map();
-let doroFeed = null;
+let rsiFeed = null;
 function selectOutputPanel(robot) {
   $('egoPlanPanel').hidden = !!robot;
-  $('doroOutputPanel').hidden = !robot;
-  $('doroContext').hidden = !robot || !state?.doroContext;
-  if ((doroFeed?.robot || null) === robot) return;
-  doroFeed = robot ? { robot, session: null, next: 0, count: 0 } : null;
-  for (const id of ['doroEntries', 'doroExperienceSource', 'doroExperienceChoice', 'doroExperienceError', 'doroExperienceText', 'doroMemoryMeta', 'doroMemoryTask', 'doroMemoryEntries', 'doroContextError']) {
+  $('rsiOutputPanel').hidden = !robot;
+  $('rsiContext').hidden = !robot || !state?.rsiContext;
+  if ((rsiFeed?.robot || null) === robot) return;
+  rsiFeed = robot ? { robot, session: null, next: 0, count: 0 } : null;
+  for (const id of ['rsiEntries', 'rsiExperienceSource', 'rsiExperienceChoice', 'rsiExperienceError', 'rsiExperienceText', 'rsiMemoryMeta', 'rsiMemoryTask', 'rsiMemoryEntries', 'rsiContextError']) {
     $(id).replaceChildren();
   }
-  $('doroExperienceChoice').disabled = true;
-  setText($('doroOutputMeta'), '');
-  setText($('doroOutputStatus'), robot ? '正在读取模型输出…' : '');
+  $('rsiExperienceChoice').disabled = true;
+  setText($('rsiOutputMeta'), '');
+  setText($('rsiOutputStatus'), robot ? '正在读取模型输出…' : '');
 }
 function experienceLabel(source) {
   if (source.revision) return 'Verifier · v' + source.revision;
   return source.file || '';
 }
 function renderExperience(feed, experience, options, selected) {
-  const picker = $('doroExperienceChoice');
+  const picker = $('rsiExperienceChoice');
   const signature = JSON.stringify(options);
   if (feed.experienceOptions !== signature) {
     const follows = options.some(source => source.id === 'latest') ? 'latest' : 'default';
@@ -1028,24 +1117,24 @@ function renderExperience(feed, experience, options, selected) {
   }
   picker.value = selected;
   picker.disabled = !options.length;
-  setText($('doroExperienceSource'), experienceLabel(experience));
-  setText($('doroExperienceText'), experience.error || experience.text || '暂无经验，完成首次迭代后在此显示。');
+  setText($('rsiExperienceSource'), experienceLabel(experience));
+  setText($('rsiExperienceText'), experience.error || experience.text || '暂无经验，完成首次迭代后在此显示。');
 }
-$('doroExperienceChoice').onchange = async event => {
-  const feed = doroFeed;
+$('rsiExperienceChoice').onchange = async event => {
+  const feed = rsiFeed;
   const picker = event.currentTarget;
   picker.disabled = true;
-  setText($('doroExperienceError'), '');
-  const change = api('POST', '/console/doro/experience', { id: picker.value });
+  setText($('rsiExperienceError'), '');
+  const change = api('POST', '/console/rsi/experience', { id: picker.value });
   feed.experienceChange = change;
   feed.savingExperience = true;
   try {
     await change;
   } catch (error) {
-    if (feed === doroFeed) setText($('doroExperienceError'), '切换经验失败：' + error.message);
+    if (feed === rsiFeed) setText($('rsiExperienceError'), '切换经验失败：' + error.message);
   } finally {
     feed.savingExperience = false;
-    if (feed === doroFeed) refreshDoroContext();
+    if (feed === rsiFeed) refreshRSIContext();
   }
 };
 function memoryRow(row, calls) {
@@ -1090,24 +1179,24 @@ function memoryRow(row, calls) {
   });
   return item;
 }
-async function refreshDoroContext() {
-  const feed = doroFeed;
+async function refreshRSIContext() {
+  const feed = rsiFeed;
   if (!feed) return;
-  if (!state?.doroContext) return;
+  if (!state?.rsiContext) return;
   const previous = feed.memory;
   const change = feed.experienceChange;
   try {
     const query = new URLSearchParams({ task: previous?.id || '', after: String(previous?.next || 0) });
-    const { experience, memory, options = [], selected } = await api('GET', state.doroContext + '?' + query);
-    if (feed !== doroFeed || previous !== feed.memory) return;
+    const { experience, memory, options = [], selected } = await api('GET', state.rsiContext + '?' + query);
+    if (feed !== rsiFeed || previous !== feed.memory) return;
     if (!feed.savingExperience && change === feed.experienceChange) renderExperience(feed, experience, options, selected);
-    const box = $('doroMemoryEntries');
+    const box = $('rsiMemoryEntries');
     if (!memory || memory.id !== previous?.id || (!memory.error && memory.start !== previous?.next)) {
       box.replaceChildren();
       feed.memory = memory ? { id: memory.id, next: 0, calls: new Map() } : null;
     }
-    setText($('doroContextError'), memory?.error || '');
-    setText($('doroMemoryTask'), memory?.instruction || '等待开始任务。');
+    setText($('rsiContextError'), memory?.error || '');
+    setText($('rsiMemoryTask'), memory?.instruction || '等待开始任务。');
     if (memory) {
       const label = { running: '执行中', completed: '完成', gave_up: '放弃', model_call_limit: '达到调用上限',
                       stopped: '已停止', ended: '已结束', error: '出错' }[memory.status] || '';
@@ -1120,53 +1209,53 @@ async function refreshDoroContext() {
       }
       const used = feed.memory.used ?? 0;
       const budget = memory.maxModelCalls ? `已用 ${used} / ${memory.maxModelCalls} 次，剩余 ${memory.maxModelCalls - used} 次` : '';
-      setText($('doroMemoryMeta'), [label, budget, memory.experience.revision ? '使用 v' + memory.experience.revision : experienceLabel(memory.experience)].filter(Boolean).join(' · '));
+      setText($('rsiMemoryMeta'), [label, budget, memory.experience.revision ? '使用 v' + memory.experience.revision : experienceLabel(memory.experience)].filter(Boolean).join(' · '));
     } else {
-      setText($('doroMemoryMeta'), '');
+      setText($('rsiMemoryMeta'), '');
     }
   } catch (error) {
-    if (feed === doroFeed) setText($('doroContextError'), '读取 Doro 经验和任务记录失败，正在重试。');
+    if (feed === rsiFeed) setText($('rsiContextError'), '读取 RSI 经验和任务记录失败，正在重试。');
   }
 }
-function doroCallHtml(entry, ordinal) {
+function rsiCallHtml(entry, ordinal) {
   const status = { incomplete: '调用未完成', interrupted: '已中断' }[entry.status];
   const blocks = entry.blocks.map(block => block.type === 'text'
-    ? `<div class="doro-block thinking-text">${esc(block.text)}</div>`
-    : `<div class="doro-block"><strong>${esc(block.name || '工具调用')}</strong><pre>${esc(block.arguments)}</pre></div>`).join('');
+    ? `<div class="rsi-block thinking-text">${esc(block.text)}</div>`
+    : `<div class="rsi-block"><strong>${esc(block.name || '工具调用')}</strong><pre>${esc(block.arguments)}</pre></div>`).join('');
   return `<article class="thinking-entry"><div class="thinking-head"><span class="thinking-step">第 ${ordinal} 次调用</span>`
-    + `<span class="thinking-status">第 ${esc(entry.turn)} 轮 · 步骤 ${esc(entry.step)}${entry.model ? ' · ' + esc(doroModelName(entry.model)) : ''}</span>`
+    + `<span class="thinking-status">第 ${esc(entry.turn)} 轮 · 步骤 ${esc(entry.step)}${entry.model ? ' · ' + esc(rsiModelName(entry.model)) : ''}</span>`
     + (status ? `<span class="thinking-error">${status}</span>` : '') + '</div>'
     + (blocks && entry.blocks.some(b => b.type === 'tool-call' || b.text) ? blocks : '<span class="task">本次调用没有返回正文或工具调用。</span>') + '</article>';
 }
-async function refreshDoroOutputs() {
-  const feed = doroFeed;
+async function refreshRSIOutputs() {
+  const feed = rsiFeed;
   if (!feed) return;
   try {
     const query = new URLSearchParams({ robot: feed.robot, session: feed.session || '', after: String(feed.next) });
-    const page = await api('GET', '/console/doro/outputs?' + query);
-    if (feed !== doroFeed) return;
-    const box = $('doroEntries');
+    const page = await api('GET', '/console/rsi/outputs?' + query);
+    if (feed !== rsiFeed) return;
+    const box = $('rsiEntries');
     const reset = feed.session !== page.session || page.start !== feed.next;
     const follow = reset || (box.scrollHeight - box.scrollTop - box.clientHeight < 30 && !selecting(box));
     if (reset) { box.replaceChildren(); feed.count = 0; }
     if (page.entries.length) {
-      box.insertAdjacentHTML('beforeend', page.entries.map((entry, i) => doroCallHtml(entry, feed.count + i + 1)).join(''));
+      box.insertAdjacentHTML('beforeend', page.entries.map((entry, i) => rsiCallHtml(entry, feed.count + i + 1)).join(''));
       feed.count += page.entries.length;
       if (follow) box.scrollTop = box.scrollHeight;
     }
     feed.session = page.session;
     feed.next = page.next;
     const scope = chatState?.agents.robot?.sessionId === feed.session ? '当前会话' : '最近会话';
-    setText($('doroOutputMeta'), feed.count ? `　${scope} · 共 ${feed.count} 次调用` : '');
-    setText($('doroOutputStatus'), feed.count ? '' : '等待 Doro 返回第一条模型输出。');
+    setText($('rsiOutputMeta'), feed.count ? `　${scope} · 共 ${feed.count} 次调用` : '');
+    setText($('rsiOutputStatus'), feed.count ? '' : '等待 RSI 返回第一条模型输出。');
   } catch (error) {
-    if (feed === doroFeed) setText($('doroOutputStatus'), '读取模型输出失败，正在重试。');
+    if (feed === rsiFeed) setText($('rsiOutputStatus'), '读取模型输出失败，正在重试。');
   }
 }
 
 function renderThinking() {
-  selectOutputPanel(state.controller === 'doro-bot' ? Object.keys(state.robots)[0] || null : null);
-  if (doroFeed) { thinkingExpanded.clear(); return; }
+  selectOutputPanel(state.controller === 'rsi' ? Object.keys(state.robots)[0] || null : null);
+  if (rsiFeed) { thinkingExpanded.clear(); return; }
   const t = state.thinking && state.thinking[robotId];
   if (!t) { thinkingExpanded.clear(); setText($('thinkMeta'), ''); setText($('thinkBody'), '尚无思考记录'); return; }
   if (t.error) { setText($('thinkMeta'), '读取失败'); setText($('thinkBody'), t.error); return; }
@@ -1236,11 +1325,11 @@ async function refresh() {
     const collision = $('worldObjectCollision').value;
     const query = collision ? `?collision=${encodeURIComponent(collision)}` : '';
     state = await api('GET', '/console/state' + query);
+    if (previousController !== state.controller) renderStatus();
     const appearance = $('worldAppearance');
     appearance.hidden = !state.worldAppearance;
     if (state.worldAppearance && !appearance.disabled) appearance.value = state.worldAppearance;
     updateWorldObjectPickers();
-    if (previousController !== state.controller) renderStatus();
     showError(null);
     picker.renderTask();
     if (!state.loaded) { selectOutputPanel(null); drawWorldOverlay(); stopNavigation(false); setText($('clock'), '未加载 Episode'); return; }
@@ -1525,48 +1614,48 @@ function renderTarget() {
 const effortNames = { none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
 function modelPreference() {
   if (chatTarget === 'world') return 'steward.world.model';
-  return state?.controller === 'doro-bot' ? 'steward.doro.model' : 'steward.robot.model';
+  return state?.controller === 'rsi' ? 'steward.rsi.model' : 'steward.robot.model';
 }
-const doroModelNames = new Map([
+const rsiModelNames = new Map([
   ['', '配置默认模型'],
   ['sys-2', 'Sys-2'],
   ['deepseek-flash', 'DeepSeek-V4.1-Flash'],
   ['deepseek-v4-pro', 'DeepSeek-V4-Pro'],
 ]);
-function doroModelName(id) {
-  return doroModelNames.get(id) ?? id;
+function rsiModelName(id) {
+  return rsiModelNames.get(id) ?? id;
 }
 function renderModelControls() {
-  const model = $('doroModel').value;
+  const model = $('rsiModel').value;
   const levels = chatState.agents[chatTarget].modelOptions.models[model];
   $('sys2Notice').hidden = model !== 'sys-2';
-  const effort = $('doroEffort');
+  const effort = $('rsiEffort');
   effort.parentElement.hidden = !levels.length;
   effort.replaceChildren(new Option('模型默认', ''), ...levels.map(level => new Option(effortNames[level] || level, level)));
   const saved = localStorage.getItem(modelPreference() + '.effort.' + model);
   effort.value = levels.includes(saved) ? saved : '';
   effort.disabled = levels.length === 0;
 }
-$('doroModel').onchange = () => {
-  localStorage.setItem(modelPreference(), $('doroModel').value);
+$('rsiModel').onchange = () => {
+  localStorage.setItem(modelPreference(), $('rsiModel').value);
   renderModelControls();
 };
-$('doroEffort').onchange = () => localStorage.setItem(modelPreference() + '.effort.' + $('doroModel').value, $('doroEffort').value);
+$('rsiEffort').onchange = () => localStorage.setItem(modelPreference() + '.effort.' + $('rsiModel').value, $('rsiEffort').value);
 function renderModelOptions(agent) {
-  const doro = chatTarget === 'robot' && state?.controller === 'doro-bot';
+  const rsi = chatTarget === 'robot' && state?.controller === 'rsi';
   const options = agent?.modelOptions;
-  const panel = $('doroOptions');
+  const panel = $('rsiOptions');
   // State and chat are polled separately during a controller switch.
-  panel.hidden = !options || doro !== (agent.defaultMaxModelCalls != null);
+  panel.hidden = !options || rsi !== (agent.defaultMaxModelCalls != null);
   if (panel.hidden) return;
-  $('doroBudget').parentElement.hidden = !doro;
-  $('doroBudget').placeholder = String(agent.defaultMaxModelCalls ?? '');
+  $('rsiBudget').parentElement.hidden = !rsi;
+  $('rsiBudget').placeholder = String(agent.defaultMaxModelCalls ?? '');
   const signature = JSON.stringify([modelPreference(), options]);
   if (panel.dataset.catalog === signature) return;
   panel.dataset.catalog = signature;
-  const select = $('doroModel');
+  const select = $('rsiModel');
   const models = Object.keys(options.models);
-  const modelOption = id => new Option(doroModelName(id), id);
+  const modelOption = id => new Option(rsiModelName(id), id);
   if (options.featured?.length) {
     const groups = [['OpenAI 主力模型', options.featured], ['DeepSeek', options.deepseek || []], ['Google Gemini', options.gemini || []],
       ['视觉语言模型', models.filter(id => id === 'sys-2')]];
@@ -1593,7 +1682,7 @@ function renderStatus() {
   const control = robot && robot.control ? `　机器人由 ${robot.control} 接管` : '';
   setText($('chatStatus'), (!a.available ? '不可用' : a.busy ? '处理中' : a.sessionId ? '会话进行中' : '新会话') + control);
   $('chatStatus').title = a.reason || a.sessionId || '';
-  $('chatSend').disabled = a.busy || !a.available || (a.modelOptions && $('doroOptions').hidden);
+  $('chatSend').disabled = a.busy || !a.available || (a.modelOptions && $('rsiOptions').hidden);
   $('chatStop').disabled = !a.busy;
   $('chatReset').title = `开始新的 ${a.label} 会话`;
 }
@@ -1655,7 +1744,7 @@ setInterval(tickWaitBars, 250);
 function renderPlan(chat, node = $) {
   const robot = chat.agents.robot || {};
   const view = robot.plan, todos = agentTodos(chat), wait = waitHtml(robot.wait);
-  if (node === $ && state?.controller === 'doro-bot') { setHtml(node('doroWait'), wait); return; }
+  if (node === $ && state?.controller === 'rsi') { setHtml(node('rsiWait'), wait); return; }
   const skill = view && view.skill ? `${view.skill.skill}（已执行 ${Math.max(0, (view.t - view.skill.started)).toFixed(0)} s）` : '无';
   if (todos) {
     setText(node('planState'), '操作员任务'); node('planState').className = 'pill running';
@@ -1746,21 +1835,21 @@ async function refreshChat() {
 async function sendChat() {
   const text = $('chatInput').value.trim();
   const a = chatState && chatState.agents[chatTarget];
-  if (!text || !a?.available || a.busy || (a.modelOptions && $('doroOptions').hidden)) return;
+  if (!text || !a?.available || a.busy || (a.modelOptions && $('rsiOptions').hidden)) return;
   try {
     const agent = chatTarget, controller = state?.controller;
-    const doro = agent === 'robot' && controller === 'doro-bot';
-    const selection = !$('doroOptions').hidden && $('doroModel').value
-      ? { model: $('doroModel').value, reasoningEffort: $('doroEffort').value || undefined } : {};
-    if (doro) {
-      const budget = $('doroBudget');
+    const rsi = agent === 'robot' && controller === 'rsi';
+    const selection = !$('rsiOptions').hidden && $('rsiModel').value
+      ? { model: $('rsiModel').value, reasoningEffort: $('rsiEffort').value || undefined } : {};
+    if (rsi) {
+      const budget = $('rsiBudget');
       if (!budget.reportValidity()) return;
       if (budget.value !== '') selection.maxModelCalls = budget.valueAsNumber;
-      if (doroFeed?.savingExperience) await doroFeed.experienceChange;
+      if (rsiFeed?.savingExperience) await rsiFeed.experienceChange;
     }
     await api('POST', '/console/chat', { agent, controller, message: text, ...selection });
     $('chatInput').value = '';
-    if (doro) $('doroBudget').value = '';
+    if (rsi) $('rsiBudget').value = '';
     chatFollow = true;
     refreshChat();
   } catch (e) { showError(e); }
@@ -1903,7 +1992,7 @@ function renderBodies() {
   const current = state?.controller || 'robot-1';
   const controllerKey = controllers.join('|') + ':' + current;
   if (controller.dataset.key !== controllerKey) {
-    controller.replaceChildren(...controllers.map(id => new Option(id, id)));
+    controller.replaceChildren(...controllers.map(id => new Option(id === 'rsi' ? 'RSI · native' : 'RSI · ptc', id)));
     controller.value = current;
     controller.dataset.key = controllerKey;
   }
@@ -1937,7 +2026,7 @@ function renderRobotTarget() {
   const rid = state && state.loaded ? Object.keys(state.robots)[0] : null;
   const button = document.querySelector('[data-target="robot"]');
   const body = (state.embodiments || {})[rid] || {};
-  const name = state.controller === 'doro-bot' ? 'doro-bot' : rid?.replace(/^w:/, '');
+  const name = state.controller === 'rsi' ? 'RSI' : rid?.replace(/^w:/, '');
   if (button) {
     button.textContent = `机器人 · ${name || '–'}`;
     button.title = body.label ? `${body.label}\n${body.description || ''}`.trim() : '';
@@ -2091,6 +2180,68 @@ function benchmarkDisplay() {
   };
 }
 const displayBenchmark = benchmarkDisplay();
+
+const previewSources = { calvin: 'CALVIN · PyBullet', maniskill2: 'ManiSkill 2 · SAPIEN', maniskill3: 'ManiSkill 3 · SAPIEN' };
+function displayCameraViews(job, cameras) {
+  setText($('previewSource'), previewSources[job.benchmark]);
+  $('previewWristCard').hidden = cameras.length < 2;
+  $('previewCameras').classList.toggle('single', cameras.length < 2);
+  const run = job.controlId ? [job.controlId, job.serial, job.steps].join('/') : job.initialViews || job.directory;
+  for (const [index, camera] of cameras.entries()) {
+    const image = $(index === 0 ? 'previewScene' : 'previewWrist');
+    if (job.phase === 'moving' && image.hasAttribute('src')) continue;
+    if (image.dataset.run !== run) {
+      image.removeAttribute('src');
+      image.dataset.run = run;
+      setText(image.nextElementSibling, '正在读取相机画面…');
+    }
+    if (image.hasAttribute('src')) continue;
+    image.onerror = () => {
+      image.removeAttribute('src');
+      setText(image.nextElementSibling, '相机画面读取失败，正在重试');
+    };
+    if (job.controlId && !job.hasFrames) {
+      setText(image.nextElementSibling, '正在启动仿真器…');
+      continue;
+    }
+    image.src = '/console/benchmark/frame?camera=' + encodeURIComponent(camera) + '&t=' + Date.now();
+  }
+}
+
+const armPhases = { starting: '正在启动', ready: '可操作', moving: '动作执行中', chat: '等待消息',
+  agent: '处理中', stopping: '正在停止', resetting: '正在新建会话', returning: '正在交接', finished: '本轮结束' };
+function displayArm(job) {
+  const automatic = job.mode === 'agent';
+  setText($('armTitle'), automatic ? 'Agent 模式 · robot-1' : 'RUA 模式 · 手动控制');
+  setText($('armStatus'), armPhases[job.phase]);
+  $('ruaPad').hidden = automatic;
+  $('armAgent').hidden = !automatic;
+  for (const [id, key] of Object.entries({ Lift: 'lift', Reach: 'reach', Heading: 'heading',
+    Yaw: 'wrist_yaw', Pitch: 'wrist_pitch', Roll: 'wrist_roll', Gap: 'gap' })) {
+    const value = job.arm?.[key], linear = ['lift', 'reach', 'gap'].includes(key);
+    setText($('arm' + id), !Number.isFinite(value) ? '—' : linear
+      ? (value * 100).toFixed(1) + ' cm' : (value * 180 / Math.PI).toFixed(1) + '°');
+  }
+  const feedback = {
+    starting: job.hasFrames ? '当前为预览图。仿真就绪后将显示实时相机。' : '正在加载机械臂和相机，可随时结束场景。',
+    ready: '每次点按推进一个控制步，实际位移以读数为准。开合夹爪会占用多个步数。',
+    moving: '正在等待仿真器返回新的位置和画面…',
+    chat: job.chat?.messages.length ? '可继续对话。切回 RUA 模式会结束此会话，保留当前场景。'
+      : '发送消息后才会调用模型。可直接输入，也可以先填入场景任务。',
+    agent: 'robot-1 正在处理消息。可停止本轮，或切回 RUA 模式。',
+    stopping: '正在停止本轮，等待机械臂停止动作…',
+    resetting: '正在新建会话，机械臂位置保持不变。',
+    returning: '正在停止 Agent，等待机械臂交回控制权…',
+    finished: job.success ? '任务已完成，请结束场景。' : '已达到步数上限，请结束场景。',
+  };
+  setText($('armFeedback'), [job.message, feedback[job.phase]].filter(Boolean).join('　'));
+  if (automatic) {
+    const chat = job.chat || { agents: {}, messages: [] };
+    renderChat(chat, $('armMessages'), job.phase === 'agent' ? '正在连接 robot-1…' : '还没有消息');
+    $('armPlan').hidden = !chat.agents.robot?.busy && !chat.agents.robot?.plan?.plan;
+    if (!$('armPlan').hidden) renderPlan(chat, id => $('arm' + id[0].toUpperCase() + id.slice(1)));
+  }
+}
 
 // Benchmark selections share one set of controls with built-in and locally authored Worlds.
 function indexCategories(source, catalog) {
@@ -2259,10 +2410,12 @@ function scenePicker() {
   const group = $('benchGroup'), split = $('benchSplit'), scene = $('benchScene'), filter = $('benchFilter');
   const load = $('benchLoad'), agent = $('benchAgent'), refreshButton = $('benchRefresh');
   const feedback = text => setText($('benchResult'), text);
-  let data, job = {}, busy = false, timer;
+  let data, job = {}, busy = false, timer, requestId = 0;
   const current = () => data?.groups[group.value];
   const world = () => group.value === 'steward';
-  const preview = () => current()?.preview && data.requiresLinux;
+  const initialPreview = () => !data?.requiresLinux && current()?.preview === true && Object.hasOwn(previewSources, group.value);
+  const cameras = () => current().previewCameras || ['static', 'gripper'];
+  const preview = () => initialPreview() || (current()?.preview && data.requiresLinux);
   const entries = () => current()?.splits[split.value] || [];
   const selected = () => scene.value === '' ? null : entries()[Number(scene.value)];
   const resetCategories = categoryPicker(choose, () => ({
@@ -2336,7 +2489,9 @@ function scenePicker() {
     select.replaceChildren(new Option(prompt, ''), ...items.map(([value, text]) => new Option(text, value)));
     select.disabled = !items.length;
   }
-  const continuePreview = () => current()?.nativeAgent && job.status === 'running' && job.mode === 'preview' && matches();
+  const rua = $('benchRua'), input = $('armInput');
+  const interactive = () => current()?.rua && running() && matches() && !!job.controlId;
+  const continuePreview = () => job.status === 'running' && job.mode === 'preview' && matches();
   function buttons() {
     const blocked = !selected() || busy || running() || (!world() && ((data?.requiresLinux && !preview()) || current()?.missing.length));
     load.hidden = running() && matches();
@@ -2344,23 +2499,49 @@ function scenePicker() {
     $('benchSmoke').hidden = !preview() || running();
     $('benchSmoke').disabled = load.disabled;
     load.textContent = !group.value || world() ? '加载场景' : preview() ? '启动预览' : '场景自检';
+    const manual = !!current()?.rua;
+    const controllable = manual && current().nativeAgent;
+    const handoff = interactive() && ['agent', 'chat', 'stopping'].includes(job.phase);
+    const ready = interactive() && job.phase === 'ready';
+    const chatting = interactive() && job.phase === 'chat';
+    if (interactive() && input.dataset.scene !== job.controlId) {
+      input.dataset.scene = job.controlId;
+      input.value = '';
+    }
+    input.disabled = !interactive() || job.phase === 'finished';
+    $('armSend').disabled = busy || !chatting || !input.value.trim();
+    $('armTask').disabled = input.disabled || !job.instruction;
+    $('armObserve').disabled = input.disabled;
+    $('armStop').disabled = busy || !interactive() || job.phase !== 'agent';
+    $('armReset').disabled = busy || !chatting || !job.chat?.messages.length;
+    rua.hidden = !manual || (running() && matches() && !continuePreview() && !interactive());
+    rua.disabled = Boolean(busy || (blocked && !continuePreview() && !handoff));
+    rua.textContent = handoff && !chatting ? '接管 · RUA 模式' : 'RUA 模式';
     const port = current()?.portOnly === true;
     const recordable = Boolean(group.value && !data?.requiresLinux && data?.recordingAvailable !== false
       && (!world() || selected()?.index !== undefined));
-    agent.textContent = port ? '启动端口录制' : world() ? '独立运行任务' : '运行任务';
-    agent.hidden = (running() && matches() && !continuePreview()) || !group.value || (world() && !recordable)
-      || (data?.requiresLinux === true && !current()?.nativeAgent) || (port && !$('benchSave').checked);
-    agent.disabled = Boolean(busy || current()?.install || (blocked && !continuePreview()));
+    agent.textContent = port ? '启动端口录制' : world() ? '独立运行任务' : manual ? 'Agent 模式' : '运行任务';
+    agent.hidden = (running() && matches() && !(continuePreview() && current()?.nativeAgent) && !interactive())
+      || !group.value || (world() && !recordable) || (data?.requiresLinux === true && !current()?.nativeAgent)
+      || (port && !$('benchSave').checked);
+    agent.disabled = Boolean(busy || current()?.install || (manual && !controllable) || (blocked && !ready && !(continuePreview() && current()?.nativeAgent)));
     $('benchSaveLabel').hidden = !recordable || (running() && matches());
     $('benchSave').disabled = agent.disabled || $('benchSaveLabel').hidden;
     if (!recordable) $('benchSave').checked = false;
     $('benchSaveFailedLabel').hidden = $('benchSaveLabel').hidden || !$('benchSave').checked;
     $('benchSaveFailed').disabled = $('benchSave').disabled || !$('benchSave').checked;
     if (!$('benchSave').checked) $('benchSaveFailed').checked = false;
+    agent.title = manual && !controllable ? '请先配置 robot-1 的 Ego 智能体' : '';
+    for (const [button, mode] of [[rua, 'rua'], [agent, 'agent']]) {
+      const active = Boolean(interactive() && job.mode === mode);
+      button.classList.toggle('on', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
+    $('ruaPad').disabled = busy || !ready;
     refreshButton.disabled = busy;
     $('benchStop').hidden = !running();
     $('benchStop').disabled = busy;
-    $('benchStop').textContent = job.mode === 'preview' ? '停止预览' : '停止任务';
+    $('benchStop').textContent = job.controlId ? '结束场景' : job.mode === 'preview' ? '停止预览' : '停止任务';
   }
   function renderTask() {
     const row = selected();
@@ -2389,6 +2570,18 @@ function scenePicker() {
     if (!split.value) return '请选择数据集划分。';
     if (!selected()) return scene.disabled ? '没有匹配的场景，请修改筛选条件。' : '请选择场景 ID。';
     if (world()) return $('worldPanels').hidden ? '加载后将替换当前 World 场景。' : '';
+    if (current().missing.length) return '当前服务器缺少 ' + current().missing.join('、');
+    if (initialPreview()) {
+      if (current().rua && (interactive() || !running() || continuePreview())) {
+        if (!current().nativeAgent) return 'RUA 模式可手动操控机械臂。Agent 模式需要配置 robot-1 的 Ego 智能体。';
+        if (interactive()) return '两种模式共用当前场景及剩余步数。交互操作不计入独立评测。';
+        return 'RUA 模式用按钮操控机械臂。Agent 模式打开对话框，发送消息后才会调用模型。首次启动仿真可能需要几分钟。';
+      }
+      if (!running()) return cameras().length === 1 ? '预览显示工作台视角，不调用模型，不计分。'
+        : '预览显示工作台和夹爪视角，不调用模型，不计分。';
+      if (job.mode === 'preview') return '正在显示任务初态。停止预览后可自检或运行任务。';
+      return job.mode === 'agent' ? 'robot-1 正在使用已配置的模型执行任务。' : '正在进行场景自检，不调用模型。';
+    }
     if (current().install) return '请在 Steward 环境运行 ' + current().install + '，完成后刷新目录。';
     if (current().linuxDependency) return '此适配器依赖 ' + current().linuxDependency + '，需要 Linux。当前主机可以浏览任务。';
     if (preview() && group.value !== 'metaworld') {
@@ -2401,7 +2594,6 @@ function scenePicker() {
       ? 'robot-1 · phase1 · MetaWorld 原生评分' : '预览不调用模型。运行任务将调用 robot-1 模型，使用 phase1 本机视觉。';
     if (preview()) return '预览不调用模型，不计分。';
     if (data.requiresLinux) return '此外部仿真器需要 Linux。当前主机可以浏览任务。';
-    if (current().missing.length) return '当前服务器缺少 ' + current().missing.join('、');
     if (current().portOnly) return data.recordingAvailable === false ? '端口录制需要 Linux。'
       : '勾选保存成功轨迹后，可启动端口录制并连接外部控制器。';
     return '外部场景独立运行，自检不调用模型。';
@@ -2412,7 +2604,10 @@ function scenePicker() {
     if (world()) renderBodies();
     renderTask();
     const live = hasFrames() && matches();
-    $('benchCameras').hidden = !live;
+    $('benchCameras').hidden = !live || initialPreview();
+    $('previewCameras').hidden = !live || !initialPreview();
+    $('previewCameras').classList.toggle('interactive', Boolean(interactive()));
+    $('armPanel').hidden = !interactive();
     $('benchFiles').hidden = running() || !matches() || !job.directory;
     setText($('benchHint'), running() && !matches() ? '请先停止正在运行的任务，再加载所选场景。' : hint());
     if (!running() && !busy && !matches()) feedback('');
@@ -2464,6 +2659,7 @@ function scenePicker() {
   async function readCatalog() {
     if (busy) return;
     busy = true;
+    ++requestId;
     resetCategories(null);
     clearTimeout(timer);
     fill(group, '正在读取…', []);
@@ -2496,14 +2692,17 @@ function scenePicker() {
     clearTimeout(timer);
     describe();
     const live = running() && job.mode === 'preview';
-    if (hasFrames() && matches()) displayBenchmark(job);
+    if (!$('previewCameras').hidden) displayCameraViews(job, cameras());
+    if (interactive()) displayArm(job);
+    if (!$('benchCameras').hidden) displayBenchmark(job);
     $('benchFiles').hidden = running() || !matches() || !job.directory;
     setText($('benchPath'), job.directory || '');
     const states = { preparing: job.mode === 'smoke' ? '正在准备并自检…' : '正在下载或校验资源并启动仿真器…', running: live ? '预览中' : '运行中', stopped: '已停止', smoke_passed: '自检通过', passed: '任务成功',
       incomplete: '任务未成功', error: '运行出错', unscored: '无评分' };
     if (!running() && !matches()) feedback('');
     else feedback([job.benchmark, job.split, '#' + job.index,
-      job.cameras && job.instruction ? '' : job.task, states[job.status] || job.status, job.phase,
+      job.cameras && job.instruction ? '' : job.task, job.controlId && running() ? armPhases[job.phase] : states[job.status] || job.status,
+      !job.controlId && job.phase,
       job.packages && ('资源包 ' + job.prepared + '/' + job.packages),
       job.horizon && (job.steps + '/' + job.horizon + ' 步'), job.elapsed && (job.elapsed + ' 秒'),
       running() && job.robot && '机器人端口 ' + job.robot,
@@ -2511,24 +2710,40 @@ function scenePicker() {
       job.trajectory?.status === 'skipped' && '未保存轨迹',
       job.trajectory?.status === 'error' && '轨迹保存失败，请检查运行日志',
       job.error].filter(Boolean).join(' · '));
-    if (running()) timer = setTimeout(checkRun, job.phase ? 1000 : 2000);
+    if (running()) timer = setTimeout(checkRun, job.phase === 'moving' ? 300 : job.phase ? 1000 : 2000);
   }
   async function checkRun() {
-    try { renderRun(await api('GET', '/console/benchmark/status')); }
-    catch (e) {
+    const id = ++requestId;
+    try {
+      const result = await api('GET', '/console/benchmark/status');
+      if (id === requestId) renderRun(result);
+    } catch (e) {
+      if (id !== requestId) return;
       feedback('无法读取运行状态：' + e.message);
       if (running()) timer = setTimeout(checkRun, 5000);
     }
   }
   async function run(action) {
     const row = selected();
-    if (busy || (action !== 'stop' && (!row || (running() && !(action === 'agent' && continuePreview()))))) return;
-    if (action === 'agent' && !confirm('用 robot-1 独立运行 ' + label(row) + '？将调用已配置的模型。')) return;
+    const control = interactive() && action !== 'stop';
+    const resume = continuePreview() && ((action === 'agent' && current()?.nativeAgent) || (action === 'rua' && current()?.rua));
+    if (busy || (action !== 'stop' && (!row || (running() && !resume && !control)))) return;
+    if (action === 'agent' && !current()?.rua && !confirm('由 robot-1 运行 ' + label(row) + '？将调用已配置的模型。')) return;
+    const message = input.value.trim();
+    if (action === 'send' && (!control || job.phase !== 'chat' || !message)) return;
+    ++requestId;
     busy = true;
     clearTimeout(timer);
     buttons();
     try {
-      if (action === 'smoke' && world()) {
+      if (control) {
+        const request = { controlId: job.controlId, serial: job.serial, action };
+        if (action === 'send') request.message = message;
+        else if (action !== 'stop_turn' && action !== 'reset') request.size = $('ruaSize').value;
+        const next = await api('POST', '/console/benchmark/control', request);
+        if (action === 'send' && input.value.trim() === message) input.value = '';
+        renderRun(next);
+      } else if (action === 'smoke' && world()) {
         feedback('正在加载 ' + row.name + '…');
         const loaded = await loadWorld(row.name);
         describe();
@@ -2540,9 +2755,11 @@ function scenePicker() {
           request.saveTrajectory = true;
           if ($('benchSaveFailed').checked) request.saveFailedTrajectory = true;
         }
-        feedback(action === 'stop' ? '正在停止…' : '正在启动…');
+        feedback(action === 'stop' ? '正在停止…' : action === 'preview' && initialPreview()
+          ? '正在启动 ' + previewSources[group.value] + '，首次预览可能需要下载场景资源…' : '正在启动…');
         renderRun(await api('POST', '/console/benchmark/' + (action === 'stop' ? 'stop' : 'run'), request));
       }
+      if (action === 'agent' && interactive()) input.focus();
     } catch (e) {
       if (!world() || action !== 'smoke') await checkRun();
       feedback(e.message);
@@ -2551,6 +2768,27 @@ function scenePicker() {
   load.onclick = () => run(preview() ? 'preview' : 'smoke');
   $('benchSmoke').onclick = () => run('smoke');
   agent.onclick = () => run(current()?.portOnly ? 'serve' : 'agent');
+  rua.onclick = () => run('rua');
+  function draft(text) {
+    input.value = text;
+    input.focus();
+    buttons();
+  }
+  $('armTask').onclick = () => draft(job.instruction);
+  $('armObserve').onclick = () => draft('请观察当前场景，描述物体和夹爪的位置，先不要移动机械臂。');
+  $('armSend').onclick = () => run('send');
+  $('armStop').onclick = () => run('stop_turn');
+  $('armReset').onclick = () => run('reset');
+  input.oninput = buttons;
+  input.onkeydown = event => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    return run('send');
+  };
+  $('ruaPad').onclick = event => {
+    const action = event.target.dataset.rua;
+    if (action && interactive() && job.phase === 'ready') return run(action);
+  };
   $('benchStop').onclick = () => run('stop');
   refreshButton.onclick = readCatalog;
   return { readCatalog, renderTask, worldScenario };
@@ -2588,8 +2826,8 @@ $('fps').onchange = () => {
 };
 refresh().then(loadScenarios).then(picker.readCatalog);
 paced(refresh, () => Math.min(fps, 5));
-paced(refreshDoroOutputs, () => 1);
-paced(refreshDoroContext, () => 1);
+paced(refreshRSIOutputs, () => 1);
+paced(refreshRSIContext, () => 1);
 paced(refreshLocalization, () => 5);
 ticked(() => pullFrame('world'));
 ticked(() => pullFrame('ego'));

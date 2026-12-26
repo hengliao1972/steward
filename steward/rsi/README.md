@@ -62,7 +62,7 @@ cd ..                               # back to the repository root
        # reasoningEffort: high   # optional; omitted means the provider default
    ```
 
-   The per-step reasoning effort of the robot's reflection plugin is set in `steward/dsh/packages/dsh-bundle-ego/cordis.patch.yml` (`steward-ego-reflection` → `effort`, all `low` as shipped).
+   The per-step reasoning effort of the robot's reflection plugin is set in `steward/dsh/packages/dsh-bundle-rsi/cordis.patch.yml` (`steward-ego-reflection` → `effort`, all `low` as shipped).
 
 `python -m steward_rsi check` reports whether the controller key is present in `steward/.env` and whether the `ego` profile exists and overrides the model; it never prints the key.
 

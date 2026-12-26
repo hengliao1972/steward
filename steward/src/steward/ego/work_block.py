@@ -5,8 +5,9 @@ import os
 import threading
 from uuid import UUID
 
-from steward.doro_v9 import ROBOTWIN
-from steward.ego.motion_errors import SkillFailed, SkillStopped
+from steward.rsi_v9 import ROBOTWIN
+from steward import rsi_v11
+from steward.ego.motion_errors import SkillFailed, SkillStopped, TaskCompleted
 from steward.ego.piper_ik import PiperIK
 from steward.net import HttpError
 from steward.math3d import pose_compose, pose_inverse, quat_from_yaw
@@ -36,11 +37,6 @@ class BodyControls:
         self.requests = {}
         self.solver = None
         self.solver_lock = threading.Lock()
-        self.measure_head = None
-        if self.embodiment == ROBOTWIN:
-            from steward.doro_v9.robotwin_vision import measure
-
-            self.measure_head = measure
         arms = list(runtime.selectable_arms)
         side = {"arm": {"type": "string", "enum": arms}} if arms else {}
         if not runtime.fixed_base:
@@ -48,7 +44,7 @@ class BodyControls:
                 "yaw": {**number("Final heading in the Ego map (rad). Defaults to the current heading."), "required": False}}
         if self.embodiment in ("steward-bot", "cobot-magic", "agilex-usd") and "lift" in self.limits:
             self.fields["set_lift"] = {"metres": number("Absolute lift joint position (m).", self.limits["lift"])}
-        pose_docking = bool(arms and not runtime.fixed_base and os.environ.get("DORO_VERSION") == "v9")
+        pose_docking = bool(arms and not runtime.fixed_base and os.environ.get("RSI_VERSION", os.environ.get("DORO_VERSION")) == "v9")
         if self.embodiment == "steward-bot" or pose_docking:
             self.fields["navigate"]["alignment"] = {"type": "string", "enum": ["fine"], "required": False,
                                                     "description": "Settle at the checked goal for tabletop alignment."}
@@ -98,6 +94,15 @@ class BodyControls:
         self.fields["gripper"] = {**side, "mode": {"type": "string", "enum": ["open", "close"]}}
         self.fields["gripper"]["expect"] = {"type": "string", "enum": ["holding", "empty"], "required": False,
                                             "description": "Stop the block if the measured hand state differs."}
+        self.contact = None
+        if self.port_pose == "absolute" and rsi_v11.selected(self.embodiment, os.environ):
+            from steward.rsi_v11.contact import MOTIONS, VIEWS, Contact
+
+            if not all(view in runtime.camera_mounts for view in VIEWS):
+                rsi_v11.configure(runtime)
+            self.fields["contact"] = {"motion": {"type": "string", "enum": list(MOTIONS),
+                "description": "One empty-hand appliance or drawer contact per block. Inspect the mechanism afterwards."}}
+            self.contact = Contact(self)
         self.apertures = identity.get("gripperApertures", {})
         if self.apertures and arms:
             sides = [s for s in arms if s + "_link6" in self.apertures]
@@ -113,6 +118,8 @@ class BodyControls:
                 name = step.get("action") if isinstance(step, dict) else None
                 if not isinstance(name, str) or name not in self.fields:
                     raise ValueError(f"Unsupported body action {name!r}")
+                if name == "contact" and len(actions) != 1:
+                    raise ValueError("Plan a contact by itself and observe its effect.")
                 fields = self.fields[name]
                 required = {k for k, f in fields.items() if f.get("required", True)}
                 supplied = step.keys() - {"action"}
@@ -164,7 +171,7 @@ class BodyControls:
         with self.solver_lock:
             if self.embodiment == ROBOTWIN:
                 if self.solver is None:
-                    from steward.doro_v9.robotwin_arm import RoboTwinArm
+                    from steward.rsi_v9.robotwin_arm import RoboTwinArm
 
                     self.solver = RoboTwinArm()
                 return self.solver.pose(step, joints, solve=solve)
@@ -290,6 +297,10 @@ class BodyControls:
                         if sample["grippers"].get(hand, {}).get("holding") is not (step["expect"] == "holding"):
                             raise SkillFailed(f"Gripper did not confirm {step['expect']}. Inspect the object before moving.")
             job.message = f"Completed {len(actions)} body actions"
+        except TaskCompleted:
+            self._check_active()
+            result["taskCompleted"] = True
+            job.message = f"Task completed during action {result['actionIndex']}"
         finally:
             if self.runtime._skill_generation() == self.runtime._generation:
                 try:
@@ -305,6 +316,9 @@ class BodyControls:
         name = step["action"]
         runtime, executor = self.runtime, self.executor
         side = step.get("arm")
+        if name == "contact":
+            self.contact.operate(step["motion"], job.postcondition)
+            return
         if name == "navigate":
             plan = self._navigation(step)
             self._check_active()
@@ -449,6 +463,9 @@ class BodyControls:
     def _guard_motion(self, motion, hold):
         try:
             motion()
+        except TaskCompleted:
+            # The terminal frame is frozen. Even a hold command would be a new action.
+            raise
         except Exception:
             if self.runtime._skill_generation() == self.runtime._generation:
                 try:

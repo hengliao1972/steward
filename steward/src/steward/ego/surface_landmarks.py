@@ -45,7 +45,8 @@ def _face(points, frame, pose, instance, collars):
     span = high - low
     centre = (low + high) / 2
     centre[:2] = origin[:2] + centre[:2] @ axes
-    face = {"spanM": _coordinates(span), "centreM": _coordinates(centre)}
+    face = {"spanM": _coordinates(span), "centreM": _coordinates(centre),
+            "faceYawDeg": round(float(np.rad2deg(np.arctan2(axes[0, 1], axes[0, 0]))), 1) + 0.}
     if span[0] > max(1.35 * span[1], 1.1 * span[2]):
         face["horizontalAxis"] = _coordinates(axes[0], 5)
     top_z = np.quantile(points[:, 2], .75)
@@ -219,7 +220,7 @@ def _dark_marks(region, rgb, depth, origin, pose, intrinsics, collars):
     return sorted(marks, key=lambda mark: -mark["areaPx"])[:8]
 
 
-def surface_landmarks(frame, pose, *, assembly=assembly_enabled()):
+def surface_landmarks(frame, pose, *, assembly=assembly_enabled(), cloud=None):
     """Back-project anonymous masked RGB-D pixels. End order has no semantic meaning."""
     depth, mask, rgb = frame["depth"], frame["mask"], frame["rgb"]
     height, width = depth.shape
@@ -248,14 +249,15 @@ def surface_landmarks(frame, pose, *, assembly=assembly_enabled()):
             continue
         sample = valid[np.linspace(0, len(valid) - 1, min(len(valid), 3000), dtype=int)]
         pixels = np.c_[x[sample], y[sample]]
-        points = unproject(pixels, distances[sample], pose, intrinsics)
+        points = (unproject(pixels, distances[sample], pose, intrinsics) if cloud is None
+                  else cloud[y[sample], x[sample]])
         spread = np.linalg.norm(points - np.median(points, axis=0), axis=1)
         inliers = spread <= np.quantile(spread, .99)
         sample_points = points
         points = sample_points[inliers]
         uv = pixels[inliers] / scale
         colors = rgb[y[sample], x[sample]][inliers]
-        item = _sample(points, uv, colors)
+        item = _sample(points, uv, colors) if cloud is None else {"instanceId": instance}
         item["boxUV"] = (np.array([x0, y0, x1, y1]) / np.tile(scale, 2)).round(3).tolist()
         item["clipped"] = x0 == 0 or y0 == 0 or x1 == width - 1 or y1 == height - 1
         collars = [] if assembly and not item["clipped"] and len(points) >= 80 else None

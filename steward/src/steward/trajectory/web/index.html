@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- steward.trajectory.browser -->
+<html lang="zh-CN" data-root="@root@">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; img-src 'self' file: data:; media-src 'self' file:; style-src 'self' file: 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Steward · 轨迹浏览器</title>
+<link rel="stylesheet" href="@root@.browser/viewer.css">
+</head>
+<body>
+<header><div class="bar wrap">
+  <div class="brand"><i></i> STEWARD <span>/</span> 轨迹浏览器</div>
+  <div class="row"><button id="reload">刷新目录</button><button id="help">数据说明</button></div>
+</div></header>
+<main class="wrap">
+  <section class="summary">
+    <div class="collection"><label for="datasets">数据集</label><select id="datasets"></select><small id="dir"></small></div>
+    <div id="stats"></div>
+  </section>
+  <details id="overview"><summary>数据集总览</summary><div id="groups"></div></details>
+  <div class="workspace">
+    <aside>
+      <div class="filters">
+        <div class="row apart"><h2>回合列表</h2><button class="text" id="reset">清空筛选</button></div>
+        <input id="find" type="search" placeholder="搜索任务、指令、工具或回合 ID" aria-label="检索轨迹">
+        <div class="row"><select id="suite" aria-label="任务组"></select><select id="result" aria-label="任务结果">
+          <option value="">全部结果</option><option value="pass">成功</option><option value="fail">未成功</option>
+          <option value="errors">工具报错</option><option value="sam">含 SAM 掩码</option><option value="images">有观测图</option>
+          <option value="warning">仿真异常</option>
+        </select></div>
+        <div class="row apart"><small id="count" aria-live="polite"></small><button id="toggle-list" class="text">展开列表</button></div>
+      </div>
+      <div id="list" aria-label="选择回合"></div>
+    </aside>
+    <article id="detail" aria-label="轨迹详情">
+      <p class="notice">正在读取本地索引。若页面未加载，请在浏览器中打开并保留数据集下的 .browser 目录。</p>
+    </article>
+  </div>
+</main>
+<dialog id="dialog"><div class="row apart"><h2 id="dialog-title"></h2><button id="close">关闭</button></div><div id="dialog-content"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<script src="@root@.browser/catalog.js"></script>
+<script src="@root@.browser/viewer.js"></script>
+</body>
+</html>

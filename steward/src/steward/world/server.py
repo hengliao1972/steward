@@ -36,8 +36,9 @@ from steward.embodiments import EMBODIMENTS, embodiment_catalog, scenario_embodi
 from steward.glrender import IMAGE_FORMATS
 from steward.net import NO_CONTENT, Binary, HttpError, JsonServer, call, fetch
 from steward.observer.observer import Observer
-from steward.world.console import CONSOLE_HTML, console_doro_outputs, console_state, console_thinking_text
-from steward.phases import DEFAULT_PHASE, phase_catalog, phase_modules
+from steward.world.console import CONSOLE_HTML, console_rsi_outputs, console_state, console_thinking_text
+from steward.rsi import controller_name
+from steward.phases import DEFAULT_PHASE, RSI_DEFAULT_PHASE, phase_catalog, phase_modules
 from steward.scene.extent import entity_body_ids
 from steward.scene.mjcf import build_mjcf
 from steward.scene.schema import SceneState
@@ -91,10 +92,13 @@ class StewardHost:
                  chat: ChatConfig | None = None, phase: str | None = None, fallback_phase: str = DEFAULT_PHASE,
                  bind_wait_s: float = 0.0, pause_on_perception_fault: bool = False, freeze_idle: bool = False,
                  appearance: str = DEFAULT_WORLD_APPEARANCE, misnames: dict[str, str] | None = None, body: str | None = None,
-                 dispatch_task: bool = False, odom_drift: bool = False, use_published: bool = False):
+                 dispatch_task: bool = False, odom_drift: bool = False, use_published: bool = False,
+                 rsi_segmentation: bool = True):
         # ``phase`` pins the level for every episode; None: each scenario's declared level, or
         # ``fallback_phase`` for a scenario that declares none.
         phase_modules(phase or fallback_phase)
+        self._rsi_levels = (RSI_DEFAULT_PHASE, "phase1") if rsi_segmentation else ("phase1",)
+        self._rsi_phase = phase if phase in self._rsi_levels else self._rsi_levels[0]
         # Names the ideal detections report instead of the true categories at a ``misnamed`` level.
         self.misnames = dict(misnames or {})
         # The body every episode's robots get; None: the body each scenario was built with.
@@ -172,10 +176,10 @@ class StewardHost:
     def load_episode(self, name: str, *, controller: str | None = None, scenario: dict | None = None) -> dict:
         if scenario is None:
             scenario = self.scenario_for(name)
-        selected = controller or self.chat.controller
+        selected = controller_name(controller) or self.chat.controller
         if scenario.get("phase"):
             phase_modules(scenario["phase"])  # a scenario declares the level it was built for; unknown ones fail here
-        phase = ("phase1" if selected == "doro-bot" else
+        phase = (self._rsi_phase if selected == "rsi" else
                  self._pinned_phase or scenario.get("phase") or self._fallback_phase)
         perception = PerceptionConfig(mode=phase_modules(phase)["perception"],
                                       masks=phase_modules(phase).get("masks", True),
@@ -207,7 +211,7 @@ class StewardHost:
         if selected != self.chat.controller:
             self.chat.select_controller(selected)
             self.clear_transcripts()
-        elif selected == "doro-bot" and self.scenario is not None:
+        elif selected == "rsi" and self.scenario is not None:
             self.chat.reset("robot")
         self.scenario = scenario
         self.embodiments = scenario_embodiments(scenario)
@@ -246,13 +250,16 @@ class StewardHost:
         If the level or its required name mapping is invalid, the active and pinned levels
         and the running simulation's perception settings are preserved.
         """
-        if self.chat.controller == "doro-bot":
-            if level != "phase1":
-                raise HttpError(409, "doro-bot runs in phase1")
-            return self.phase_state()
+        rsi = self.chat.controller == "rsi"
+        if rsi and level not in self._rsi_levels:
+            raise HttpError(409, f"rsi supports {', '.join(self._rsi_levels)}")
         modules = phase_modules(level)
         misnames = self._misnames_at(level)
-        self.phase = self._pinned_phase = level
+        if rsi:
+            self._rsi_phase = level
+        else:
+            self._pinned_phase = level
+        self.phase = level
         if self.sim is not None:
             self.sim.perception.mode = modules["perception"]
             self.sim.perception.masks = modules.get("masks", True)
@@ -267,7 +274,7 @@ class StewardHost:
 
     def phase_state(self) -> dict:
         return {"level": self.phase, "levels": [p for p in phase_catalog()
-                                                if self.chat.controller != "doro-bot" or p["level"] == "phase1"]}
+                                                if self.chat.controller != "rsi" or p["level"] in self._rsi_levels]}
 
     def _scenario_verdict(self, task):
         """Sample the loaded scenario's checks for this instruction in the same episode."""
@@ -285,7 +292,7 @@ class StewardHost:
                 goal = sim.goal_progress()
                 return {"scenario": scenario["name"], "scenarioTask": scenario["task"].strip(), "task": task,
                         "initialGoal": initial_goal, "seed": seed, "phase": phase,
-                        "simTimeS": sim.time, "sample": "turn_end", "goal": goal, "controller": "doro-bot",
+                        "simTimeS": sim.time, "sample": "turn_end", "goal": goal, "controller": "rsi",
                         "status": "passed" if goal["complete"] else "violated" if goal.get("failed") else "incomplete"}
         return snapshot
 
@@ -481,7 +488,7 @@ class StewardHost:
                 raise HttpError(409, "the world is already changing episodes")
             previous_body = self.body
             try:
-                controller = b.get("controller", self.chat.controller)
+                controller = controller_name(b.get("controller", self.chat.controller))
                 switching = controller != self.chat.controller
                 if switching:
                     if action != "load" or self.before_episode_reset is None:
@@ -568,11 +575,11 @@ class StewardHost:
 
         def reset_chat(q, b):
             agent = b.get("agent", "world")
-            doro = agent == "robot" and self.chat.controller == "doro-bot"
-            if doro:
-                old_sessions = frozenset(session_files(str(self.chat.config.doro_home)))
+            rsi = agent == "robot" and self.chat.controller == "rsi"
+            if rsi:
+                old_sessions = frozenset(session_files(str(self.chat.config.rsi_home)))
             result = self.chat.reset(agent, controller=b.get("controller"))
-            if doro:
+            if rsi:
                 self.stale_sessions = old_sessions
             return result
 
@@ -586,14 +593,14 @@ class StewardHost:
                 raise HttpError(503, "场景分类文件不可用，请检查 Steward 安装。") from exc
             return Binary(content, "application/json; charset=utf-8")
 
-        def doro_context(q, b):
+        def rsi_context(q, b):
             try:
                 after = int(q.get("after", "0"))
                 if not 0 <= after <= (1 << 63) - 1:
                     raise ValueError
             except ValueError as error:
                 raise HttpError(400, "Memory 读取位置无效") from error
-            return self.chat.doro_context(q.get("task", ""), after)
+            return self.chat.rsi_context(q.get("task", ""), after)
 
         def frame(q, b):
             after = q.get("after")
@@ -613,13 +620,14 @@ class StewardHost:
             ("GET", "/console/benchmarks"): guard(lambda q, b: self.benchmarks.catalog()),
             ("GET", "/console/benchmark/taxonomy"): scene_taxonomy,
             ("POST", "/console/benchmark/run"): guard(lambda q, b: self.benchmarks.start(b)),
+            ("POST", "/console/benchmark/control"): guard(lambda q, b: self.benchmarks.control(b)),
             ("GET", "/console/benchmark/frame"): guard(lambda q, b: self.benchmarks.frame(q.get("camera"))),
             ("GET", "/console/benchmark/status"): guard(lambda q, b: self.benchmarks.status()),
             ("POST", "/console/benchmark/stop"): guard(lambda q, b: self.benchmarks.cancel()),
             ("GET", "/console/state"): guard(lambda q, b: console_state(self, q.get("collision"))),
-            ("GET", "/console/doro/context"): guard(doro_context),
-            ("POST", "/console/doro/experience"): guard(lambda q, b: self.chat.select_experience(b.get("id"))),
-            ("GET", "/console/doro/outputs"): guard(lambda q, b: console_doro_outputs(
+            ("GET", "/console/rsi/context"): guard(rsi_context),
+            ("POST", "/console/rsi/experience"): guard(lambda q, b: self.chat.select_experience(b.get("id"))),
+            ("GET", "/console/rsi/outputs"): guard(lambda q, b: console_rsi_outputs(
                 self, q.get("robot", ""), q.get("session", ""), q.get("after", "0"))),
             ("GET", "/console/thinking"): guard(lambda q, b: console_thinking_text(self, q.get("robot", ""), q.get("entry", ""))),
             ("GET", "/console/frame"): guard(frame),

@@ -39,7 +39,7 @@ async function replay(t, fixture, prompt, respond) {
   delete env.DEEPSEEK_BASE_URL
   const launch = args => launchProfile(args, root, env)
   await launch(['--profile', 'ego', '--from-default-profile', 'headless', '--dump-default-config'])
-  await launch(['plugin', '--profile', 'ego', 'add', join(workspace, 'packages/dsh-bundle-ego')])
+  await launch(['plugin', '--profile', 'ego', 'add', join(workspace, 'packages/dsh-bundle-rsi')])
   const patch = [
     { id: 'tools', config: { mode: 'native' } },
     { id: 'session-title-llm', disabled: true },

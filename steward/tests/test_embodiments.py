@@ -146,10 +146,10 @@ def test_the_runtime_keeper_runs_one_process_of_the_right_kind_per_robot(kitchen
     monkeypatch.setattr(EgoIdentity, "read", identities.__getitem__)
     root = tmp_path / "root"
     shutil.copytree(kitchen_root, root)
-    profile = tmp_path / "doro-home" / "profiles" / "doro"
+    profile = tmp_path / "rsi-home" / "profiles" / "rsi"
     profile.mkdir(parents=True)
     (profile / "package.json").write_text("{}")
-    chat = ChatConfig(dsh=tmp_path, cwd=tmp_path, env_file=tmp_path / ".env", doro_home=tmp_path / "doro-home")
+    chat = ChatConfig(dsh=tmp_path, cwd=tmp_path, env_file=tmp_path / ".env", rsi_home=tmp_path / "rsi-home")
     host = StewardHost(root, scenario="phase0-chores", chat=chat, run_dir=tmp_path / "run").start()
     keeper = cli.EgoSupervisor(types.SimpleNamespace(root=str(root), api_port=7420, bind_wait=0.0), tmp_path / "run")
     order: list[str] = []
@@ -159,9 +159,9 @@ def test_the_runtime_keeper_runs_one_process_of_the_right_kind_per_robot(kitchen
                                        {"action": "load", "scenario": name}, timeout=180))
 
     try:
-        assert keeper._wanted(host.scenario, "doro-bot")["w:robot-1"][-1] is True
-        keeper.args.doro_continuous_cameras = True
-        assert keeper._wanted(host.scenario, "doro-bot")["w:robot-1"][-1] is False
+        assert keeper._wanted(host.scenario, "rsi")["w:robot-1"][-1] is True
+        keeper.args.rsi_continuous_cameras = True
+        assert keeper._wanted(host.scenario, "rsi")["w:robot-1"][-1] is False
         keeper.reconcile(host)
         assert started[0].action_cameras is False
         assert [(p.embodiment, p.api_port, p.task) for p in started] == [("steward-bot", 7420, None)]
@@ -197,9 +197,9 @@ def test_the_runtime_keeper_runs_one_process_of_the_right_kind_per_robot(kitchen
         assert stopped[-1] is started[2] and len(started) == 4 and started[3].embodiment == "steward-bot"
         assert host.ego_apis == {"w:robot-1": started[3].url}
 
-        keeper.args.doro_continuous_cameras = False
+        keeper.args.rsi_continuous_cameras = False
         _pump_while(host, lambda: call("POST", f"{host.wca.url}/wca/episode",
-                                       {"action": "load", "scenario": "phase0-kitchen", "controller": "doro-bot"}))
+                                       {"action": "load", "scenario": "phase0-kitchen", "controller": "rsi"}))
         prior = started[-1]
         assert prior.action_cameras
         switch("phase0-shuttle")
@@ -209,7 +209,7 @@ def test_the_runtime_keeper_runs_one_process_of_the_right_kind_per_robot(kitchen
         assert host.primary_ego.identity.instance == identities[started[-1].url].instance
         assert started[-1].body_controls and started[-1].action_cameras
 
-        keeper.args.doro_continuous_cameras = True
+        keeper.args.rsi_continuous_cameras = True
         keeper.reconcile(host)
         assert started[-1].body_controls and not started[-1].action_cameras
     finally:

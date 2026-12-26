@@ -137,6 +137,7 @@ class Segmentation:
     labels: dict[int, dict[str, float]]
     cached: bool = False
     seconds: float = 0.0
+    zoom_cached: bool | None = None
 
 
 def load_config(path: Path = DEFAULT_PATH) -> SegmenterConfig:
@@ -615,6 +616,17 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.logical_and(a, b).sum() / union) if union else 0.0
 
 
+def _save_segmentation(path: Path, mask: np.ndarray, labels: dict) -> None:
+    """Publish complete masks even when two camera readers miss the same cache entry."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp.npz")
+    try:
+        np.savez_compressed(tmp, mask=mask, labels=np.array(json.dumps(labels)))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 class Segmenter:
     """Segments RGB frames with a SAM 3.1 client, caching every result under ``cache_dir``."""
 
@@ -699,10 +711,7 @@ class Segmenter:
                 dets = dets + self._from_crop(next(answers), box, shape, parents)
             mask, labels = self._instances(dets, shape)
             if paths[i] is not None:
-                paths[i].parent.mkdir(parents=True, exist_ok=True)
-                tmp = paths[i].with_suffix(".tmp.npz")
-                np.savez_compressed(tmp, mask=mask, labels=np.array(json.dumps(labels)))
-                tmp.replace(paths[i])
+                _save_segmentation(paths[i], mask, labels)
             out[i] = Segmentation(mask, labels)
         seconds = time.monotonic() - started
         for i in todo:
@@ -918,7 +927,7 @@ class Segmenter:
             if path is not None and path.exists():
                 with np.load(path) as z:
                     labels = {int(k): v for k, v in json.loads(str(z["labels"])).items()}
-                    out[i] = Segmentation(z["mask"], labels, cached=True, seconds=seg.seconds)
+                    out[i] = Segmentation(z["mask"], labels, cached=True, seconds=seg.seconds, zoom_cached=True)
                 continue
             parents = [(cat, seg.mask == k) for k, labels in seg.labels.items() for cat in labels]
             tiles = [(box, self._window_tile(rgb, detail, box, parents)) for box in boxes]
@@ -933,11 +942,8 @@ class Segmenter:
             if found:
                 seg = self._paint(seg, found)
             if path is not None:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_suffix(".tmp.npz")
-                np.savez_compressed(tmp, mask=seg.mask, labels=np.array(json.dumps(seg.labels)))
-                tmp.replace(path)
-            out[i] = Segmentation(seg.mask, seg.labels, cached=seg.cached, seconds=seg.seconds)
+                _save_segmentation(path, seg.mask, seg.labels)
+            out[i] = Segmentation(seg.mask, seg.labels, cached=seg.cached, seconds=seg.seconds, zoom_cached=False)
         waited = time.monotonic() - started
         for i, _path, _parents, _plan in asked:
             out[i].seconds += waited  # the images were asked together: each waited for the whole batch

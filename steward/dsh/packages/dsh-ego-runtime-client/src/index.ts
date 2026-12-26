@@ -138,7 +138,8 @@ export class EgoRuntimeClient extends EgoService {
     return result.objects
   }
 
-  observe(signal?: AbortSignal, camera?: string, refresh = false): Promise<JsonObject> {
+  observe(signal?: AbortSignal, camera?: string | string[], refresh = false): Promise<JsonObject> {
+    if (Array.isArray(camera)) return this.call('POST', '/body/cameras', { cameras: camera, refresh }, signal)
     if (refresh) {
       if (camera === undefined) throw new EgoError('Choose a camera to refresh.')
       return this.call('POST', '/body/camera/refresh', { camera }, signal)

@@ -1,0 +1,6 @@
+[
+  ["Observe", {"source": "state"}],
+  ["Plan", {"actions": [{"action": "contact", "motion": "upper_button"}], "expected": "The coffee machine starts."}],
+  ["Execute", {"planStep": 2}],
+  ["Exit", {"reason": "completed", "summary": "我已成功打开咖啡机。"}]
+]

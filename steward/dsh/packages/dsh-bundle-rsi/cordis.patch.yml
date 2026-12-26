@@ -1,0 +1,143 @@
+# The ego profile keeps programmatic tools. The rsi profile binds native decisions.
+- insert:
+    - id: steward-decision-recorder
+      name: '@steward/dsh-decision-recorder'
+      disabled: !!js "!process.env.STEWARD_DECISION_TRACE_DIR"
+      config:
+        directory: !!js "process.env.STEWARD_DECISION_TRACE_DIR"
+        profile: !!js "profileContext.name"
+    - id: steward-ego-runtime
+      name: '@steward/dsh-ego-runtime-client'
+      config:
+        endpoint: 'http://127.0.0.1:7420'
+        timeoutMs: 15000
+        owner: operator
+    - id: steward-tool-ego
+      disabled: !!js "profileContext.name !== 'ego'"
+      name: '@steward/dsh-tool-ego'
+    - id: steward-robot-safety
+      name: '@steward/dsh-robot-safety'
+      config:
+        maxRisk: 0.35
+    # The console prefixes every operator message with this marker (steward.world.chat).
+    - id: steward-ego-reflection
+      disabled: !!js "profileContext.name !== 'ego'"
+      name: '@steward/dsh-ego-reflection'
+      config:
+        instructionMarker: '操作员任务：'
+        # One effort for every step: the DeepSeek API caches prompt prefixes per effort, so a
+        # request at another effort than the previous one re-reads the conversation since the
+        # last request at its own effort. Reflection depth is asked for in the message text.
+        effort:
+          act: low
+          instruction: low
+          recover: low
+          shallow: low
+          deep: low
+          checkpoint: low
+    - id: steward-tool-ego-capabilities
+      disabled: !!js "profileContext.name !== 'ego'"
+      name: '@steward/dsh-tool-ego-capabilities'
+      config:
+        root: !!js "(process.env.DSH_HOME ?? process.env.HOME + '/.dsh') + '/steward-capabilities'"
+    - id: rsi-tools
+      disabled: !!js "profileContext.name === 'ego'"
+      name: '@steward/dsh-bundle-rsi/tools'
+      config:
+        maxModelCalls: !!js "Number((process.env.RSI_MAX_MODEL_CALLS ?? process.env.DORO_MAX_MODEL_CALLS) ?? process.getBuiltinModule('node:module').createRequire(baseUrl)('@steward/dsh-bundle-rsi/models').defaultMaxModelCalls)"
+        version: !!js "(process.env.RSI_VERSION ?? process.env.DORO_VERSION) || 'v8'"
+        motion:
+          depthsM: [0.81, 0.76, 0.70, 0.83, 0.91, 0.95]
+          approachDeg: 40
+          maxPreviews: 64
+          retractM: 0.56
+          viewDistanceM: 1.05
+          tiltSeconds: 3.2
+          dwellSeconds: 1.5
+        waitSeconds: 180
+        retryPositionM: 0.02
+        maxObservationAgeS: 30
+        fit:
+          clearanceM: 0.24
+          toleranceM: 0.0006
+          releaseGapM: 0.002
+          dwellS: 0.4
+        work:
+          offerFastening: true
+          aisleM: 0.5
+          partRiseM: 0.032
+          turnOffsetDeg: 10
+        observationDirectory: !!js "process.env.STEWARD_TRAJECTORY_DIR || ''"
+        memoryDirectory: !!js "(process.env.DSH_HOME || process.cwd()) + '/rsi-memory'"
+        memoryFile: !!js "(process.env.RSI_MEMORY_FILE ?? process.env.DORO_MEMORY_FILE) || ''"
+        experienceFile: !!js "(process.env.RSI_EXPERIENCE_FILE ?? process.env.DORO_EXPERIENCE_FILE) || ''"
+
+- id: system-prompt
+  config:
+    personaPrefix: !!js "profileContext.name === 'ego' ? 'You are a coding agent powered by the {{model}} model.' : 'You are RSI, an embodied robot controller.'"
+- id: agent-default-model
+  config: !!js "profileContext.name === 'ego' ? {provider:'deepseek-official',model:'deepseek-flash'} : process.getBuiltinModule('node:module').createRequire(baseUrl)('@steward/dsh-bundle-rsi/models').defaultSelection((process.env.RSI_MODEL ?? process.env.DORO_MODEL))"
+- id: llm-pi-ai
+  config:
+    providers:
+      google:
+        baseURL: !!js "(process.env.RSI_GEMINI_BASE_URL ?? process.env.DORO_GEMINI_BASE_URL) || 'https://generativelanguage.googleapis.com/v1beta'"
+        apiKeyEnv: !!js "process.env.GOOGLE_API_KEY ? 'GOOGLE_API_KEY' : 'GEMINI_API_KEY'"
+        defaultContextWindow: 1048576
+        defaultMaxTokens: 65536
+        defaultInput: [text, image]
+        models: !!js "process.getBuiltinModule('node:module').createRequire(baseUrl)('@steward/dsh-bundle-rsi/models').geminiModels"
+      openai:
+        api: openai-completions
+        baseURL: !!js "(process.env.RSI_OPENAI_BASE_URL ?? process.env.DORO_OPENAI_BASE_URL) || 'https://api.openai.com/v1'"
+        apiKeyEnv: OPENAI_API_KEY
+      rsi-openai-responses:
+        api: openai-responses
+        baseURL: !!js "(process.env.RSI_OPENAI_BASE_URL ?? process.env.DORO_OPENAI_BASE_URL) || 'https://api.openai.com/v1'"
+        apiKeyEnv: OPENAI_API_KEY
+        defaultContextWindow: 1050000
+        defaultMaxTokens: 128000
+        defaultInput: [text, image]
+        models: !!js "process.getBuiltinModule('node:module').createRequire(baseUrl)('@steward/dsh-bundle-rsi/models').responsesModels"
+- id: llm-deepseek
+  config:
+    retryPolicy:
+      mode: normal
+      maxRetries: !!js "profileContext.name !== 'ego' && process.env.STEWARD_ASSEMBLY_PROFILE === 'toy' ? 8 : undefined"
+      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, MALFORMED_RESPONSE]
+- id: tools
+  config:
+    mode: !!js "profileContext.name === 'ego' ? 'ptc' : 'native'"
+- id: agent-instructions
+  disabled: !!js "profileContext.name !== 'ego'"
+- id: session-title-llm
+  disabled: !!js "profileContext.name !== 'ego'"
+
+# Helper functions and variables a program declares stay in memory for the later programs of the
+# same Harness process (one console turn), so a step does not rewrite them. One program runs a
+# whole sequence of robot steps in a loop, so its deadline covers minutes of robot motion.
+- id: ptc-runtime
+  config:
+    executionMode: persistent-in-memory
+    timeoutMs: 300000
+    maxTimeoutMs: 600000
+
+# The robot perceives and acts only through ctx.ego. General computer tools inherited from
+# dsh-base would let the model run commands, read files (including simulator data holding
+# World State) or browse the web, bypassing the Ego-State boundary.
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: tool-working-directory
+  disabled: true

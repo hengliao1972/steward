@@ -1,7 +1,7 @@
 ﻿# Windows counterpart of check.sh, the Steward compatibility and regression checks (steward.md §7 P8):
 #   1. Python: scene model, assets, WSim, Ego Runtime, Observer and the end-to-end mission.
 #   2. DSH plugins: TypeScript build and unit tests.
-#   3. Composed-configuration snapshots of the ego and world profiles.
+#   3. Composed-configuration snapshots of the rsi, ego and world profiles.
 # Set UPDATE_SNAPSHOTS=1 to accept the current composed configuration.
 . (Join-Path $PSScriptRoot 'steward-env.ps1')
 $snapshots = Join-Path $StewardRoot 'compat\snapshots'
@@ -19,7 +19,7 @@ try {
 } finally { Pop-Location }
 
 Write-Output '== composed configuration'
-$pairs = @(@('robot-1', 'ego'), @('world', 'world'), @('world', 'world-task'))
+$pairs = @(@('rsi', 'rsi'), @('robot-1', 'ego'), @('world', 'world'), @('world', 'world-task'))
 if ($pairs | Where-Object { -not (Test-Path -LiteralPath (Join-Path $DshVar "$($_[0])\profiles\$($_[1])")) }) {
     & (Join-Path $PSScriptRoot 'setup-dsh-profiles.ps1')
 }

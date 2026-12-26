@@ -193,6 +193,7 @@ def _host(args, run_dir: Path, start: bool = True):
     ports = {"*": args.robot_port} if getattr(args, "robot_port", 0) else {}
     host = StewardHost(args.root, scenario=args.scenario, speed=args.speed, seed=args.seed, run_dir=run_dir,
                        wca_port=args.wca_port, robot_ports=ports, chat=_chat_config(args),
+                       rsi_segmentation=getattr(args, "segmentation_config", None) != "",
                        phase=args.phase, fallback_phase=LATEST_PHASE, bind_wait_s=getattr(args, "bind_wait", 0.0),
                        pause_on_perception_fault=getattr(args, "pause_on_perception_fault", False),
                        freeze_idle=args.freeze_idle, body=getattr(args, "body", None), use_published=True,
@@ -236,29 +237,31 @@ def _chat_config(args):
     """Operator chat for the console: the steward-local DSH launcher, the World Harness home and
     the robot's Ego Harness home. The host binds the Ego API after checking its identity."""
     from steward.world.chat import ChatConfig
-    from steward.doro import read_policy
+    from steward.rsi import read_policy
 
     world, robot = getattr(args, "world_harness", None), getattr(args, "robot_harness", None)
-    doro = getattr(args, "doro_harness", None)
-    call_limit = getattr(args, "doro_max_model_calls", None)
+    rsi = getattr(args, "rsi_harness", None)
+    call_limit = getattr(args, "rsi_max_model_calls", None)
     if call_limit is not None and call_limit < 1:
-        raise ValueError("--doro-max-model-calls must be positive")
-    if doro is None and hasattr(args, "controller") and (robot or args.controller == "doro-bot"):
-        doro = STEWARD_DIR / "var" / "dsh" / "doro-bot"
-    if doro and robot and Path(doro).resolve() == Path(robot).resolve():
-        raise ValueError("Doro and robot-1 require distinct Harness homes")
-    if not world and not robot and not doro:
+        raise ValueError("--rsi-max-model-calls must be positive")
+    if rsi is None and hasattr(args, "controller") and (robot or args.controller == "rsi"):
+        rsi = STEWARD_DIR / "var" / "dsh" / "rsi"
+    if rsi and Path(rsi).resolve() == STEWARD_DIR / "var/dsh/doro-bot":
+        rsi = STEWARD_DIR / "var/dsh/rsi"
+    if rsi and robot and Path(rsi).resolve() == Path(robot).resolve():
+        raise ValueError("RSI and robot-1 require distinct Harness homes")
+    if not world and not robot and not rsi:
         return None
     _dsh_bin = STEWARD_DIR / "dsh" / "node_modules" / ".bin"
     # Windows cannot exec the POSIX sh launcher; dsh.CMD is the npm-generated cmd wrapper
     _dsh = _dsh_bin / ("dsh.CMD" if os.name == "nt" and (_dsh_bin / "dsh.CMD").exists() else "dsh")
     return ChatConfig(dsh=_dsh, cwd=STEWARD_DIR,
                       env_file=STEWARD_DIR / ".env", world_home=Path(world) if world else None,
-                      robot_home=Path(robot) if robot else None, doro_home=Path(doro) if doro else None,
+                      robot_home=Path(robot) if robot else None, rsi_home=Path(rsi) if rsi else None,
                       controller=getattr(args, "controller", "robot-1"),
-                      doro_policy=read_policy(args.doro_policy) if getattr(args, "doro_policy", None) else None,
-                      doro_experience=getattr(args, "doro_experience", None),
-                      doro_max_model_calls=call_limit,
+                      rsi_policy=read_policy(args.rsi_policy) if getattr(args, "rsi_policy", None) else None,
+                      rsi_experience=getattr(args, "rsi_experience", None),
+                      rsi_max_model_calls=call_limit,
                       timeout_s=getattr(args, "turn_budget_s", TURN_BUDGET_S))
 
 
@@ -300,7 +303,7 @@ def _segmenter(config: str, root: str):
 
 def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float = 0.0, segmenter=None,
                body: str = "steward-bot", localization_config: str | None = None, localization_apply: bool = False,
-               action_cameras: bool = False, body_controls: bool = False):
+               action_cameras: bool = False, body_controls: bool = False, robot_link=None):
     from steward.authoring.imported_kitchens import PANDAOMRON
 
     default_engine = "universal_lite" if body == "robodojo-arx-x5" else "stock"
@@ -314,7 +317,7 @@ def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float 
         from steward.ego.server import ego_api
         from steward.ego.universal_runtime import DirectRobotLink, UniversalEgoRuntime
 
-        link = DirectRobotLink(robot_url)
+        link = robot_link if robot_link is not None else DirectRobotLink(robot_url)
         identity = link.require_body(body)
         native = not assisted and body == PANDAOMRON and identity.get("nativePandaOmron") is True
         if native:
@@ -345,7 +348,7 @@ def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float 
     from steward.ego.runtime import EgoRuntime, RobotLink
     from steward.ego.server import ego_api
 
-    link = RobotLink(robot_url)
+    link = robot_link if robot_link is not None else RobotLink(robot_url)
     identity = link.require_body(body)
     # A port may declare the base (footprint, pivot) and arm envelope it really has; the body's own otherwise.
     setup = prepare_body(body, base_footprint=declared_base(identity), arm_envelope=declared_arm(identity))
@@ -353,10 +356,15 @@ def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float 
     setup.config.localization_apply = localization_apply
     runtime_type = EgoRuntime
     if action_cameras:
-        from steward.ego.doro_runtime import DoroEgoRuntime
-        runtime_type = DoroEgoRuntime
+        from steward.ego.rsi_runtime import RSIEgoRuntime
+        runtime_type = RSIEgoRuntime
     runtime = runtime_type(link, setup.model, setup.config, out_dir=out_dir, segmenter=segmenter,
                          arm=setup.arm)
+    if action_cameras:
+        from steward import rsi_v11
+
+        if rsi_v11.selected(body, os.environ):
+            rsi_v11.configure(runtime)
     runtime.start()
     api = ego_api(runtime, port=api_port, bind_wait_s=bind_wait_s, robot_identity=identity, body_controls=body_controls or action_cameras).start()
     return runtime, api
@@ -505,7 +513,7 @@ class EgoSupervisor:
     the old world is still up, and stops every runtime that cannot survive the new scenario -- a
     runtime still polling when its world is replaced would see the clock go back and start a
     round against a scenario it is not built for. :meth:`reconcile` runs afterwards and starts
-    the runtimes the new bodies need. A Doro scene load retires the old world's clock waiters
+    the runtimes the new bodies need. A RSI scene load retires the old world's clock waiters
     before the swap. Other matching runtimes reboot in place. The console's reset action replaces
     every process (:meth:`retire`, then :meth:`reconcile`), so nothing the robot believed, planned
     or recorded is left over.
@@ -529,13 +537,13 @@ class EgoSupervisor:
         for rid, body in scenario_embodiments(scenario).items():
             if not body["registered"]:
                 continue
-            doro_drives = controller == "doro-bot" and not wanted
+            rsi_drives = controller == "rsi" and not wanted
             runs_mission = (EMBODIMENTS[body["id"]]["runs_mission"]
-                            and not getattr(self.args, "batch_report", None) and not doro_drives)
+                            and not getattr(self.args, "batch_report", None) and not rsi_drives)
             wanted[rid] = (body["id"],
                            scenario.get("mission") if runs_mission else None,
                            dict(scenario.get("missionConfig") or {}) if runs_mission else {},
-                           doro_drives, doro_drives and not getattr(self.args, "doro_continuous_cameras", False))
+                           rsi_drives, rsi_drives and not getattr(self.args, "rsi_continuous_cameras", False))
         return wanted
 
     @staticmethod
@@ -551,8 +559,8 @@ class EgoSupervisor:
                 if wanted.get(rid) != (proc.embodiment, proc.task, proc.mission_config, proc.body_controls, proc.action_cameras)]
 
     def depart(self, host, scenario: dict) -> None:
-        """Retire Doro's clock waiters before replacing their world, or stop unmatched runtimes."""
-        if (host.scenario or {}).get("importedModel") or host.chat.controller == "doro-bot":
+        """Retire RSI's clock waiters before replacing their world, or stop unmatched runtimes."""
+        if (host.scenario or {}).get("importedModel") or host.chat.controller == "rsi":
             self.retire(host)
             return
         with self._lock:
@@ -1231,14 +1239,18 @@ def main(argv: list[str] | None = None) -> int:
                            help="Ego API of the robot, for robot tasks from the console chat")
         if name == "up":
             p.add_argument("--api-port", type=int, default=7420)
-            p.add_argument("--controller", choices=("robot-1", "doro-bot"), default="robot-1")
-            p.add_argument("--doro-harness", type=Path,
-                           help="isolated DSH home containing the doro profile")
-            p.add_argument("--doro-policy", type=Path, help="Doro plain-text policy for this host")
-            p.add_argument("--doro-continuous-cameras", action="store_true",
-                           help="render Doro camera observations at every perception tick")
-            p.add_argument("--doro-experience", type=Path, help="read-only verifier experience for Doro")
-            p.add_argument("--doro-max-model-calls", type=int, help="maximum model decisions per Doro task (default 300 in the toy profile, otherwise 100)")
+            from steward.rsi import controller_name
+            p.add_argument("--controller", type=controller_name, choices=("robot-1", "rsi"),
+                           help="controller preset (robot-1 uses ptc, rsi uses native)")
+            p.add_argument("--rsi-mode", choices=("native", "ptc"),
+                           help="select native decisions or programmatic tools for this episode")
+            p.add_argument("--rsi-harness", type=Path,
+                           help="DSH home of the native rsi profile (use --robot-harness for ptc)")
+            p.add_argument("--rsi-policy", type=Path, help="RSI plain-text policy for this host")
+            p.add_argument("--rsi-continuous-cameras", action="store_true",
+                           help="render RSI camera observations at every perception tick")
+            p.add_argument("--rsi-experience", type=Path, help="read-only verifier experience for RSI")
+            p.add_argument("--rsi-max-model-calls", type=int, help="maximum model calls per RSI task including retries and Exit (default 100)")
             add_options(p)
             p.set_defaults(scenario=None)
             p.add_argument("--batch-report", type=Path, help=argparse.SUPPRESS)
@@ -1285,7 +1297,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--robot-url", default="http://127.0.0.1:7410")
         p.add_argument("--api-port", type=int, default=7420)
         p.add_argument("--out-dir", help="where the runtime writes its observations (default: <root>/ego/observations)")
-        p.add_argument("--body-controls", action="store_true", help="serve instance-bound Doro body work blocks")
+        p.add_argument("--body-controls", action="store_true", help="serve instance-bound RSI body work blocks")
         p.add_argument("--action-cameras", action="store_true", help="capture RGB-D at episode start and after each motion")
         p.add_argument("--parent-pid", type=int, help="exit when this process is gone (set by `steward up`)")
         p.add_argument("--bind-wait", type=float, default=10.0,
@@ -1312,8 +1324,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="perception services file")
     p.add_argument("--no-check", action="store_true", help="only list the services, without contacting them")
     p.set_defaults(fn=cmd_services)
-    args = parser.parse_args(argv)
+    values = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(["--rsi-" + arg[7:] if arg.startswith("--doro-") else arg for arg in values])
     if args.cmd == "up":
+        if args.rsi_mode == "native" and args.controller == "robot-1":
+            parser.error("--controller robot-1 only supports --rsi-mode ptc")
+        if args.rsi_mode:
+            args.controller = "rsi" if args.rsi_mode == "native" else "robot-1"
+        elif args.controller is None:
+            args.controller = "robot-1"
         if args.scenario is None and not args.split:
             args.scenario = "phase0-chores"
         if args.scenario is None or args.scenario.startswith("bench:"):

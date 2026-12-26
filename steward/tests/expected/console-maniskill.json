@@ -1,0 +1,12 @@
+{
+  "maniskill2": {
+    "source": "ManiSkill 2 · SAPIEN",
+    "frames": ["/console/benchmark/frame?camera=base_camera", "/console/benchmark/frame?camera=hand_camera"],
+    "status": "maniskill2 · train · #0 · PickCube-v0 · 预览中 · 0/200 步"
+  },
+  "maniskill3": {
+    "source": "ManiSkill 3 · SAPIEN",
+    "frames": ["/console/benchmark/frame?camera=base_camera"],
+    "status": "maniskill3 · train · #0 · PickCube-v1 · 预览中 · 0/50 步"
+  }
+}

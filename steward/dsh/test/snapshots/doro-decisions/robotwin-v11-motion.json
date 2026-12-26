@@ -1,0 +1,9 @@
+[
+  ["Observe", {"source": "state"}],
+  ["Plan", {"actions": [
+    {"action": "gripper", "arm": "L", "mode": "close", "expect": "empty"},
+    {"action": "move_tcp", "arm": "L", "frame": "base", "position": [0.45, 0.22, 0.91], "orientation": [0, 0, 1, 0]}
+  ], "expected": "The switch depresses."}],
+  ["Execute", {"planStep": 2}],
+  ["Exit", {"reason": "completed", "summary": "我已用左夹爪成功按下开关。"}]
+]

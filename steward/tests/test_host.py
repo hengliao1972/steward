@@ -128,13 +128,13 @@ def test_ego_runtime_forgets_ego_state_on_a_reset_before_the_clock_moved(kitchen
 def test_switch_controller_creates_independent_phase1_session_over_http(kitchen_root, tmp_path):
     from steward.world.chat import ChatConfig
 
-    robot_home, doro_home = tmp_path / "robot", tmp_path / "doro"
-    for home, profile in [(robot_home, "ego"), (doro_home, "doro")]:
+    robot_home, rsi_home = tmp_path / "robot", tmp_path / "rsi"
+    for home, profile in [(robot_home, "ego"), (rsi_home, "rsi")]:
         package = home / "profiles" / profile / "package.json"
         package.parent.mkdir(parents=True)
         package.write_text("{}")
     config = ChatConfig(dsh=tmp_path, cwd=tmp_path, env_file=tmp_path / ".env",
-                        robot_home=robot_home, doro_home=doro_home)
+                        robot_home=robot_home, rsi_home=rsi_home)
     host = StewardHost(kitchen_root, scenario="phase0-kitchen", phase="phase0", chat=config,
                        run_dir=tmp_path / "run").start()
     retired = []
@@ -148,23 +148,26 @@ def test_switch_controller_creates_independent_phase1_session_over_http(kitchen_
     try:
         robot = host.chat.agents["robot"]
         robot.session_id = "robot-old-session"
-        assert "error" not in select("doro-bot")
-        assert (host.phase, robot.profile, robot.home, robot.session_id) == ("phase1", "doro", doro_home, None)
+        assert "error" not in select("rsi")
+        assert (host.phase, robot.profile, robot.home, robot.session_id) == ("phase1-sam", "rsi", rsi_home, None)
         assert host.sim.perception.mode == "rgbd"
-        assert "doro-bot" in robot.brief
+        assert not host.sim.perception.masks
+        assert {entry["level"] for entry in host.phase_state()["levels"]} == {"phase1", "phase1-sam"}
+        assert "RSI" in robot.brief
         with pytest.raises(HttpError) as mismatch:
             call("POST", host.wca.url + "/console/chat", {"agent": "robot", "controller": "robot-1", "message": "go"})
         assert mismatch.value.status == 409
         assert call("POST", host.wca.url + "/wca/phase", {"level": "phase1"})["level"] == "phase1"
+        assert host.sim.perception.masks
         with pytest.raises(HttpError) as conflict:
             call("POST", host.wca.url + "/wca/phase", {"level": "phase0"})
         assert conflict.value.status == 409
         assert select("unknown")["error"].status == 400
         assert host.phase == "phase1"
-        robot.session_id = "doro-old-session"
+        robot.session_id = "rsi-old-session"
         assert "error" not in select("robot-1")
         assert (host.phase, robot.profile, robot.home, robot.session_id) == ("phase0", "ego", robot_home, None)
-        assert retired == ["robot-1", "doro-bot"]
+        assert retired == ["robot-1", "rsi"]
     finally:
         host.stop()
 

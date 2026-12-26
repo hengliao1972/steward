@@ -1,0 +1,10 @@
+[
+  ["Observe", {"source": "state"}],
+  ["Plan", {"actions": [{"action": "contact", "motion": "base_button"}], "expected": "The lamp lights up."}],
+  ["Execute", {"planStep": 2}],
+  ["Reflect", {"evidence": "No low panel was visible.", "conclusion": "Check the height of the controls."}],
+  ["Observe", {"source": "state"}],
+  ["Explore", {"strategy": "Measure the upper panel.", "check": "Watch the indicator lamp."}],
+  ["Plan", {"actions": [{"action": "contact", "motion": "upper_button"}], "expected": "The lamp lights up."}],
+  ["Exit", {"reason": "model_call_limit", "summary": "The lower button was out of view. The upper panel has not been tried."}]
+]

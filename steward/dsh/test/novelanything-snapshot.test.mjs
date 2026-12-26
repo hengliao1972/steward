@@ -37,7 +37,7 @@ for (const mode of ['archive', 'side', 'depth', 'recording']) test(mode === 'sid
   }
   const launch = args => launchProfile(args, f.root, env)
   await launch(['--profile', 'ego', '--from-default-profile', 'headless', '--dump-default-config'])
-  await launch(['plugin', '--profile', 'ego', 'add', join(workspace, 'packages/dsh-bundle-ego')])
+  await launch(['plugin', '--profile', 'ego', 'add', join(workspace, 'packages/dsh-bundle-rsi')])
   await launch(['plugin', '--profile', 'ego', 'add', join(workspace, 'packages/dsh-bundle-novelanything')])
   if (recorded) await launch(['plugin', '--profile', 'ego', 'add', join(workspace, 'packages/dsh-bundle-rgbd-video-gen')])
   const patch = [

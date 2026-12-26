@@ -1,0 +1,41 @@
+--- a/maniskill3_port.py
++++ b/maniskill3_port.py
+@@ -289 +289 @@
+-        g = self.gripper()
++        g = dict(self.gripper(), controlStep=self.steps, controlLimit=self.max_steps)
+@@ -414 +414,2 @@
+-            self.obs, _rew, _term, _trunc, info = self.env.step(self._action())
++            action = self._action()
++            self.obs, _rew, _term, _trunc, info = self.env.step(action)
+@@ -422,0 +424 @@
++            self._capture(action, float(_scalar(_rew)),bool(_scalar(_term)),bool(_scalar(_trunc)))
+@@ -435,0 +438,12 @@
++    def _capture(self, action=None, reward=None, terminated=False, truncated=False):
++        from PIL import Image
++        rgb,dep = self.image("base_camera")
++        Image.fromarray(rgb).save(os.path.join(self.out,"frames",f"{self.steps:05}.png"), compress_level=1)
++        np.save(os.path.join(self.out,"frames",f"{self.steps:05}.npy"),dep)
++        data = dict(step=self.steps,time_s=self.t,action=None if action is None else action.tolist(),
++                    qpos=_np(self.robot.get_qpos()).ravel().tolist(),qvel=_np(self.robot.get_qvel()).ravel().tolist(),
++                    tcp_in_base=self.tcp_root().tolist(),reward=reward,terminated=terminated,truncated=truncated,
++                    info=self.last_info,wall_ns=time.time_ns())
++        with open(os.path.join(self.out,"steps.jsonl"),"a") as f: print(json.dumps(data,allow_nan=False),file=f)
++        self.n_frames+=1
++
+@@ -473,0 +488,2 @@
++    bot._capture()
++    bot._dump()
+--- a/planar_bridge.py
++++ b/planar_bridge.py
+@@ -349,0 +350,8 @@
++def _remaining_motion(tcp, goal):
++    """Compare translation and rotation in units of the arrival tolerances."""
++    distance = np.linalg.norm(tcp[:3, 3] - goal[:3, 3])
++    delta = tcp[:3, :3].T @ goal[:3, :3]
++    angle = math.acos(min(1.0, max(-1.0, (np.trace(delta) - 1.0) / 2.0)))
++    return float(max(distance, angle * ARM_AT_GOAL_M / ARM_AT_GOAL_RAD))
++
++
+@@ -388 +396 @@
+-                    st.setdefault("hist", []).append(float(np.linalg.norm(self.tcp_root()[:3, 3] - goal[:3, 3])))
++                    st.setdefault("hist", []).append(_remaining_motion(self.tcp_root(), goal))

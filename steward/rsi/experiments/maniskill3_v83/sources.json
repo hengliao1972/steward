@@ -1,0 +1,18 @@
+{
+  "maniskill3_port.py": {
+    "before": "fd651f3a9a33353ed8568bd6094de14d658249bd24b1965ff1f6d87d393db57c",
+    "after": "76912cb144527cdaef5388a5c1d78116142292341a1d4afde4c0928e161c4492"
+  },
+  "planar_bridge.py": {
+    "before": "f15f44d3f956e2b9b0023b4671345b0e3c9d0b2277e8a583e260a808f1401867",
+    "after": "69b7051b450617659d4739392f0079003bf5ee7a32a52f29f988a246171e3a6b"
+  },
+  "decisions.js": {
+    "before": "1113b93e95d515b504e72117cafef5bbaa625c8e359dbfcfc301aa32352414b9",
+    "after": "984746e985ef9972116c9c4910b50b3932d03177d249accc630483943efa5fa4"
+  },
+  "cordis.patch.yml": {
+    "before": "efc1598028b90fbdcd0670d256269ee419f00ef177bed2e18f7705acbba91165",
+    "after": "3775a8e028bff2c89b05a1c431910c6e33f7bc9417574bf1902dde85959c0b58"
+  }
+}

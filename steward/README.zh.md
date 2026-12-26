@@ -64,7 +64,7 @@ open http://127.0.0.1:7400/console   # 浏览器控制台：斜视主视图、�
 
 点击任一预览面板或用 Tab 聚焦：WASD 水平移动共用视角，Shift 加速，拖动原地转头，滚轮缩放。松开按键、焦点离开预览或按 Escape 停止移动，预设视角可回到场景中心。这些操作不移动机器人或其传感器相机。
 
-在控制台对话框的**模型**下选择 **Sys-2**，即可将当前对话、工具结果和图像发送到 `https://linxlab-research.com/3dvlm/generate`，无需 API 密钥。可用 `STEWARD_SYS2_BASE_URL` 指定其他服务根地址。浏览器分别记住世界、robot-1 和 Doro 的选择。HTTP 客户端可向 `POST /console/chat` 传入 `"model": "sys-2"`。Sys-2 关闭思考模式。实验性工具调用会将单个 JSON 决策转换为工具请求，交给当前 profile 校验。回复不完整或工具不可用时，适配器会在执行前拒绝该请求。可尝试更短的英文指令或切换模型。
+在控制台对话框的**模型**下选择 **Sys-2**，即可将当前对话、工具结果和图像发送到 `https://linxlab-research.com/3dvlm/generate`，无需 API 密钥。可用 `STEWARD_SYS2_BASE_URL` 指定其他服务根地址。浏览器分别记住世界、robot-1 和 RSI 的选择。HTTP 客户端可向 `POST /console/chat` 传入 `"model": "sys-2"`。Sys-2 关闭思考模式。实验性工具调用会将单个 JSON 决策转换为工具请求，交给当前 profile 校验。回复不完整或工具不可用时，适配器会在执行前拒绝该请求。可尝试更短的英文指令或切换模型。HTTP 请求失败时，控制台会显示状态码，并在有可用信息时附上服务端返回的简短原因。上下文超限时，请新建会话或切换模型。
 
 robot-1 控制台的“当前思考”为每个分块标明模型步骤，用分隔线区分正文和后续工具调用，并突出最近一步。突出显示表示最近记录的步骤，不代表模型仍在生成。每段不超过2000字符时原样显示，超出时保留末尾2000字符、标明已截断，并提供展开／收起入口。全文通过 `GET /console/thinking?robot=<id>&entry=<id>` 按需读取；同一记录的展开状态在轮询刷新时保留，离开可见记录窗口后清除。读取失败保留预览并提供重试；场景重置后，旧会话也不能通过全文接口读取。
 
@@ -98,37 +98,45 @@ AgileX 在停靠成功前保持机械臂姿态。放置规划检查目标腕姿�
 
 没有挂载盘时，在同一目录运行 `PYTHONPATH=src:npu/src python scripts/render_world_gallery.py --out previews`。图库共 41 项，包括 34 个内置场景、3 个独立开放物体任务（`open-cookware-stow`、`open-fruit-sort`、`open-table-declutter`）和 4 个固定厨房。旧脚本中的配对场景名请去掉 `-open` 后缀。指定场景名可以只下载所需场景。资产更新后请去掉 `--resume`，重新生成已有的图片。
 
-## Doro 控制器
+## RSI 控制器
 
-在内层 `steward/` 目录运行 `./scripts/setup-dsh-profiles.sh`（Windows 使用 `./scripts/setup-dsh-profiles.ps1`）。在服务器环境或 `steward/.env` 中配置所选模型的密钥。OpenAI 使用 `OPENAI_API_KEY`，DeepSeek 使用 `DEEPSEEK_API_KEY`，Google Gemini 使用 `GEMINI_API_KEY`。Gemini 也接受 `GOOGLE_API_KEY`，两个 Google 密钥同时存在时优先用后者。Doro 默认使用 `gpt-6.2-sol`，可用 `DORO_MODEL` 更改。四个 OpenAI 主力模型使用 Responses，其他 OpenAI 预设使用 Chat Completions。OpenAI 网关通过 `DORO_OPENAI_BASE_URL` 配置。Gemini 使用原生流式 GenerateContent 和函数调用。Gemini 网关通过 `DORO_GEMINI_BASE_URL` 配置，地址包含 API 版本，默认是 `https://generativelanguage.googleapis.com/v1beta`。服务器环境变量优先于文件。控制台对话优先使用 `var/runtime/bin` 中的 Node，未安装时使用服务的 `PATH`。启动器失败时，对话框会显示错误。
+两个配置都加载 `@steward/dsh-bundle-rsi`，共用 Ego Runtime、安全策略和决策录制器。使用 `--rsi-mode native` 启动 `rsi` 配置，每次模型请求选择一个原生决策工具。使用 `--rsi-mode ptc` 启动 `ego` 配置，由模型通过 `run_code` 组合机器人工具。控制器预设 `rsi` 和 `robot-1` 分别对应原生模式和程序化模式。未指定模式或控制器时，`steward up` 沿用程序化模式。切换模式需加载新回合。两个配置使用独立的会话和工作目录。
+
+在内层 `steward/` 目录运行 `./scripts/setup-dsh-profiles.sh`（Windows 使用 `./scripts/setup-dsh-profiles.ps1`）。在服务器环境或 `steward/.env` 中配置所选模型的密钥。OpenAI 使用 `OPENAI_API_KEY`，DeepSeek 使用 `DEEPSEEK_API_KEY`，Google Gemini 使用 `GEMINI_API_KEY`。Gemini 也接受 `GOOGLE_API_KEY`，两个 Google 密钥同时存在时优先用后者。RSI 默认使用 `gpt-6.2-sol`，可用 `RSI_MODEL` 更改。四个 OpenAI 主力模型使用 Responses，其他 OpenAI 预设使用 Chat Completions。OpenAI 网关通过 `RSI_OPENAI_BASE_URL` 配置。Gemini 使用原生流式 GenerateContent 和函数调用。Gemini 网关通过 `RSI_GEMINI_BASE_URL` 配置，地址包含 API 版本，默认是 `https://generativelanguage.googleapis.com/v1beta`。服务器环境变量优先于文件。控制台对话优先使用 `var/runtime/bin` 中的 Node，未安装时使用服务的 `PATH`。启动器失败时，对话框会显示错误。
 
 ```sh
-.venv/bin/steward up --controller doro-bot --scenario test-size-select --no-dispatch-task
+.venv/bin/steward up --rsi-mode native --scenario test-size-select --no-dispatch-task
 ```
 
-打开终端输出的控制台地址，切到机器人对话并发送任务。启用自动派发时，加载场景会向当前控制器发送场景任务。在 **智能体** 中选择控制器并点击 **加载** 即可切换。切换会结束当前机器人回合并开启新仿真局。Doro 固定使用 Phase 1 的 RGB-D 和匿名实例掩码。它的配置、会话和工作区位于 `var/dsh/doro-bot/`。可用 `--doro-harness` 指定其他 DSH 目录，用 `--doro-policy <文件>` 试用已保存的纯文本策略。
+打开终端输出的控制台地址，切到机器人对话并发送任务。启用自动派发时，加载场景会向当前控制器发送场景任务。在 **智能体** 中选择控制器并点击 **加载** 即可切换。切换会结束当前机器人回合并开启新仿真局。RSI 默认使用 `phase1-sam`，通过 `config/segmentation.toml` 配置的 SAM3 服务分割不带掩码的 RGB-D 快照。机器人执行动作或刷新相机前会复用快照。分割失败时快照失效，系统会报告原因。使用 `--phase phase1` 可改用内置仿真器的匿名实例掩码。它的配置、会话和工作区位于 `var/dsh/rsi/`。可用 `--rsi-harness` 指定其他 DSH 目录，用 `--rsi-policy <文件>` 试用已保存的纯文本策略。
 
-Doro 控制台的“Doro 模型输出”按轮次和步骤展示当前会话的每次调用。每次返回后会追加完整正文、工具名和原始参数，并标记中断或未完成的调用。刷新页面可重读记录。控制台重启后，在开始新会话前可查看最近一次会话的输出。
+RSI 控制台的“RSI 模型输出”按轮次和步骤展示当前会话的每次调用。每次返回后会追加完整正文、工具名和原始参数，并标记中断或未完成的调用。刷新页面可重读记录。控制台重启后，在开始新会话前可查看最近一次会话的输出。
 
-每次任务在同一局仿真中运行。Doro 在启动时读取本体实例的传感器、关节限位、可用手臂和动作。每次模型调用只能选择 `Plan`、`Explore`、`Reflect`、`Observe`、`Execute` 或 `Exit` 中的一项。Plan 预检有序的 `actions` 数组。`navigate` 动作必须提供 `x` 和 `y`。省略 `yaw` 时，目标朝向默认为当前朝向。Execute 将数组提交给同一本体实例，并返回已完成动作数和执行到的动作序号（从 1 起）。结果附带本体当前可读取的编码器和夹爪反馈。失败或停止时，该动作可能已部分执行，继续前可用 Observe 读取编码器和夹爪状态。一次回复请求多个工具时，整组请求都会被拒绝。已有策略文件请改用这六个决策名。
+每次任务在同一局仿真中运行。RSI 在启动时读取本体实例的传感器、关节限位、可用手臂和动作。每次模型调用只能选择 `Plan`、`Explore`、`Reflect`、`Observe`、`Execute` 或 `Exit` 中的一项。Plan 预检有序的 `actions` 数组。`navigate` 动作必须提供 `x` 和 `y`。省略 `yaw` 时，目标朝向默认为当前朝向。Execute 将数组提交给同一本体实例，并返回已完成动作数和执行到的动作序号（从 1 起）。结果附带本体当前可读取的编码器和夹爪反馈。失败或停止时，该动作可能已部分执行，继续前可用 Observe 读取编码器和夹爪状态。一次回复请求多个工具时，整组请求都会被拒绝。已有策略文件请改用这六个决策名。
 
 Plan 可用 `verify` 指定对齐、靠近、持物、放置或表面接触。当 Execute 的动作及顺序与最近一次可行的 Plan 一致时，自动沿用该检查，返回计划步骤、剩余调用次数和证据判定（`met`、`not_met` 或 `unknown`）。移动臂报告底盘坐标系下实测关节对应的夹取点，工作块在操作夹爪后记录手部反馈。缺少接触信号、目标被遮挡或位置误差过大时返回 `unknown`。连续检查未成功且证据没有变化时，提示更换观测方法。放置检查省略 `toleranceM` 时，以观测到物体位于指定支撑面上为准；指定该值时，还要满足到支撑面中心的距离要求。把本工位交付和下一工位抓取分成两个动作块，松爪后可用 `Observe({"source":"state","verify":{"kind":"placed","target":"e:4","support":"e:9"}})` 根据 Ego 轨迹和夹爪反馈复核放置结果。将示例中的两个 ID 换成本次观测到的物体和支撑面。
 
 模型可以在 Reflect 中用 `distill: {"name":"release-on-tray","when":"手中杯子已到可见托盘上方","steps":[6]}` 为本局技能命名。模型按复用顺序为每个阶段选一个已成功执行且有观测证据的 Execute 步骤。后续 Observe 的放置检查可以核实已记录的释放步骤。拼片落格可由 Reflect 复测盘面确认。保存成功返回 `taskSkill.stages`，无法保存时返回 `skillIssue`。单阶段技能可直接用名称调用 `Plan.skill`，多阶段用从 1 开始的 `stage` 选择，每次换阶段前核对反馈。按参数清单顺序在 `values` 中填入当前的数值和向量。自动搬运根据当前盘面计算动作。每个通过预检的计划由 Execute 执行一次。下一任务开始时清空本局技能。
 
-Doro v8 在本轮内比较已核实的结果。放置检查确认物体及其支撑物，后续状态观测可以发现物体换了支撑物。配准结果提供独立的对齐检查。`progress` 中的 `gained` 表示首次确认，`missing` 表示当前测量无法判断，`lost` 表示测得已确认的结果受损，`restored` 表示修复。若同组没有新增确认，修复后的同一结果再次受损会触发 `cycles`。两次相同动作块的结果都未知时，即使中间执行过其他动作，也可能触发复查。
+RSI v8 在本轮内比较已核实的结果。放置检查确认物体及其支撑物，后续状态观测可以发现物体换了支撑物。配准结果提供独立的对齐检查。`progress` 中的 `gained` 表示首次确认，`missing` 表示当前测量无法判断，`lost` 表示测得已确认的结果受损，`restored` 表示修复。若同组没有新增确认，修复后的同一结果再次受损会触发 `cycles`。两次相同动作块的结果都未知时，即使中间执行过其他动作，也可能触发复查。
 
-Doro 连接 RoboTwin（`robotwin-aloha-agilex`）后默认使用 v9，自动加载仅用训练集迭代的第三轮 RSI 策略和经验。可用 `--doro-policy` 或 `--doro-experience` 分别指定替代文件。Plan 和 Execute 共用校准后的双臂模型。`head_camera` 观测中的 `rgbdInBase` 提供支撑面高度、凸起区域和平面标记。空对象表示未识别到支撑面。
+RSI 连接 RoboTwin（`robotwin-aloha-agilex`）后默认使用 v11，沿用仅用训练集迭代的第三轮 RSI 双臂策略和经验。设置 `RSI_VERSION=v9` 可复现此前的执行和反馈行为。可用 `--rsi-policy` 或 `--rsi-experience` 分别指定替代文件。Plan 和 Execute 共用校准后的双臂模型。RoboTwin 的 `head_camera` 和 LIBERO v10 的 `agentview` 在机器人基座坐标系中测量物体。识别出支撑面时返回 `surfaceZ`。仅通过几何检测到的区域标为 `maskId: null` 和 `unknown`。平面标记的类型为 `kind: "marking"`。
 
-其他机体默认使用 v8。用 v9 转移图案拼片时，给 World 进程设置 `DORO_VERSION=v9`，并传入 `--doro-experience config/experience/图案拼片配准与转移/v9.txt`。两种运动接口共用图案测量和转移请求。本体支持精细导航、夹爪状态检查，同时具备直线关节或可选手臂的基座系位姿控制时，Plan 提供 transfer。位姿控制分别搜索抓取和释放站位，用手腕补偿底盘转向。运动配置指定候选距离、接近角和每个抓取点的完整预检次数上限。抓取前，Ego 预检整条路线和逆运动学解。Reflect 用新画面核对实际效果。暂放误夹的拼片后，Reflect 可提供新的试提计划。只有测到盒沿升起才允许倾倒。Memory 记录可用的控制和决策参数。
+LIBERO 的 RSI v10 实验沿用 v9 的观测与执行反馈机制，单臂 Panda 只接受基座坐标下的 `move_tcp` 和 `gripper`。Plan 预检直接输入的动作，Execute 用 planStep 执行。动作失败后，Reflect 对照预期与实测，Observe 补充证据，Explore 提出可检验的改动。每回合最多 100 次模型调用，最后一次留给 Exit。在 `steward/` 下运行 `python rsi/experiments/libero_v10/batch.py var/libero-run train`，将末尾的 `train` 换成 `validation` 可运行验证集。该实验需要已安装的 LIBERO v2 资源和 RSI 配置。
 
-恢复流程要求 Explore 时，先取得新观测再说明如何改变操作，或用 Explore 实测、比较接近方案。只提交文字说明仍会限制运动。若反复受损时采用了相似的接近方式，Plan 和 Execute 会拒绝相似的重试，直到同组首次确认另一项结果。可改用其他接近方式或推进独立目标。对于可比较的抓取指令，Doro 配置中的 `retryPositionM` 指定指令坐标的距离容差，默认 0.02 米。仅改变放置位置不会改变抓取点。警告标出可能造成影响的步骤。遮挡和跟踪身份变化会使原因难以确定。
+RSI 在 RoboCasa 的 PandaOmron 机体上默认使用 v11（`robocasa-panda-omron`），沿用 v10 的 Plan 和 Execute 流程，默认预算为 100 次模型调用，包含 Exit。基准使用左右侧视相机、腕部相机和 12 类 SAM3 词表。每个动作块可单独使用一次 `contact` 按键、下压拨杆、推抽屉或关门。三台相机都以拍摄时的机器人基座为坐标系返回物体位置。RSI 可组合 `gripper` 和 `move_tcp` 接近实测表面。任务尚未结束时，用新观测核对结果。可通过 `RSI_VERSION=v11` 显式选择这个版本。未指定模型时使用低推理强度的 DeepSeek Flash。
 
-在内层 `steward/` 目录运行 `./scripts/launch-doro-toy.sh 7407 17` 启动独立的玩具装配控制台。两个参数依次是端口和随机种子。每次启动都在 `var/doro-toy-v7-*` 下新建世界和 Doro 历史，选用 `steward-bot`、v7 的策略与经验，并设置 `STEWARD_ASSEMBLY_PROFILE=toy`、`STEWARD_FASTEN_MODE=driver` 和 `STEWARD_NOSLIP=5`。脚本默认使用 `deepseek-flash`，可用 `DORO_MODEL` 更换模型。启动后在机器人聊天中发送任务。
+运行 RoboTwin 和 RoboCasa 的 Agent 基准时，RSI v11 在动作执行期间读取本回合的独立评测结果。RoboTwin 在每条关节或夹爪指令结束后发布判定。判定成功时，即使机械臂尚未到达指令指定的位姿，也会立即结束动作块。RoboCasa 在首次判定成功后[等待场景稳定](benchmarks/robocasa/README.zh.md)。两者都会跳过剩余动作。Agent 交还控制权时，运行时停止执行器，不再发送运动指令。随后 `Execute` 返回 `state=succeeded` 和 `postcondition.taskCompleted=true`，保留当前动作序号和已完整执行的动作数。下一次请求只提供 `Exit(reason="completed")`，即使只剩最后一次调用也如此。Agent 用第一人称自行总结成功完成的具体任务。仅有动作执行完毕、步数耗尽或 HTTP 409 都不会触发这一流程。
 
-手动启动时，使用相同的本体与环境配置，加上 `--doro-policy config/experience/玩具逐件装配与紧固/policy.txt` 和 `--doro-experience config/experience/玩具逐件装配与紧固/experience.txt`。使用快照相机时，指定相机的 Observe 返回 Ego 地图中的 `surfaceLandmarks`，单位为米。在 `Plan.fit` 中使用最新的 `observationStep` 和 `regionIndex`。执行动作或再次指定相机观测后，旧引用失效。完整区域的 `upRims` 列出朝上的候选孔沿，`rimPair` 表示两个大小相近、近乎等高的孔沿。先核实零件身份和支撑再决定是否继续翻转。
+其他机体默认使用 v8。用 v9 转移图案拼片时，给 World 进程设置 `RSI_VERSION=v9`，并传入 `--rsi-experience config/experience/图案拼片配准与转移/v9.txt`。两种运动接口共用图案测量和转移请求。本体支持精细导航、夹爪状态检查，同时具备直线关节或可选手臂的基座系位姿控制时，Plan 提供 transfer。位姿控制分别搜索抓取和释放站位，用手腕补偿底盘转向。运动配置指定候选距离、接近角和每个抓取点的完整预检次数上限。抓取前，Ego 预检整条路线和逆运动学解。Reflect 用新画面核对实际效果。暂放误夹的拼片后，Reflect 可提供新的试提计划。只有测到盒沿升起才允许倾倒。Memory 记录可用的控制和决策参数。
 
-v7 玩具经验先用 `Observe(source=sensors, camera=wide_camera)` 定位两桌。具备广角、头部和手部相机时，可通过 `Plan.work` 选择工序，例如用 `Plan(expected="检查汽车桌", work={kit:"car", operation:"visit"})` 预检一个动作块。核对动作后用 `Execute(planStep=…)` 执行。结果中的 `work` 来自新的头部相机画面。若返回 `readyPlan`，先检查下一块动作，再用它的步骤号单独调用 Execute。工序结束后，`work.consider` 只建议下一道工序。启用 `doro-tools.config.work.offerFastening` 后，零件就位或工具放回时，`readyPlan.screwPickup` 可为同一零件上的空孔预检取螺丝动作。先核对孔位、上一枚螺帽和待取螺丝。每个动作块仍须单独用 Execute 批准。证据不足时刷新视图。Doro 在 `doro-tools.config.work` 下配置通道净空、零件抬高判定高度和翻转接近角。
+恢复流程要求 Explore 时，先取得新观测再说明如何改变操作，或用 Explore 实测、比较接近方案。只提交文字说明仍会限制运动。若反复受损时采用了相似的接近方式，Plan 和 Execute 会拒绝相似的重试，直到同组首次确认另一项结果。可改用其他接近方式或推进独立目标。对于可比较的抓取指令，RSI 配置中的 `retryPositionM` 指定指令坐标的距离容差，默认 0.02 米。仅改变放置位置不会改变抓取点。警告标出可能造成影响的步骤。遮挡和跟踪身份变化会使原因难以确定。
+
+在内层 `steward/` 目录运行 `./scripts/launch-rsi-toy.sh 7407 17` 启动独立的玩具装配控制台。两个参数依次是端口和随机种子。每次启动都在 `var/rsi-toy-v7-*` 下新建世界和 RSI 历史，选用 `steward-bot`、v7 的策略与经验，并设置 `STEWARD_ASSEMBLY_PROFILE=toy`、`STEWARD_FASTEN_MODE=driver` 和 `STEWARD_NOSLIP=5`。脚本默认使用 `deepseek-flash`，可用 `RSI_MODEL` 更换模型。启动后在机器人聊天中发送任务。
+
+手动启动时，使用相同的本体与环境配置，加上 `--rsi-policy config/experience/玩具逐件装配与紧固/policy.txt` 和 `--rsi-experience config/experience/玩具逐件装配与紧固/experience.txt`。使用快照相机时，指定相机的 Observe 在 `objects` 的每一项中提供装配特征，坐标在 Ego 地图中以米表示。在 `Plan.fit` 中使用最新的 `observationStep` 和 `regionIndex`。执行动作或再次指定相机观测后，旧引用失效。完整区域的 `upRims` 列出朝上的候选孔沿，`rimPair` 表示两个大小相近、近乎等高的孔沿。先核实零件身份和支撑再决定是否继续翻转。
+
+v7 玩具经验先用 `Observe(source=sensors, camera=wide_camera)` 定位两桌。具备广角、头部和手部相机时，可通过 `Plan.work` 选择工序，例如用 `Plan(expected="检查汽车桌", work={kit:"car", operation:"visit"})` 预检一个动作块。核对动作后用 `Execute(planStep=…)` 执行。结果中的 `work` 来自新的头部相机画面。若返回 `readyPlan`，先检查下一块动作，再用它的步骤号单独调用 Execute。工序结束后，`work.consider` 只建议下一道工序。启用 `rsi-tools.config.work.offerFastening` 后，零件就位或工具放回时，`readyPlan.screwPickup` 可为同一零件上的空孔预检取螺丝动作。先核对孔位、上一枚螺帽和待取螺丝。每个动作块仍须单独用 Execute 批准。证据不足时刷新视图。RSI 在 `rsi-tools.config.work` 下配置通道净空、零件抬高判定高度和翻转接近角。
 
 用目标套件的 `driver` 工序搬运共用电动刀。用 `turn` 和 `rollDeg` 翻面，`wheel` 一次安装一个车轮。选 `kit:"plane"` 时，用 `wing` 对准机翼，`brace` 将两块可移动参考板叠放作倒置支撑，翻到机腹朝上后用 `gear` 从侧面安装起落架。每孔单独执行一次 `fasten`，装好当前零件再装下一个。已有直立螺丝时会直接取刀。原螺帽仍然高出且刀尖可复测时，可再预检一次压刀。比较撤刀和放刀后的 `pressReview`，翻正后检查零件是否保留。仅凭相机证据无法确认物理连接。
 
@@ -136,45 +144,49 @@ v7 玩具经验先用 `Observe(source=sensors, camera=wide_camera)` 定位两桌
 
 机器人取刀时，螺丝可能滑到起落架外。若只剩一个空孔，同时看得见旁边的竖立螺丝和另一颗压低的螺帽，重新预检 `fasten`，核对 `work.recovery` 中的待取区域和空孔位置 `openRimM`。抓起后先看清两端。若细端朝上，`orient` 会预检抬臂状态下的半圈转腕，需单独批准。下一帧要能确认细端位于夹持点下方、原孔仍然可见，才可继续插入。手动单独转腕会使原抓取测量失效。预检中止时应重新检查零件。
 
-每个 `Plan.fit` 阶段都预检基础动作。提起后，`mate` 根据中心和方向配准两对实测孔沿，`stack` 将薄板放到另一块板上。空爪时用 `lift` 提起平放零件、`roll` 翻转主体、`stand` 立起杆件。杆件横放时，`tipEnd` 填工作端从零开始的下标。执行一次通过预检的计划，再重拍检查夹持物和接收面。对于两端粗细不同的横卧短杆，`stand` 可请求 `turn_wrist.alignShaft`。预检使用规划腕角。执行时夹爪水平张开，闭爪前用 `entry_camera` 复测唯一的杆件，在 `shaftAlignments` 中报告目标偏航角。测量有歧义时停止动作块。`stand` 后用同步的头部和手部视图检查 `heldShaft`。尖端不清楚时先刷新或放回重抓，再入座或压刀。用 `seat` 对准孔沿（`rimIndex`）或圆形顶面，用 `park` 放回可见支撑点（`pointM`），用 `press` 接触直立的螺帽并撤刀。若能匹配螺帽与支撑，`pressReview` 会测量螺帽相对支撑的下降量。紧固结果仍需独立核验。直线关节可指定正数编码器容差 `toleranceM` 和到位后保持时间 `holdS`。Doro 在 `doro-tools.config.fit` 配置净空、容差、释放间隙和接触保持时间。
+每个 `Plan.fit` 阶段都预检基础动作。提起后，`mate` 根据中心和方向配准两对实测孔沿，`stack` 将薄板放到另一块板上。空爪时用 `lift` 提起平放零件、`roll` 翻转主体、`stand` 立起杆件。杆件横放时，`tipEnd` 填工作端从零开始的下标。执行一次通过预检的计划，再重拍检查夹持物和接收面。对于两端粗细不同的横卧短杆，`stand` 可请求 `turn_wrist.alignShaft`。预检使用规划腕角。执行时夹爪水平张开，闭爪前用 `entry_camera` 复测唯一的杆件，在 `shaftAlignments` 中报告目标偏航角。测量有歧义时停止动作块。`stand` 后用同步的头部和手部视图检查 `heldShaft`。尖端不清楚时先刷新或放回重抓，再入座或压刀。用 `seat` 对准孔沿（`rimIndex`）或圆形顶面，用 `park` 放回可见支撑点（`pointM`），用 `press` 接触直立的螺帽并撤刀。若能匹配螺帽与支撑，`pressReview` 会测量螺帽相对支撑的下降量。紧固结果仍需独立核验。直线关节可指定正数编码器容差 `toleranceM` 和到位后保持时间 `holdS`。RSI 在 `rsi-tools.config.fit` 配置净空、容差、释放间隙和接触保持时间。
 
 用 `Explore.approachPair` 预检两个底盘站位。`Explore.sideRoll` 根据可见两端或水平投影长轴比较握法。`Explore.rollSetup` 计算抓取前的腕角或测量夹持的杆件倾角。`Plan.alignLandmark` 预检夹持点平移。`Explore.screwEntry` 测量尖端相对可见孔沿的横向偏差、高度和杆件倾角。
 
 观察到松爪放下物体后，`Execute.releaseReview` 提示重新拍摄。若 `elapsedSinceSnapshotS` 为零，用 `refresh: true` 再拍。下次抓取前，在 `Observe` 中指定 `source: state`、最近的 `releaseStep` 和匹配的 `placed` 检查。撤臂后仍可引用该释放步骤。确认释放需要知道目标身份，并在后续画面中同时看到物体和接收面。
 
-Steward-bot 操作带同尺度方形参考图的桌面拼图时，用 `Explore.printGrid` 指定每边片数和成品边长（米）。Doro 保存实拍盒盖，在四个方向比较拼片的 RGB-D 采样，报告可见印面、存在歧义的匹配和位置误差。得到桌面测量值后，`Plan.transfer.operation` 可选 `uncover`（开盖）、`decant`（倾倒）或 `next`（下一块）。Plan 逐项预检基础动作，`Execute.planStep` 执行一次已预检的工作块。抓空时在搬运前停下，松爪后由 `Reflect` 重新测量拼面。动作失败时先 Reflect，连续两个计划不可行时先 Explore，放置结果不确定时换视角复查。印面配准需要默认的 Phase 1 动作后相机快照。试提时先测量盒沿是否升高，确认后再倾倒；盒沿留在原位则先移开误夹的拼片。放置或翻面核验通过后，给 Reflect 传入 `prepareNext: true` 可预检下一块，将基础动作放入 `readyPlan`。用 `Execute(planStep=readyPlan.step)` 执行这次预检；实拍确认整盘对齐后，Reflect 建议 Exit。用 `--doro-experience config/experience/图案拼片配准与转移/experience.txt` 加载这套经验。DeepSeek 返回的工具参数 JSON 无法解析时，控制器会在动作下发前重试，并计入本轮调用预算。
+Steward-bot 操作带同尺度方形参考图的桌面拼图时，用 `Explore.printGrid` 指定每边片数和成品边长（米）。RSI 保存实拍盒盖，在四个方向比较拼片的 RGB-D 采样，报告可见印面、存在歧义的匹配和位置误差。得到桌面测量值后，`Plan.transfer.operation` 可选 `uncover`（开盖）、`decant`（倾倒）或 `next`（下一块）。Plan 逐项预检基础动作，`Execute.planStep` 执行一次已预检的工作块。抓空时在搬运前停下，松爪后由 `Reflect` 重新测量拼面。动作失败时先 Reflect，连续两个计划不可行时先 Explore，放置结果不确定时换视角复查。印面配准需要默认的 Phase 1 动作后相机快照。试提时先测量盒沿是否升高，确认后再倾倒；盒沿留在原位则先移开误夹的拼片。放置或翻面核验通过后，给 Reflect 传入 `prepareNext: true` 可预检下一块，将基础动作放入 `readyPlan`。用 `Execute(planStep=readyPlan.step)` 执行这次预检；实拍确认整盘对齐后，Reflect 建议 Exit。用 `--rsi-experience config/experience/图案拼片配准与转移/experience.txt` 加载这套经验。DeepSeek 返回的工具参数 JSON 无法解析时，控制器会在动作下发前重试，并计入本轮调用预算。
 
-加载 Doro 场景会在新的仿真时钟上启动新的 Ego Runtime，即使机器人本体相同。Doro 在每局开始时，以及每次已执行的动作结束时，用每台常规相机各拍一帧 RGB-D。动作失败或中止也会拍摄，Execute 等待采样结束再返回。请求快照中尚未采集的按需视图时，系统会同时拍摄该视图和常规视图。只有常规视图参与房间内的物体追踪。Observe 和 Plan 复用最近的画面，里程计、关节和夹爪反馈持续更新。采样失败时，可用 `Observe(source=sensors)` 重试。需要连续采样时，启动 `steward up` 加上 `--doro-continuous-cameras`。
+加载 RSI 场景会在新的仿真时钟上启动新的 Ego Runtime，即使机器人本体相同。RSI 在每局开始时，以及每次已执行的动作结束时，用每台常规相机各拍一帧 RGB-D。动作失败或中止也会拍摄，Execute 等待采样结束再返回。RoboCasa v11 在任务已成功时跳过最后一次拍摄。请求快照中尚未采集的按需视图时，系统会同时拍摄该视图和常规视图。只有常规视图参与房间内的物体追踪。Observe 和 Plan 复用最近的画面，里程计、关节和夹爪反馈持续更新。采样失败时，可用 `Observe(source=sensors)` 重试。需要连续采样时，启动 `steward up` 加上 `--rsi-continuous-cameras`。
 
-用 `Observe({"source":"sensors","camera":"head_camera"})` 选择本体提供的相机，可同时核对画面、候选类别、置信度和可见尺寸。支持图像的模型通过会话附件接收画面。检查依据目标轨迹的观测时间和配置项 `maxObservationAgeS` 判断视觉证据是否仍然有效。
+RSI v11 一次 Observe 可读取多个视角。例如在 RoboTwin 上调用 `Observe({"source":"sensors","cameras":["head_camera","left_camera","right_camera"],"includeState":true})` 只占一次模型调用。请从当前本体提供的相机中选择，名称不能重复，`camera` 和 `cameras` 二选一。使用数组时，`views` 按请求顺序返回各视角的时间戳和局部物体 ID，视觉模型按相同顺序收到图片。RoboCasa 共享同一快照，每次请求最多刷新一次。RoboTwin 先读取所选画面，再一起分割。可选的 `state` 包含带独立时间戳的实时 `bodyFeedback`。需要核验结果时使用 `source="state"`。回放和训练导出按视角对应原图、深度图与掩码，并保留每次请求实际发送的图片。
 
-设置 `STEWARD_ASSEMBLY_PROFILE=toy` 时，Doro 每轮任务默认最多调用模型 300 次，其他配置默认 100 次。启动时可用 `--doro-max-model-calls N` 或 `DORO_MAX_MODEL_CALLS` 设置默认值。在控制台发送任务前填写「本轮调用上限」，或在 `POST /console/chat` 中传入正整数 `maxModelCalls`，即可单独设置这一轮。任务受理时固定上限，Memory 显示已用次数和剩余次数。每次请求都计数，包括失败的尝试。玩具配置允许 DeepSeek 单次请求在总预算内最多重试八次。若最后一次请求失败并耗尽预算，Memory 记录 `model_call_limit`，同时保留请求错误。用 `--doro-experience FILE` 加载 Verifier 提炼的只读经验。任务轨迹（Memory）保存在 Doro 主目录的 `doro-memory/` 下，Plan、Explore 和 Reflect 均可读取 Verifier 经验。Reflect 默认读取最近一次 Execute 的结果，也可用 `memoryStep` 指定 Execute 步骤，并将反思写入 Memory。批处理报告的 `doroOutcome` 记录轨迹路径、调用次数和退出原因。模型主动结束时标记为 `completed` 或 `gave_up`，达到上限时由 Harness 标记为 `model_call_limit`。World 独立评估任务结果。
+用 `Observe({"source":"sensors","camera":"head_camera"})` 选择本体提供的相机，可核对同一曝光的图像和物体。每个 `objects` 条目关联 `category`、融合置信度 `confidence`、可选分割分数 `semantic`、`centerM`、`sizeM`、`yawDeg`、`topM` 和局部表面特征。使用坐标前检查 `frame`。每个 `id` 只在当前相机本次曝光中有效。非空 `maskId` 对应 `ego_mask` 中的实例。不指定相机时，按物体的 `camera` 从 `views` 读取时间和坐标系。支持图像的模型通过会话附件接收画面。检查依据目标轨迹的观测时间和配置项 `maxObservationAgeS` 判断视觉证据是否仍然有效。
 
-在 Doro 模式下，使用 **Experience** 面板的「后续任务使用」下拉框选择并预览经验。「跟随最新迭代」在最高编号的发布版和已保存的候选经验中按保存时间选择，选项中显示实际采用的名称。启动时若指定了经验文件，控制台会先使用它，仍可切换为跟随迭代。也可固定使用某个发布版或具名候选。将候选经验文本文件放在 Doro 主目录的 `doro-experience/candidates/` 下即可供选择。每轮任务使用受理时确定的经验正文。**Memory** 显示当前指令、本任务采用的经验，以及逐步写入的决策、观测、动作结果和反思。展开记录即可查看内容。开始新任务、新会话或新仿真局时，Memory 面板重置，旧轨迹继续保存在 `doro-memory/`。
+RSI 原生模式的所有配置（包括 `STEWARD_ASSEMBLY_PROFILE=toy`）每轮任务默认最多调用模型 100 次。启动时可用 `--rsi-max-model-calls N` 或 `RSI_MAX_MODEL_CALLS` 设置默认值。在控制台发送任务前填写「本轮调用上限」，或在 `POST /console/chat` 中传入正整数 `maxModelCalls`，即可单独设置这一轮。任务受理时固定上限，Memory 显示已用次数和剩余次数。每次请求都计数，包括失败的尝试。玩具配置允许 DeepSeek 单次请求在总预算内最多重试八次。RSI 将最后一次调用留给 `Exit`，重试占用最后一次调用时也一样。上限为 1 时直接退出。除 RSI v11 已收到 RoboTwin 或 RoboCasa 成功判定的情况外，预算内最后一次请求只提供 `Exit`，要求填写 `reason=model_call_limit`，并用中文在 `summary` 中说明预算已达上限、已执行的操作、已核实的结果和未完成项。RSI 会拦截其他工具。若模型未返回有效总结，Memory 会记录预算耗尽和最近一次可用的工具反馈状态。请求错误仍会显示。用 `--rsi-experience FILE` 加载 Verifier 提炼的只读经验。任务轨迹（Memory）保存在 RSI 主目录的 `rsi-memory/` 下，Plan、Explore 和 Reflect 均可读取 Verifier 经验。Reflect 默认读取最近一次 Execute 的结果，也可用 `memoryStep` 指定 Execute 步骤，并将反思写入 Memory。批处理报告的 `rsiOutcome` 记录轨迹路径、调用次数和退出原因。提前调用 `Exit` 时仍可填写 `completed` 或 `gave_up`。World 独立评估任务结果。
 
-HTTP 客户端可向 `POST /wca/episode` 发送 `{"action":"load","scenario":"test-size-select","controller":"doro-bot"}` 切换到 Doro。用 `GET /console/state` 读取实际的 `controller` 和 `phase.level`。向 `POST /console/chat` 发送 `{"agent":"robot","controller":"doro-bot","message":"…"}` 可下达任务，向 `POST /console/chat/stop` 发送相同的 agent 和 controller 可停止任务。控制器已切换时，旧请求返回 HTTP 409。
+在 RSI 模式下，使用 **Experience** 面板的「后续任务使用」下拉框选择并预览经验。「跟随最新迭代」在最高编号的发布版和已保存的候选经验中按保存时间选择，选项中显示实际采用的名称。启动时若指定了经验文件，控制台会先使用它，仍可切换为跟随迭代。也可固定使用某个发布版或具名候选。将候选经验文本文件放在 RSI 主目录的 `rsi-experience/candidates/` 下即可供选择。每轮任务使用受理时确定的经验正文。**Memory** 显示当前指令、本任务采用的经验，以及逐步写入的决策、观测、动作结果和反思。展开记录即可查看内容。开始新任务、新会话或新仿真局时，Memory 面板重置，旧轨迹继续保存在 `rsi-memory/`。
+
+HTTP 客户端可向 `POST /wca/episode` 发送 `{"action":"load","scenario":"test-size-select","controller":"rsi"}` 切换到 RSI。用 `GET /console/state` 读取实际的 `controller` 和 `phase.level`。向 `POST /console/chat` 发送 `{"agent":"robot","controller":"rsi","message":"…"}` 可下达任务，向 `POST /console/chat/stop` 发送相同的 agent 和 controller 可停止任务。控制器已切换时，旧请求返回 HTTP 409。
 
 在机器人对话框下方选择**模型**和该模型支持的**思考强度**。**DeepSeek** 分组提供能读取相机图像的 **DeepSeek-V4.1-Flash**（`deepseek-flash`）和使用文本观测的 **DeepSeek-V4-Pro**（`deepseek-v4-pro`）。两者均使用 DeepSeek Messages API，思考强度可选关闭、低、高（默认）和最高。使用兼容 Messages 的网关时可设置 `DEEPSEEK_BASE_URL`，默认地址为 `https://api.deepseek.com/anthropic`。**Google Gemini** 分组列出支持函数调用的型号，包括 Gemini 4 和 Robotics ER 2 Preview。模型的实际访问权限取决于 Google 项目。每条消息按界面上的设置继续当前对话，浏览器记住模型及其上次选择的强度。HTTP 客户端可随消息发送 `model` 和 `reasoningEffort`，并通过 `GET /console/chat` 的 `agents.robot.modelOptions` 查看选项。参见 [OpenAI 模型目录](https://developers.openai.com/api/docs/models)和 [Google Gemini 模型目录](https://ai.google.dev/gemini-api/docs/models)。
 
-### Doro RSI
+### 策略迭代
+
+使用 `round --scenario NAME` 对照策略版本，使用 `review FILE.json` 从历史评分中提炼经验。省略场景时，`round` 运行配置中的批次。向 `review` 传入评分目录可分析各阶段的通过率。
 
 在内层 `steward/` 目录用 Steward 的 Python 环境运行策略对照评测。
 
 ```sh
-PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-round --scenario test-size-select --seeds 17 23
+PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi round --scenario test-size-select --seeds 17 23
 ```
 
-基线策略在新的 Phase 1 仿真局中运行。Verifier 读取任务要求、Memory 中的决策和反馈，以及 World 的评分结果，分别写出候选策略（`v1.txt`）和可迁移的经验（`v1.experience.txt`）。候选版本在每局中读取同一份策略和经验，单独记录新的 Memory。可用 `--policy FILE` 和 `--experience FILE` 在其他场景复用任一版本。两个角色均使用所选模型及其提供方的密钥。选择 Gemini 时，文本 Verifier 调用 Google 在 `<DORO_GEMINI_BASE_URL>/openai` 下提供的 Chat Completions 接口。评测需要有评分器的场景和大于零的每局墙钟时限 `--timeout-s`。
+基线策略在新的 Phase 1 仿真局中运行。Verifier 读取任务要求、Memory 中的决策和反馈，以及 World 的评分结果，分别写出候选策略（`v1.txt`）和可迁移的经验（`v1.experience.txt`）。候选版本在每局中读取同一份策略和经验，单独记录新的 Memory。可用 `--policy FILE` 和 `--experience FILE` 在其他场景复用任一版本。两个角色均使用所选模型及其提供方的密钥。选择 Gemini 时，文本 Verifier 调用 Google 在 `<RSI_GEMINI_BASE_URL>/openai` 下提供的 Chat Completions 接口。评测需要有评分器的场景和大于零的每局墙钟时限 `--timeout-s`。
 
-跨本体迭代时，在 `doro-round` 命令中加上 `--bodies steward-bot cobot-magic --max-model-calls 200`。基线和候选均使用 v9 Harness。Verifier 汇总各本体、各种子的基线结果，修订一份共享策略和经验，目标是提高通过率最低的本体的 World 通过率。`crossBody` 记录修订前后的最低通过率，并列出由通过变为失败的种子。所有局都在预算内通过后，候选经验才进入控制台。未通过的候选保留在迭代目录内。若 World 只判定终局排列，需另行核对指令要求的中间动作。
+跨本体迭代时，在 `round --scenario test-size-select` 命令中加上 `--bodies steward-bot cobot-magic --max-model-calls 200`。基线和候选均使用 v9 Harness。Verifier 汇总各本体、各种子的基线结果，修订一份共享策略和经验，目标是提高通过率最低的本体的 World 通过率。`crossBody` 记录修订前后的最低通过率，并列出由通过变为失败的种子。所有局都在预算内通过后，候选经验才进入控制台。未通过的候选保留在迭代目录内。若 World 只判定终局排列，需另行核对指令要求的中间动作。
 
-终端输出的 `comparison.json` 记录模型、策略哈希、逐种子判定及配对差值。每局目录单独保存世界评分 `episode.json`、控制台工具结果、Harness 会话和进程日志。运行被中断或失败时，部分结果保留在 `var/doro-rounds/` 或 `--output` 指定的目录。若 Memory 只保留工具结果的截断预览，Verifier 会在 `omittedFeedbackSteps` 中列出缺失的动作或观测步骤，不采信其中的测量值。
+终端输出的 `comparison.json` 记录模型、策略哈希、逐种子判定及配对差值。每局目录单独保存世界评分 `episode.json`、控制台工具结果、Harness 会话和进程日志。运行被中断或失败时，部分结果保留在 `var/rsi-rounds/` 或 `--output` 指定的目录。若 Memory 只保留工具结果的截断预览，Verifier 会在 `omittedFeedbackSteps` 中列出缺失的动作或观测步骤，不采信其中的测量值。
 
-在有评分器的场景中，控制台每完成一轮，就将 World 评分保存到 `doro-verdicts/`，文件主名与本轮 Memory 相同。评分记录用户提交的指令（`task`）、场景预设指令（`scenarioTask`），以及本轮受理和结束时各项场景检查的结果。Verifier 在复盘时读取评分文件，机器人在执行时使用自身的传感器和工具反馈。批处理评分还会等待场景规定的稳定时间。控制台分别列出目标、里程碑和保护约束。可运行 `PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-review FILE [FILE ...]` 从已存档评估提炼候选经验，用 `--experience FILE` 指定要修订的旧经验。复盘或 `doro-round` 完成后，新经验会作为具名候选保存到所选的 Doro 主目录（`--harness`，默认 `var/dsh/doro-bot`）。下一次迭代从最新经验开始，也可用 `--experience FILE` 指定起点。用 `doro-review FILE --publish-home var/dsh/doro-bot` 可生成带编号的发布版。指定 `--doro-experience FILE` 或 `DORO_EXPERIENCE_FILE` 可在评测中使用固定来源。
+在有评分器的场景中，控制台每完成一轮，就将 World 评分保存到 `rsi-verdicts/`，文件主名与本轮 Memory 相同。评分记录用户提交的指令（`task`）、场景预设指令（`scenarioTask`），以及本轮受理和结束时各项场景检查的结果。Verifier 在复盘时读取评分文件，机器人在执行时使用自身的传感器和工具反馈。批处理评分还会等待场景规定的稳定时间。控制台分别列出目标、里程碑和保护约束。可运行 `PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi review FILE [FILE ...]` 从已存档评估提炼候选经验，用 `--experience FILE` 指定要修订的旧经验。复盘或 `round` 完成后，新经验会作为具名候选保存到所选的 RSI 主目录（`--harness`，默认 `var/dsh/rsi`）。下一次迭代从最新经验开始，也可用 `--experience FILE` 指定起点。用 `review FILE --publish-home var/dsh/rsi` 可生成带编号的发布版。指定 `--rsi-experience FILE` 或 `RSI_EXPERIENCE_FILE` 可在评测中使用固定来源。
 
 回放时，Verifier 根据最近一次通过的 Plan 或后续的 `readyPlan` 解析 `Execute.planStep`。`readyPlan` 可以来自 Reflect 或执行成功的 Execute。Verifier 只计入报告已完成的动作，统计无法解析的动作块并保留夹爪采样。对于 Execute 提出的后续方案，`progress.executionContinuations` 分别统计提议数和后续确认沿用且至少完成一个匹配动作的次数。后者包含失败前已完成的部分动作。玩具评测结果所在目录若包含 `world_initial.json`、`world_state.json` 和 `world/scenarios/toy-assembly.json`，Verifier 还会读取初末支撑与逐孔测量，分别报告 6 毫米对准、符合套件要求的螺丝连接和场景原始评分。对于相对位姿目标，`assemblySnapshots.poseGoal` 会给出实体总数和按约束关系划分的各组大小。若最大组小于实体总数，即使所有位姿检查都通过，场景仍无法判定完成。每套玩具还记录主体倾角、主体是否直接接触桌面，以及哪些已连接零件接触桌面。散放在桌上的零件不计入成品支撑。若记录的模型调用次数为正，`progress.assemblyEfficiency` 会按套件计算连接孔数净变化，并报告每 100 次调用的净增量，调用次数包含重试。对齐在 6 毫米内的连接另计。
 
-用 `PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-compare --baseline-steward OLD_STEWARD --experience FILE --model MODEL` 交叉对照两个已安装的 Harness 版本和两份 Experience，固定策略、模型、种子和调用上限。每套安装都需要独立的 Doro 工具包。默认场景包括同色碗大小选择、搬运马克杯、观察并报告碗的位置。报告任务按 World 坐标核对答案，容差为 0.10 米。`comparison.json` 逐局记录各项目标判定及观测确认的操作阶段。
+用 `PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi compare --baseline-steward OLD_STEWARD --experience FILE --model MODEL` 交叉对照两个已安装的 Harness 版本和两份 Experience，固定策略、模型、种子和调用上限。每套安装都需要独立的 RSI 工具包。默认场景包括同色碗大小选择、搬运马克杯、观察并报告碗的位置。报告任务按 World 坐标核对答案，容差为 0.10 米。`comparison.json` 逐局记录各项目标判定及观测确认的操作阶段。
 
 ## 外部 benchmark 场景
 
@@ -189,6 +201,14 @@ Universal Ego 为实时感知预留 10.5 秒。`/ego/observe` 或 `/ego/candidat
 要跨集合选场景，切换到**按场景和任务**。表格按 6 类环境和 13 类主任务统计 4,054 个场景实例。切换到任务模板计数后，同一任务的光照、相机视角等变体合并统计，全表共有 674 个不同模板。点击环境与主任务交叉处的数字，再选择任务模板和场景实例。
 
 两种方式共用加载和运行按钮，均保留各集合原有的分集和场景 ID。每个分集的 ID 从 0 开始。任务描述跟随选择变化，只有选中的场景与当前加载的 World 一致时才显示目标进度。**Steward（内置）** 将所选场景加载到当前 World。外部场景独立运行，点击**场景自检**可在不调用模型的情况下检查场景，点击**运行任务**并确认后用 robot-1 执行一次。
+
+在 Linux 上，先在适配器的 Python 环境中安装 [CALVIN 依赖](benchmarks/robot_ports/setup.md)。使用自动下载的场景时，请安装到运行 Steward 的 Python 环境中。选择 **calvin**、数据集划分和场景 ID，点击**启动预览**即可查看工作台和夹爪的初始画面。预览停在第 0 步，不调用模型，也不计入评测。预览其他场景、自检或运行任务前，请先点击**停止预览**。
+
+在 Linux 上选择 **maniskill3**（v1 目录也可选择 **maniskill2**）、数据集划分和场景 ID，点击**启动预览**。已发布的 Panda 场景使用所选环境和随机种子。ManiSkill 2 显示工作台和夹爪相机，ManiSkill 3 显示工作台相机。自动下载的场景在首次预览时渲染并缓存第 0 步的画面，不调用模型，也不执行评测。切换场景或自检前，请先停止预览。自动下载资源时，可将 `STEWARD_MANISKILL2_PYTHON` 和 `STEWARD_MANISKILL3_PYTHON` 分别设为两个支持 Vulkan 的独立 [SAPIEN 环境](benchmarks/robot_ports/setup.md)中 Python 解释器的绝对路径。未设置的版本默认使用运行 Steward 的 Python。本地安装使用场景清单中指定的解释器。
+
+ManiSkill 2 和 3 都可以直接进入 **RUA 模式**或 **Agent 模式**，也可以从预览进入。仿真就绪后，RUA 模式支持选择目标步幅，点击按钮升降、伸缩、左右摆臂、转动手腕或开合夹爪。每次点动推进一个控制步，夹爪开合可能占用多步。实际位置和步数以面板读数为准。
+
+**Agent 模式**打开 robot-1 对话框，需要配置 Ego。输入消息，或用**填入场景任务**和**观察场景**起草消息。只有点击**发送**或按 Enter 才会调用模型，Shift + Enter 换行。可以在同一会话继续追问，点击**停止**中断本轮，或在空闲时点击**新会话**清空对话。相机未提供实例掩码时，Ego 会在本地根据深度图划分物体区域。切回 **RUA 模式**会结束当前对话，等待 Agent 停止后即可从当前位置继续手动控制。两种模式共用同一场景和剩余步数，交互操作不计入独立评测。点击**结束场景**释放仿真器。
 
 Windows 用户请参照[本机 benchmark 安装](#windows)。MetaWorld 预览支持四个视角，显示场景和夹爪图像以及 MuJoCo 匿名实例掩码。其他原生仿真器提供各自的相机列表。配置 robot-1 的 Ego profile 后，点击**运行任务**可以启动新任务或接管当前预览。控制台显示机器人只读对话、计划、事件和适配器评分。选择 Steward 可返回内置 World 控制台。
 
@@ -210,7 +230,7 @@ steward up --scenario bench:libero --bench-set task-id=2 --bench-set init=0
 steward up --scenario bench:libero --bench-mode ego --api-port 0 --segmentation-config ''
 ```
 
-轨迹保存默认关闭。Linux 下，所有已划分的 benchmark 均可录制，包括 Steward 内置任务。需要 FFmpeg 和 ffprobe。在控制台勾选**保存成功轨迹**并运行任务，或在指定 `--split` 的 `--bench-mode agent` 命令中加入 `--save-trajectory`。用 `--index` 选一项，用 `--all` 运行该划分中支持 agent 的任务。ManiSkill2 使用 `--split-version v1`。未划分场景、预览和自检不录制。
+轨迹保存默认关闭。Linux 下，所有已划分的 benchmark 均可录制，包括 Steward 内置任务。保存需要 FFmpeg，离线检查视频时使用 ffprobe。在控制台勾选**保存成功轨迹**并运行任务，或在指定 `--split` 的 `--bench-mode agent` 命令中加入 `--save-trajectory`。用 `--index` 选一项，用 `--all` 运行该划分中支持 agent 的任务。ManiSkill2 使用 `--split-version v1`。未划分场景、预览和自检不录制。
 
 ALOHA 只提供机器人端口。勾选保存后点击**启动端口录制**，或使用 `--bench-mode serve`。将外部控制器连接到显示的本机地址。达到成功条件或步数上限后，录制自动结束。端口没有模型工具事件，`tool_calls.jsonl` 为空。
 
@@ -221,17 +241,31 @@ steward up --scenario bench:aloha --split test --index 0 --bench-mode serve --sa
 
 若还需要失败轨迹，可再勾选**同时保存失败轨迹**，或在 `--save-trajectory` 后加上 `--save-failed-trajectory`。该选项默认关闭。只有经过官方评分、至少执行一个控制步且校验通过的回合才会入库。手动停止和运行异常的回合不入库。保存失败轨迹后，任务判定仍为 `incomplete`，命令返回非零退出码。索引与元信息均记录 `success=false`，元信息中 `success_step=null`。`result.json` 分别记录任务结果和 `trajectory` 保存状态。导出失败时命令也返回非零退出码。
 
-默认写入仓库根目录下的 `trajectory_dataset/<benchmark>_<split>/<任务名>/YYYYMMDD-HHMM_<id>/`，用 `--trajectory-root PATH` 更改位置。时间为入库时的北京时间，精确到分钟。每个回合包含每台相机的独立 MP4、`trajectory.npz`、`metadata.json`、`annotations.json` 和 `tool_calls.jsonl`。元信息的 `annotation_method` 区分已确认的 Doro 动作序列和按实际指令推断的分段。用 `python -m steward.trajectory.dataset select --after 0` 读取索引，用 `python -m steward.trajectory.dataset verify` 校验数据集。
+默认写入仓库根目录下的 `trajectory_dataset/<benchmark>_<split>/<任务名>/YYYYMMDD-HHMM_<id>/`，用 `--trajectory-root PATH` 更改位置。时间为入库时的北京时间，精确到分钟。每个回合包含每台相机的独立 MP4、`trajectory.npz`、`metadata.json`、`annotations.json` 和 `tool_calls.jsonl`。元信息的 `annotation_method` 区分已确认的 RSI 动作序列和按实际指令推断的分段。用 `python -m steward.trajectory.dataset select --after 0` 读取索引，用 `python -m steward.trajectory.dataset verify` 校验数据集。
 
-Doro 录制在每个回合的 `conversation.json` 中保存 `messages` 数组，包含机器人系统提示、用户输入、助手文字和工具调用，以及含报错的工具反馈。文本对话不含图像字节、隐藏推理、本地运行环境信息，以及系统提示末尾关于命令行、后台任务、目标管理和工作流的通用说明。各划分在 `<benchmark>_<split>/tools.json` 中共享函数定义。录制和导入遇到定义冲突时会报错。使用不同工具集时请指定另一个数据集根目录。
+RSI 在每个回合的 `conversation.json` 中只保存 `messages` 和初始工具定义 `tools`。助手消息保留 DeepSeek 可见的 `text` 和 `tool_use` 块顺序。`input` 直接写入原始参数 JSON，保留空白、转义和数字写法。用 `tool_use_id` 将用户消息中的 `tool_result` 与调用关联。导出省略隐藏推理、私有运行信息、凭据和系统提示末尾的 Harness 通用说明。旧版函数调用记录仍使用划分目录下的 `tools.json`。
 
-导入归档或补录对话时，用 `--doro-runs` 指定包含 `<run>/doro-bot` 的原始划分目录。
+用于生成可见回复的图片在对应的工具返回中以 `type=image` 和相对于回合目录的 `path` 引用一次。后续请求可能复用或移除图片。还原单次请求时，读取 `observations/requests.jsonl` 中的 `inputs`，再根据可选的 `available_tools` 和 `tool_overrides` 调整初始工具定义。使用 `observation_id` 关联图像、深度和掩码。新回合省略文件校验和、附件 ID 和分割缓存键。
 
-运行 `python -m steward.trajectory.dataset select --sft`，按 JSONL 格式导出训练集中有对话的成功回合，每行一条样本。导出器自动加载共享工具定义 `tools`，并保留截至最后一次助手回复的 `messages`。末尾的工具反馈保留在回合文件中。监督微调时，对助手文字和工具调用计算损失。
+启用 `--save-trajectory` 后，RSI 在每个回合的 `observations/` 下保存相机工具观测。`index.jsonl` 按工具调用 ID 关联实际返回的 JPEG、同一曝光的毫米深度和实例掩码。LIBERO v10 也将相机原始帧送入同一套 SAM3 分割流程。SAM 掩码保留深度处理前的分割，Ego 掩码包含深度处理结果。SAM 并发写缓存时各用独立的临时文件，回合内保留掩码副本。空掩码有效。若从文件和工具反馈恢复观测时缺少缓存标志，`cache_status=unrecorded` 表示缓存状态未知。工具报错保留在 `tool_calls.jsonl`。`requests.jsonl` 逐次记录模型请求和重试。DeepSeek 图像列表取自序列化后的请求，无法证明服务端逐图解码。运行 `python -m steward.trajectory.dataset select --multimodal-sft`，可从具有上述记录的成功训练回合中按可训练的助手决策逐条导出。顶层 `observations` 列出各输入图及其原始 JPEG、深度、掩码相对于数据集根目录的路径。训练模板只读取 `messages` 和 `tools`，仅对 `target_message` 指向的最后一条消息计算损失。使用非官方评测流程的 RoboTwin v2 训练示范保留 `official_comparable=false`。
 
-逐行读取 `manifest.jsonl`，用根目录和相对路径 `path` 定位回合。记下最后的 `ordinal`，下次用 `select --after` 增量读取。用 `allow_pickle=False` 加载 `trajectory.npz`。T 个动作对应每台相机的 T + 1 帧。`annotations.json` 中的区间 `[a, b)` 覆盖 `action[a:b]` 和第 a 至 b 帧。`tool_events.row` 是 `tool_calls.jsonl` 从 0 开始的行号。
+轨迹导出保留指令原文，与对话匹配时忽略首尾空白。Execute 缺少时间戳时，实时录制根据实际命令标注。DeepSeek 记录保留被拒绝的调用和末尾未收到反馈的调用，两者均不作为训练目标。
 
-实时录制在 `metadata.json` 中记录动作维度 `action_dim`、状态列 `state_columns` 和初态来源 `initial_state_source`。同分辨率相机按 `cameras` 顺序写入 `depth_mm` 的第二维。分辨率不同时，按 `depth_keys` 找到每路相机的毫米深度数组。RoboTwin 每次接受动作时记录一帧，Steward 内置任务在仿真推进后采样执行器控制量。这两种轨迹的帧间隔可变，按 `time_s` 对齐，视频采用平均帧率，`evaluator_steps` 单独记录评测步数。
+按批次日期保存的 RSI 数据使用 `MM_DD_rsiV<版本>_<benchmark>_<train|val>/<任务名>/<id>/`。日期取自本轮采集配置，跨天仍归入同一批。回合保留原有的 `saved_at`。实时保存复用已有图像引用，仅在模型输入重新编码时另存文件。保存时更新清单，不遍历历史回合、回读视频或计算文件散列。离线 `verify` 仍可检查旧记录已有的散列。LIBERO 的 `masks_from_depth` 从深度图生成匿名掩码，`sam_used=false`。若 MuJoCo 报告数值异常且时钟回退，`sim_time_s` 保留原始时钟，`time_s` 按控制步计时。元数据记录 `simulator_instability` 和 `training_eligible=false`，SFT 导出跳过该回合。
+
+导入归档或补录对话时，用 `--rsi-runs` 指定包含 `<run>/rsi` 的原始划分目录。
+
+运行 `python -m steward.trajectory.dataset select --sft` 导出纯文本 JSONL。DeepSeek 数据每行对应成功训练回合中的一个监督目标。工具报错、一次调用多个工具和选择当步不可用工具的回复只保留在后续上下文。每行仅监督最后一条回复。读取单回合时，将 `conversation.json` 的路径传给 `steward.trajectory.deepseek.samples`。默认使用记录的图像输入，传入 `multimodal=False` 可读取纯文本。旧版函数调用格式仍按回合逐行导出。
+
+每个数据集根目录首次运行 `python -m steward.trajectory.dataset browse` 后，即可用浏览器打开 `trajectory_dataset/index.html`。自定义目录使用 `python -m steward.trajectory.dataset --root PATH browse`，入口为 `PATH/index.html`。请保留录制文件旁的隐藏目录 `.browser/`，其中包含对话与评测结果的本地副本。新回合实时入库后，刷新页面即可查看。浏览器按观测关联图片、掩码和模型请求。「完整对话」展示原生可见回复、各步可用工具和监督标记。缺少日志时，无法确认模型是否收到图像。页面更新失败不影响已入库轨迹。运行 `browse` 可按清单重建页面，运行 `index` 可重新扫描导入的回合目录并更新已启用的浏览器。
+
+逐行读取 `manifest.jsonl`，用根目录和相对路径 `path` 定位回合。记下最后的 `ordinal`，下次用 `select --after` 增量读取。用 `allow_pickle=False` 加载 `trajectory.npz`。T 个动作对应 `time_s` 上的 T + 1 组状态和深度样本。`annotations.json` 中的区间 `[a, b)` 覆盖 `action[a:b]` 和第 a 至 b 帧。`tool_events.row` 是 `tool_calls.jsonl` 从 0 开始的行号。
+
+实时录制在 `metadata.json` 中记录动作维度 `action_dim`、状态列 `state_columns` 和初态来源 `initial_state_source`。同分辨率相机按 `cameras` 顺序写入 `depth_mm` 的第二维。分辨率不同时，按 `depth_keys` 找到每路相机的毫米深度数组。RoboTwin 每次接受动作时记录一帧，Steward 内置任务在仿真推进后采样执行器控制量。这两种轨迹的帧间隔可变，`evaluator_steps` 单独记录评测步数。
+
+RoboTwin、SimplerEnv 和内置任务在运动过程中以 20 FPS 录制所有视角，并保留最终姿态。元数据中的 `video_frames` 和 `video_fps` 表示 MP4 帧数和帧率。用 `trajectory.npz` 中的 `video_time_s` 按仿真时间与控制和工具事件的 `time_s` 对齐。没有这些字段时，每个控制样本对应一帧录像，播放帧率为 `control_freq`，旧版变步长录像使用平均帧率。
+
+新接入的端口若控制间隔超过 100 毫秒，需实现 `subscribe_video_steps(callback)`。每个物理步以控制记录的仿真时钟调用 `callback(simulation_time_s, render)`。录制器仅在需要采样时调用 `render()`。该函数返回相机 ID 到实时 RGB 数组的映射，无需触发 Agent 观测或推进物理仿真。没有独立视频时钟且采样间隔超过 100 毫秒时，实时导出会报错。
 
 `--split train|validation|test` 在已发布的目录中默认使用 [v2.1 清单](src/steward/benchmark-splits.v2.1.json)。挂载目录已有官方 v2 清单时，Steward 直接读取随包提供的 v2.1，不改写挂载目录。自定义 v2 和只有 v1 的目录沿用原划分。复现旧实验时，在 `benchmark list` 和 `up` 中都指定原来的 `--split-version v1` 或 `--split-version v2`。复用从零开始的 `index` 前请核对 `manifestSha256`。
 
@@ -394,7 +428,7 @@ echo 'DEEPSEEK_API_KEY=sk-...' > .env     # 已被 Git 忽略，运行脚本自�
 .venv/bin/steward services                # 检查远程感知服务（SAM 3.1、NovelAnything、NVS、SLARM）是否可达
 ```
 
-如需录制 Ego 或 Doro 决策，在启动前将 `STEWARD_DECISION_TRACE_DIR` 设为私有目录的绝对路径。未设置时关闭录制。每个会话新建一个目录。`run.jsonl` 的可选标签来自 `STEWARD_CODE_VERSION`、`STEWARD_POLICY_VERSION`、`STEWARD_EXPERIENCE_VERSION` 和 `STEWARD_PERCEPTION_MODE`，未设置时记为 null。
+如需录制 两种模式下的 RSI 决策，在启动前将 `STEWARD_DECISION_TRACE_DIR` 设为私有目录的绝对路径。未设置时关闭录制。每个会话新建一个目录。`run.jsonl` 的可选标签来自 `STEWARD_CODE_VERSION`、`STEWARD_POLICY_VERSION`、`STEWARD_EXPERIENCE_VERSION` 和 `STEWARD_PERCEPTION_MODE`，未设置时记为 null。
 
 按 turn、step、attempt 关联 `requests.jsonl` 和 `responses.jsonl`。读取独立系统提示时，也要按顺序保留消息中的系统提示。图片块按输入顺序引用 `images/<sha256>`。在 `tools.jsonl` 中按调用 ID 配对调用和结果，按父调用 ID 关联嵌套调用。排除标记为不完整的请求、未配对的尝试和缺少 `turns.jsonl` 结束记录的轮次。
 

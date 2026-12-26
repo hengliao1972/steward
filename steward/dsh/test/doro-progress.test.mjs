@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { createProgress } from '../packages/dsh-bundle-doro/progress.js'
-import { actionFields, buildDecisions } from '../packages/dsh-bundle-doro/decisions.js'
+import { createProgress } from '../packages/dsh-bundle-rsi/progress.js'
+import { actionFields, buildDecisions } from '../packages/dsh-bundle-rsi/decisions.js'
 
 const pick = (x, arm = 'R') => [
   { action: 'move_tcp', arm, frame: 'base', position: [x, .1, .4], orientation: [1, 0, 0, 0] },

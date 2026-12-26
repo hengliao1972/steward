@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-alpha.2/doro-robotwin/guide.md
+/:
+  en: 2c2c6093dedd2e62
+  zh: 7634fb549f57e3d0
+/rsi-v11-becomes-the-default-for-robotwin:
+  en: 4800d3d7b7cd4946
+  zh: 46f33836dd24ddae
+/rsi-v11-becomes-the-default-for-robotwin/change:
+  en: bae7828e0e2076b0
+  zh: 74e34a5e2a2913e8
+/rsi-v11-becomes-the-default-for-robotwin/migration:
+  en: 05ec973c6c7a783d
+  zh: 169a4b37ff69e21a

@@ -2,7 +2,7 @@
   "name": "@steward/dsh-workspace",
   "private": true,
   "type": "module",
-  "description": "Steward DeepSeek Harness plugins: Ego Harness and World Harness bundles.",
+  "description": "Steward DeepSeek Harness plugins: RSI and World Harness bundles.",
   "scripts": {
     "build": "tsc -b",
     "clean": "tsc -b --clean",

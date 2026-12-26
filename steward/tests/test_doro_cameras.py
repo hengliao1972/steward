@@ -1,16 +1,20 @@
-"""Doro camera capture cadence and terminal motion observations."""
+"""RSI camera capture cadence and terminal motion observations."""
 import base64
 import io
+import json
+from functools import partial
 
 from PIL import Image
 import numpy as np
 import pytest
 
 from steward.assets.generators import steward_bot
-from steward.ego.doro_runtime import DoroEgoRuntime
+from steward.ego.rsi_runtime import RSIEgoRuntime
 from steward.ego.motion_errors import SkillFailed
-from steward.ego.runtime import RobotLink
+from steward.ego.runtime import EgoRuntime, RobotLink
+from steward.ego.segmenter import Segmenter, SegmenterError
 from steward.ego.skills import Job
+from steward.trajectory.observations import capture_frame
 from steward.world.sim import PerceptionConfig, WorldSim
 
 
@@ -33,7 +37,7 @@ def cameras(kitchen_scene, tmp_path):
             calls.append(camera)
             return sim.rgbd_snapshot(robot, camera)
 
-    runtime = DoroEgoRuntime(LocalRobot("http://unused"), steward_bot().to_dict(), out_dir=tmp_path)
+    runtime = RSIEgoRuntime(LocalRobot("http://unused"), steward_bot().to_dict(), out_dir=tmp_path)
     try:
         yield sim, runtime, calls
     finally:
@@ -47,8 +51,10 @@ def test_views_are_shared_between_decisions_and_replaced_at_motion_end(cameras):
     sample = runtime.observe_camera("head_camera")
     assert sample["t"] == initial["t"]
     assert sample["snapshotId"] == runtime.summary()["cameraSnapshot"]["id"]
-    assert sample["surfaceLandmarks"]["frame"] == "ego-map"
-    assert sample["visible"] == [v for v in initial["visible"] if v["camera"] == "head_camera"]
+    assert sample["frame"] == initial["views"]["head_camera"]["frame"] == "ego-map"
+    assert [dict(o, camera="head_camera") for o in sample["objects"]] == [
+        o for o in initial["objects"] if o["camera"] == "head_camera"]
+    assert not {"visible", "surfaceLandmarks", "rgbdInBase"} & sample.keys()
     with Image.open(io.BytesIO(base64.b64decode(sample["jpeg"]))) as frame:
         assert frame.format == "JPEG" and frame.size == (160, 120)
     with pytest.raises(ValueError, match="unavailable"):
@@ -101,6 +107,73 @@ def test_failed_capture_invalidates_prior_view_and_explicit_observe_retries(came
     assert calls == ["head_camera", "wide_camera"] * 2
 
 
+def test_unmasked_snapshot_segments_once_and_records_the_named_exposure(cameras, tmp_path, monkeypatch):
+    monkeypatch.delenv("STEWARD_SEGMENTER_URL", raising=False)
+    sim, runtime, calls = cameras
+    sim.perception.masks = False
+    runtime.config.perception_rows_per_degree = 0.8
+    runtime.segmenter = Segmenter.from_files(cache_dir=tmp_path / "cache")
+    runtime.capture_observation = partial(capture_frame, tmp_path)
+    requests = []
+
+    def segment(png, prompts, threshold):
+        requests.append(prompts)
+        if "bowl" not in prompts:
+            return []
+        with Image.open(io.BytesIO(png)) as image:
+            mask = np.zeros((image.height, image.width), dtype=bool)
+        mask[5:15, 5:15] = True
+        return [("bowl", .98, mask)]
+
+    monkeypatch.setattr(runtime.segmenter.client, "segment", segment)
+    runtime._poll_once()
+    count = len(requests)
+    assert count and runtime.summary()["segmentation"]["frames"] == 2
+    runtime._poll_once()
+    sample = runtime.observe_camera("head_camera")
+    assert runtime.observe_camera("head_camera")["snapshotId"] == sample["snapshotId"]
+    assert len(requests) == count and calls == ["head_camera", "wide_camera"]
+    bowl = next(o for o in sample["objects"] if o.get("semantic", {}).get("category") == "bowl")
+    assert bowl["semantic"]["score"] == pytest.approx(.98)
+    assert bowl["maskId"] and len(bowl["centerM"]) == len(bowl["sizeM"]) == 3
+    saved = tmp_path / sample["trajectoryCapture"]
+    assert (saved / "image.jpg").read_bytes() == base64.b64decode(sample["jpeg"])
+    seg = json.loads((saved / "meta.json").read_text())["segmentation"]
+    assert seg["backend"] == "sam3" and seg["cache_hit"] is False
+    with np.load(saved / "masks.npz") as data:
+        assert data["sam_mask"].shape == data["ego_mask"].shape
+        assert data["sam_mask"].shape[0] < 120
+        assert "bowl" in data["sam_labels"].item()
+        assert data["sam_mask"][10, 10] != 0
+    sim.perception.masks = True
+    runtime._poll_once()
+    native = runtime.observe_camera("head_camera")
+    assert native["snapshotId"] > sample["snapshotId"] and len(requests) == count
+    with np.load(tmp_path / native["trajectoryCapture"] / "masks.npz") as data:
+        assert "ego_mask" in data and "sam_mask" not in data
+
+
+def test_failed_segmentation_invalidates_the_snapshot_without_depth_fallback(cameras, monkeypatch):
+    monkeypatch.delenv("STEWARD_SEGMENTER_URL", raising=False)
+    sim, runtime, calls = cameras
+    runtime._poll_once()
+    sim.perception.masks = False
+    runtime.segmenter = Segmenter.from_files()
+
+    def unavailable(png, prompts, threshold):
+        raise SegmenterError("sam3 unavailable")
+
+    monkeypatch.setattr(runtime.segmenter.client, "segment", unavailable)
+    with pytest.raises(RuntimeError, match="sam3 unavailable"):
+        runtime._poll_once()
+    assert runtime.summary()["cameraSnapshot"]["id"] is None
+    runtime._poll_once()
+    assert len(calls) == 4
+    sim.perception.masks = True
+    runtime._poll_once()
+    assert runtime.summary()["cameraSnapshot"]["id"] is not None
+
+
 def test_external_masks_are_requested_only_for_the_snapshot_cameras(cameras, monkeypatch):
     from steward.world.realseg import RealSegmenter
 
@@ -141,6 +214,42 @@ def test_surface_landmarks_locate_both_ends_and_keep_dark_print_as_a_rim_candida
     assert not region["clipped"]
 
 
+def test_observe_multiple_cameras_shares_one_refresh_and_preserves_separate_exposures(cameras, tmp_path):
+    sim, runtime, calls = cameras
+    runtime._poll_once()
+    before = runtime.observe_camera("head_camera")
+    runtime.capture_observation = partial(capture_frame, tmp_path)
+    sim.step(10)
+    names = ["wide_camera", "head_camera"]
+    views = runtime.observe_cameras(names, refresh=True)["views"]
+    assert calls == ["head_camera", "wide_camera"] * 2
+    assert [v["camera"] for v in views] == names
+    assert len({v["trajectoryCapture"] for v in views}) == 2
+    assert {v["snapshotId"] for v in views} == {before["snapshotId"] + 1}
+    assert views[0]["t"] == views[1]["t"] > before["t"]
+    for view in views:
+        assert (tmp_path / view["trajectoryCapture"] / "image.jpg").read_bytes() == base64.b64decode(view["jpeg"])
+    assert runtime.observe_camera(names[0])["snapshotId"] == views[0]["snapshotId"]
+    for bad in [[], [names[0]] * 2, [names[0], "missing"], names[0]]:
+        with pytest.raises(ValueError):
+            runtime.observe_cameras(bad, refresh=True)
+    assert len(calls) == 4
+
+
+def test_live_cameras_read_only_the_requested_views_in_order(cameras, monkeypatch):
+    _, runtime, calls = cameras
+    monkeypatch.setattr(runtime.link, "rgbd", runtime.link.rgbd_snapshot)
+    names = ["wide_camera", "head_camera"]
+    for bad in [[], ["unknown"], [names[0]] * 2]:
+        with pytest.raises(ValueError):
+            EgoRuntime.observe_cameras(runtime, bad)
+    with pytest.raises(ValueError, match="refresh"):
+        EgoRuntime.observe_cameras(runtime, names, refresh=True)
+    views = EgoRuntime.observe_cameras(runtime, names)["views"]
+    assert [v["camera"] for v in views] == calls == names
+    assert all(v["jpeg"] and "objects" in v for v in views)
+
+
 def test_explicit_refresh_captures_a_later_world_instant_without_moving(cameras):
     sim, runtime, calls = cameras
     runtime._poll_once()
@@ -159,7 +268,7 @@ def test_explicit_refresh_captures_a_later_world_instant_without_moving(cameras)
 
 def test_head_view_keeps_the_exposure_heading_across_later_odometry(cameras, monkeypatch):
     sim, runtime, _ = cameras
-    monkeypatch.setattr("steward.ego.doro_runtime.assembly_enabled", lambda: True)
+    monkeypatch.setattr("steward.ego.rsi_runtime.assembly_enabled", lambda: True)
     runtime._poll_once()
     yaw = runtime.estimator.odometry["yaw"]
     frame = runtime.observe_camera("head_camera")
@@ -172,7 +281,7 @@ def test_head_view_keeps_the_exposure_heading_across_later_odometry(cameras, mon
     refreshed = runtime.refresh_camera("head_camera")
     assert refreshed["snapshotId"] > frame["snapshotId"]
     assert refreshed["baseYaw"] == runtime.estimator.odometry["yaw"]
-    monkeypatch.setattr("steward.ego.doro_runtime.assembly_enabled", lambda: False)
+    monkeypatch.setattr("steward.ego.rsi_runtime.assembly_enabled", lambda: False)
     assert "baseYaw" not in runtime.observe_camera("head_camera")
 
 

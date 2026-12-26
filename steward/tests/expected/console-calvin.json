@@ -1,0 +1,7 @@
+{
+  "frames": ["/console/benchmark/frame?camera=static", "/console/benchmark/frame?camera=gripper"],
+  "task": "任务：rotate the block",
+  "hint": "正在显示任务初态。停止预览后可自检或运行任务。",
+  "status": "calvin · test · #1 · 预览中 · 0/360 步",
+  "stop": "停止预览"
+}

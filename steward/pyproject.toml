@@ -36,7 +36,7 @@ build-backend = "hatchling.build"
 packages = ["src/steward"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"dsh/packages/dsh-bundle-doro/models.json" = "steward/doro_models.json"
+"dsh/packages/dsh-bundle-rsi/models.json" = "steward/rsi_models.json"
 "embodiments/generated/libero-mounted-panda-floor.yaml" = "steward/profiles/generated/libero-mounted-panda-floor.yaml"
 "embodiments/generated/libero-mounted-panda-living-room.yaml" = "steward/profiles/generated/libero-mounted-panda-living-room.yaml"
 "embodiments/generated/libero-mounted-panda-study.yaml" = "steward/profiles/generated/libero-mounted-panda-study.yaml"

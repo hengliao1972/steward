@@ -1,9 +1,9 @@
-"""Doro camera snapshots and robot-specific TCP commands."""
+"""RSI camera snapshots and robot-specific TCP commands."""
 
 import pytest
 
 from steward.ego.bodies import prepare_body
-from steward.ego.doro_runtime import DoroEgoRuntime
+from steward.ego.rsi_runtime import RSIEgoRuntime
 from steward.ego.runtime import RobotLink
 from steward.ego.server import ego_api
 from steward.ego.skills import Job
@@ -13,10 +13,10 @@ from steward.world.sim import PerceptionConfig, WorldSim
 
 def _runtime():
     body = prepare_body("steward-bot")
-    return DoroEgoRuntime(RobotLink("http://unused.invalid"), body.model, body.config, arm=body.arm)
+    return RSIEgoRuntime(RobotLink("http://unused.invalid"), body.model, body.config, arm=body.arm)
 
 
-def test_doro_exposes_only_the_bound_robot_tcp_mode():
+def test_rsi_exposes_only_the_bound_robot_tcp_mode():
     apis = []
     try:
         for i, mode in enumerate(("planar_absolute", "planar_delta")):
@@ -32,7 +32,7 @@ def test_doro_exposes_only_the_bound_robot_tcp_mode():
             api.stop()
 
 
-def test_doro_preserves_a_snapshot_between_actions_and_rejects_overtaken_frames(kitchen_scene, monkeypatch):
+def test_rsi_preserves_a_snapshot_between_actions_and_rejects_overtaken_frames(kitchen_scene, monkeypatch):
     monkeypatch.delenv("STEWARD_SEGMENTER_URL", raising=False)
     sim = WorldSim(kitchen_scene, perception=PerceptionConfig(mode="rgbd", masks=True))
     try:

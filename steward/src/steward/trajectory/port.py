@@ -1,9 +1,10 @@
-"""Collect observations at the selected port's own control boundaries.
+"""Run the selected adapter with optional recording and post-verdict fixture motion.
 
 This entry point runs in the adapter interpreter. It leaves reset, commands,
 physics and scoring with the benchmark. No Steward installation is required.
 """
 
+import copy
 import importlib
 import io
 import json
@@ -34,8 +35,28 @@ def tcp_pose(robot):
     return {"p": p.tolist(), "rotation": rotation.tolist()}
 
 
+VIDEO_FPS = 20
+
+
+class VideoClock:
+    """Sample the first physics tick at each deadline, without resetting between commands."""
+
+    def __init__(self, origin):
+        self.origin = origin
+        self.index = 1
+
+    def due(self, stamp):
+        elapsed = (stamp - self.origin) * VIDEO_FPS
+        if elapsed < self.index - 1e-7:
+            return False
+        if elapsed >= self.index + 1:
+            raise ValueError("missed a video frame, sample inside the simulator physics loop")
+        self.index += 1
+        return True
+
+
 class Frames:
-    """Append one RGB-D sample per camera and the corresponding measured state."""
+    """Keep control depth and state together. RGB can also follow a physics clock."""
 
     def __init__(self, sensors, calibration):
         self.path = Path(os.environ["STEWARD_CAPTURE_DIR"])
@@ -44,22 +65,60 @@ class Frames:
         (self.path / "commands.jsonl").touch()
         self.cameras = sensors["cameras"]
         self.index = -1
+        self.video = None
+        self.video_count = 0
+
+    def start_video(self):
+        """Enable physics sampling immediately after the initial RGB-D observation."""
+        self.video = VideoClock(self.origin)
+        self._timestamp(self.origin)
+
+    def _timestamp(self, stamp):
+        append(self.path / "video.jsonl", float(stamp))
+        self.last_video_time = stamp
+        self.video_count += 1
+
+    def _rgb(self, i, color, index):
+        camera = self.cameras[i]
+        intr = camera["intrinsics"]
+        if color.shape != (intr["height"], intr["width"], 3) or color.dtype != np.uint8:
+            raise ValueError(f"unexpected RGB size for {camera['id']}")
+        # A control endpoint between deadlines occupies the next slot until the next
+        # exposure replaces it. This retains the exact final pose even on early success.
+        path = self.path / f"rgb-{i}.bin"
+        with path.open("r+b" if index else "wb") as rgb:
+            rgb.seek(index * color.nbytes)
+            rgb.write(color.tobytes())
+
+    def exposure(self, stamp, colors):
+        """Write one synchronized RGB set from a due physics tick."""
+        for i, camera in enumerate(self.cameras):
+            self._rgb(i, colors[camera["id"]], self.video_count)
+        self._timestamp(stamp)
 
     def command(self, step, cmd):
         append(self.path / "commands.jsonl", {"step": step, "command": cmd})
 
-    def record(self, stamp, body, image, action, success):
+    def record(self, stamp, body, image, action, success, *, extra=None):
         start = time.monotonic_ns()
+        if self.index == -1:
+            self.origin = stamp
+        slot = self.index + 1
+        if self.video:
+            slot = self.video_count
+            if abs(stamp - self.last_video_time) <= 1e-8:
+                slot -= 1
         for i, camera in enumerate(self.cameras):
             intrinsics = camera["intrinsics"]
             size = (intrinsics["height"], intrinsics["width"])
             color, mm = image(camera["id"])
-            if color.shape != (*size, 3) or color.dtype != np.uint8 or mm.shape != size:
-                raise ValueError(f"unexpected RGB-D size for {camera['id']}")
-            with (self.path / f"rgb-{i}.bin").open("ab") as rgb:
-                rgb.write(color.tobytes())
+            if mm.shape != size:
+                raise ValueError(f"unexpected depth size for {camera['id']}")
+            self._rgb(i, color, slot)
             with (self.path / f"depth-{i}.bin").open("ab") as depth:
                 depth.write(np.clip(np.rint(mm), 0, 65535).astype(np.uint16).tobytes())
+        if self.video and self.video.due(stamp):
+            self._timestamp(stamp)
         self.index += 1
         endpose = body.get("endpose")
         if "left_tcp" in body and "right_tcp" in body:
@@ -77,6 +136,7 @@ class Frames:
                 "endpose": endpose,
                 "success": bool(success),
                 "action": action,
+                **(extra or {}),
             },
         )
 
@@ -96,6 +156,40 @@ class Recording:
         elif self.port_name == "molmospaces_port":
             self._observe(self.task, "_apply_action")
 
+        if self.port_name == "simplerenv_port":
+            self._record_simpler_video()
+        elif hasattr(self, "subscribe_video_steps"):
+            self.recorder.start_video()
+            self.subscribe_video_steps(self._video_step)
+
+    def _video_step(self, stamp, render):
+        """Ports with long control intervals supply a lazy, fresh RGB mapping per physics tick."""
+        if self.recorder.video.due(stamp):
+            self.recorder.exposure(stamp, render())
+
+    def _record_simpler_video(self):
+        # SAPIEN 2 exposes its agent callback immediately before each physics step.
+        # self.obs is the previous policy observation until env.step returns.
+        self.recorder.start_video()
+        agent = self.U.agent
+        before = agent.before_simulation_step
+        tick = 0
+
+        def sample():
+            nonlocal tick
+            self._video_step(self.recorder.origin + tick / self.ep["sim_freq"], self._simpler_rgb)
+            tick += 1
+            return before()
+
+        agent.before_simulation_step = sample
+
+    def _simpler_rgb(self):
+        # Apply the same RGB-D conversion and overlay as the port's policy frames.
+        from simplerenv_port import _refresh_obs
+
+        images = _refresh_obs(self.env)["image"]
+        return {key: np.asarray(view["rgb"], dtype=np.uint8) for key, view in images.items()}
+
     def _observe(self, owner, method):
         original = getattr(owner, method)
 
@@ -113,7 +207,7 @@ class Recording:
         rgb, metres = self.image(name)
         return rgb, metres * 1000
 
-    def _record_step(self, action):
+    def _record_step(self, action, *, settling_motion=None):
         body = self.proprioception()
         if "tcpInBase" not in body and "left_tcp" not in body and self.port_name != "aloha_port":
             body["tcpInBase"] = tcp_pose(self)
@@ -131,7 +225,8 @@ class Recording:
         else:
             stamp = body["stamp"]
         success = self.success_now if self.port_name == "simplerenv_port" else self.success_step is not None
-        self.recorder.record(stamp, body, self._image_mm, action, success)
+        extra = {"settling_motion": settling_motion} if settling_motion is not None else None
+        self.recorder.record(stamp, body, self._image_mm, action, success, extra=extra)
 
     def _flush_step(self):
         if hasattr(self, "recorder") and self.steps > self.recorder.index:
@@ -174,6 +269,7 @@ class TwinRecording:
         super().__init__(*args, **kwargs)
         self.recorder = Frames(self.sensors(), self.camera_calibration())
         self._snapshot(None)
+        self.recorder.start_video()
 
     def _snapshot(self, action):
         images = self.capture()
@@ -181,7 +277,25 @@ class TwinRecording:
 
     def _take(self, action):
         vector = np.asarray(action).tolist()
-        done = super()._take(action)
+        update = self.env._update_render
+
+        def sample():
+            # take_action refreshes the wrist poses after each scene.step. The camera
+            # backend performs that same refresh, including any randomized lighting.
+            if not self.recorder.video.due(self.t):
+                return update()
+            self.env._update_render = update
+            try:
+                images = self.cams.capture()
+                self.recorder.exposure(self.t, {k: pair[0] for k, pair in images.items()})
+            finally:
+                self.env._update_render = sample
+
+        self.env._update_render = sample
+        try:
+            done = super()._take(action)
+        finally:
+            self.env._update_render = update
         if done:
             self._snapshot(vector)
         return done
@@ -205,6 +319,7 @@ class WorldRecording:
             cameras = sim.robot_cameras(self.rid)
             self.recorder = Frames({"cameras": cameras}, self._initial_calibration(cameras))
             self._snapshot(None)
+            self._start_video(cameras)
         command = sim.command
 
         def record_command(rid, cmd):
@@ -215,6 +330,56 @@ class WorldRecording:
 
         sim.command = record_command
         return result
+
+    def _start_video(self, cameras):
+        import mujoco
+        from steward.world.sensor_cameras import CameraRenderer
+
+        self.recorder.start_video()
+        self.calibration = {c["id"]: c["intrinsics"] for c in cameras}
+        self.renderer = CameraRenderer()
+        self.renderer.model = copy.deepcopy(self.sim.model)
+        self.renderer.data = mujoco.MjData(self.renderer.model)
+        self.pending = []
+        self.video_error = None
+        self.state_spec = mujoco.mjtState.mjSTATE_INTEGRATION
+        size = mujoco.mj_stateSize(self.sim.model, self.state_spec)
+
+        def sample():
+            # The physics thread holds sim.lock. Only the main thread may render.
+            if self.video_error is not None:
+                return
+            try:
+                if self.recorder.video.due(self.sim.time):
+                    if len(self.pending) >= VIDEO_FPS * 5:
+                        raise RuntimeError("video renderer fell more than five simulated seconds behind")
+                    state = np.empty(size)
+                    mujoco.mj_getState(self.sim.model, self.sim.data, state, self.state_spec)
+                    self.pending.append((self.sim.time, state))
+            except Exception as error:
+                # Report the failure in pump without terminating the physics thread.
+                self.video_error = error
+
+        self.unsubscribe_video = self.sim.subscribe_steps(sample)
+
+    def _render_pending(self):
+        import mujoco
+
+        if self.video_error is not None:
+            raise RuntimeError("could not record simulator video") from self.video_error
+        for stamp, state in self.pending:
+            mujoco.mj_setState(self.renderer.model, self.renderer.data, state, self.state_spec)
+            views = self.renderer.render_data(self.rid, tuple(self.calibration), self.calibration)["views"]
+            self.recorder.exposure(stamp, {key: view["rgb"] for key, view in views.items()})
+        self.pending.clear()
+
+    def stop(self):
+        try:
+            if hasattr(self, "unsubscribe_video"):
+                self.unsubscribe_video()
+                self.renderer.close()
+        finally:
+            super().stop()
 
     def _initial_calibration(self, cameras):
         # The fixed camera rig omits wrist cameras on moving links.
@@ -246,10 +411,16 @@ class WorldRecording:
         super().pump(timeout)
         with self.sim.lock:
             if self.sim.time > self.last_time:
+                self._render_pending()
                 self._snapshot(self.sim.data.ctrl.tolist())
 
 
 def main():
+    settle = os.environ.get("STEWARD_ROBOCASA_SETTLE") == "1"
+    if settle:
+        # This script runs in the adapter interpreter, without the Steward package installed.
+        from robocasa_settling import with_settling
+
     script = Path(sys.argv[1]).resolve(strict=True)
     sys.path[0] = str(script.parent)
     sys.argv = sys.argv[1:]
@@ -270,8 +441,13 @@ def main():
             for cls in vars(mod).values()
             if isinstance(cls, type) and cls.__module__ == mod.__name__ and cls.__name__.endswith("Port")
         ]
-        mixin = TwinRecording if mod.__name__ == "robotwin_port" else Recording
-        setattr(mod, base.__name__, type(base.__name__, (mixin, base), {"port_name": mod.__name__}))
+        name = base.__name__
+        if settle:
+            base = with_settling(base, mod.EpisodeOver)
+        if "STEWARD_CAPTURE_DIR" in os.environ:
+            mixin = TwinRecording if mod.__name__ == "robotwin_port" else Recording
+            base = type(name, (mixin, base), {"port_name": mod.__name__})
+        setattr(mod, name, base)
     mod.main()
 
 

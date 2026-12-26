@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { validateArgs } from '@deepseek-ai/dsh-tools'
-import { actionFields, buildDecisions } from '../packages/dsh-bundle-doro/decisions.js'
-import { apply } from '../packages/dsh-bundle-doro/tools.js'
+import { actionFields, buildDecisions } from '../packages/dsh-bundle-rsi/decisions.js'
+import { apply } from '../packages/dsh-bundle-rsi/tools.js'
 
 const snapshot = JSON.parse(readFileSync(new URL('./snapshots/doro-decisions/pose-transfer.json', import.meta.url)))
 const config = { version: 'v9', maxModelCalls: 200, motion: {
@@ -26,7 +26,7 @@ async function replay(embodiment, preview, change = () => {}) {
   return { ...tools, feedback, task, sent, body }
 }
 
-test('Doro v9 passes RoboTwin head measurements to a text-only model without the JPEG', async () => {
+test('RSI v9 passes RoboTwin head measurements to a text-only model without the JPEG', async () => {
   const frame = JSON.parse(readFileSync(new URL('../../tests/expected/doro-robotwin-head.json', import.meta.url)))
   const body = { embodiment: 'robotwin-aloha-agilex', guide: 'Dual arm', sensors: [frame.camera], joints: [],
     arms: ['L', 'R'], fixedBase: true, feedbackSignals: { cameraFrames: [frame.camera] },
@@ -225,4 +225,31 @@ test('after clearing a misgrasp a fresh view can offer a checked second test lif
     assert.equal(Object.hasOwn(second.readyPlan, 'pendingPour'), false)
     assert.ok(task.plan.pendingPour.carry.some(a => a.holdS))
   }
+})
+
+test('LIBERO v10 keeps primitive poses in the plan and requires evidence before changing strategy', async () => {
+  const body = { embodiment: 'libero-mounted-panda', guide: 'Panda', arms: [], joints: [], sensors: [],
+    controls: { gripper: { mode: { type: 'string', enum: ['open', 'close'] } } } }
+  const task = { calls: 2, step: 2, observations: new Map(), executions: new Map(), rejectedPlans: 0 }
+  const ego = { previewBlock: async () => ({ feasible: true, checked: ['gripper'], scope: 'kinematics' }) }
+  const tools = buildDecisions(ego, actionFields(body), task, { version: 'v10', maxModelCalls: 100 }, body)
+  const { Plan, Explore, Reflect } = Object.fromEntries(tools.map(tool => [tool.name, tool]))
+  for (const key of ['skill', 'transfer', 'pickKey']) assert.ok(!(key in Plan.parameters.properties))
+  assert.ok(!('distill' in Reflect.parameters.properties))
+  const proposed = { actions: [{ action: 'gripper', mode: 'close' }], expected: 'grip resists closure' }
+  const reply = await Plan.execute(proposed, exec)
+  assert.deepEqual(reply, { feasible: true, checked: ['gripper'], nextDecision: 'Execute', step: 2, remainingModelCalls: 98 })
+  assert.deepEqual(task.plan.actions, proposed.actions)
+  assert.equal(task.plan.expected, proposed.expected)
+  Object.assign(task, { reviewStep: 3, reviewFailed: true, recovery: 'Reflect', calls: 4, step: 4 })
+  task.observations.set(3, { tool: 'Execute', status: 'completed', content: [] })
+  const diagnosis = await Reflect.execute({ evidence: '0 mm opening', conclusion: 'missed the object' }, exec)
+  assert.equal(diagnosis.nextDecision, 'Observe')
+  const change = { strategy: 'offset the pinch', check: 'measure finger separation after closing' }
+  assert.equal((await Explore.execute(change, exec)).needsEvidence, true)
+  task.progress.sample('camera/agentview', 2)
+  assert.equal((await Explore.execute(change, exec)).nextDecision, 'Plan')
+  assert.equal(task.recovery, undefined)
+  task.calls = 99
+  assert.equal((await Plan.execute(proposed, exec)).nextDecision, 'Exit')
 })

@@ -14,7 +14,7 @@ from pathlib import Path
 from steward.math3d import quat_rotate, yaw_from_quat
 from steward.net import HttpError
 from steward.world.collision_view import collision_wireframe
-from steward.world.thinking import doro_outputs, thinking_state, thinking_text
+from steward.world.thinking import rsi_outputs, thinking_state, thinking_text
 
 CONSOLE_HTML = Path(__file__).with_name("console.html")
 
@@ -94,8 +94,8 @@ def console_state(host, collision_entity: str | None = None) -> dict:
         "scenario": (host.scenario or {}).get("name"),
         "embodiments": host.embodiments,
         "controller": host.chat.controller,
-        **({"doroContext": "/console/doro/context"} if host.chat.controller == "doro-bot" else {}),
-        "controllers": (["robot-1", "doro-bot"] if host.chat.config and host.chat.config.doro_home
+        **({"rsiContext": "/console/rsi/context"} if host.chat.controller == "rsi" else {}),
+        "controllers": (["robot-1", "rsi"] if host.chat.config and host.chat.config.rsi_home
                         and host.before_episode_reset is not None else [host.chat.controller]),
         "phase": host.phase_state(),
         "task": (host.scenario or {}).get("task"),
@@ -115,7 +115,7 @@ def console_state(host, collision_entity: str | None = None) -> dict:
 def _thinking_homes(host) -> dict[str, str]:
     """Harness homes visible to this console's thinking panel."""
     config = host.chat.config if host.chat is not None else None
-    if getattr(host.chat, "controller", None) == "doro-bot":
+    if getattr(host.chat, "controller", None) == "rsi":
         return {}
     home = getattr(config, "robot_home", None)
     if home is None:
@@ -148,11 +148,11 @@ def console_thinking_text(host, robot: str, entry: str) -> dict:
         raise HttpError(503, "无法读取思考全文，请重试") from exc
 
 
-def console_doro_outputs(host, robot: str, session: str, after: str) -> dict:
-    """Return new public model outputs for the selected Doro robot and its current or latest session."""
+def console_rsi_outputs(host, robot: str, session: str, after: str) -> dict:
+    """Return new public model outputs for the selected RSI robot and its current or latest session."""
     primary = next(iter((host.scenario or {}).get("robots", [])), None)
-    if host.chat.controller != "doro-bot" or robot != primary or not host.chat.config.doro_home:
-        raise HttpError(404, "当前机器人没有 Doro 输出记录")
+    if host.chat.controller != "rsi" or robot != primary or not host.chat.config.rsi_home:
+        raise HttpError(404, "当前机器人没有 RSI 输出记录")
     try:
         cursor = int(after)
         if cursor < 0:
@@ -163,10 +163,10 @@ def console_doro_outputs(host, robot: str, session: str, after: str) -> dict:
     if busy and active is None:
         return {"session": None, "start": 0, "next": 0, "entries": []}
     try:
-        return doro_outputs(str(host.chat.config.doro_home), active=active, exclude=host.stale_sessions,
+        return rsi_outputs(str(host.chat.config.rsi_home), active=active, exclude=host.stale_sessions,
                             session=session, after=cursor)
     except (OSError, RuntimeError, ValueError) as exc:
-        raise HttpError(503, "无法读取 Doro 输出记录，请稍后重试") from exc
+        raise HttpError(503, "无法读取 RSI 输出记录，请稍后重试") from exc
 
 
 def _ego_view(ego: dict) -> dict:

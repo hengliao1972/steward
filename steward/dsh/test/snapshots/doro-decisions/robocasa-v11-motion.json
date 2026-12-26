@@ -1,0 +1,10 @@
+[
+  ["Observe", {"source": "state"}],
+  ["Plan", {"actions": [
+    {"action": "gripper", "mode": "close", "expect": "empty"},
+    {"action": "move_tcp", "frame": "base", "position": [0.45, -0.08, 1.24], "orientation": [0, 1, 0, 0]},
+    {"action": "move_tcp", "frame": "base", "position": [0.45, -0.08, 1.18], "orientation": [0, 1, 0, 0]}
+  ], "expected": "The button moves down."}],
+  ["Execute", {"planStep": 2}],
+  ["Exit", {"reason": "completed", "summary": "我已成功按下指定按钮。"}]
+]

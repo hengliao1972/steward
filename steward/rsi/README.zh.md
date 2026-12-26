@@ -64,7 +64,7 @@ cd ..                               # back to the repository root
        # reasoningEffort: high   # optional; omitted means the provider default
    ```
 
-   机器人反思插件每一步的推理强度在 `steward/dsh/packages/dsh-bundle-ego/cordis.patch.yml`（`steward-ego-reflection` → `effort`，出厂全部为 `low`）。
+   机器人反思插件每一步的推理强度在 `steward/dsh/packages/dsh-bundle-rsi/cordis.patch.yml`（`steward-ego-reflection` → `effort`，出厂全部为 `low`）。
 
 `python -m steward_rsi check` 会报告 `steward/.env` 里是否有控制者密钥、`ego` profile 是否存在、是否覆盖了模型；不会打印密钥。
 
