@@ -11,14 +11,14 @@ import subprocess
 import tempfile
 import uuid
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 
-from . import LIBERO_FAMILY, default_root
+from . import LIBERO_FAMILY, conversation, default_root
 from .annotation import align_tools, annotate, observed, require
 
 ROOT = default_root()
@@ -358,6 +358,9 @@ def scan(root):
         for task in ds.iterdir():
             if task.name.startswith("."):
                 continue
+            if task.name == "tools.json":
+                require(task.is_file() and not task.is_symlink(), f"invalid shared tools file {task}")
+                continue
             require(task.is_dir() and not task.is_symlink(), f"unexpected task path {task}")
             for d in task.iterdir():
                 if d.name.startswith("."):
@@ -391,6 +394,8 @@ def index(root, records):
 def verify_episode(d, m, video=True):
     cameras = m["cameras"]
     expected = {"metadata.json", "annotations.json", "tool_calls.jsonl", "trajectory.npz"}
+    if (d / "conversation.json").exists():
+        expected.add("conversation.json")
     expected.update(safe(c) + ".mp4" for c in cameras)
     require(
         {p.name for p in d.iterdir()} == expected and all(p.is_file() and not p.is_symlink() for p in d.iterdir()),
@@ -479,6 +484,8 @@ def verify_episode(d, m, video=True):
         require(cursor == n, "incomplete " + level)
     require(covered + t["terminal_command_rows"] == list(range(len(command_steps))), "command alignment")
     calls = rows(d / "tool_calls.jsonl")
+    if "conversation.json" in expected:
+        load_conversation(d, m, calls)
     require(len(t["tool_events"]) == len(calls), "wrong number of calls")
     for i, event in enumerate(t["tool_events"]):
         require(event["row"] == i and 0 <= event["start_step"] <= event["end_step"] <= n, "invalid tool event")
@@ -532,6 +539,61 @@ def verify_episode(d, m, video=True):
             )
 
 
+def load_conversation(folder, m, calls):
+    """Join a published episode with the tool definitions for its benchmark and split."""
+    path = folder / "conversation.json"
+    tools = folder.parent.parent / "tools.json"
+    require(path.is_file() and not path.is_symlink(), f"invalid conversation at {path}")
+    require(tools.is_file() and not tools.is_symlink(), f"missing or invalid shared tools at {tools}")
+    sample = read(path)
+    require(isinstance(sample, dict) and set(sample) == {"messages"}, f"expected only messages at {path}")
+    sample["tools"] = read(tools)
+    conversation.verify(sample, m, calls)
+    return sample
+
+
+@contextmanager
+def publish_conversation(out, split_dir, m, calls, sample):
+    """Under the dataset lock, install shared tools once and roll them back if publication fails."""
+    if sample is None:
+        yield False
+        return
+    conversation.verify(sample, m, calls)
+    tools = split_dir / "tools.json"
+    require(not tools.is_symlink(), f"refusing symlinked tools at {tools}")
+    new_tools = not tools.exists()
+    if not new_tools:
+        require(read(tools) == sample["tools"], f"tool definitions differ from {tools}, use a separate dataset root")
+    path = out / "conversation.json"
+    payload = {"messages": sample["messages"]}
+    added = not path.exists()
+    if not added:
+        require(read(path) == payload, f"conversation changed at {path}")
+    if new_tools:
+        write(tools, emit(sample["tools"]))
+    try:
+        if added:
+            write(path, emit(payload))
+        yield added
+    except BaseException:
+        if added:
+            path.unlink(missing_ok=True)
+        if new_tools:
+            tools.unlink()
+        raise
+
+
+def import_conversation(runs, out, m):
+    """Keep publication open through the archive episode's final rename."""
+    if runs is None:
+        return nullcontext(False)
+    home = runs / safe(m["source_run"]) / "doro-bot"
+    memories = list((home / "doro-memory").glob("*.jsonl"))
+    require(len(memories) == 1, f"expected a single Doro task under {home}")
+    sample = conversation.build(home, rows(memories[0]), m)
+    return publish_conversation(out, out.parent.parent, m, rows(out / "tool_calls.jsonl"), sample)
+
+
 def store_episode(d, m, out):
     a, tree = from_source(d, m)
     write(out / "metadata.json", emit(m))
@@ -556,9 +618,10 @@ def compare_source(d, m, p):
 
 def ingest(root, args):
     records = scan(root)
+    runs = getattr(args, "doro_runs", None)
     seen = {key(r): r for r in records}
     ordinal = max((r["ordinal"] for r in records), default=0)
-    added = skipped = 0
+    added = skipped = backfilled = 0
     try:
         for d, ep, batch in source(args.source.resolve(), args.split, args.run):
             old = seen.get((batch, args.split, d.name))
@@ -567,7 +630,11 @@ def ingest(root, args):
                 path = root / entry(old)["path"]
                 compare_source(d, m, path)
                 verify_episode(path, m, video=False)
-                skipped += 1
+                with import_conversation(runs, path, m) as written:
+                    if written:
+                        backfilled += 1
+                    else:
+                        skipped += 1
                 continue
             m = metadata(d, ep, batch, uuid.uuid4().hex[:16], ordinal + 1, save_minute())
             dst = root / entry(m)["path"]
@@ -576,12 +643,13 @@ def ingest(root, args):
                 stage = Path(tmp)
                 store_episode(d, m, stage)
                 require(not dst.exists(), f"episode ID collision {dst}")
-                stage.rename(dst)
+                with import_conversation(runs, stage, m):
+                    stage.rename(dst)
             ordinal += 1
             added += 1
     finally:
         write(root / "manifest.jsonl", as_lines(index(root, scan(root))))
-    print("new", added, "unchanged", skipped)
+    print("new", added, "unchanged", skipped, "conversations backfilled", backfilled)
 
 
 def verify(root):
@@ -619,6 +687,13 @@ def select(root, args):
             held = int(fingerprint([args.salt, group])[:16], 16) < int(args.fraction * 2**64)
             if held != (args.partition == "holdout"):
                 continue
+        if args.sft:
+            folder = root / row["path"]
+            path = folder / "conversation.json"
+            if m["split"] != "train" or not m["success"] or not path.is_file():
+                continue
+            sample = load_conversation(folder, m, rows(folder / "tool_calls.jsonl"))
+            row = conversation.training_sample(sample)
         print(emit(row, False), end="")
 
 
@@ -630,9 +705,15 @@ def main():
     add.add_argument("--source", type=Path, required=True)
     add.add_argument("--split", choices=SPLITS, default="train")
     add.add_argument("--run", action="append", help="source run id, e.g. libero-2, repeatable")
+    add.add_argument(
+        "--doro-runs", type=Path, help="original split directory with <run>/doro-bot for conversation.json"
+    )
     sub.add_parser("verify")
     sub.add_parser("index")
     s = sub.add_parser("select")
+    s.add_argument(
+        "--sft", action="store_true", help="emit successful train conversations ending at the last assistant"
+    )
     s.add_argument("--dataset")
     s.add_argument("--after", type=int, default=0)
     s.add_argument("--shard")

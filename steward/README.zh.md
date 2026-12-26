@@ -118,6 +118,10 @@ Plan 可用 `verify` 指定对齐、靠近、持物、放置或表面接触。�
 
 Doro v8 在本轮内比较已核实的结果。放置检查确认物体及其支撑物，后续状态观测可以发现物体换了支撑物。配准结果提供独立的对齐检查。`progress` 中的 `gained` 表示首次确认，`missing` 表示当前测量无法判断，`lost` 表示测得已确认的结果受损，`restored` 表示修复。若同组没有新增确认，修复后的同一结果再次受损会触发 `cycles`。两次相同动作块的结果都未知时，即使中间执行过其他动作，也可能触发复查。
 
+Doro 连接 RoboTwin（`robotwin-aloha-agilex`）后默认使用 v9，自动加载仅用训练集迭代的第三轮 RSI 策略和经验。可用 `--doro-policy` 或 `--doro-experience` 分别指定替代文件。Plan 和 Execute 共用校准后的双臂模型。`head_camera` 观测中的 `rgbdInBase` 提供支撑面高度、凸起区域和平面标记。空对象表示未识别到支撑面。
+
+其他机体默认使用 v8。用 v9 转移图案拼片时，给 World 进程设置 `DORO_VERSION=v9`，并传入 `--doro-experience config/experience/图案拼片配准与转移/v9.txt`。两种运动接口共用图案测量和转移请求。本体支持精细导航、夹爪状态检查，同时具备直线关节或可选手臂的基座系位姿控制时，Plan 提供 transfer。位姿控制分别搜索抓取和释放站位，用手腕补偿底盘转向。运动配置指定候选距离、接近角和每个抓取点的完整预检次数上限。抓取前，Ego 预检整条路线和逆运动学解。Reflect 用新画面核对实际效果。暂放误夹的拼片后，Reflect 可提供新的试提计划。只有测到盒沿升起才允许倾倒。Memory 记录可用的控制和决策参数。
+
 恢复流程要求 Explore 时，先取得新观测再说明如何改变操作，或用 Explore 实测、比较接近方案。只提交文字说明仍会限制运动。若反复受损时采用了相似的接近方式，Plan 和 Execute 会拒绝相似的重试，直到同组首次确认另一项结果。可改用其他接近方式或推进独立目标。对于可比较的抓取指令，Doro 配置中的 `retryPositionM` 指定指令坐标的距离容差，默认 0.02 米。仅改变放置位置不会改变抓取点。警告标出可能造成影响的步骤。遮挡和跟踪身份变化会使原因难以确定。
 
 在内层 `steward/` 目录运行 `./scripts/launch-doro-toy.sh 7407 17` 启动独立的玩具装配控制台。两个参数依次是端口和随机种子。每次启动都在 `var/doro-toy-v7-*` 下新建世界和 Doro 历史，选用 `steward-bot`、v7 的策略与经验，并设置 `STEWARD_ASSEMBLY_PROFILE=toy`、`STEWARD_FASTEN_MODE=driver` 和 `STEWARD_NOSLIP=5`。脚本默认使用 `deepseek-flash`，可用 `DORO_MODEL` 更换模型。启动后在机器人聊天中发送任务。
@@ -161,6 +165,8 @@ PYTHONPATH=rsi/src .venv/bin/python -m steward_rsi doro-round --scenario test-si
 ```
 
 基线策略在新的 Phase 1 仿真局中运行。Verifier 读取任务要求、Memory 中的决策和反馈，以及 World 的评分结果，分别写出候选策略（`v1.txt`）和可迁移的经验（`v1.experience.txt`）。候选版本在每局中读取同一份策略和经验，单独记录新的 Memory。可用 `--policy FILE` 和 `--experience FILE` 在其他场景复用任一版本。两个角色均使用所选模型及其提供方的密钥。选择 Gemini 时，文本 Verifier 调用 Google 在 `<DORO_GEMINI_BASE_URL>/openai` 下提供的 Chat Completions 接口。评测需要有评分器的场景和大于零的每局墙钟时限 `--timeout-s`。
+
+跨本体迭代时，在 `doro-round` 命令中加上 `--bodies steward-bot cobot-magic --max-model-calls 200`。基线和候选均使用 v9 Harness。Verifier 汇总各本体、各种子的基线结果，修订一份共享策略和经验，目标是提高通过率最低的本体的 World 通过率。`crossBody` 记录修订前后的最低通过率，并列出由通过变为失败的种子。所有局都在预算内通过后，候选经验才进入控制台。未通过的候选保留在迭代目录内。若 World 只判定终局排列，需另行核对指令要求的中间动作。
 
 终端输出的 `comparison.json` 记录模型、策略哈希、逐种子判定及配对差值。每局目录单独保存世界评分 `episode.json`、控制台工具结果、Harness 会话和进程日志。运行被中断或失败时，部分结果保留在 `var/doro-rounds/` 或 `--output` 指定的目录。若 Memory 只保留工具结果的截断预览，Verifier 会在 `omittedFeedbackSteps` 中列出缺失的动作或观测步骤，不采信其中的测量值。
 
@@ -216,6 +222,12 @@ steward up --scenario bench:aloha --split test --index 0 --bench-mode serve --sa
 若还需要失败轨迹，可再勾选**同时保存失败轨迹**，或在 `--save-trajectory` 后加上 `--save-failed-trajectory`。该选项默认关闭。只有经过官方评分、至少执行一个控制步且校验通过的回合才会入库。手动停止和运行异常的回合不入库。保存失败轨迹后，任务判定仍为 `incomplete`，命令返回非零退出码。索引与元信息均记录 `success=false`，元信息中 `success_step=null`。`result.json` 分别记录任务结果和 `trajectory` 保存状态。导出失败时命令也返回非零退出码。
 
 默认写入仓库根目录下的 `trajectory_dataset/<benchmark>_<split>/<任务名>/YYYYMMDD-HHMM_<id>/`，用 `--trajectory-root PATH` 更改位置。时间为入库时的北京时间，精确到分钟。每个回合包含每台相机的独立 MP4、`trajectory.npz`、`metadata.json`、`annotations.json` 和 `tool_calls.jsonl`。元信息的 `annotation_method` 区分已确认的 Doro 动作序列和按实际指令推断的分段。用 `python -m steward.trajectory.dataset select --after 0` 读取索引，用 `python -m steward.trajectory.dataset verify` 校验数据集。
+
+Doro 录制在每个回合的 `conversation.json` 中保存 `messages` 数组，包含机器人系统提示、用户输入、助手文字和工具调用，以及含报错的工具反馈。文本对话不含图像字节、隐藏推理、本地运行环境信息，以及系统提示末尾关于命令行、后台任务、目标管理和工作流的通用说明。各划分在 `<benchmark>_<split>/tools.json` 中共享函数定义。录制和导入遇到定义冲突时会报错。使用不同工具集时请指定另一个数据集根目录。
+
+导入归档或补录对话时，用 `--doro-runs` 指定包含 `<run>/doro-bot` 的原始划分目录。
+
+运行 `python -m steward.trajectory.dataset select --sft`，按 JSONL 格式导出训练集中有对话的成功回合，每行一条样本。导出器自动加载共享工具定义 `tools`，并保留截至最后一次助手回复的 `messages`。末尾的工具反馈保留在回合文件中。监督微调时，对助手文字和工具调用计算损失。
 
 逐行读取 `manifest.jsonl`，用根目录和相对路径 `path` 定位回合。记下最后的 `ordinal`，下次用 `select --after` 增量读取。用 `allow_pickle=False` 加载 `trajectory.npz`。T 个动作对应每台相机的 T + 1 帧。`annotations.json` 中的区间 `[a, b)` 覆盖 `action[a:b]` 和第 a 至 b 帧。`tool_events.row` 是 `tool_calls.jsonl` 从 0 开始的行号。
 

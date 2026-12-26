@@ -15,7 +15,7 @@ import time
 
 from .config import ConfigError, Secret, provider_config
 from .providers import make
-from .doro_evaluation import feedback_json, goal_groups, toy_efficiency, toy_evidence, trajectory_metrics
+from .doro_evaluation import cross_body_verdict, feedback_json, goal_groups, toy_efficiency, toy_evidence, trajectory_metrics
 
 
 EXPERIENCE_SCOPE = (
@@ -42,11 +42,22 @@ EXPERIENCE_SCOPE = (
 )
 
 
+CROSS_BODY_SCOPE = (
+    "Maximize the lowest World pass rate across bodies. Preserve every previously passed seed. "
+    "Acceptance requires all matched trials to pass within the same call budget. Produce one shared "
+    "policy and experience. Condition control choices on observed capabilities and measurements only. "
+    "Compare failures at planning, execution, release and reobservation across bodies. Distinguish "
+    "successful final states from requested intermediate actions. Never infer an action from a final score. "
+)
+
+
 def register_doro_round(subparsers) -> None:
     """Add a Phase 1 prompt comparison independent of the toy assembly experiment."""
     parser = subparsers.add_parser("doro-round", help="evaluate, revise and replay a Doro policy")
     parser.add_argument("--scenario", default="test-size-select")
     parser.add_argument("--seeds", type=int, nargs="+", default=[17])
+    parser.add_argument("--bodies", nargs="+", help="compare one shared v9 candidate on two or more bodies")
+    parser.add_argument("--max-model-calls", type=int, help="per-episode model call budget")
     parser.add_argument("--policy", type=Path, help="starting policy; defaults to the shipped Doro brief")
     parser.add_argument("--experience", type=Path, help="initial cross-task experience from the verifier")
     parser.add_argument("--harness", type=Path, help="installed Doro DSH home")
@@ -102,7 +113,14 @@ def _verifier_evidence(row: dict, directory: Path | None = None) -> dict:
     """Read the agent's decisions and tool feedback alongside the independent World checks."""
     outcome = row["doroOutcome"]
     with Path(outcome["memoryFile"]).open(encoding="utf-8") as stream:
-        trajectory = [entry for line in stream if (entry := json.loads(line))["type"] in ("decision", "feedback")]
+        trajectory = []
+        capabilities = None
+        for line in stream:
+            entry = json.loads(line)
+            if entry["type"] == "task":
+                capabilities = entry.get("capabilities")
+            elif entry["type"] in ("decision", "feedback"):
+                trajectory.append(entry)
     progress = trajectory_metrics(trajectory)
     toy = row.get("scenario") == "toy-assembly"
     assembly = toy_evidence(directory) if toy and directory else None
@@ -126,10 +144,63 @@ def _verifier_evidence(row: dict, directory: Path | None = None) -> dict:
             "seed": row.get("seed"), "status": row["status"], "goal": row["goal"],
             "checksByRole": goal_groups(row["goal"]), "progress": progress,
             **({"assemblySnapshots": assembly} if toy else {}),
+            **({"capabilities": capabilities} if capabilities else {}),
+            **({"modelCalls": outcome["modelCalls"]} if "modelCalls" in outcome else {}),
+            **({"body": row["body"]} if "body" in row else {}),
             "exit": outcome["reason"], "trajectory": trajectory}
 
 
-def _episode(directory, policy, home, scenario, seed, timeout, *, environment=None, prepare_world=None):
+def _cross_body_evidence(entry):
+    """Retain each requested operation, control sequence and measured result without repeating images or inventories."""
+    attempts = []
+    by_call = {}
+    for event in entry["trajectory"]:
+        if event["type"] == "decision":
+            for block in event["content"]:
+                if block.get("type") != "tool-call":
+                    continue
+                attempt = {"step": event["step"], "tool": block["name"]}
+                attempts.append(attempt)
+                by_call[block.get("id")] = attempt
+                try:
+                    args = json.loads(block["arguments"])
+                except (KeyError, TypeError, ValueError):
+                    attempt["invalidArguments"] = True
+                    continue
+                if isinstance(args, dict):
+                    attempt.update({k: args[k] for k in ("planStep", "transfer", "printGrid", "verify", "prepareNext") if k in args})
+                    if isinstance(args.get("actions"), list):
+                        attempt["actions"] = [a.get("action") for a in args["actions"] if isinstance(a, dict)]
+            continue
+        attempt = by_call.get(event.get("call"))
+        if attempt is None:
+            continue
+        text = next((b["text"] for b in event["content"] if b["type"] == "text"), "")
+        if event.get("status") != "completed":
+            attempt["error"] = text[:240]
+            continue
+        value = feedback_json(text)
+        if not value or "feedbackUnavailable" in value:
+            attempt["unavailable"] = True
+            continue
+        result = {k: value[k] for k in ("feasible", "actionIndex", "reason", "state", "message", "nextDecision",
+                  "evidence", "placement", "continuation", "rimRiseM", "lidAtParkingArea", "emptyBoxAtParkingArea",
+                  "previewIssue", "progress") if k in value}
+        if value.get("board"):
+            result["board"] = {k: value["board"].get(k) for k in ("aligned", "visible", "required")}
+        if value.get("postcondition"):
+            result["completed"] = value["postcondition"].get("completed")
+            result["hands"] = [{k: g.get("holding") for k, g in sample.get("grippers", {}).items()}
+                               for sample in value["postcondition"].get("handSamples", [])]
+        if value.get("actions"):
+            result["actions"] = [a["action"] for a in value["actions"]]
+        if value.get("readyPlan"):
+            result["readyPlan"] = value["readyPlan"].get("step")
+        attempt["feedback"] = result
+    return entry | {"trajectory": attempts}
+
+
+def _episode(directory, policy, home, scenario, seed, timeout, *, environment=None, prepare_world=None, body=None, limit=None):
     from steward.batch import _copy_harness
 
     directory.mkdir()
@@ -144,6 +215,10 @@ def _episode(directory, policy, home, scenario, seed, timeout, *, environment=No
                "--scenario", scenario, "--seed", str(seed), "--phase", "phase1",
                "--wca-port", "0", "--robot-port", "0", "--api-port", "0", "--world-harness", "",
                "--no-pause-on-perception-fault", "--batch-report", str(report), "--turn-budget-s", str(timeout)]
+    if body is not None:
+        command.extend(["--body", body])
+    if limit is not None:
+        command.extend(["--doro-max-model-calls", str(limit)])
     env = os.environ.copy() | (environment or {})
     bypass = ",".join(filter(None, (env.get("no_proxy") or env.get("NO_PROXY"), "localhost", "127.0.0.1")))
     env.update(NO_PROXY=bypass, no_proxy=bypass)
@@ -249,8 +324,17 @@ def review_experience(args):
 def run_round(args: argparse.Namespace) -> int:
     """Keep both policies, the independent World verdicts, and the complete comparison on disk."""
     from steward.cli import STEWARD_DIR
-    from steward.doro import experience_options, read_policy, register_candidate
+    from steward.doro import DEFAULT_MAX_MODEL_CALLS, experience_options, read_policy, register_candidate
 
+    bodies = getattr(args, "bodies", None)
+    limit = getattr(args, "max_model_calls", None)
+    if bodies is not None:
+        if len(bodies) < 2 or len(set(bodies)) != len(bodies):
+            raise ConfigError("supply two or more distinct bodies")
+        if limit is None:
+            limit = DEFAULT_MAX_MODEL_CALLS
+    if limit is not None and limit < 1:
+        raise ConfigError("supply a positive model budget")
     if not math.isfinite(args.timeout_s) or args.timeout_s <= 0 or len(set(args.seeds)) != len(args.seeds):
         raise ConfigError("supply unique seeds and a positive finite timeout")
     model, advisor = _verifier(STEWARD_DIR)
@@ -269,6 +353,10 @@ def run_round(args: argparse.Namespace) -> int:
     print(summary, flush=True)
     data = {"controller": "doro-bot", "model": model, "phase": "phase1", "scenario": args.scenario,
             "seeds": args.seeds, "versions": {}, "status": "running"}
+    if bodies:
+        data.update(bodies=bodies, harnessVersion="v9", objective="maximize_minimum_pass_rate")
+    if limit is not None:
+        data["maxModelCalls"] = limit
     try:
         for version in ("v0", "v1"):
             path = root / f"{version}.txt"
@@ -281,15 +369,32 @@ def run_round(args: argparse.Namespace) -> int:
                                          "experienceSha256": hashlib.sha256(experience_path.read_bytes()).hexdigest(),
                                          "episodes": rows}
             _save(summary, data)
-            for seed in args.seeds:
-                row = _episode(root / f"{version}-seed{seed}", path, home, args.scenario, seed, args.timeout_s)
-                rows.append(row)
-                _save(summary, data)
-                if row["status"] not in ("passed", "incomplete", "violated"):
-                    raise ConfigError(f"{version}, seed {seed}: {row['status']}; see {summary}")
+            for index, body in enumerate(bodies or [None]):
+                options = {"limit": limit} if limit is not None else {}
+                prefix = version
+                if bodies:
+                    prefix += f"-body{index}"
+                    options.update(body=body, environment={"DORO_VERSION": "v9", "DORO_MODEL": model})
+                for seed in args.seeds:
+                    row = _episode(root / f"{prefix}-seed{seed}", path, home, args.scenario, seed, args.timeout_s, **options)
+                    if bodies:
+                        row["body"] = body
+                    rows.append(row)
+                    _save(summary, data)
+                    if row["status"] not in ("passed", "incomplete", "violated"):
+                        raise ConfigError(f"{prefix}, seed {seed}: {row['status']}; see {summary}")
+                    if bodies:
+                        with Path(row["doroOutcome"]["memoryFile"]).open(encoding="utf-8") as stream:
+                            header = json.loads(stream.readline())
+                        if (header.get("capabilities", {}).get("embodiment") != body
+                                or header.get("version") != "v9" or header.get("maxModelCalls") != limit):
+                            raise ConfigError(f"unexpected Doro body, version or budget in {prefix}, seed {seed}")
             if version == "v0":
                 evidence = [_verifier_evidence(row) for row in rows]
+                if bodies:
+                    evidence = [_cross_body_evidence(entry) for entry in evidence]
                 reply = advisor.complete(
+                    (CROSS_BODY_SCOPE if bodies else "") +
                     "Compare each task trajectory with its independent World verdict. Return one JSON object "
                     "with two strings: policy (general decision guidance for Plan, Explore, Reflect, Observe, "
                     "Execute and Exit) and experience (reusable lessons with conditions for applying them). "
@@ -311,11 +416,14 @@ def run_round(args: argparse.Namespace) -> int:
         before = data["versions"]["v0"]["episodes"]
         after = data["versions"]["v1"]["episodes"]
         data["pairedResults"] = [
-            {"seed": a["seed"], "before": a["status"], "after": b["status"],
+            {"seed": a["seed"], **({"body": a["body"]} if bodies else {}), "before": a["status"], "after": b["status"],
              "changeInSatisfiedChecks": b["goal"]["satisfied"] - a["goal"]["satisfied"]}
             for a, b in zip(before, after, strict=True)
         ]
-        data["consoleExperience"] = str(register_candidate(home, root / "v1.experience.txt").resolve())
+        if bodies:
+            data["crossBody"] = cross_body_verdict(before, after, bodies, args.seeds, limit)
+        if not bodies or data["crossBody"]["accepted"]:
+            data["consoleExperience"] = str(register_candidate(home, root / "v1.experience.txt").resolve())
         data["status"] = "complete"
         return 0
     except BaseException as exc:

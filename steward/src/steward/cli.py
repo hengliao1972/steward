@@ -256,7 +256,7 @@ def _chat_config(args):
                       env_file=STEWARD_DIR / ".env", world_home=Path(world) if world else None,
                       robot_home=Path(robot) if robot else None, doro_home=Path(doro) if doro else None,
                       controller=getattr(args, "controller", "robot-1"),
-                      doro_policy=read_policy(getattr(args, "doro_policy", None)),
+                      doro_policy=read_policy(args.doro_policy) if getattr(args, "doro_policy", None) else None,
                       doro_experience=getattr(args, "doro_experience", None),
                       doro_max_model_calls=call_limit,
                       timeout_s=getattr(args, "turn_budget_s", TURN_BUDGET_S))

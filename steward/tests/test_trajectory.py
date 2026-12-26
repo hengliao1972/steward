@@ -103,9 +103,11 @@ def run(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(benchmark, "default_root", lambda: root)
 
+    agent_chat = None
+
     def drive(args, proc, log, url, body, mode, capture):
         if capture:
-            chat = SimpleNamespace(controller="robot-1")
+            chat = agent_chat or SimpleNamespace(controller="robot-1")
             capture.attach(chat)
             chat.benchmark_tools.append(
                 (
@@ -142,7 +144,9 @@ def run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(benchmark, "_drive", drive)
 
-    def launch(*options, success=True):
+    def launch(*options, success=True, chat=None):
+        nonlocal agent_chat
+        agent_chat = chat
         spec["env"] = {"TEST_SUCCESS": str(int(success))}
         rc = main(
             [
@@ -335,6 +339,151 @@ def test_doro_tool_feedback_matches_the_evaluated_instruction(tmp_path):
     assert events == [{"row": 0, "start_step": 0, "end_step": 2, "timing": "simulation_clock"}]
     with pytest.raises(ValueError, match="sensitive"):
         live.clean({"feedback": "Authorization: Bearer secret"})
+
+
+@pytest.fixture
+def doro_memory(tmp_path):
+    import zstandard
+    from steward.trajectory import dataset
+
+    home = tmp_path / "runs/example/doro-bot"
+    memory = home / "doro-memory/task.jsonl"
+    memory.parent.mkdir(parents=True)
+    session = home / "sessions/project/session-1/session.v4.jsonl.zstd"
+    session.parent.mkdir(parents=True)
+    prompt = {"content": [{"type": "text", "text": "Control the robot.\n\nTrack every background job id you start."}]}
+    tools = [{"name": "Observe", "parameters": {"type": "object"}}]
+    events = [
+        {"type": "system/message", "data": {"message": prompt}},
+        {"type": "user/message", "data": {"content": [{"type": "text", "text": "/mnt/private"}]}},
+        {"type": "request/header", "data": {"header": {"tools": tools}}},
+    ]
+    session.write_bytes(zstandard.compress(dataset.as_lines(events).encode()))
+    image = {"type": "image", "attachment": {"mediaType": "image/jpeg"}}
+    call = {"type": "tool-call", "id": "a", "name": "Observe", "arguments": '{"camera":"left"}'}
+    reply = {"type": "feedback", "call": "a", "status": "error", "content": [{"type": "text", "text": "retry"}]}
+    log = [
+        {"type": "task", "version": "v9", "session": "session-1", "turn": 1},
+        {"type": "model_call"},
+        {"type": "input", "message": [{"type": "text", "text": "Task: Arrange the cup"}]},
+        {"type": "decision", "step": 1, "content": [{"type": "text", "text": "Looking."}, call]},
+        reply,
+        {"type": "model_call"},
+        {"type": "decision", "step": 2, "content": [call | {"id": "b"}, call | {"id": "c"}]},
+        reply | {"call": "b", "status": "completed", "content": [{"type": "text", "text": "ok"}, image]},
+        reply | {"call": "c"},
+        {"type": "model_call"},
+        {"type": "decision", "step": 3, "content": []},
+    ]
+    dataset.write(memory, dataset.as_lines(log))
+    return memory
+
+
+@pytest.mark.skipif(not shutil.which("ffprobe") or not shutil.which("ffmpeg"), reason="requires FFmpeg")
+def test_doro_recording_keeps_all_feedback_and_exports_assistant_targets(run, doro_memory, monkeypatch, capsys):
+    from steward.trajectory import dataset
+
+    launch, root = run
+    agent = SimpleNamespace(doro_task=SimpleNamespace(memory=doro_memory), doro_outcome={"model": "test"})
+    chat = SimpleNamespace(controller="doro-bot", agents={"robot": agent})
+    assert launch("--save-trajectory", chat=chat)[0] == 0
+    assert launch("--save-trajectory", "--save-failed-trajectory", success=False, chat=chat)[0] == 1
+    first, second = dataset.rows(root / "manifest.jsonl")
+    assert first["success"] and not second["success"]
+    ep = root / first["path"]
+    sample = dataset.read(ep / "conversation.json")
+    messages = sample["messages"]
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "tool", "assistant", "tool", "tool"]
+    assert [m["content"] for m in messages] == [
+        "Control the robot.",
+        "Task: Arrange the cup",
+        "Looking.",
+        "retry",
+        None,
+        "ok",
+        "retry",
+    ]
+    assert [c["id"] for c in messages[4]["tool_calls"]] == ["b", "c"]
+    assert set(sample) == {"messages"}
+    assert dataset.read(root / second["path"] / "conversation.json") == sample
+    tools = dataset.read(root / first["dataset"] / "tools.json")
+    assert tools == [{"type": "function", "function": {"name": "Observe", "parameters": {"type": "object"}}}]
+    dataset.verify(root)
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["dataset", "--root", str(root), "select", "--sft"])
+    dataset.main()
+    assert json.loads(capsys.readouterr().out) == {"messages": messages[:5], "tools": tools}
+    messages[-1]["tool_call_id"] = "b"
+    dataset.write(ep / "conversation.json", dataset.emit(sample))
+    with pytest.raises(ValueError, match="feedback"):
+        dataset.verify_episode(ep, dataset.read(ep / "metadata.json"), video=False)
+
+
+def test_backfill_preserves_final_text_and_refuses_a_different_recording(doro_memory, tmp_path):
+    from steward.trajectory import dataset, live
+
+    log = dataset.rows(doro_memory)
+    log[-1]["content"] = [{"type": "text", "text": "Done."}]
+    dataset.write(doro_memory, dataset.as_lines(log))
+    calls, version, count = live.doro_calls(log, "Arrange the cup")
+    folder = tmp_path / "libero_train/task/episode"
+    folder.mkdir(parents=True)
+    dataset.write(folder / "tool_calls.jsonl", dataset.as_lines(calls))
+    meta = {
+        "version": version,
+        "calls": count,
+        "episode_id": "abc",
+        "source_run": "example",
+        "instruction": "Arrange the cup",
+    }
+    with dataset.import_conversation(tmp_path / "runs", folder, meta) as written:
+        assert written
+    output = folder / "conversation.json"
+    original = dataset.read(output)
+    assert original["messages"][-1] == {"role": "assistant", "content": "Done."}
+    with dataset.import_conversation(tmp_path / "runs", folder, meta) as written:
+        assert not written
+    log[-1]["content"][0]["text"] = "Different."
+    dataset.write(doro_memory, dataset.as_lines(log))
+    with (
+        pytest.raises(ValueError, match="conversation changed"),
+        dataset.import_conversation(tmp_path / "runs", folder, meta),
+    ):
+        pytest.fail("conflicting conversation accepted")
+    assert dataset.read(output) == original
+
+
+def test_shared_tools_never_override_an_earlier_episode(doro_memory, tmp_path):
+    from steward.trajectory import conversation, dataset, live
+
+    log = dataset.rows(doro_memory)
+    calls, version, count = live.doro_calls(log, "Arrange the cup")
+    meta = {"version": version, "calls": count, "instruction": "Arrange the cup"}
+    sample = conversation.build(doro_memory.parent.parent, log, meta)
+    split = tmp_path / "libero_train"
+    first, second = split / "task/first", split / "task/second"
+    first.mkdir(parents=True)
+    second.mkdir()
+    tools = split / "tools.json"
+    with (
+        pytest.raises(OSError, match="publish failed"),
+        dataset.publish_conversation(first, split, meta, calls, sample),
+    ):
+        raise OSError("publish failed")
+    assert not tools.exists() and not (first / "conversation.json").exists()
+    with dataset.publish_conversation(first, split, meta, calls, sample):
+        assert dataset.load_conversation(first, meta, calls) == sample
+    other = sample | {"tools": [*sample["tools"], {"type": "function", "function": {"name": "Exit"}}]}
+    with (
+        pytest.raises(ValueError, match="tool definitions differ"),
+        dataset.publish_conversation(second, split, meta, calls, other),
+    ):
+        pytest.fail("conflicting tools accepted")
+    assert not (second / "conversation.json").exists()
+    assert dataset.load_conversation(first, meta, calls) == sample
+    tools.unlink()
+    with pytest.raises(ValueError, match="missing or invalid shared tools"):
+        dataset.load_conversation(first, meta, calls)
 
 
 def test_libero_instrumentation_preserves_planar_bridge_and_scene_selectors(tmp_path):

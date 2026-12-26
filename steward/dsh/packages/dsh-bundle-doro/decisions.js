@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { measure, movementResult, unchangedEvidence, validateCheck, verificationSchema } from './evidence.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { egoTools } from '@steward/dsh-tool-ego'
+import { handFor, motionProfile } from './cartesian.js'
 import { boardReport, previewTransfer, printWorkspace, registeredPositions, transferField } from './transfer.js'
 import { createProgress } from './progress.js'
 import { bindSkill, distillField, distillSkill, skillField, transferVariant } from './task-skills.js'
@@ -17,6 +18,7 @@ const output = { schema: { type: 'json' }, render: (_args, { cameraImage, ...res
 ] }
 /** Operator guidance indexed by the live Ego embodiment ID. */
 export const bodyGuides = {
+  'robotwin-aloha-agilex': '固定底座，双 Piper 臂。使用头部和腕部观测区分左右操作空间。按本局可用手侧选择手臂。',
   'steward-bot': '直线臂沿底盘 +X 前伸，升降沿 +Z。用 tcpInBase 和 Plan 的预测位姿对齐夹取位置，闭爪后读取 holding。',
   'cobot-magic': '使用头部和腕部观测区分左右操作空间。按本局可用手侧选择 Piper 手臂。',
   'agilex-usd': '平面底盘承载双 Piper 臂。升降后重新观察，按本局列出的手侧和行程规划。',
@@ -63,8 +65,11 @@ export function buildDecisions(ego, fields, task, config, body) {
   const native = new Map(egoTools(ego, 'general').map(tool => [tool.name, tool]))
   const verify = verificationSchema(body)
   const cameras = body.feedbackSignals?.cameraFrames ?? []
-  const transfers = body.embodiment === 'steward-bot' && body.controls.navigate?.alignment && body.controls.gripper?.expect
-  const landmarks = transfers && body.surfaceLandmarks && cameras.length > 0
+  const v9 = config.version === 'v9'
+  const motion = v9 && motionProfile(body, config.motion)
+  const sliding = v9 ? motion?.kind === 'slide' : body.embodiment === 'steward-bot' && body.controls.navigate?.alignment && body.controls.gripper?.expect
+  const transfers = v9 ? Boolean(motion) : sliding
+  const landmarks = sliding && body.surfaceLandmarks && cameras.length > 0
   const wristAxes = body.controls.turn_wrist?.axis?.enum ?? []
   const refreshCamera = body.refreshCamera && cameras.length > 0
   const shaftSetup = landmarks && ['wrist_yaw', 'wrist_roll'].every(axis => wristAxes.includes(axis))
@@ -163,6 +168,8 @@ export function buildDecisions(ego, fields, task, config, body) {
     return { grid, workspace: task.workspace, board, ...(change && { progress: change }) }
   }
   async function handoffIssue(actions, check, signal) {
+    if (v9 && task.printParameters && actions.filter(a => a.action === 'gripper' && a.mode === 'close').length > 1)
+      return { feasible: false, reason: 'Check the intended object and support after each grasp before starting another.' }
     const lastGrasp = actions.findLastIndex(a => a.action === 'gripper' && a.mode === 'close')
     let grippers
     for (let i = 0; i < lastGrasp; i++) {
@@ -249,10 +256,14 @@ export function buildDecisions(ego, fields, task, config, body) {
           ?? await previewLandmark(alignLandmark, state, feedback, body.joints, block => ego.previewBlock(block, exec.signal))
         actions = preview.actions
       } else if (transfer) {
+        if (v9) {
+          task.plan = undefined
+          if (!transfers) return { feasible: false, reason: 'This body lacks checked transfer controls. Use measured primitive actions.', nextDecision: 'Explore' }
+        }
         const feedback = await ego.bodyFeedback(exec.signal)
         const pending = transfer.operation === 'decant' && task.pendingPour
         if (pending) {
-          if (!Object.values(feedback.grippers ?? {}).some(hand => hand.holding)) {
+          if (!handFor(feedback, pending.transfer.arm)?.holding) {
             task.pendingPour = undefined
             requireExploration()
             throw new Error('Test grasp was lost. Explore the rim and start a new grasp.')
@@ -260,10 +271,14 @@ export function buildDecisions(ego, fields, task, config, body) {
           const phase = pending.phase ?? 'restore'
           const block = { pour: pending.carry, clear_tile: pending.clearTile, restore: pending.restore }[phase]
           const check = await ego.previewBlock(block, exec.signal)
-          preview = { ...check, actions: block, transfer: { ...pending.transfer, phase } }
+          if (v9 && !check.feasible && phase !== 'restore') {
+            const restore = await ego.previewBlock(pending.restore, exec.signal)
+            preview = { ...restore, actions: pending.restore, transfer: { ...pending.transfer, phase: 'restore' },
+              previewIssue: check.reason }
+          } else preview = { ...check, actions: block, transfer: { ...pending.transfer, phase } }
         } else {
           preview = await previewTransfer(transfer, task.grid, task.workspace, body, feedback,
-            block => ego.previewBlock(block, exec.signal))
+            block => ego.previewBlock(block, exec.signal), motion)
         }
         if (variant && preview.feasible && transferVariant(preview.transfer) !== variant) {
           preview = { feasible: false, reason: 'Current observations call for a different transfer than the saved ' + variant + ' stage. Inspect the scene and choose a matching stage.' }
@@ -292,7 +307,7 @@ export function buildDecisions(ego, fields, task, config, body) {
     tool('Explore', 'Use this task’s previous attempts to propose a different strategy and a way to test it.', {
       memoryStep,
       ...(shaftSetup && { rollSetup: rollSetupField, sideRoll: sideRollField }),
-      ...(transfers && { approachPair: approachPairField }),
+      ...(sliding && { approachPair: approachPairField }),
       ...(landmarks && { screwEntry: screwEntryField }),
       ...(body.printGrid && { printGrid: { type: 'object', additionalProperties: false, description: 'Register RGB-D tile faces to the same-scale square reference print. Capture the lid before opening, then repeat over exposed tiles.',
         properties: { side: { type: 'integer', required: true, description: 'Tiles per side.' },
@@ -368,20 +383,24 @@ export function buildDecisions(ego, fields, task, config, body) {
       task.recovery = undefined
       if (needsView || seen.progress?.cycles.length || (block?.repeated && !block.confirmed && !seen.progress?.gained.length)) requireExploration()
       let readyPlan
-      if (prepareNext && task.reviewTransfer?.operation === 'next' && !task.recovery && !complete && seen.board) {
+      const retryRim = v9 && block && task.reviewTransfer?.phase === 'clear_tile' && seen.grid?.stamp > block.printStamp
+      const prepareTile = prepareNext && task.reviewTransfer?.operation === 'next'
+      if ((retryRim || prepareTile) && !task.recovery && !complete && seen.board) {
+        const operation = retryRim ? 'decant' : 'next'
         let checked
         try {
-          checked = await previewTransfer({ operation: 'next' }, task.grid, room, body, await ego.bodyFeedback(exec.signal),
-            block => ego.previewBlock(block, exec.signal))
+          checked = await previewTransfer({ operation }, task.grid, room, body, await ego.bodyFeedback(exec.signal),
+            block => ego.previewBlock(block, exec.signal), motion)
         } catch (error) {
           if (exec.signal?.aborted) throw error
           checked = { feasible: false, reason: error.message }
         }
         if (checked.feasible) checked = progress().conflict(checked.actions) ?? checked
         if (checked.feasible) {
-          const expected = checked.transfer.flip ? 'Turn over the measured plain face and reobserve it.' : 'Place the matched tile in the selected empty cell.'
+          const expected = retryRim ? 'Test the exposed rim again and measure its rise before pouring.'
+            : checked.transfer.flip ? 'Turn over the measured plain face and reobserve it.' : 'Place the matched tile in the selected empty cell.'
           readyPlan = { step: task.step, expected, actions: checked.actions, transfer: checked.transfer }
-          task.plan = { ...readyPlan, transferSpec: { operation: 'next' } }
+          task.plan = { ...readyPlan, transferSpec: { operation }, pendingPour: checked.pendingPour }
         } else {
           requireExploration()
           seen.previewIssue = checked.reason
@@ -461,6 +480,7 @@ export function buildDecisions(ego, fields, task, config, body) {
         const conflict = progress().conflict(actions)
         if (conflict) return { ...conflict, state: 'rejected', nextDecision: 'Explore',
           postcondition: { completed: 0, total: actions.length } }
+        const printStamp = task.grid?.stamp
         task.grid = undefined
         task.pendingPour = undefined
         const check = verify ?? plan?.verify
@@ -476,7 +496,7 @@ export function buildDecisions(ego, fields, task, config, body) {
               issue = { feasible: false, reason: 'Grasp changed after preview. Inspect the load before travelling.' }
           } else issue = landmarkIssue(task.cameraObservation, plan.cameraObservation.step, state, feedback)
         } else if (plan?.transfer) {
-          const hand = Object.values((await ego.bodyFeedback(exec.signal)).grippers ?? {})[0]
+          const hand = handFor(await ego.bodyFeedback(exec.signal), plan.transfer.arm)
           const startsHolding = ['pour', 'restore', 'clear_tile'].includes(plan.transfer.phase)
           if (hand?.holding !== startsHolding || hand.holdingHandle) {
             issue = { feasible: false, reason: 'Gripper state changed after the transfer preview. Observe the hand before replanning.' }
@@ -574,19 +594,20 @@ export function buildDecisions(ego, fields, task, config, body) {
         const sameQuestion = check ? isDeepStrictEqual(task.lastCheck, check) : !task.lastCheck && jointProbe && task.lastJointProbe
         const noNewEvidence = repeatedStep !== undefined || (!releaseReview && sameQuestion && unchangedEvidence(task.lastEvidence, evidence))
         task.pendingPour = job.state === 'succeeded' ? plan?.pendingPour : undefined
-        task.reviewTransfer = plan?.transfer
+        const manual = v9 && task.printParameters && actions.some(a => a.action === 'gripper')
+        task.reviewTransfer = plan?.transfer ?? (manual ? { operation: 'manual' } : undefined)
         const released = plan?.transfer && check?.kind === 'holding' && !check.target && evidence.held === false
           && job.postcondition?.handSamples?.some(s => Object.values(s.grippers ?? {}).some(g => g.holding))
         task.reviewFailed = job.state !== 'succeeded' || (evidence.status === 'not_met' && !released)
         if (!task.reviewFailed && (job.postcondition?.completed === undefined || job.postcondition.completed === actions.length)) {
           if (releaseReview) task.lastReleaseStep = task.step
-          const sceneCheck = task.printParameters && (plan?.transfer?.operation || plan?.transfer?.cell || plan?.transfer?.flip)
-          task.executions.set(task.step, { actions, transferSpec: plan?.transferSpec, variant: plan?.transfer && transferVariant(plan.transfer),
+          const sceneCheck = task.printParameters && (manual || plan?.transfer?.operation || plan?.transfer?.cell || plan?.transfer?.flip)
+          task.executions.set(task.step, { actions, printStamp, transferSpec: plan?.transferSpec, variant: plan?.transfer && transferVariant(plan.transfer),
             repeated: noNewEvidence,
             verify: check, finished: job.finished ?? feedback?.stamp ?? job.started, sceneCheck: Boolean(sceneCheck),
             releaseReview, releaseTarget, confirmed: evidence.status === 'met' && !sceneCheck && !releaseReview })
         }
-        if (task.reviewFailed || (plan?.transfer && task.printParameters)) {
+        if (task.reviewFailed || (task.reviewTransfer && task.printParameters)) {
           task.recovery = 'Reflect'
           task.reviewStep = task.step
         }

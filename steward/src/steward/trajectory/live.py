@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import tempfile
 import uuid
@@ -12,8 +11,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import LIBERO_FAMILY, dataset
+from . import LIBERO_FAMILY, conversation, dataset
 from .annotation import annotate, feedback, observed, require
+from .conversation import clean
 
 
 def check_dependencies():
@@ -37,21 +37,7 @@ def instrument(command, env, name, directory):
     return args, env | {"STEWARD_CAPTURE_DIR": str(directory)}
 
 
-def clean(value):
-    """Keep tool data only. Strip local endpoints and reject credentials and private paths."""
-    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
-    text = re.sub(r"http://(?:127\.0\.0\.1|localhost):[0-9]+", "local-ego", text)
-    require(
-        not re.search(
-            r"(?i)(?:authorization:|bearer\s+|api[_-]?key|sk-[0-9a-z_-]{12,}|/root/|/mnt/|reasoning_content)", text
-        ),
-        "sensitive tool content, skipping trajectory",
-    )
-    return json.loads(text)
-
-
-def doro_calls(memory, instruction):
-    log = dataset.rows(memory)
+def doro_calls(log, instruction):
     replies = {r["call"]: r for r in log if r["type"] == "feedback"}
     task = next((r for r in log if r["type"] == "task"), None)
     require(task is not None, "missing Doro task record")
@@ -87,6 +73,7 @@ class Capture:
     def __init__(self):
         self.events = []
         self.chat = None
+        self.doro = None
 
     def attach(self, chat):
         self.chat = chat
@@ -114,7 +101,10 @@ class Capture:
         controller = self.chat.controller
         if controller == "doro-bot":
             agent = self.chat.agents["robot"]
-            calls, version, count = doro_calls(agent.doro_task.memory, instruction)
+            memory = agent.doro_task.memory
+            log = dataset.rows(memory)
+            calls, version, count = doro_calls(log, instruction)
+            self.doro = (memory.parent.parent, log)
             model = (agent.doro_outcome or {}).get("model") or self.chat._doro_default_model()
         require(calls, "no tool calls were captured for this episode")
         require(len({c["call"] for c in calls}) == len(calls), "duplicate tool call ID")
@@ -325,6 +315,7 @@ def publish(root, out, raw, run, capture):
         stage = Path(temp)
         dataset.write(stage / "annotations.json", dataset.emit(tree))
         dataset.write(stage / "tool_calls.jsonl", dataset.as_lines(calls))
+        sample = conversation.build(*capture.doro, meta) if agent["controller"] == "doro-bot" else None
         np.savez_compressed(stage / "trajectory.npz", **arrays)
         dataset.encode(rgb, meta, stage)
         with dataset.locked(root):
@@ -353,12 +344,13 @@ def publish(root, out, raw, run, capture):
             target.parent.mkdir(parents=True, exist_ok=True)
             require(not target.exists() and not target.is_symlink(), "episode directory already exists")
             updated = dataset.as_lines(dataset.index(root, [*records, meta]))
-            stage.rename(target)
-            try:
-                dataset.write(manifest, updated)
-            except OSError:
-                target.rename(stage)
-                raise
+            with dataset.publish_conversation(stage, target.parent.parent, meta, calls, sample):
+                stage.rename(target)
+                try:
+                    dataset.write(manifest, updated)
+                except OSError:
+                    target.rename(stage)
+                    raise
     return {
         "status": "saved",
         "path": str(target),

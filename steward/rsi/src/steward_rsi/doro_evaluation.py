@@ -265,3 +265,39 @@ def goal_groups(goal, definition=None):
     for check in (goal or {}).get("checks", []):
         groups[check.get("role") or roles.get(check["id"], "unclassified")].append(check)
     return groups
+
+
+def cross_body_verdict(before, after, bodies, seeds, limit):
+    """Score a complete matched matrix. Missing trials and invalid budgets cannot earn credit."""
+    from .config import ConfigError
+
+    if (len(bodies) < 2 or len(set(bodies)) != len(bodies) or not seeds or len(set(seeds)) != len(seeds)
+            or type(limit) is not int or limit < 1):
+        raise ConfigError("supply at least two distinct bodies, unique seeds and a positive model budget")
+    expected = {(body, seed) for body in bodies for seed in seeds}
+
+    def scores(rows):
+        trials = {}
+        for row in rows:
+            key = (row.get("body"), row.get("seed"))
+            calls = row.get("doroOutcome", {}).get("modelCalls")
+            if key in trials or key not in expected:
+                raise ConfigError(f"duplicate or unexpected body and seed: {key}")
+            if type(calls) is not int or not 1 <= calls <= limit:
+                raise ConfigError(f"missing or out-of-budget model call count for {key}")
+            if row.get("status") not in ("passed", "incomplete", "violated"):
+                raise ConfigError(f"missing World verdict for {key}")
+            trials[key] = row["status"] == "passed"
+        if trials.keys() != expected:
+            raise ConfigError(f"missing trials: {sorted(expected - trials.keys())}")
+        return trials
+
+    baseline, candidate = scores(before), scores(after)
+    results = {body: {"trials": len(seeds),
+                      "beforePassed": sum(baseline[body, seed] for seed in seeds),
+                      "afterPassed": sum(candidate[body, seed] for seed in seeds),
+                      "regressedSeeds": [s for s in seeds if baseline[body, s] and not candidate[body, s]]}
+               for body in bodies}
+    return {"perBody": results, "minPassRateBefore": min(r["beforePassed"] for r in results.values()) / len(seeds),
+            "minPassRateAfter": min(r["afterPassed"] for r in results.values()) / len(seeds),
+            "accepted": all(candidate.values())}
