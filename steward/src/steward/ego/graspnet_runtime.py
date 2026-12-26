@@ -2690,6 +2690,7 @@ class GraspNetRuntime:
             lift_m=0.10,
             max_tol_pts=6,
             target_center=obj.center,
+            embodiment=self.embodiment,
         )
         return (fb_plans[0] if fb_plans else None), fb_stats
 
@@ -2753,14 +2754,21 @@ class GraspNetRuntime:
             if local.shape[0] < 6:
                 local = rim[np.argsort(d_xy)[: min(25, rim.shape[0])]]
             new_xy = np.median(local[:, :2], axis=0)
-            new_z = max(z_min + 0.012, float(np.median(local[:, 2])) - 0.015)
+            new_pinch_z = max(z_min + 0.012, float(np.median(local[:, 2])) - 0.015)
         else:
             d_xy = np.linalg.norm(pts[:, :2] - T_c[:2, 3], axis=1)
             local = pts[d_xy <= 0.045]
             if local.shape[0] < 12:
                 local = pts
             new_xy = np.median(local[:, :2], axis=0)
-            new_z = max(z_min + 0.006, float(np.percentile(local[:, 2], 90)) - 0.016)
+            new_pinch_z = max(z_min + 0.006, float(np.percentile(local[:, 2], 90)) - 0.016)
+
+        pinch_off_z = float(self.embodiment.pinch_center_z_m)
+        if abs(pinch_off_z) > 1e-6:
+            z_safe = (float(support_z) + 0.004) if support_z is not None else (min(z_min, float(obj.bottom_z)) + 0.004)
+            new_z = max(z_safe, float(new_pinch_z) - pinch_off_z * float(T_c[2, 2]))
+        else:
+            new_z = float(new_pinch_z)
 
         raw_dxy = float(np.linalg.norm(new_xy - T_c[:2, 3]))
         if raw_dxy > 0.075:
@@ -2794,18 +2802,30 @@ class GraspNetRuntime:
         else:
             bg_for_col = bg_pts
 
+        T_cur = self.port.tcp_pose()
+        R_cur_tool = _tool_rotation_from_tcp(T_cur[:3, :3], self.embodiment.R_hand_to_tool)
+        R_locked_pick = R_cur_tool if not self.embodiment.orientation_controllable else None
+        R_pick_ref = (
+            R_cur_tool
+            if not self.embodiment.orientation_controllable
+            else level_approach_rotation(R_cur_tool, max_tilt_deg=30.0)
+        )
+
         cgn_cands = self.graspnet.propose(self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv)
-        geo_cands = propose_geometric_grasps(obj_pts, support_z=support_z, embodiment=self.embodiment)
+        geo_cands = propose_geometric_grasps(
+            obj_pts, support_z=support_z, embodiment=self.embodiment, R_locked=R_locked_pick
+        )
         raw_cands = list(cgn_cands) + list(geo_cands)
 
-        T_cur = self.port.tcp_pose()
-        R_pick_ref = level_approach_rotation(T_cur[:3, :3], max_tilt_deg=30.0)
         low_res = bool(self.last_rgb is not None and max(self.last_rgb.shape[:2]) <= 256)
         prefer_geo = bool(obj.is_hollow or (low_res and len(geo_cands) > 0))
+        floor_clamp = ref_floor + 0.004
         plans, stats = plan_6dof_grasps(
             raw_cands,
             bg_for_col,
             R_ref=R_pick_ref,
+            R_locked=R_locked_pick,
+            floor_clamp_z=floor_clamp,
             ik_check_fn=self.port.ik_check,
             target_center=obj.center,
             embodiment=self.embodiment,
@@ -2821,6 +2841,8 @@ class GraspNetRuntime:
                 raw_cands,
                 bg_for_col,
                 R_ref=R_pick_ref,
+                R_locked=R_locked_pick,
+                floor_clamp_z=floor_clamp,
                 ik_check_fn=self.port.ik_check,
                 pre_backoff_m=0.06,
                 lift_m=0.10,
@@ -3173,16 +3195,22 @@ class GraspNetRuntime:
         obj_pts_cv = _world_to_opencv(obj_pts, self.T_base_cam_cv)
         bg_pts = extract_background_cloud(self.scene_pts_base, obj_pts, exclude_radius_m=0.015)
         raw_cands = self.graspnet.propose(self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv, score_thresh=0.05)
-        # Filter handle candidates to align approach with inward drawer normal (-n_out) to avoid oblique jamming.
-        aligned_cands = [
-            c for c in raw_cands
-            if float(np.dot(c.T_base_tcp[:3, 2], -n_out)) >= 0.45
-        ]
+        # Filter handle candidates to align approach with inward drawer normal (-n_out) to avoid oblique jamming
+        # (skip horizontal alignment filter for fixed-orientation arms that cannot tilt +Z horizontally).
+        if self.embodiment.orientation_controllable:
+            aligned_cands = [
+                c for c in raw_cands
+                if float(np.dot(c.T_base_tcp[:3, 2], -n_out)) >= 0.45
+            ]
+        else:
+            aligned_cands = list(raw_cands)
         T_cur = self.port.tcp_pose()
+        R_cur_tool = _tool_rotation_from_tcp(T_cur[:3, :3], self.embodiment.R_hand_to_tool)
+        R_locked_open = R_cur_tool if not self.embodiment.orientation_controllable else None
         plans, stats = plan_6dof_grasps(
-            aligned_cands, bg_pts, R_ref=T_cur[:3, :3], ik_check_fn=self.port.ik_check,
+            aligned_cands, bg_pts, R_ref=R_cur_tool, R_locked=R_locked_open, ik_check_fn=self.port.ik_check,
             pre_backoff_m=0.06, lift_m=0.0, ik_retry_backoff_m=0.04, ik_retry_lift_m=0.0,
-            target_center=obj.center, max_plans=2,
+            target_center=obj.center, max_plans=2, embodiment=self.embodiment,
         )
         stats["aligned_candidates"] = len(aligned_cands)
 

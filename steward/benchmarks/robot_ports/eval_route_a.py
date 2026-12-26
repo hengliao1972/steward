@@ -279,7 +279,7 @@ def _spawn_cgn_sidecar(npu_card: int, out_dir: Path, side_ld: str) -> Tuple[subp
     })
     log_f = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
-        [DEFAULT_SIDE_PY, "-u", DEFAULT_CGN_SIDECAR, "--device", "auto", "--host", "127.0.0.1", "--port", str(port)],
+        [DEFAULT_SIDE_PY, "-u", "-m", "gy_rua.grasp.cgn_npu_sidecar", "--device", "npu:0", "--host", "127.0.0.1", "--port", str(port)],
         cwd=DEFAULT_GY_RUA_ROOT,
         env=env,
         stdout=log_f,
@@ -615,7 +615,12 @@ def run_one_episode(
                 "message": str(res.get("message") or "")[:220],
             }
             history.append(entry)
-            rec["skill_trace"].append(entry)
+            trace_entry = dict(entry)
+            if isinstance(res.get("stats"), dict):
+                trace_entry["stats"] = res["stats"]
+            if isinstance(res.get("attempts"), list):
+                trace_entry["attempts"] = res["attempts"]
+            rec["skill_trace"].append(trace_entry)
             print(f"  [{sim_spec.id}] {tag} #{idx} {skill}({params}) -> ok={entry['ok']} {entry['message'][:110]}", flush=True)
 
             ev_mid = _read_eval_json(ep_dir / "eval.json")

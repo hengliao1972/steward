@@ -124,6 +124,7 @@ class GripperGeometrySpec:
     finger_z_max_m: float = 0.010
     finger_open_clearance_m: float = 0.010
     flange_to_pinch_m: float = 0.0
+    pinch_center_z_m: float = 0.0
     gap_closed_m: float = 0.0
     opening_stroke_m: Optional[float] = None
     finger_qpos_mode: str = "opening_sum"
@@ -152,6 +153,7 @@ class GripperGeometrySpec:
             finger_z_max_m=float(data.get("finger_z_max_m", 0.010)),
             finger_open_clearance_m=float(data.get("finger_open_clearance_m", 0.010)),
             flange_to_pinch_m=float(data.get("flange_to_pinch_m", 0.0)),
+            pinch_center_z_m=float(data.get("pinch_center_z_m", 0.0)),
             gap_closed_m=float(data.get("gap_closed_m", 0.0)),
             opening_stroke_m=float(raw_stroke) if raw_stroke is not None else None,
             finger_qpos_mode=str(data.get("finger_qpos_mode", "opening_sum")),
@@ -347,6 +349,7 @@ class EmbodimentProfile:
             finger_z_max_m=self.gripper.finger_z_max_m,
             finger_open_clearance_m=self.gripper.finger_open_clearance_m,
             flange_to_pinch_m=self.gripper.flange_to_pinch_m,
+            pinch_center_z_m=self.gripper.pinch_center_z_m,
             wrist_cam_crop_bottom_frac=self.wrist_cam_crop_bottom_frac,
             ws_inner_radius_m=self.ws_inner_radius_m,
             inspect_margin_m=self.inspect_margin_m,

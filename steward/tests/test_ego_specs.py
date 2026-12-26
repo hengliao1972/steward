@@ -8,11 +8,13 @@ from steward.ego.graspnet_planner import (
     adapt_cgn_candidates_for_embodiment,
     check_gripper_collision,
     flange_to_pinch_pose,
+    pinch_pose_to_tcp,
     pinch_to_flange_pose,
     plan_6dof_grasps,
     propose_geometric_grasps,
+    tcp_pose_to_pinch,
 )
-from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime
+from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime, TrackedObj, _tool_rotation_from_tcp
 from steward.ego.specs import (
     compute_finger_gap_m,
     get_embodiment,
@@ -217,7 +219,9 @@ def test_cgn_width_and_orientation_adaptation():
     assert np.allclose(adapted[0].T_base_tcp[:3, :3], R_down)
 
     # Finger-only fallback kicks in ONLY for fixed-orientation arm when palm touches wall points.
-    palm_wall = rng.uniform([-0.04, -0.02, 0.06], [0.04, 0.02, 0.10], size=(20, 3))
+    # With Sawyer pinch_center_z_m=-0.018, TCP Z = 0.05-0.018 = 0.032, so fingers span z=[0.032, 0.122]
+    # and palm spans z=[0.117, 0.172]. Put wall points strictly in the palm band [0.130, 0.165].
+    palm_wall = rng.uniform([-0.04, -0.02, 0.08], [0.04, 0.02, 0.115], size=(20, 3))
     palm_wall[:, 0] += 0.0
     palm_wall[:, 1] += 0.60
     palm_wall[:, 2] += 0.05
@@ -479,5 +483,120 @@ def test_spec_driven_no_hardcodes_runtime_and_launcher(tmp_path):
     )
     assert any(x.endswith("robocasa_port.py") for x in cmd_rc)
     assert "--seed" in cmd_rc and env_rc["RC_IMG"] == "256"
+
+
+def test_sawyer_tool_frame_pinch_mapping_and_3dof_cgn_filtering():
+    sawyer = get_embodiment("metaworld_sawyer").to_planner_spec()
+    panda = get_embodiment("franka_panda").to_planner_spec()
+
+    assert sawyer.finger_z_min_m == -0.090
+    assert sawyer.finger_z_max_m == 0.0
+    assert sawyer.pinch_center_z_m == -0.018
+    assert panda.pinch_center_z_m == 0.0
+
+    # Sawyer MuJoCo hand frame: col0=[0,0,-1], col1=[0,1,0], col2=[1,0,0].
+    # Multiplying by R_hand_to_tool yields +X=[0,1,0] (opening along +Y), +Y=[1,0,0], +Z=[0,0,-1] (down).
+    R_hand = np.array(
+        [
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    R_tool = _tool_rotation_from_tcp(R_hand, sawyer.R_hand_to_tool)
+    assert np.allclose(R_tool[:, 0], [0.0, 1.0, 0.0], atol=1e-9)
+    assert np.allclose(R_tool[:, 1], [1.0, 0.0, 0.0], atol=1e-9)
+    assert np.allclose(R_tool[:, 2], [0.0, 0.0, -1.0], atol=1e-9)
+
+    # Pinch-to-TCP lowers Sawyer world Z by 18 mm and round-trips; Panda is an exact no-op.
+    T_pinch = np.eye(4, dtype=np.float64)
+    T_pinch[:3, :3] = R_tool
+    T_pinch[:3, 3] = [0.0, 0.65, 0.040]
+    assert np.array_equal(pinch_pose_to_tcp(T_pinch, panda), T_pinch)
+    assert np.array_equal(tcp_pose_to_pinch(T_pinch, panda), T_pinch)
+    T_tcp = pinch_pose_to_tcp(T_pinch, sawyer)
+    assert np.allclose(T_tcp[:3, 3], [0.0, 0.65, 0.022], atol=1e-9)
+    assert np.allclose(tcp_pose_to_pinch(T_tcp, sawyer), T_pinch, atol=1e-9)
+
+    # Aligned CGN grasp (+X along +Y) survives and is shifted -18 mm; 90deg-rotated CGN grasp (+X along +X) is rejected.
+    R_wrong_yaw = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T_wrong = np.eye(4, dtype=np.float64)
+    T_wrong[:3, :3] = R_wrong_yaw
+    T_wrong[:3, 3] = [0.0, 0.65, 0.040]
+    c_aligned = GraspCandidate(T_base_tcp=T_pinch.copy(), score=0.75, width_m=0.035, source="cgn")
+    c_wrong = GraspCandidate(T_base_tcp=T_wrong, score=0.95, width_m=0.035, source="cgn")
+    plans, stats = plan_6dof_grasps(
+        [c_wrong, c_aligned], None, R_ref=R_tool, R_locked=R_tool, floor_clamp_z=0.004, embodiment=sawyer
+    )
+    assert stats["ori_rejected"] == 1
+    assert stats["pinch_center_z_m"] == -0.018
+    assert len(plans) == 1
+    assert np.allclose(plans[0].T_grasp[:3, :3], R_tool, atol=1e-9)
+    assert abs(plans[0].T_grasp[2, 3] - 0.022) < 1e-9
+
+    # Fixed-opening geometric projection: X-elongated (12x3cm) fits Sawyer +Y opening; Y-elongated (3x12cm) is rejected.
+    xs = np.linspace(-0.06, 0.06, 12)
+    ys = np.linspace(-0.015, 0.015, 6) + 0.65
+    zs = np.linspace(0.0, 0.04, 5)
+    gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
+    bar_x = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
+    g_ok = propose_geometric_grasps(bar_x, embodiment=sawyer, R_locked=R_tool)
+    assert len(g_ok) > 0
+    assert all(np.allclose(c.T_base_tcp[:3, :3], R_tool, atol=1e-9) for c in g_ok)
+
+    xs_w = np.linspace(-0.015, 0.015, 6)
+    ys_w = np.linspace(-0.06, 0.06, 12) + 0.65
+    gx_w, gy_w, gz_w = np.meshgrid(xs_w, ys_w, zs, indexing="ij")
+    bar_y = np.column_stack([gx_w.ravel(), gy_w.ravel(), gz_w.ravel()])
+    assert propose_geometric_grasps(bar_y, embodiment=sawyer, R_locked=R_tool) == []
+
+    # _refine_grasp_with_wrist applies pinch_center_z_m=-0.018 for Sawyer and 0 for Panda on a 4 cm block.
+    T_cam_down = np.eye(4, dtype=np.float64)
+    T_cam_down[:3, :3] = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]])
+    T_cam_down[:3, 3] = [0.0, 0.65, 0.25]
+    # Depth image of a 4 cm tall patch (world z=0.040 -> camera depth=0.210) centered at (0, 0.65).
+    depth_eih = np.full((64, 64), 0.25, dtype=np.float64)
+    depth_eih[22:42, 22:42] = 0.21
+    obj_blk = TrackedObj(
+        id=1,
+        label="green cube",
+        score=0.95,
+        center=np.array([0.0, 0.65, 0.02]),
+        size=np.array([0.04, 0.04, 0.04]),
+        top_z=0.04,
+        bottom_z=0.0,
+        pts_base=bar_x,
+        mask=np.zeros((64, 64), dtype=bool),
+        box_xyxy=(22, 22, 42, 42),
+    )
+
+    class _DummyEihPort:
+        def tcp_pose(self, header=None):
+            T_t = np.eye(4, dtype=np.float64)
+            T_t[:3, :3] = R_hand
+            T_t[:3, 3] = [0.0, 0.65, 0.25]
+            return T_t
+
+    def _run_eih(body_id: str, bench: str):
+        rt = GraspNetRuntime.from_port_identity(_FakePort({"embodiment": body_id}), None, None, benchmark=bench)
+        rt.port = _DummyEihPort()
+        rt.enable_dual_view = True
+        rt.wrist_camera = "gripperPOV"
+        rt.capture_raw = lambda cam=None: {
+            "rgb": np.zeros((64, 64, 3), dtype=np.uint8),
+            "depth": depth_eih,
+            "fovy": 60.0,
+            "T_base_cam_cv": T_cam_down,
+            "header": {},
+        }
+        T_ref, _, _ = rt._refine_grasp_with_wrist(T_pinch, obj_blk, False, support_z=0.0)
+        return T_ref
+
+    T_ref_sawyer = _run_eih("metaworld-sawyer", "metaworld")
+    T_ref_panda = _run_eih("libero-mounted-panda", "libero")
+    assert T_ref_sawyer[2, 3] < T_ref_panda[2, 3] - 0.015
+    assert abs((T_ref_panda[2, 3] - T_ref_sawyer[2, 3]) - 0.018) < 1e-6
+
 
 

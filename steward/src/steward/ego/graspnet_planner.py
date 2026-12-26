@@ -64,6 +64,7 @@ class EmbodimentSpec:
     finger_z_max_m: float = 0.012
     finger_open_clearance_m: float = 0.012
     flange_to_pinch_m: float = 0.0
+    pinch_center_z_m: float = 0.0
     wrist_cam_crop_bottom_frac: float = 0.12
     ws_inner_radius_m: float = 0.16
     inspect_margin_m: float = 0.12
@@ -265,6 +266,24 @@ def flange_to_pinch_pose(T_base_flange: np.ndarray, spec: EmbodimentSpec) -> np.
     T_out[:3, :3] = R_pinch
     T_out[:3, 3] = p_pinch
     return T_out
+
+
+def pinch_pose_to_tcp(T_base_pinch: np.ndarray, spec: EmbodimentSpec) -> np.ndarray:
+    """Map a canonical pinch-center pose (+Z approach) into this embodiment's TCP pose."""
+    T = np.asarray(T_base_pinch, dtype=np.float64).reshape(4, 4).copy()
+    off = float(spec.pinch_center_z_m)
+    if abs(off) > 1e-12:
+        T[:3, 3] = T[:3, 3] - off * T[:3, 2]
+    return T
+
+
+def tcp_pose_to_pinch(T_base_tcp: np.ndarray, spec: EmbodimentSpec) -> np.ndarray:
+    """Map this embodiment's TCP pose back into the canonical pinch-center frame (+Z approach)."""
+    T = np.asarray(T_base_tcp, dtype=np.float64).reshape(4, 4).copy()
+    off = float(spec.pinch_center_z_m)
+    if abs(off) > 1e-12:
+        T[:3, 3] = T[:3, 3] + off * T[:3, 2]
+    return T
 
 
 def adapt_cgn_candidates_for_embodiment(
@@ -623,7 +642,7 @@ def propose_geometric_grasps(
             reach_sc = max(0.0, 1.0 - max(0.0, base_dist - ref_r) / ref_r)
             R_vert = _orthonormal_frame_from_zx(down, radial)
             for tilt in (0.0, 12.0):
-                if spec.dof == 3 and R_locked is not None:
+                if (not spec.orientation_controllable or spec.dof == 3) and R_locked is not None:
                     R_use = np.asarray(R_locked, dtype=np.float64).reshape(3, 3).copy()
                     if abs(tilt) > 1e-3:
                         continue
@@ -636,17 +655,35 @@ def propose_geometric_grasps(
                 cands.append(GraspCandidate(T_base_tcp=T, score=sc, width_m=0.015, contact_pt=rim_xyz.copy(), source="geometric_rim"))
         return cands
 
-    # Solid / flat / narrow object: PCA minor axis for jaw opening.
+    # Solid / flat / narrow object: project onto fixed jaw opening axis for 3-DoF arms, or PCA minor axis for 6-DoF.
     centered_xy = pts[:, :2] - center_xy
-    cov = (centered_xy.T @ centered_xy) / max(1, centered_xy.shape[0])
-    _, eigvecs = np.linalg.eigh(cov)
-    short_2d, long_2d = eigvecs[:, 0], eigvecs[:, 1]
-    short_axis = np.array([short_2d[0], short_2d[1], 0.0], dtype=np.float64)
-    long_axis = np.array([long_2d[0], long_2d[1], 0.0], dtype=np.float64)
-    short_span = float(np.percentile(centered_xy @ short_2d, 96) - np.percentile(centered_xy @ short_2d, 4))
-    long_span = float(np.percentile(centered_xy @ long_2d, 96) - np.percentile(centered_xy @ long_2d, 4))
-    if short_span > spec.max_width_m + 0.025:
-        return []
+    fixed_locked = (not spec.orientation_controllable or spec.dof == 3) and R_locked is not None
+    if fixed_locked:
+        R_lock_mat = np.asarray(R_locked, dtype=np.float64).reshape(3, 3)
+        jaw_2d = R_lock_mat[:2, 0].copy()
+        j_norm = float(np.linalg.norm(jaw_2d))
+        if j_norm < 1e-6:
+            jaw_2d = np.array([1.0, 0.0], dtype=np.float64)
+        else:
+            jaw_2d /= j_norm
+        perp_2d = np.array([-jaw_2d[1], jaw_2d[0]], dtype=np.float64)
+        short_span = float(np.percentile(centered_xy @ jaw_2d, 96) - np.percentile(centered_xy @ jaw_2d, 4))
+        long_span = float(np.percentile(centered_xy @ perp_2d, 96) - np.percentile(centered_xy @ perp_2d, 4))
+        if short_span > spec.max_width_m + 0.015:
+            return []
+        long_axis = np.array([perp_2d[0], perp_2d[1], 0.0], dtype=np.float64)
+        R_solid = R_lock_mat.copy()
+    else:
+        cov = (centered_xy.T @ centered_xy) / max(1, centered_xy.shape[0])
+        _, eigvecs = np.linalg.eigh(cov)
+        short_2d, long_2d = eigvecs[:, 0], eigvecs[:, 1]
+        short_axis = np.array([short_2d[0], short_2d[1], 0.0], dtype=np.float64)
+        long_axis = np.array([long_2d[0], long_2d[1], 0.0], dtype=np.float64)
+        short_span = float(np.percentile(centered_xy @ short_2d, 96) - np.percentile(centered_xy @ short_2d, 4))
+        long_span = float(np.percentile(centered_xy @ long_2d, 96) - np.percentile(centered_xy @ long_2d, 4))
+        if short_span > spec.max_width_m + 0.025:
+            return []
+        R_solid = _orthonormal_frame_from_zx(down, short_axis)
 
     if support_z is not None and (z_max - float(support_z)) < 0.05:
         eff_z_min = min(z_min, float(support_z))
@@ -672,10 +709,6 @@ def propose_geometric_grasps(
 
     offsets = [-0.22 * long_span, 0.0, 0.22 * long_span] if long_span > 0.08 else [0.0]
     width_fit = max(0.0, 1.0 - max(0.0, short_span - 0.04) / max(spec.max_width_m, 1e-4))
-    if spec.dof == 3 and R_locked is not None:
-        R_solid = np.asarray(R_locked, dtype=np.float64).reshape(3, 3).copy()
-    else:
-        R_solid = _orthonormal_frame_from_zx(down, short_axis)
     est_w = float(min(spec.max_width_m - 0.004, max(0.012, short_span + 0.004)))
 
     for off in offsets:
@@ -839,6 +872,7 @@ def plan_6dof_grasps(
     prefer_geometric: bool = False,
     max_cgn_tilt_deg: Optional[float] = None,
     R_locked: Optional[np.ndarray] = None,
+    floor_clamp_z: Optional[float] = None,
 ) -> Tuple[List[GraspPlan], dict]:
     """Canonicalize, adapt to target gripper, collision-filter, NMS, IK-verify, and rank 6-DoF grasp plans."""
     spec = embodiment or DEFAULT_EMBODIMENT
@@ -846,6 +880,7 @@ def plan_6dof_grasps(
         "raw": len(candidates),
         "width_rejected": 0,
         "ori_rejected": 0,
+        "pinch_center_z_m": float(spec.pinch_center_z_m),
         "collision_free": 0,
         "relaxed_collision": False,
         "finger_only_fallback": False,
@@ -865,6 +900,28 @@ def plan_6dof_grasps(
     stats["ori_rejected"] = adapt_stats["ori_rejected"]
     if not work_cands:
         return [], stats
+
+    if abs(float(spec.pinch_center_z_m)) > 1e-6:
+        mapped_cands: List[GraspCandidate] = []
+        for c in work_cands:
+            T_tcp = pinch_pose_to_tcp(c.T_base_tcp, spec)
+            if floor_clamp_z is not None and float(T_tcp[2, 2]) < -0.5:
+                T_tcp[2, 3] = max(float(floor_clamp_z), float(T_tcp[2, 3]))
+            mapped_cands.append(
+                GraspCandidate(
+                    T_base_tcp=T_tcp,
+                    score=float(c.score),
+                    width_m=float(c.width_m),
+                    contact_pt=None if c.contact_pt is None else np.asarray(c.contact_pt, dtype=np.float64).copy(),
+                    clearance_m=float(c.clearance_m),
+                    ik_ok=bool(c.ik_ok),
+                    ik_score=float(c.ik_score),
+                    rot_delta_deg=float(c.rot_delta_deg),
+                    total_score=float(c.total_score),
+                    source=str(getattr(c, "source", "cgn") or "cgn"),
+                )
+            )
+        work_cands = mapped_cands
 
     # Soft tilt guard for noisy CGN proposals (falls back to keeping all if nothing passes).
     if max_cgn_tilt_deg is not None and spec.orientation_controllable:
@@ -909,7 +966,8 @@ def plan_6dof_grasps(
             down_align = max(0.0, float(np.dot(T_g[:3, 2], np.array([0.0, 0.0, -1.0]))))
             center_bonus = 0.0
             if target_center is not None:
-                dist_c = float(np.linalg.norm(T_g[:3, 3] - np.asarray(target_center, dtype=np.float64)))
+                p_pinch = tcp_pose_to_pinch(T_g, spec)[:3, 3]
+                dist_c = float(np.linalg.norm(p_pinch - np.asarray(target_center, dtype=np.float64)))
                 center_bonus = max(0.0, 1.0 - dist_c / 0.15)
             cand.total_score = (
                 0.50 * cand.score
