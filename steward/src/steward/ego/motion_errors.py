@@ -1,4 +1,8 @@
-"""Failures shared by task execution and body motion policies."""
+"""Control signals shared by task execution and body motion policies."""
+
+
+class TaskCompleted(Exception):
+    """The active motion reached the simulator's terminal success step."""
 
 
 class SkillStopped(Exception):

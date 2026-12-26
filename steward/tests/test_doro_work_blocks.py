@@ -1,4 +1,4 @@
-"""Ordered Doro controls through the bound Ego routes, real inverse kinematics and MuJoCo servos."""
+"""Ordered RSI controls through the bound Ego routes, real inverse kinematics and MuJoCo servos."""
 
 import math
 from threading import Event
@@ -322,5 +322,27 @@ def test_missing_hand_sample_reports_completed_close_before_the_next_motion(monk
         assert result["postcondition"]["completed"] == 1
         sample, = result["postcondition"]["handSamples"]
         assert sample == {"actionIndex": 1, "feedbackError": "hand link unavailable"}
+    finally:
+        sim.stop()
+
+
+def test_pose_control_exposes_checked_docking_and_paced_joint_motion_in_v9(monkeypatch):
+    monkeypatch.setenv("RSI_VERSION", "v9")
+    sim, runtime, guide, post, run, commands = rig(monkeypatch, "cobot-magic")
+    try:
+        assert guide["controls"]["navigate"]["alignment"]["enum"] == ["fine"]
+        tcp = runtime.body_controls.feedback()["tcpInBase"]["R"]
+        target = [.81, tcp["p"][1], .91]
+        move = {"action": "move_tcp", "arm": "R", "frame": "base", "position": target,
+                "orientation": [0, 1, 0, 0], "durationS": .7, "holdS": .1}
+        with pytest.raises(ValueError, match="durationS"):
+            runtime.body_controls.validate([move | {"durationS": 0}])
+        actions = [{"action": "navigate", "x": .05, "y": .08, "yaw": 0, "alignment": "fine"}, move]
+        assert post("/body/preview", actions=actions)["feasible"]
+        assert not commands
+        assert run(actions)["state"] == "succeeded"
+        assert runtime.body_controls.feedback()["tcpInBase"]["R"]["p"] == pytest.approx(target, abs=.012)
+        samples = [sample["joints"]["R_joint2"] for sample in commands if "R_joint2" in sample.get("joints", {})]
+        assert len(set(samples)) > 2
     finally:
         sim.stop()

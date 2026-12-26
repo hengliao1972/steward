@@ -740,8 +740,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=os.environ.get("STEWARD_RSI_CONFIG", "rsi.toml"),
                         help="configuration file (default: ./rsi.toml or $STEWARD_RSI_CONFIG)")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    from .doro import register_doro_round
-    register_doro_round(sub)
+    from . import policy
+    policy.register_comparison(sub)
     p = sub.add_parser("check", help="validate configuration, keys and the advisor connection")
     p.add_argument("--offline", action="store_true", help="do not send the advisor test request")
     p.set_defaults(fn=cmd_check)
@@ -751,6 +751,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--name", help="round directory name under [paths].output_dir")
         p.add_argument("--dry-run", action="store_true", help="print commands and environment; start nothing")
         if name == "round":
+            policy.round_options(p.add_argument_group("matched policy comparison"))
             p.add_argument("--no-review", action="store_true", help="stop after scoring")
             p.add_argument("--no-rehearse", action="store_true", help="skip World-ICL rehearsal even if mode=full")
         p.set_defaults(fn=fn)
@@ -759,7 +760,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", help="output directory (default: <run>/score)")
     p.set_defaults(fn=cmd_score)
     p = sub.add_parser("review", help="send the funnel and question sheet to the advisor")
-    p.add_argument("score", help="directory holding score.json and funnel.md")
+    policy.review_options(p)
     p.add_argument("--runs", nargs="*", help="episode or round directories (default: parent of the score dir)")
     p.set_defaults(fn=cmd_review)
     p = sub.add_parser("save-start", help="export an intermediate state for STEWARD_START_STATE_DIR")
@@ -867,7 +868,37 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-stop-on-success", action="store_true", help="keep waiting for dsh exit after eval.json success=true")
     p.add_argument("--dry-run", action="store_true", help="print resolved launch commands as JSON without running")
     p.set_defaults(fn=cmd_bench_driver)
-    args = parser.parse_args(argv)
+    values = list(sys.argv[1:] if argv is None else argv)
+    # Preserve the previous command names and their default scene in deployed scripts.
+    start = 0
+    while start < len(values) and (values[start] == "--config" or values[start].startswith("--config=")):
+        start += 2 if values[start] == "--config" else 1
+    if start < len(values) and values[start] in ("doro-round", "doro-review", "doro-compare"):
+        values[start] = values[start].removeprefix("doro-")
+        if values[start] == "round":
+            values[start + 1:start + 1] = ["--scenario", "test-size-select"]
+    args = parser.parse_args(values)
+    if args.cmd == "round":
+        if args.scenario is not None:
+            if args.dry_run or args.name or args.no_review or args.no_rehearse:
+                parser.error("batch round options cannot be combined with --scenario")
+            args.seeds = args.seeds or [17]
+            if args.timeout_s is None:
+                args.timeout_s = 900
+            args.fn = policy.run_round
+        elif any(getattr(args, option) is not None for option in (
+            "seeds", "bodies", "max_model_calls", "policy", "experience", "harness", "output", "timeout_s"
+        )):
+            parser.error("policy comparisons require --scenario")
+    elif args.cmd == "review":
+        if len(args.episodes) == 1 and args.episodes[0].is_dir():
+            if args.experience or args.publish_home or args.harness or args.output:
+                parser.error("experience options require episode files")
+            args.score = args.episodes[0]
+        else:
+            if args.runs is not None or any(path.is_dir() for path in args.episodes):
+                parser.error("use one score directory with --runs or supply only episode files")
+            args.fn = policy.review_experience
     try:
         return args.fn(args)
     except KeyboardInterrupt:

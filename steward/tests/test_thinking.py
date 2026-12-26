@@ -10,7 +10,7 @@ import pytest
 import zstandard
 
 from steward.net import HttpError
-from steward.world.console import _thinking, _thinking_homes, console_doro_outputs, console_thinking_text
+from steward.world.console import _thinking, _thinking_homes, console_rsi_outputs, console_thinking_text
 from steward.world.thinking import session_files, thinking_state, thinking_text
 
 pytestmark = pytest.mark.steward_extension
@@ -140,23 +140,23 @@ def test_thinking_without_a_loaded_robot_does_not_assign_a_session(tmp_path, sce
     assert _thinking_homes(host) == {}
 
 
-def test_doro_console_replays_every_public_call_in_order_and_resumes_from_cursor(tmp_path):
+def test_rsi_console_replays_every_public_call_in_order_and_resumes_from_cursor(tmp_path):
     session = tmp_path / "sessions/workspace/session-1/session.v4.jsonl.zstd"
     session.parent.mkdir(parents=True)
     fixture = Path(__file__).parents[1] / "dsh/test/snapshots/doro-decisions/session.v4.jsonl"
     compressor = zstandard.ZstdCompressor()
     session.write_bytes(compressor.compress(fixture.read_bytes()))
     robot = "w:robot-1"
-    chat = SimpleNamespace(controller="doro-bot", config=SimpleNamespace(doro_home=tmp_path),
+    chat = SimpleNamespace(controller="rsi", config=SimpleNamespace(rsi_home=tmp_path),
                            turn_status=lambda _: (False, None, session.parent.name))
     host = SimpleNamespace(chat=chat, scenario={"robots": [robot]}, stale_sessions=frozenset())
 
-    first = console_doro_outputs(host, robot, "", "0")
+    first = console_rsi_outputs(host, robot, "", "0")
     assert [entry["step"] for entry in first["entries"]] == list(range(1, 12))
     assert [b["name"] for b in first["entries"][1]["blocks"]] == ["Observe", "Exit"]
     assert first["entries"][-1]["blocks"][0]["name"] == "Exit"
     assert _thinking(host) == {}
-    assert console_doro_outputs(host, robot, first["session"], str(first["next"]))["entries"] == []
+    assert console_rsi_outputs(host, robot, first["session"], str(first["next"]))["entries"] == []
 
     text = "开头" + "正文" * 3000 + "结尾"
     arguments = '{"text":"<a>","precision":12345678901234567890}'
@@ -168,13 +168,13 @@ def test_doro_console_replays_every_public_call_in_order_and_resumes_from_cursor
             {"type": "reasoning-chunks", "index": 1, "texts": ["private marker"]}]})))
         stream.write(compressor.compress(_row("assistant/message", 11, {"turn": 2, "step": 1, "interrupted": True,
             "message": {"source": {"model": "test-model"}, "content": blocks}})))
-    page = console_doro_outputs(host, robot, first["session"], str(first["next"]))
+    page = console_rsi_outputs(host, robot, first["session"], str(first["next"]))
     assert page["entries"] == [
         {"turn": 2, "step": 1, "status": "incomplete", "blocks": [{"type": "text", "text": "部分输出"}]},
         {"turn": 2, "step": 1, "status": "interrupted", "model": "test-model", "blocks": [blocks[0], blocks[2]]}]
-    assert console_doro_outputs(host, robot, "another-session", str(first["next"]))["start"] == 0
+    assert console_rsi_outputs(host, robot, "another-session", str(first["next"]))["start"] == 0
     host.stale_sessions = frozenset(session_files(str(tmp_path)))
-    assert console_doro_outputs(host, robot, first["session"], "0")["session"] is None
+    assert console_rsi_outputs(host, robot, first["session"], "0")["session"] is None
     with pytest.raises(HttpError) as unknown:
-        console_doro_outputs(host, "w:other", "", "0")
+        console_rsi_outputs(host, "w:other", "", "0")
     assert unknown.value.status == 404

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+import hashlib
 from http.client import HTTPException
+import importlib.util
+import io
 import json
 import os
 import os
@@ -17,14 +20,55 @@ import time
 import traceback
 from urllib.parse import urlencode
 from urllib.request import urlopen
+import zipfile
+
+from PIL import Image
 
 from steward import benchmark, windows_benchmark
-from steward.benchmark_download import DownloadError
+from steward.benchmark_download import DownloadError, MANISKILL_PYTHON, _write
 from steward.net import Binary, HttpError
+from steward.world.maniskill_control import ManiSkillControl
 
 
 VIEWS = {"south": 270, "southeast": 225, "southwest": 315, "top": 90}
 CAMERAS = ("corner", "gripperPOV", "mask-corner", "mask-gripperPOV", *VIEWS)
+METAWORLD_CAMERAS = (*CAMERAS, *("ego-" + angle for angle in VIEWS))
+PREVIEW_SIZE = 512
+
+
+def _check_png(data):
+    with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+        if image.size != (PREVIEW_SIZE, PREVIEW_SIZE):
+            raise benchmark.BenchmarkError("预览画面尺寸不符，请检查相机配置")
+        image.verify()
+    return data
+
+
+def _load_initial(archive, name, params):
+    """Discard a partial or invalid set so views from two resets are never combined."""
+    try:
+        with zipfile.ZipFile(archive) as views:
+            initial = json.loads(views.read("initial.json"))
+            benchmark._check_initial(name, params, initial)
+            frames = {c: _check_png(views.read(c + ".png")) for c in benchmark.PREVIEW_CAMERAS[name]}
+            return initial, frames
+    except (OSError, KeyError, ValueError, SyntaxError, zipfile.BadZipFile, benchmark.BenchmarkError):
+        return None
+
+
+def _save_initial(archive, url, out, name, params):
+    """Publish the initial views together only if reading them left the simulator at step zero."""
+    frames = {}
+    for camera in benchmark.PREVIEW_CAMERAS[name]:
+        with urlopen(url + "/camera/rgb?camera=" + camera, timeout=30) as response:
+            frames[camera] = _check_png(response.read())
+    initial = benchmark._score(out)
+    benchmark._check_initial(name, params, initial)
+    with _write(archive) as stream, zipfile.ZipFile(stream, "w") as views:
+        views.writestr("initial.json", json.dumps(initial))
+        for camera, frame in frames.items():
+            views.writestr(camera + ".png", frame)
+    return initial, frames
 
 
 class BenchmarkConsole:
@@ -44,6 +88,7 @@ class BenchmarkConsole:
         self.root = Path(root).resolve()
         self._lock = threading.Lock()
         self._closed = False
+        self._control = None
         self._preview_url = None
         self._process = None
         self._log = None
@@ -54,12 +99,16 @@ class BenchmarkConsole:
         try:
             catalog = benchmark.console_catalog()
             catalog["recordingAvailable"] = sys.platform == "linux"
-            if catalog["requiresLinux"]:
-                cfg = self._chat
-                ready = bool(cfg and cfg.robot_home and cfg.dsh.is_file() and (cfg.robot_home / "profiles/ego").is_dir())
-                for group in catalog["groups"].values():
-                    if group.get("preview"):
-                        group["nativeAgent"] = ready and not group["portOnly"]
+            cfg = self._chat
+            ready = bool(getattr(cfg, "robot_home", None) and cfg.dsh.is_file()
+                         and (cfg.robot_home / "profiles/ego").is_dir())
+            for name, group in catalog["groups"].items():
+                if not group.get("preview"):
+                    continue
+                if name in MANISKILL_PYTHON and group.get("previewCameras"):
+                    group["rua"] = True
+                if catalog["requiresLinux"] or group.get("rua"):
+                    group["nativeAgent"] = ready and not group["portOnly"]
             return catalog
         except (OSError, ValueError, benchmark.BenchmarkError, DownloadError) as exc:
             raise HttpError(503, f"无法读取 benchmark 目录：{exc}") from None
@@ -72,7 +121,7 @@ class BenchmarkConsole:
             raise HttpError(400, "请选择一个 benchmark 场景")
         name, split, index, mode = (selection[k] for k in ("benchmark", "split", "index", "mode"))
         if (not isinstance(name, str) or (name == "steward" and mode != "agent") or split not in benchmark.SPLITS
-                or type(index) is not int or index < 0 or mode not in ("smoke", "agent", "preview", "serve")):
+                or type(index) is not int or index < 0 or mode not in ("smoke", "agent", "preview", "rua", "serve")):
             raise HttpError(400, "无效的 benchmark、划分、场景 ID 或运行模式")
         save = selection.get("saveTrajectory", False)
         if type(save) is not bool or (save and (mode not in ("agent", "serve") or sys.platform != "linux")):
@@ -86,22 +135,27 @@ class BenchmarkConsole:
         group = catalog["groups"].get(name)
         if not group or index >= len(group["splits"].get(split, [])):
             raise HttpError(400, "所选划分中没有这个场景 ID")
+        if mode == "preview" and not group.get("preview"):
+            raise HttpError(409, "当前主机不支持此场景预览，请刷新目录")
         if mode == "serve" and not (group["portOnly"] and save):
             raise HttpError(400, "仅端口型 benchmark 支持启动端口录制")
         if group["portOnly"] and mode == "agent":
             raise HttpError(400, "该 benchmark 不提供智能体运行")
         if group["missing"]:
             raise HttpError(409, "缺少依赖：" + ", ".join(group["missing"]))
-        if save and catalog["requiresLinux"]:
-            raise HttpError(409, "预览模式不支持轨迹录制")
         local = catalog["requiresLinux"] and group.get("preview")
-        if not local and (mode == "preview" or catalog["requiresLinux"]):
-            raise HttpError(409, "此适配器需要 Linux，或不支持原生预览")
+        if catalog["requiresLinux"] and (not local or save):
+            raise HttpError(409, "此适配器或轨迹录制需要 Linux")
         if group.get("install"):
             raise HttpError(409, "请先安装本机依赖并刷新目录：" + group["install"])
         native = local and mode == "agent"
         if native and not group["nativeAgent"]:
             raise HttpError(409, "本机运行需安装 robot-1 的 Ego 配置")
+        if mode == "rua" and not group.get("rua"):
+            raise HttpError(409, "此场景不支持 RUA 模式")
+        interactive = not save and group.get("rua") and mode in ("rua", "agent")
+        if interactive and mode == "agent" and not group.get("nativeAgent"):
+            raise HttpError(409, "请先配置 robot-1 的 Ego 智能体")
         scenario = group["splits"][split][index]["name"] if name == "steward" else name
         args = [sys.executable, "-m", "steward.cli", "--root", str(self.root), "up", "--scenario",
                 "bench:" + scenario, "--split", split, "--index", str(index), "--bench-mode", mode, "--api-port", "0"]
@@ -115,11 +169,29 @@ class BenchmarkConsole:
             args.append("--save-failed-trajectory")
         with self._lock:
             self._poll()
-            resume = (native and self._preview_url and self._state["mode"] == "preview"
-                      and all(self._state[k] == v for k, v in selection.items() if k in keys and k != "mode"))
-            if self._closed or self._pending or (self._process is not None and not resume):
+            resume = ((interactive or (native and self._preview_url)) and self._state.get("mode") == "preview"
+                      and self._state["status"] == "running"
+                      and all(self._state[k] == selection[k] for k in keys - {"mode"}))
+            if self._closed or self._pending or (self._state["status"] == "running" and not resume):
                 raise HttpError(409, "已有 benchmark 任务运行中或控制台正在关闭")
+            self._control = None
             try:
+                if interactive:
+                    entry = group["splits"][split][index]
+                    out = self._run_directory(name)
+                    frames = self._frames if resume and self._state.get("initialViews") else {}
+                    if resume and self._process:
+                        self._terminate(self._process)
+                        self._process = self._preview_url = None
+                    self._frames = {}
+                    control = ManiSkillControl(selection, entry, out, self._chat if group.get("nativeAgent") else None, frames)
+                    control.start()
+                    self._control = control
+                    self._state = control.status()
+                    return self._state
+                if mode == "preview" and not local:
+                    self._preview_initial(selection, group["splits"][split][index])
+                    return self._state
                 if local:
                     if resume:
                         self._start_agent()
@@ -149,6 +221,69 @@ class BenchmarkConsole:
             self._scenario = "bench:" + scenario
             self._state = dict(selection, status="running")
             return self._state
+
+    def control(self, request):
+        """Route a manual command, mode change or chat request to the active ManiSkill episode."""
+        with self._lock:
+            if self._control is None:
+                raise HttpError(409, "请先启动 ManiSkill 的 RUA 或 Agent 模式")
+            return self._control.submit(request)
+
+    def _run_directory(self, name):
+        runs = self.root / "batches" / "benchmarks"
+        runs.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=name + "-", dir=runs))
+
+    def _preview_initial(self, selection, entry):
+        """Start the selected simulator without dispatching a task or advancing its clock."""
+        name = selection["benchmark"]
+        root, scenes, cache = benchmark._catalog(argparse.Namespace(bench_root=None, split=True))
+        spec = scenes[name]
+        params = entry["params"]
+        cameras = benchmark.PREVIEW_CAMERAS.get(name)
+        archive = None
+        if cache and name in MANISKILL_PYTHON:
+            # The download root already identifies the pinned adapter and simulator resources.
+            key = json.dumps([selection, params, spec, cameras, PREVIEW_SIZE], sort_keys=True).encode()
+            archive = root / "previews" / name / (hashlib.sha256(key).hexdigest() + ".zip")
+            if cached := _load_initial(archive, name, params):
+                return self._show_initial(selection, archive, *cached)
+        if name == "calvin" and cache and importlib.util.find_spec("pybullet") is None:
+            raise HttpError(409, "请在当前 Python 环境安装 PyBullet 和 CALVIN 依赖后再启动预览")
+        if cache:
+            cache.prepare(name)
+        if missing := benchmark._missing(root, spec):
+            raise HttpError(409, "请检查仿真环境，缺少依赖：" + ", ".join(missing))
+        port = benchmark._free_port()
+        out = self._run_directory(name)
+        args, env = benchmark._camera_command(name, root, spec, params, port, out, PREVIEW_SIZE)
+        task = params["job" if name == "calvin" else "env"]
+        with (out / "run.log").open("xb") as log:
+            proc = subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        keep_port = False
+        try:
+            timeout = benchmark.DEFAULT_BENCH_TIMEOUT if name in MANISKILL_PYTHON else 60
+            url = benchmark._connect(proc, out, port, spec["body"], timeout)
+            initial = benchmark._score(out)
+            benchmark._check_initial(name, params, initial)
+            if archive:
+                views = _save_initial(archive, url, out, name, params)
+                return self._show_initial(selection, archive, *views)
+            instruction = initial.get("lang", "")
+            keep_port = True
+        except (OSError, ValueError, SyntaxError, benchmark.BenchmarkError, HTTPException) as exc:
+            label = "CALVIN" if name == "calvin" else name
+            raise HttpError(502, f"{label} 启动失败：{exc}。查看 {out / 'run.log'}") from None
+        finally:
+            if not keep_port:
+                self._terminate(proc)
+        self._process = proc
+        self._preview_url = url
+        self._frames = {}
+        self._state = dict(selection, status="running", task=task, instruction=instruction,
+                           directory=str(out))
+        self._score_fields(initial)
 
     def _prepare(self, selection, entry):
         """Download and start one simulator without blocking status or stop requests."""
@@ -195,9 +330,7 @@ class BenchmarkConsole:
         params = entry["params"]
         body = benchmark.episode_body(root, spec, entry)
         port = benchmark._free_port()
-        runs = self.root / "batches" / "benchmarks"
-        runs.mkdir(parents=True, exist_ok=True)
-        out = Path(tempfile.mkdtemp(prefix=name + "-", dir=runs))
+        out = self._run_directory(name)
         with self._lock:
             self._state = dict(self._state, directory=str(out))
         args, env = benchmark._command(root, spec, params, body, port, out, "native")
@@ -262,6 +395,15 @@ class BenchmarkConsole:
 
         segmenter = windows_benchmark.depth_segmenter() if self._state.get("cameras") else None
         return _start_ego(url, 0, out / "ego", 5, segmenter, body=self._state["body"])
+
+    def _show_initial(self, selection, archive, initial, frames):
+        """Keep the immutable initial views available until the operator stops previewing."""
+        self._frames = frames
+        self._harness = self._view = self._transcript = None
+        self._state = dict(selection, status="running", task=initial["env"], instruction=initial.get("lang", ""),
+                           initialViews=archive.stem)
+        self._score_fields(initial)
+        return self._state
 
     def _stop_sensors(self):
         if self._sensors is not None:
@@ -386,23 +528,37 @@ class BenchmarkConsole:
     def frame(self, camera):
         """Serve only this run's observer views, never a browser-supplied address."""
         with self._lock:
-            if self._pending or (camera not in self._cameras and camera not in {"ego-" + angle for angle in VIEWS}):
-                raise HttpError(400, "无效的预览相机")
-            if camera.startswith("ego-"):
-                if not self._preview_url and not self._state.get("snapshots"):
-                    raise HttpError(409, "没有可显示的自我态")
-                self._ego_frame(camera[4:])
-                if camera not in self._frames:
-                    raise HttpError(409, "自我态画面尚未就绪")
-                return Binary(self._frames[camera], "image/jpeg")
-            if self._state.get("snapshots") and camera in self._frames:
-                return Binary(self._frames[camera], "image/png")
-            if not self._preview_url:
-                raise HttpError(409, "没有运行中的场景预览")
-            try:
-                return Binary(self._read_camera(camera), "image/png")
-            except (OSError, HTTPException) as exc:
-                raise HttpError(502, f"读取预览相机失败：{exc}") from None
+            control = self._control
+            if not control:
+                return self._preview_frame(camera)
+        # An Agent may hold the simulator for multiple steps. Keep the handoff button responsive.
+        return control.frame(camera)
+
+    def _preview_frame(self, camera):
+        """Read a preview while the host holds its selection lock."""
+        if self._preview_url and self._worker is None:
+            self._poll()
+        if self._state.get("cameras"):
+            allowed = (*self._cameras, *("ego-" + angle for angle in VIEWS))
+        else:
+            allowed = benchmark.PREVIEW_CAMERAS.get(self._state.get("benchmark"), METAWORLD_CAMERAS)
+        if self._pending or camera not in allowed:
+            raise HttpError(400, "无效的预览相机")
+        if camera.startswith("ego-"):
+            if not self._preview_url and not self._state.get("snapshots"):
+                raise HttpError(409, "没有可显示的自我态")
+            self._ego_frame(camera[4:])
+            if camera not in self._frames:
+                raise HttpError(409, "自我态画面尚未就绪")
+            return Binary(self._frames[camera], "image/jpeg")
+        if (self._state.get("snapshots") or self._state.get("initialViews")) and camera in self._frames:
+            return Binary(self._frames[camera], "image/png")
+        if not self._preview_url:
+            raise HttpError(409, "没有运行中的场景预览")
+        try:
+            return Binary(self._read_camera(camera), "image/png")
+        except (OSError, HTTPException) as exc:
+            raise HttpError(502, f"读取预览相机失败：{exc}") from None
 
     @staticmethod
     def _terminate(proc):
@@ -414,6 +570,9 @@ class BenchmarkConsole:
             proc.wait()
 
     def _poll(self):
+        if self._control:
+            self._state = self._control.status()
+            return
         if self._worker is not None:
             self._progress()
             return
@@ -432,7 +591,7 @@ class BenchmarkConsole:
         if self._preview_url:
             self._stop_sensors()
             self._preview_url = self._process = None
-            self._state = dict(self._state, status="error", error="仿真器端口已退出")
+            self._state = dict(self._state, status="error", error="场景预览已退出，请检查运行日志并重新启动")
             return
         with self._log as log:
             log.seek(max(0, log.tell() - 32768))
@@ -461,7 +620,7 @@ class BenchmarkConsole:
     def status(self):
         with self._lock:
             self._poll()
-            if self._state.get("phase") or self._view is not None:
+            if (self._state.get("phase") and not self._state.get("controlId")) or self._view is not None:
                 return self._display()
             return self._state
 
@@ -469,10 +628,18 @@ class BenchmarkConsole:
         """Let the CLI shut down the adapter and persist its structured result on SIGTERM."""
         with self._lock:
             self._closed |= closing
+            if self._control:
+                self._state = self._control.stop()
+                self._control = None
+                return self._state
             self._poll()
             worker = self._pending or self._worker
             if worker is not None:
                 self._stop.set()
+            elif self._state.get("initialViews"):
+                self._frames = {}
+                self._state = dict(self._state, status="stopped")
+                del self._state["initialViews"]
             elif self._process is not None:
                 self._stop_sensors()
                 self._terminate(self._process)

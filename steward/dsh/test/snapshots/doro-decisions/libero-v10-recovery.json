@@ -1,0 +1,10 @@
+[
+  ["Observe", {"source": "state"}],
+  ["Plan", {"actions": [{"action": "gripper", "mode": "close", "expect": "holding"}], "expected": "The fingers retain a load."}],
+  ["Execute", {"planStep": 2}],
+  ["Reflect", {"evidence": "The fingers fully closed without a load.", "conclusion": "Check the pinch position before retrying."}],
+  ["Observe", {"source": "state"}],
+  ["Explore", {"strategy": "Reopen and change the approach.", "check": "Check the opening before moving."}],
+  ["Plan", {"actions": [{"action": "gripper", "mode": "open"}], "expected": "The fingers open."}],
+  ["Exit", {"reason": "model_call_limit", "summary": "The first grasp missed. The new approach has not run."}]
+]

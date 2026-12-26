@@ -213,6 +213,35 @@ def test_sapien_uses_local_runtime_before_downloading_assets(published, monkeypa
     assert not published[1]
 
 
+def test_maniskill_interpreters_are_independent_and_checked_before_download(published, monkeypatch, tmp_path):
+    cache = cdn.DownloadCache()
+    monkeypatch.setattr(cdn, "find_spec", lambda _: None)
+    for version in (2, 3):
+        name = f"maniskill{version}"
+        python = tmp_path / name / "bin/python"
+        python.parent.mkdir(parents=True)
+        python.touch(mode=0o755)
+        monkeypatch.setenv(f"STEWARD_MANISKILL{version}_PYTHON", str(python))
+        cache.pins["groups"][name] = []
+    for name in ("maniskill2", "maniskill3"):
+        spec = {}
+        cache.portable(name, spec)
+        assert spec["python"] == str(tmp_path / name / "bin/python")
+        cache.prepare(name)
+    monkeypatch.setenv("STEWARD_MANISKILL3_PYTHON", str(tmp_path / "absent"))
+    fresh = cdn.DownloadCache()
+    fresh.pins["groups"]["maniskill3"] = ["missing"]
+    with pytest.raises(cdn.DownloadError, match="STEWARD_MANISKILL3_PYTHON"):
+        fresh.prepare("maniskill3")
+    monkeypatch.setenv("STEWARD_MANISKILL3_PYTHON", "bin/python")
+    with pytest.raises(cdn.DownloadError, match="absolute"):
+        fresh.portable("maniskill3", {})
+    monkeypatch.delenv("STEWARD_MANISKILL3_PYTHON")
+    with pytest.raises(cdn.DownloadError, match="SAPIEN.*STEWARD_MANISKILL3_PYTHON"):
+        fresh.prepare("maniskill3")
+    assert not published[1]
+
+
 def test_native_catalog_does_not_install_kitchens(tmp_path, monkeypatch):
     from steward.authoring.imported_kitchens import SCENARIOS
     from steward.authoring.service import AuthoringService

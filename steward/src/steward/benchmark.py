@@ -26,6 +26,12 @@ from steward.render_policy import VERSIONS, configure
 from steward.trajectory import default_root
 
 SPLITS = ("train", "validation", "test")
+DEFAULT_BENCH_TIMEOUT = 900
+PREVIEW_CAMERAS = {
+    "calvin": ("static", "gripper"),
+    "maniskill2": ("base_camera", "hand_camera"),
+    "maniskill3": ("base_camera",),
+}
 
 
 class BenchmarkError(Exception):
@@ -44,7 +50,8 @@ def add_options(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--bench-mode", choices=("smoke", "serve", "ego", "agent"),
                        help="test connectivity (default), serve the robot port, start Ego, or run one task")
     group.add_argument("--bench-set", action="append", metavar="NAME=VALUE", help="override an episode selector")
-    group.add_argument("--bench-timeout", type=int, help="startup or smoke timeout in seconds (default 900)")
+    group.add_argument("--bench-timeout", type=int,
+                       help=f"startup or smoke timeout in seconds (default {DEFAULT_BENCH_TIMEOUT})")
     group.add_argument("--split", choices=SPLITS, help="select a benchmark partition")
     _version_option(group)
     group.add_argument("--save-trajectory", action="store_true",
@@ -317,6 +324,18 @@ def console_catalog():
                     group["install"] = spec["install"]
             elif sys.platform == "win32" and name in cache.pins["groups"]:
                 group["linuxDependency"] = "MPLib 0.2.1" if name == "robotwin" else "SAPIEN 2"
+    if sys.platform == "linux":
+        for name, cameras in PREVIEW_CAMERAS.items():
+            if name not in groups:
+                continue
+            spec = scenes[name]
+            params = spec.get("params", {})
+            if name == "calvin":
+                if "job" not in params:
+                    continue
+            elif spec["body"] != name + "-panda" or "env" not in params or not params.get("seed", "").isdecimal():
+                continue
+            groups[name].update(preview=True, previewCameras=list(cameras))
     return {"revision": rows[0]["manifestSha256"], "groups": groups, "requiresLinux": os.name != "posix"}
 
 
@@ -356,6 +375,8 @@ def _score(out, *, initial=False):
         return record
     if not isinstance(record, dict) or not isinstance(record.get("success"), bool):
         raise BenchmarkError("missing boolean success in eval.json")
+    if "settling_error" in record:
+        raise BenchmarkError(f"RoboCasa settling failed ({record['settling_error']}). See {out / 'run.log'}")
     return record
 
 
@@ -372,7 +393,9 @@ def _connect(proc, out, port, body, timeout, cancel=None):
                 raise BenchmarkError("benchmark preparation cancelled")
             _check_alive(proc)
             line = log.readline()
-            if line.rstrip().split()[:5] == ["robot", "port", "up", "on", f"127.0.0.1:{port}"]:
+            ready = re.match(r"^robot port up on 127\.0\.0\.1:([0-9]{1,5})(?:\s|$)", line)
+            if ready and 0 < int(ready[1]) <= 65535 and port in (0, int(ready[1])):
+                port = int(ready[1])
                 break
             if not line:
                 time.sleep(.05)
@@ -388,23 +411,47 @@ def _connect(proc, out, port, body, timeout, cancel=None):
 
 
 def _drive(args, proc, out, url, body, mode, capture=None):
+    from steward import rsi_v11
     from steward.cli import SEGMENTATION_CONFIG, _chat_config, _segmenter, _start_ego
+    from steward.world.chat import robot_settings
 
     with ExitStack() as stack:
         info = {"robot": url, "body": body}
+        chat_config = _chat_config(args) if mode == "agent" else None
         if mode != "serve":
-            if (sys.platform == "win32" and body not in ("metaworld-sawyer", "robodojo-arx-x5")
+            rsi = mode == "agent" and getattr(args, "controller", None) == "rsi"
+            settings = robot_settings(chat_config.env_file) if rsi else {}
+            v11 = rsi and rsi_v11.builtin_version(body, settings) == "v11"
+            kitchen = v11 and body == rsi_v11.ROBOCASA
+            if (sys.platform == "win32" and not rsi and body not in ("metaworld-sawyer", "robodojo-arx-x5")
                     and args.segmentation_config is None):
                 from steward.windows_benchmark import depth_segmenter
                 segmenter = depth_segmenter()
             else:
-                config = str(SEGMENTATION_CONFIG) if args.segmentation_config is None else args.segmentation_config
+                default = rsi_v11.SEGMENTATION if kitchen else SEGMENTATION_CONFIG
+                config = str(default) if args.segmentation_config is None else args.segmentation_config
                 segmenter = _segmenter(config, args.root)
             options = {}
-            if mode == "agent" and getattr(args, "controller", None) == "doro-bot":
+            if rsi:
                 options["body_controls"] = True
+            if kitchen:
+                from threading import Event
+                from steward.world.maniskill_control import _agent_link
+
+                # RoboCasa publishes the native verdict atomically before the motion request returns.
+                link = _agent_link(url, Event(), task_completed=lambda: _score(out)["success"])
+                options.update(action_cameras=True, robot_link=link)
+            elif v11 and body == rsi_v11.ROBOTWIN:
+                from steward.ego.runtime import CommandStepLink
+
+                # RoboTwin advances on joint and gripper commands. Clock waits only change the timestamp.
+                options["robot_link"] = CommandStepLink(url, task_completed=lambda: _score(out)["success"])
             runtime, api = _start_ego(url, args.api_port, out / "ego", args.bind_wait, segmenter, body=body, **options)
+            if capture and rsi:
+                runtime.capture_observation = capture.save_observation
             stack.callback(runtime.stop)
+            if kitchen:
+                stack.callback(options["robot_link"].release_control)
             stack.callback(api.stop)
             info["egoApi"] = api.url
         print(json.dumps(info), flush=True)
@@ -420,7 +467,7 @@ def _drive(args, proc, out, url, body, mode, capture=None):
         if mode != "agent":
             proc.wait()
             _check_alive(proc)
-        return _drive_agent(proc, out, api, _chat_config(args), on_chat=capture.attach if capture else None)
+        return _drive_agent(proc, out, api, chat_config, on_chat=capture.attach if capture else None)
 
 
 def _drive_agent(proc, out, api, config, stop=None, on_chat=None):
@@ -432,9 +479,9 @@ def _drive_agent(proc, out, api, config, stop=None, on_chat=None):
         task = initial.get("lang") or initial.get("instruction")
         if not isinstance(task, str) or not task.strip():
             raise BenchmarkError("adapter did not supply an episode instruction")
-        if getattr(config, "controller", None) == "doro-bot":
-            if not config.doro_home or not (config.doro_home / "profiles/doro").is_dir():
-                raise BenchmarkError("select an installed Doro profile with --doro-harness")
+        if getattr(config, "controller", None) == "rsi":
+            if not config.rsi_home or not (config.rsi_home / "profiles/rsi").is_dir():
+                raise BenchmarkError("select an installed RSI profile with --rsi-harness")
         elif not config or not config.robot_home or not (config.robot_home / "profiles/ego").is_dir():
             raise BenchmarkError("select an installed Ego profile with --robot-harness")
         config.ego_api = api.url
@@ -566,6 +613,8 @@ def check_libero_test(entry, score):
 
 
 def _episode(args, root, spec, out, result):
+    from steward import rsi_v11
+
     mode, params = result["mode"], result["params"]
     body = episode_body(root, spec, result)
     result["body"] = body
@@ -613,20 +662,24 @@ def _episode(args, root, spec, out, result):
                 if local.is_file():
                     command[i] = str(local)
     result.update(renderer_requested=requested, renderer=name)
-    timeout = args.bench_timeout if args.bench_timeout is not None else 900
+    timeout = args.bench_timeout if args.bench_timeout is not None else DEFAULT_BENCH_TIMEOUT
     if timeout <= 0:
         raise BenchmarkError("--bench-timeout must be positive")
     with ExitStack() as stack:
-        capture = None
+        settle = (mode == "agent" and result["benchmark"] == "robocasa"
+                  and getattr(args, "controller", None) == "rsi" and rsi_v11.selected(body, os.environ))
+        capture = raw = None
         if getattr(args, "save_trajectory", False):
+            raw = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".capture-", dir=out)))
+        if raw is not None or settle:
             from steward.trajectory import live
 
-            raw = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".capture-", dir=out)))
-            capture = live.Capture()
+            if raw is not None:
+                capture = live.Capture(raw / "vision")
             recording = result
             if "liberoIndex" in result:
                 recording = result | {"benchmark": result["scenario"].removeprefix("bench:"), "index": result["sourceIndex"]}
-            command, env = live.instrument(command, env, recording["benchmark"], raw)
+            command, env = live.instrument(command, env, recording["benchmark"], raw, settle=settle)
         with _adapter(command, root, env, out / "run.log") as proc:
             if mode == "smoke":
                 if native:
@@ -667,6 +720,26 @@ def _episode(args, root, spec, out, result):
                 except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:
                     outcome["trajectory"] = {"status": "error", "error": f"Trajectory export failed: {exc}"}
         return outcome
+
+
+def _check_initial(name, params, initial):
+    """Check the port's actual reset state against the catalog before showing its views."""
+    selector = "job" if name == "calvin" else "env"
+    if (not isinstance(initial, dict) or initial.get(selector) != params[selector]
+            or initial.get("cameras") != list(PREVIEW_CAMERAS[name])
+            or initial.get("steps") != 0 or not isinstance(initial.get("success"), bool)
+            or (selector == "env" and initial.get("seed") != int(params["seed"]))):
+        raise BenchmarkError("请检查场景初态、随机种子和预览相机配置")
+
+
+def _camera_command(name, root, spec, params, port, out, size):
+    """Use the robot port's sensors without recording a video of every simulation step."""
+    command, env = _command(root, spec, params, spec["body"], port, out, "native")
+    prefix = {"calvin": "CV", "maniskill2": "MS", "maniskill3": "MS3"}[name]
+    env[prefix + "_CAMERAS"] = ",".join(PREVIEW_CAMERAS[name])
+    env[prefix + "_IMG"] = str(size)
+    env[prefix + "_FRAME_DT"] = "0"
+    return command, env
 
 
 def run_scenario(args) -> int:

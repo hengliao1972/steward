@@ -37,6 +37,7 @@ PHASES: dict[str, dict] = {
     },
 }
 DEFAULT_PHASE = "phase0"
+RSI_DEFAULT_PHASE = "phase1-sam"
 # The level the command line starts at: the newest phase, whose modules are being matured.
 LATEST_PHASE = "phase1"
 

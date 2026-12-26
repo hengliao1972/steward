@@ -182,8 +182,8 @@ def _attempt_output(stream: list[dict]) -> list[dict]:
     return [blocks[i] for i in sorted(blocks)]
 
 
-def doro_outputs(home: str, *, active: str | None, exclude: frozenset[str], session: str, after: int) -> dict:
-    """Read completed Doro calls after a session row cursor, including attempts with partial output."""
+def rsi_outputs(home: str, *, active: str | None, exclude: frozenset[str], session: str, after: int) -> dict:
+    """Read completed RSI calls after a session row cursor, including attempts with partial output."""
     path = _session_file(home, exclude, active)
     if path is None:
         return {"session": None, "start": 0, "next": 0, "entries": []}

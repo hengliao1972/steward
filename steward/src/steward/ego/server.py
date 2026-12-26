@@ -179,7 +179,7 @@ def ego_api(runtime: EgoRuntime, port: int = 0, bind_wait_s: float = 0.0, *,
             if hasattr(runtime, "refresh_camera"):
                 body["refreshCamera"] = True
             if hasattr(runtime, "surface_landmarks"):
-                body["surfaceLandmarks"] = True
+                body["objectLandmarks"] = True
                 if _assembly_enabled() and identity.embodiment == "steward-bot":
                     body["assemblyMeasurements"] = True
             if hasattr(runtime, "print_grid"):
@@ -366,6 +366,7 @@ def _routes(runtime: EgoRuntime) -> dict:
         ("POST", "/body/cancel"): lambda q, b: controls.cancel(b["requestId"], b.get("owner")),
         ("GET", "/body/feedback"): lambda q, b: controls.feedback(),
         ("POST", "/body/camera"): lambda q, b: runtime.observe_camera(b["camera"]),
+        ("POST", "/body/cameras"): lambda q, b: runtime.observe_cameras(b["cameras"], refresh=b.get("refresh", False)),
     } if controls is not None else {}
     if controls is not None and hasattr(runtime, "refresh_camera"):
         block_routes[("POST", "/body/camera/refresh")] = lambda q, b: runtime.refresh_camera(b["camera"])

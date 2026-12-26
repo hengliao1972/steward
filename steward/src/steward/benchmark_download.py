@@ -28,6 +28,7 @@ PACKAGED_SPLIT = Path(__file__).with_name("benchmark-splits.v2.1.json")
 LIBERO = "53b6776952c61959f75ac9a9e413f0cd383ab7a9b98f24a899e50b61ec315fb6"
 WORLD = "sources/steward/"
 MOUNT = Path("/mnt/sfs_steward/steward-benchmarks")
+MANISKILL_PYTHON = {"maniskill2": "STEWARD_MANISKILL2_PYTHON", "maniskill3": "STEWARD_MANISKILL3_PYTHON"}
 # Removing the paired Worlds changed only the World list. Keep the verified simulator
 # archives and still check the active pins before selecting any cached scenario.
 _COMPATIBLE_CACHES = {"9ff760d3f8a931b6": "cb6505404a5b7a0f"}
@@ -342,6 +343,10 @@ class DownloadCache:
         env = spec.setdefault("env", {})
         required = spec.get("requires", [])
         spec["python"] = sys.executable
+        if sys.platform != "win32" and name in MANISKILL_PYTHON and (python := os.getenv(MANISKILL_PYTHON[name])):
+            if not Path(python).is_absolute():
+                raise DownloadError(f"{MANISKILL_PYTHON[name]} must be an absolute Python path")
+            spec["python"] = python
         for key in ("LD_LIBRARY_PATH", "LD_PRELOAD", "VK_ICD_FILENAMES", "__EGL_VENDOR_LIBRARY_FILENAMES",
                     "LIBGL_DRIVERS_PATH", "MAGICK_HOME"):
             env.pop(key, None)
@@ -382,9 +387,14 @@ class DownloadCache:
         if name not in self.pins["groups"]:
             self.world(name)
         else:
-            sapien = name in ("robotwin", "simplerenv", "maniskill2", "maniskill3")
             private = sys.platform == "win32" and name == "maniskill3"
-            if sapien and not private and find_spec("sapien") is None:
+            if sys.platform != "win32" and name in MANISKILL_PYTHON and (python := os.getenv(MANISKILL_PYTHON[name])):
+                if not Path(python).is_absolute() or not Path(python).is_file() or not os.access(python, os.X_OK):
+                    raise DownloadError(f"check {MANISKILL_PYTHON[name]}: cannot execute {python}")
+            elif not private and name in ("robotwin", "simplerenv", *MANISKILL_PYTHON) and find_spec("sapien") is None:
+                if name in MANISKILL_PYTHON:
+                    raise DownloadError(f"{name} requires SAPIEN. Set {MANISKILL_PYTHON[name]} to the absolute "
+                                        "path of a Python interpreter with a compatible SAPIEN installation.")
                 raise DownloadError(f"{name} requires a compatible SAPIEN installation in {sys.executable}")
             with ThreadPoolExecutor(max_workers=4) as pool:
                 work = [pool.submit(_unpack, self.root, digest, cancel) for digest in self.pins["groups"][name]]

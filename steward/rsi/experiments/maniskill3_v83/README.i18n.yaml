@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write steward/rsi/experiments/maniskill3_v83/README.md
+/:
+  en: b5f15866cdac7fb9
+  zh: 32098ed6150c461c
+/rsi-8-3-1-on-maniskill-3:
+  en: 1d18a0a6132b2437
+  zh: d1a8d8f61ff8e1b8
+/rsi-8-3-1-on-maniskill-3/summary:
+  en: 5d9a409f59d37072
+  zh: 86e9158f8017187b
+/rsi-8-3-1-on-maniskill-3/run-one-episode:
+  en: 9db1e49b9067d7da
+  zh: eb5c2bcae0fec752
+/rsi-8-3-1-on-maniskill-3/inspect-an-episode:
+  en: 27f26fe1125ac93e
+  zh: d3fa4b276e50f260

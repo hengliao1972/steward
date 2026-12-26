@@ -103,9 +103,11 @@ def run(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(benchmark, "default_root", lambda: root)
 
+    agent_chat = None
+
     def drive(args, proc, log, url, body, mode, capture):
         if capture:
-            chat = SimpleNamespace(controller="robot-1")
+            chat = agent_chat or SimpleNamespace(controller="robot-1")
             capture.attach(chat)
             chat.benchmark_tools.append(
                 (
@@ -142,7 +144,9 @@ def run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(benchmark, "_drive", drive)
 
-    def launch(*options, success=True):
+    def launch(*options, success=True, chat=None):
+        nonlocal agent_chat
+        agent_chat = chat
         spec["env"] = {"TEST_SUCCESS": str(int(success))}
         rc = main(
             [
@@ -306,7 +310,16 @@ def test_failed_manifest_update_keeps_the_original_episode_and_index(run, monkey
     dataset.verify(root)
 
 
-def test_doro_tool_feedback_matches_the_evaluated_instruction(tmp_path):
+def test_unfinished_motion_cannot_certify_a_lockstep_action():
+    from steward.trajectory.annotation import align_tools
+
+    call = {"tool": "Execute", "call": "motion", "step": 3,
+            "feedback": json.dumps({"state": "running", "started": .1, "finished": None})}
+    with pytest.raises(ValueError, match="incomplete stamps"):
+        align_tools([call], [{"time": .1}, {"time": .15}])
+
+
+def test_rsi_tool_feedback_matches_the_evaluated_instruction(tmp_path):
     from steward.trajectory import dataset, live
 
     memory = tmp_path / "task.jsonl"
@@ -323,18 +336,169 @@ def test_doro_tool_feedback_matches_the_evaluated_instruction(tmp_path):
     }
     dataset.write(memory, dataset.as_lines([task, request, {"type": "model_call"}, decision, reply]))
     capture = live.Capture()
-    agent = SimpleNamespace(doro_task=SimpleNamespace(memory=memory), doro_outcome={"model": "test"})
-    capture.attach(SimpleNamespace(controller="doro-bot", agents={"robot": agent}))
+    agent = SimpleNamespace(rsi_task=SimpleNamespace(memory=memory), rsi_outcome={"model": "test"})
+    capture.attach(SimpleNamespace(controller="rsi", agents={"robot": agent}))
     frames = [{"time": i * 0.05, "monotonic_ns": i * 50_000_000} for i in range(3)]
     with pytest.raises(ValueError, match="instruction differs"):
         capture.decisions(frames, "Close the right drawer.")
     calls, events, info = capture.decisions(frames, instruction)
-    assert info == {"controller": "doro-bot", "version": "v9", "model": "test", "calls": 1}
+    assert capture.decisions(frames, "  " + instruction + "\n") == (calls, events, info)
+    with pytest.raises(ValueError, match="instruction differs"):
+        capture.decisions(frames, "   ")
+    assert info == {"controller": "rsi", "version": "v9", "model": "test", "calls": 1}
     assert calls[0]["arguments"] == {"step": 1}
     assert calls[0]["feedback"] == reply["content"][1]["text"]
     assert events == [{"row": 0, "start_step": 0, "end_step": 2, "timing": "simulation_clock"}]
     with pytest.raises(ValueError, match="sensitive"):
         live.clean({"feedback": "Authorization: Bearer secret"})
+
+
+@pytest.fixture
+def rsi_memory(tmp_path):
+    import zstandard
+    from steward.trajectory import dataset
+
+    home = tmp_path / "runs/example/rsi"
+    memory = home / "rsi-memory/task.jsonl"
+    memory.parent.mkdir(parents=True)
+    session = home / "sessions/project/session-1/session.v4.jsonl.zstd"
+    session.parent.mkdir(parents=True)
+    prompt = {"content": [{"type": "text", "text": "Control the robot.\n\nTrack every background job id you start."}]}
+    tools = [{"name": "Observe", "parameters": {"type": "object"}}]
+    events = [
+        {"type": "system/message", "data": {"message": prompt}},
+        {"type": "user/message", "data": {"content": [{"type": "text", "text": "/mnt/private"}]}},
+        {"type": "request/header", "data": {"header": {"tools": tools}}},
+    ]
+    session.write_bytes(zstandard.compress(dataset.as_lines(events).encode()))
+    image = {"type": "image", "attachment": {"mediaType": "image/jpeg"}}
+    call = {"type": "tool-call", "id": "a", "name": "Observe", "arguments": '{"camera":"left"}'}
+    reply = {"type": "feedback", "call": "a", "status": "error", "content": [{"type": "text", "text": "retry"}]}
+    log = [
+        {"type": "task", "version": "v9", "session": "session-1", "turn": 1},
+        {"type": "model_call"},
+        {"type": "input", "message": [{"type": "text", "text": "Task: Arrange the cup"}]},
+        {"type": "decision", "step": 1, "content": [{"type": "text", "text": "Looking."}, call]},
+        reply,
+        {"type": "model_call"},
+        {"type": "decision", "step": 2, "content": [call | {"id": "b"}, call | {"id": "c"}]},
+        reply | {"call": "b", "status": "completed", "content": [{"type": "text", "text": "ok"}, image]},
+        reply | {"call": "c"},
+        {"type": "model_call"},
+        {"type": "decision", "step": 3, "content": []},
+    ]
+    dataset.write(memory, dataset.as_lines(log))
+    return memory
+
+
+@pytest.mark.skipif(not shutil.which("ffprobe") or not shutil.which("ffmpeg"), reason="requires FFmpeg")
+def test_rsi_recording_keeps_all_feedback_and_exports_assistant_targets(run, rsi_memory, monkeypatch, capsys):
+    from steward.trajectory import dataset
+
+    launch, root = run
+    agent = SimpleNamespace(rsi_task=SimpleNamespace(memory=rsi_memory), rsi_outcome={"model": "test"})
+    chat = SimpleNamespace(controller="rsi", agents={"robot": agent})
+    assert launch("--save-trajectory", chat=chat)[0] == 0
+    assert launch("--save-trajectory", "--save-failed-trajectory", success=False, chat=chat)[0] == 1
+    first, second = dataset.rows(root / "manifest.jsonl")
+    assert first["success"] and not second["success"]
+    ep = root / first["path"]
+    sample = dataset.read(ep / "conversation.json")
+    messages = sample["messages"]
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "tool", "assistant", "tool", "tool"]
+    assert [m["content"] for m in messages] == [
+        "Control the robot.",
+        "Task: Arrange the cup",
+        "Looking.",
+        "retry",
+        None,
+        "ok",
+        "retry",
+    ]
+    assert [c["id"] for c in messages[4]["tool_calls"]] == ["b", "c"]
+    assert set(sample) == {"messages"}
+    assert dataset.read(root / second["path"] / "conversation.json") == sample
+    tools = dataset.read(root / first["dataset"] / "tools.json")
+    assert tools == [{"type": "function", "function": {"name": "Observe", "parameters": {"type": "object"}}}]
+    dataset.verify(root)
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["dataset", "--root", str(root), "select", "--sft"])
+    dataset.main()
+    assert json.loads(capsys.readouterr().out) == {"messages": messages[:5], "tools": tools}
+    messages[-1]["tool_call_id"] = "b"
+    dataset.write(ep / "conversation.json", dataset.emit(sample))
+    with pytest.raises(ValueError, match="feedback"):
+        dataset.verify_episode(ep, dataset.read(ep / "metadata.json"), video=False)
+
+
+def test_backfill_preserves_final_text_and_refuses_a_different_recording(rsi_memory, tmp_path):
+    from steward.trajectory import dataset, live
+
+    log = dataset.rows(rsi_memory)
+    log[-1]["content"] = [{"type": "text", "text": "Done."}]
+    dataset.write(rsi_memory, dataset.as_lines(log))
+    calls, version, count = live.rsi_calls(log, "Arrange the cup")
+    folder = tmp_path / "libero_train/task/episode"
+    folder.mkdir(parents=True)
+    dataset.write(folder / "tool_calls.jsonl", dataset.as_lines(calls))
+    meta = {
+        "version": version,
+        "calls": count,
+        "episode_id": "abc",
+        "source_run": "example",
+        "instruction": "Arrange the cup",
+    }
+    with dataset.import_conversation(tmp_path / "runs", folder, meta) as written:
+        assert written
+    output = folder / "conversation.json"
+    original = dataset.read(output)
+    assert original["messages"][-1] == {"role": "assistant", "content": "Done."}
+    with dataset.import_conversation(tmp_path / "runs", folder, meta) as written:
+        assert not written
+    log[-1]["content"][0]["text"] = "Different."
+    dataset.write(rsi_memory, dataset.as_lines(log))
+    with (
+        pytest.raises(ValueError, match="conversation changed"),
+        dataset.import_conversation(tmp_path / "runs", folder, meta),
+    ):
+        pytest.fail("conflicting conversation accepted")
+    assert dataset.read(output) == original
+
+
+def test_shared_tools_never_override_an_earlier_episode(rsi_memory, tmp_path):
+    from steward.trajectory import conversation, dataset, live
+
+    log = dataset.rows(rsi_memory)
+    calls, version, count = live.rsi_calls(log, "Arrange the cup")
+    meta = {"version": version, "calls": count, "instruction": "Arrange the cup"}
+    sample = conversation.build(rsi_memory.parent.parent, log, meta)
+    split = tmp_path / "libero_train"
+    first, second = split / "task/first", split / "task/second"
+    first.mkdir(parents=True)
+    second.mkdir()
+    tools = split / "tools.json"
+    with (
+        pytest.raises(OSError, match="publish failed"),
+        dataset.publish_conversation(first, split, meta, calls, sample),
+    ):
+        raise OSError("publish failed")
+    assert not tools.exists() and not (first / "conversation.json").exists()
+    with dataset.publish_conversation(first, split, meta, calls, sample):
+        assert dataset.load_conversation(first, meta, calls) == sample
+        assert dataset.load_conversation(first, dict(meta, instruction=" Arrange the cup "), calls) == sample
+        with pytest.raises(ValueError, match="wrong conversation task"):
+            dataset.load_conversation(first, dict(meta, instruction="Arrange the plate"), calls)
+    other = sample | {"tools": [*sample["tools"], {"type": "function", "function": {"name": "Exit"}}]}
+    with (
+        pytest.raises(ValueError, match="tool definitions differ"),
+        dataset.publish_conversation(second, split, meta, calls, other),
+    ):
+        pytest.fail("conflicting tools accepted")
+    assert not (second / "conversation.json").exists()
+    assert dataset.load_conversation(first, meta, calls) == sample
+    tools.unlink()
+    with pytest.raises(ValueError, match="missing or invalid shared tools"):
+        dataset.load_conversation(first, meta, calls)
 
 
 def test_libero_instrumentation_preserves_planar_bridge_and_scene_selectors(tmp_path):
@@ -447,7 +611,13 @@ def test_catalog_recordings_preserve_native_actions_and_views(name, spec, tmp_pa
             self.steps, self.t, self.success_step, self.success_now = 0, 0.0, None, False
             self.robot = SimpleNamespace(apply_action=lambda x: None)
             self.task = SimpleNamespace(_apply_action=lambda x: None)
-            self.env = SimpleNamespace(step=lambda x: None, eval_success=False)
+            self.env = SimpleNamespace(step=lambda x: None, eval_success=False, _update_render=lambda: None)
+            self.cams = SimpleNamespace(capture=self.capture)
+            self.ep = {"sim_freq": 500}
+            self.tick = 0
+            self.U = SimpleNamespace(agent=SimpleNamespace(before_simulation_step=lambda: None),
+                                     get_obs=lambda: {"image": {c: {"rgb": self.image(c)[0]} for c in cameras}})
+            self.env.unwrapped = self.U
 
         def sensors(self):
             return {"cameras": [{"id": c, "intrinsics": {"height": h, "width": w}} for c, (h, w) in cameras.items()]}
@@ -472,15 +642,21 @@ def test_catalog_recordings_preserve_native_actions_and_views(name, spec, tmp_pa
             return body
 
         def image(self, cam):
-            return np.full((*cameras[cam], 3), self.steps, np.uint8), np.full(cameras[cam], 0.25)
+            value = self.tick if name in ("robotwin", "simplerenv") else self.steps
+            return np.full((*cameras[cam], 3), value, np.uint8), np.full(cameras[cam], 0.25)
 
         def capture(self):
+            self.env._update_render()
             return {c: (self.image(c)[0], self.image(c)[1] * 1000) for c in cameras}
 
         def _action(self):
             return np.arange(width)
 
         def _take(self, action):
+            for _ in range(33 if self.steps == 0 else 57):
+                self.tick += 1
+                self.t = self.tick * .004
+                self.env._update_render()
             self.advance()
             return True
 
@@ -489,7 +665,13 @@ def test_catalog_recordings_preserve_native_actions_and_views(name, spec, tmp_pa
 
         def advance(self):
             self.steps += 1
-            self.t += self.steps / 10 if name in ("robotwin", "steward") else 0.1
+            if name == "simplerenv":
+                for _ in range(100):
+                    self.U.agent.before_simulation_step()
+                    self.tick += 1
+                self.t = self.tick / 500
+            elif name != "robotwin":
+                self.t += self.steps / 10 if name == "steward" else 0.1
             self.success_now = self.env.eval_success = self.steps == 2
             self.success_step = 2 if self.success_now else None
 
@@ -513,13 +695,19 @@ def test_catalog_recordings_preserve_native_actions_and_views(name, spec, tmp_pa
     capture.attach(SimpleNamespace(controller="robot-1"))
     capture.events.append((time.monotonic_ns(), {"type": "tool_call", "callId": "c", "tool": "move"}))
     cmd = {"joints": {"q": 2}}
+    if name == "simplerenv":
+        monkeypatch.setitem(sys.modules, "simplerenv_port", SimpleNamespace(_refresh_obs=lambda env: env.unwrapped.get_obs()))
     if name == "steward":
         bot = Port()
         stream = Frames(bot.sensors(), bot.kinematics())
         stream.record(0, bot.proprioception(), bot.capture().__getitem__, None, False)
+        stream.start_video()
         stream.command(0, cmd)
         for _ in range(2):
             bot.advance()
+            for stamp in np.arange(stream.last_video_time + .05, bot.t, .05):
+                if stream.video.due(stamp):
+                    stream.exposure(stamp, {c: bot.image(c)[0] for c in cameras})
             stream.record(bot.t, bot.proprioception(), bot.capture().__getitem__, list(range(width)), False)
     else:
         mixin = TwinRecording if name == "robotwin" else Recording
@@ -557,7 +745,7 @@ def test_catalog_recordings_preserve_native_actions_and_views(name, spec, tmp_pa
             "env_name": "WidowX",
             "lang": ev["lang"],
             "max_steps": 10,
-            "control_hz": 10,
+            "control_hz": 5,
             "steps": 2,
             "final": True,
             "official_comparable": True,
@@ -598,6 +786,26 @@ def test_catalog_recordings_preserve_native_actions_and_views(name, spec, tmp_pa
             assert meta["action_channels"] == {"arm": 7, "gripper": 1}
         if name in ("robotwin", "steward"):
             assert meta["timing"] == "variable" and meta["evaluator_steps"] == (150 if name == "steward" else 2)
+        if name in ("robotwin", "simplerenv", "steward"):
+            assert meta["video_fps"] == 20 and meta["frames"] == 3
+            assert meta["video_frames"] == len(z["video_time_s"]) > meta["frames"]
+            np.testing.assert_allclose(z["video_time_s"][[0, -1]], z["time_s"][[0, -1]])
+            if name == "robotwin":
+                import subprocess
+
+                np.testing.assert_allclose(z["time_s"], [0, .132, .36])
+                ticks = [0, 13, 25, 38, 50, 63, 75, 88, 90]
+                np.testing.assert_allclose(z["video_time_s"], np.array(ticks) * .004)
+                for cam in cameras:
+                    pixels = subprocess.check_output([
+                        "ffmpeg", "-v", "error", "-i", str(folder / (cam + ".mp4")),
+                        "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+                    ])
+                    video = np.frombuffer(pixels, np.uint8).reshape(-1, 16, 16, 3)
+                    np.testing.assert_allclose(video[:, 0, 0, 0], ticks, atol=3)
+        else:
+            assert "video_time_s" not in z
+    dataset.verify_episode(folder, meta)
     with pytest.raises(ValueError, match="action size"):
         dataset.verify_episode(folder, meta | {"action_dim": width + 1}, video=False)
 
@@ -706,3 +914,213 @@ def test_world_initial_calibration_includes_wrist_cameras_on_moving_links():
     assert set(result["views"]) == set(positions)
     assert result["views"]["L_wrist_camera"]["camera_to_reference"][0][3] == 1
     assert result["views"]["R_wrist_camera"]["camera_to_reference"][1][3] == -1
+
+
+@pytest.mark.parametrize("split,suffix", [("train", "train"), ("validation", "val")])
+def test_dated_libero_collection_uses_a_bare_episode_id(split, suffix):
+    from steward.trajectory import dataset
+
+    meta = dict(benchmark="libero", split=split, task="pick", version="v10", ordinal=4, task_id=1, seed=0,
+                saved_at="2026-12-25T00:01+08:00", collection_date="2026-12-24", episode_id="1234567890abcdef",
+                steps=1, success=False, batch="batch", source_run="libero-1")
+    row = dataset.entry(meta)
+    assert row["path"] == f"12_24_doroV10_libero_{suffix}/pick/1234567890abcdef"
+    row = dataset.entry(meta | {"controller": "rsi"})
+    assert row["path"] == f"12_24_rsiV10_libero_{suffix}/pick/1234567890abcdef"
+    with pytest.raises(ValueError, match="RSI version"):
+        dataset.entry(meta | {"version": "../v10"})
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires FFmpeg")
+def test_live_save_skips_offline_dataset_checks(run, monkeypatch):
+    from steward.trajectory import dataset
+
+    launch, root = run
+    for name in ("scan", "verify_episode", "sha"):
+        monkeypatch.setattr(dataset, name, Mock(side_effect=AssertionError(name)))
+    for _ in range(2):
+        assert launch("--save-trajectory")[0] == 0
+    assert [r["ordinal"] for r in dataset.rows(root / "manifest.jsonl")] == [1, 2]
+
+
+def test_libero_instability_keeps_raw_clock_and_uses_control_steps_only_with_native_warning(tmp_path):
+    from steward.trajectory import live
+
+    run = dict(benchmark="libero", collectionDate="2026-12-24", eval={"control_freq": 20})
+    frames = [dict(step=i, time=t) for i, t in enumerate([.25, .30, .008])]
+    log = tmp_path / "run.log"
+    log.write_text("No warning\n")
+    assert live._clock_reset(tmp_path, run, frames) is None
+    assert frames[-1]["time"] == .008
+    log.write_text("WARNING: Nan, Inf or huge value in QACC. The simulation is unstable. Time = 0.34.\n")
+    assert live._clock_reset(tmp_path, run, frames)["reset_steps"] == [2]
+    assert [f["sim_time"] for f in frames] == [.25, .30, .008]
+    assert [f["time"] for f in frames] == [0, .05, .1]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires FFmpeg")
+def test_browser_follows_committed_episodes_and_rebuilds_without_touching_recordings(run, tmp_path, monkeypatch):
+    import base64
+    import gzip
+    from steward.trajectory import browser, dataset
+
+    launch, root = run
+    report = tmp_path / "reports" / "index.html"
+    with dataset.locked(root):
+        assert browser.build(root, output=report) == root / "index.html"
+    assert '../data/.browser/viewer.js' in report.read_text()
+    view = root / ".browser"
+    assert browser._catalog(view) == []
+    assert launch("--save-trajectory")[0] == 0
+    (first,) = browser._catalog(view)
+    assert first["success"] and first["images"] is None
+    page = view / "episodes" / (first["episode_id"] + ".js")
+    initial = page.stat().st_mtime_ns
+    rc, result = launch("--save-trajectory", "--save-failed-trajectory", success=False)
+    assert rc == 1 and result["trajectory"]["status"] == "saved"
+    assert page.stat().st_mtime_ns == initial
+    first, second = browser._catalog(view)
+    assert not second["success"]
+    assert second["episode_id"] == result["trajectory"]["episode_id"]
+    manifest = (root / "manifest.jsonl").read_bytes()
+    monkeypatch.setattr(sys, "argv", ["dataset", "--root", str(root), "browse"])
+    dataset.main()
+    assert (root / "manifest.jsonl").read_bytes() == manifest
+    raw = (view / "episodes" / (second["episode_id"] + ".js")).read_text()
+    packed = json.loads(raw.split("=", 1)[1].strip().removesuffix(";"))
+    record = json.loads(gzip.decompress(base64.b64decode(packed)))
+    assert record["verdict"]["eval.json"] == result["eval"]
+    assert record["messages"] == [] and record["frames"] == []
+    assert len(record["state"]["action"]) == 2
+    assert len(dataset.scan(root)) == 2
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires FFmpeg")
+def test_viewer_write_error_preserves_the_committed_trajectory(run, caplog, monkeypatch):
+    from steward.trajectory import browser, dataset
+
+    launch, root = run
+    with dataset.locked(root):
+        browser.build(root)
+    write = dataset.write
+
+    def fail_catalog(path, text):
+        if path.name == "catalog.js":
+            raise OSError("unwritable viewer")
+        write(path, text)
+
+    monkeypatch.setattr(dataset, "write", fail_catalog)
+    rc, result = launch("--save-trajectory")
+    assert rc == 0 and result["trajectory"]["status"] == "saved"
+    assert len(dataset.rows(root / "manifest.jsonl")) == 1
+    assert browser._catalog(root / ".browser") == []
+    assert "Viewer refresh failed" in caplog.text
+    monkeypatch.setattr(dataset, "write", write)
+    monkeypatch.setattr(sys, "argv", ["dataset", "--root", str(root), "index"])
+    dataset.main()
+    assert len(browser._catalog(root / ".browser")) == 1
+
+
+def test_browser_rejects_mismatched_outcomes_and_omits_sensitive_returns(tmp_path):
+    from steward.trajectory import browser
+
+    (tmp_path / "verdicts").mkdir()
+    with pytest.raises(ValueError, match="Verdict differs"):
+        browser._verdict(tmp_path, "abc", True, {"eval.json": {"success": False}})
+    record = {"eval.json": {"success": True, "path": "/root/private"}}
+    assert browser._verdict(tmp_path, "abc", True, record) is None
+    assert not list((tmp_path / "verdicts").iterdir())
+
+
+def test_world_video_captures_physics_between_main_thread_pumps(kitchen_scene, tmp_path, monkeypatch):
+    import numpy as np
+    from steward.trajectory import dataset, live
+    from steward.trajectory.port import WorldRecording
+    from steward.world.sim import WorldSim
+
+    class Host:
+        def start(self):
+            return self
+
+        def pump(self, timeout):
+            self.sim.pump(timeout)
+
+        def stop(self):
+            self.sim.stop()
+
+    monkeypatch.setenv("STEWARD_CAPTURE_DIR", str(tmp_path))
+    host = type("Host", (WorldRecording, Host), {})()
+    host.sim = WorldSim(kitchen_scene)
+    host.scenario = {"robots": ["w:robot-1"]}
+    try:
+        host.start()
+        host.sim.step(57)
+        host.pump(0)
+        host.sim.step(25)
+        host.pump(0)
+        arrays = {"time_s": np.array([f["time"] for f in dataset.rows(tmp_path / "steps.jsonl")])}
+        intrinsics = {c["id"]: c["intrinsics"] for c in host.recorder.cameras}
+        meta = dict(frames=3, cameras=list(intrinsics), calibration={"intrinsics": intrinsics})
+        videos = live.camera_data(tmp_path, meta, arrays)
+        assert all(len(video) == 5 for video in videos.values())
+        np.testing.assert_allclose(arrays["video_time_s"], [0, .05, .10, .15, .164])
+        np.testing.assert_allclose(arrays["time_s"], [0, .114, .164])
+    finally:
+        host.stop()
+
+
+def test_video_rejects_missing_physics_samples(tmp_path):
+    import numpy as np
+    from steward.trajectory import dataset, live
+    from steward.trajectory.port import VideoClock
+
+    with pytest.raises(ValueError, match="subscribe_video_steps"):
+        live.camera_data(tmp_path, {}, {"time_s": np.array([0., 2.])})
+    with pytest.raises(ValueError, match="physics loop"):
+        VideoClock(1.0).due(1.3)
+    with pytest.raises(ValueError, match="missed video exposure"):
+        dataset.verify_video_clock(dict(video_fps=20, video_frames=3), {
+            "time_s": np.array([0, .2]), "video_time_s": np.array([0, .05, .2]),
+        })
+
+
+def test_slow_port_samples_fresh_views_on_its_own_physics_clock(tmp_path, monkeypatch):
+    import numpy as np
+    from steward.trajectory import live
+    from steward.trajectory.port import Recording
+
+    class Port:
+        port_name = "example_port"
+
+        def __init__(self):
+            self.t, self.steps, self.success_step = 5., 0, None
+
+        def subscribe_video_steps(self, callback):
+            self.sample = callback
+
+        def sensors(self):
+            return {"cameras": [{"id": "head", "intrinsics": {"height": 2, "width": 2}}]}
+
+        def kinematics(self):
+            return {}
+
+        def proprioception(self):
+            return {"joints": {}}
+
+        def image(self, camera):
+            return np.full((2, 2, 3), round((self.t - 5) * 100), np.uint8), np.zeros((2, 2))
+
+    monkeypatch.setenv("STEWARD_CAPTURE_DIR", str(tmp_path))
+    bot = type("Example", (Recording, Port), {})()
+    render = Mock(side_effect=lambda: {"head": bot.image("head")[0]})
+    for i in range(1, 17):
+        bot.t = 5 + i / 100
+        bot.sample(bot.t, render)
+    bot.steps, bot.captured_action = 1, [1.]
+    bot._flush_step()
+    assert render.call_count == 3
+    meta = dict(frames=2, cameras=["head"], calibration={"intrinsics": {"head": {"width": 2, "height": 2}}})
+    arrays = {"time_s": np.array([5., 5.16])}
+    video = live.camera_data(tmp_path, meta, arrays)["head"]
+    assert video[:, 0, 0, 0].tolist() == [0, 5, 10, 15, 16]
+    assert len(arrays["depth_mm"]) == 2

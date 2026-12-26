@@ -31,7 +31,7 @@ for (const temporal of [false, true]) test(temporal ? 'robot uses temporal evide
   const env = { ...process.env, DSH_HOME: join(f.root, 'home'), DSH_SNAPSHOT_FILE: join(snapshot, 'session.v4.jsonl') }
   if (!recording) { delete env.DEEPSEEK_API_KEY; delete env.DEEPSEEK_BASE_URL }
   await launch(['--profile', profile, '--from-default-profile', 'headless', '--dump-default-config'], cwd, env)
-  await launch(['plugin', '--profile', profile, 'add', join(workspace, 'packages/dsh-bundle-ego')], cwd, env)
+  await launch(['plugin', '--profile', profile, 'add', join(workspace, 'packages/dsh-bundle-rsi')], cwd, env)
   await launch(['plugin', '--profile', profile, 'add', join(workspace, 'packages/dsh-bundle-rgbd-video-gen')], cwd, env)
   const patch = [
     { id: 'tools', config: { mode: 'native' } }, // Replay the fixture's native calls without changing the shipped PTC profile.

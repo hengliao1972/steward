@@ -92,6 +92,37 @@ function decode(result, tools) {
   return { type: 'tool-call', name: value.tool, id: ToolCallId(randomUUID()), arguments: JSON.stringify(value.arguments) }
 }
 
+/** Keep the HTTP status even when the service sends an unreadable or oversized diagnostic. */
+async function errorDetail(response, signal) {
+  if (!response.body) return ''
+  const chunks = []
+  let size = 0
+  let detail
+  try {
+    for await (const chunk of response.body) {
+      size += chunk.byteLength
+      if (size > 8192) return ''
+      chunks.push(chunk)
+    }
+    const text = Buffer.concat(chunks).toString('utf8').trim()
+    const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+    if (type?.endsWith('json') || text.startsWith('{') || text.startsWith('[')) {
+      const data = JSON.parse(text)
+      detail = [data?.error?.message, data?.error, data?.detail, data?.message]
+        .find(value => typeof value === 'string' && value.trim())
+    } else if (!type || type === 'text/plain') {
+      detail = text
+    }
+  } catch (error) {
+    if (signal.aborted) throw error
+    return ''
+  }
+  // Console errors also reach the session log and the robot's alert feed.
+  const line = detail?.replace(/\s+/g, ' ').trim()
+  if (!line || /^(?:<|Traceback\b)|[\p{Cc}\p{Cf}]|authorization:|bearer\s|(?:api[_-]?key|password|token)\s*[:=]|data:image\//iu.test(line)) return ''
+  return line.length > 240 ? line.slice(0, 240).toWellFormed() + '…' : line
+}
+
 class Sys2Adapter extends LlmAdapter {
   constructor(config, attachments) {
     super()
@@ -120,9 +151,11 @@ class Sys2Adapter extends LlmAdapter {
       const response = await fetch(this.url, { method: 'POST', redirect: 'error', signal, body,
         headers: { ...attributionHeaders(), 'content-type': 'application/json' } })
       if (!response.ok) {
-        await response.body?.cancel()
         const status = response.status
-        throw new LlmError('Sys-2 请求失败（HTTP ' + status + '），请检查服务状态或稍后重试',
+        const detail = await errorDetail(response, signal)
+        const hint = detail.startsWith('sys2_live_request:') && detail.includes('limits text=')
+          ? '上下文超限，请新建会话或切换模型。' : ''
+        throw new LlmError('Sys-2 请求失败（HTTP ' + status + '），' + (detail ? hint + detail : '请检查服务状态或稍后重试'),
           status === 429 ? 'RATE_LIMIT' : status >= 500 ? 'SERVER' : 'BAD_REQUEST', { status })
       }
       result = await response.json()

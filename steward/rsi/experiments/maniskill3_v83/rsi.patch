@@ -1,0 +1,120 @@
+--- a/decisions.js
++++ b/decisions.js
+@@ -1,4 +1,5 @@
+ /** Model-visible RSI decisions and the Ego operations each can perform. */
+ import { frameIssue, alignLandmarkField, approachPairField, compareApproaches, compareSideRoll, landmarkIssue, measureScrewEntry, previewLandmark, rollSetup, rollSetupField, screwEntryField, sideRollField } from './assembly-plan.js'
++import { options, compact, budget, executeTabletop } from './tabletop.mjs'
+ import { randomUUID } from 'node:crypto'
+ import { isDeepStrictEqual } from 'node:util'
+@@ -73,4 +74,5 @@
+ /** Operator guidance indexed by the live Ego embodiment ID. */
+ export const bodyGuides = {
++  'maniskill3-panda': '固定基座的 Franka Panda 单臂。使用 base_camera 观察，move_tcp 的目标和 tcpInBase 的读数均为基座坐标系下的夹爪中心位姿。',
+   'libero-mounted-panda': '固定 Panda 单臂，agentview 环境相机与腕部相机，使用基座坐标下的绝对 TCP。',
+   'libero-mounted-panda-floor': '固定 Panda 单臂，agentview 环境相机与腕部相机，使用基座坐标下的绝对 TCP。',
+@@ -119,4 +121,5 @@
+  */
+ export function buildDecisions(ego, fields, task, config, body) {
++  const tabletopArm = body.embodiment === 'maniskill3-panda'
+   const native = new Map(egoTools(ego, 'general').map(tool => [tool.name, tool]))
+   const verify = verificationSchema(body)
+@@ -258,4 +261,14 @@
+         throw new Error('Reflect on Execute step ' + task.reviewStep + ' before planning further motion.')
+       const result = await execute(input, exec)
++      if (tabletopArm && name === 'Observe') {
++        const feedback = result.bodyFeedback ?? await ego.bodyFeedback(exec.signal)
++        result.controlBudget = budget(feedback)
++        if (result.camera === 'base_camera') {
++          const choices = options(result.surfaceLandmarks?.tabletop, feedback)
++          task.measuredMoves = choices
++          result.tabletopOptions = Object.fromEntries(Object.entries(choices).map(([key, item]) =>
++            [key, { intent: item.intent, estimatedSteps: item.estimate, stepsLeftAfter: item.reserve }]))
++        }
++      }
+       if (name === 'Observe') {
+         const views = Array.isArray(result.views) ? result.views : result.camera ? [result] : []
+@@ -289,4 +302,5 @@
+   return [
+     tool('Plan', 'Check a proposed body action block and record its expected result. Consult verifier experience and current observations.', {
++      ...(tabletopArm && { tabletop: { type: 'string', description: 'Select one measured tabletopOptions key from the latest base_camera observation. Omit actions and skill. Preview includes the exact positions and a step estimate.' } }),
+       actions: optionalActions, ...(transfers && { transfer: transferField }), ...(!directPlan && { skill: skillField }),
+       ...(landmarks && { alignLandmark: alignLandmarkField }),
+@@ -294,5 +308,24 @@
+       ...(workbench && { work: workField }),
+       verify, memoryStep, expected: requiredText('Observable result expected after the block.'),
+-    }, async ({ expected, actions, transfer, skill, verify, alignLandmark, fit, work }, exec) => {
++    }, async ({ expected, actions, transfer, skill, verify, alignLandmark, fit, work, tabletop }, exec) => {
++      let estimate
++      if (tabletopArm) {
++        task.plan = undefined
++        const feedback = await ego.bodyFeedback(exec.signal)
++        if (tabletop) {
++          if (actions || transfer || skill || fit || work || alignLandmark) throw new Error('Use tabletop alone without actions or another motion.')
++          const choice = Object.hasOwn(task.measuredMoves ?? {}, tabletop) && task.measuredMoves[tabletop]
++          if (!choice || choice.used !== budget(feedback).used || feedback.grippers.gripper.holding !== false)
++            throw new Error('Refresh base_camera and select a current tabletopOptions key.')
++          actions = choice.actions
++        }
++        if (actions) {
++          const { actions: prepared, ...cost } = compact(actions, feedback)
++          estimate = cost
++          if (!prepared.length || !cost.remaining)
++            return { feasible: false, reason: 'No new motion or no remaining control step.', nextDecision: 'Observe', cost }
++          actions = prepared
++        }
++      }
+       if ([actions, transfer, skill, alignLandmark, fit, work].filter(Boolean).length !== 1) throw new Error('Plan exactly one movement from the available options.')
+       if (directPlan && !actions) throw new Error('Plan requires primitive actions on this body.')
+@@ -367,5 +400,5 @@
+       const { pendingPour, pendingWork, ...visible } = preview
+       if (preview.feasible) {
+-        task.plan = { step: task.step, expected, actions, verify, transfer: preview.transfer, transferSpec: transfer, pendingPour,
++        task.plan = { step: task.step, expected, actions, verify, estimate, tabletop, transfer: preview.transfer, transferSpec: transfer, pendingPour,
+           pendingWork, fit, measured: preview.fit, cameraObservation: (alignLandmark || fit || work) && task.cameraObservation }
+         task.rejectedPlans = 0
+@@ -377,5 +410,5 @@
+         return { ...check, nextDecision: preview.feasible ? 'Execute' : 'Explore' }
+       }
+-      return { expected, ...(actions && { actions }), ...visible, ...(skill && { skill: { name: skill.name, stage: skill.stage ?? 1, when: task.skills.get(skill.name).when } }),
++      return { expected, ...(actions && { actions }), ...visible, ...(estimate && { cost: estimate, ...(tabletop && { tabletop }), executeStep: task.step }), ...(skill && { skill: { name: skill.name, stage: skill.stage ?? 1, when: task.skills.get(skill.name).when } }),
+         nextDecision: preview.feasible ? 'Execute' : 'Explore', ...(verify && { verify }),
+         ...(verify?.kind === 'surface_contact' && { evidence: measure(verify) }) }
+@@ -575,4 +608,13 @@
+         const plan = isDeepStrictEqual(actions, task.plan?.actions) ? task.plan : undefined
+         task.plan = undefined
++        if (tabletopArm) {
++          const feedback = await ego.bodyFeedback(exec.signal)
++          const clock = budget(feedback)
++          if (plan?.estimate && plan.estimate.used !== clock.used)
++            throw new Error('The arm moved after preview. Refresh the scene and plan again.')
++          task.measuredMoves = undefined
++          if (!plan) actions = compact(actions, feedback).actions
++          if (!actions.length || !clock.remaining) throw new Error('No motion left. Observe current feedback.')
++        }
+         const conflict = progress().conflict(actions)
+         if (conflict) return { ...conflict, state: 'rejected', nextDecision: 'Explore',
+@@ -633,5 +675,7 @@
+         const requestId = randomUUID()
+         let job
+-        try {
++        if (tabletopArm) {
++          job = await executeTabletop(ego, actions, exec.signal, config.waitSeconds)
++        } else try {
+           job = await ego.executeBlock(actions, requestId, exec.signal)
+           if (job.state === 'running') job = await ego.wait(job.id, config.waitSeconds, exec.signal)
+@@ -644,5 +688,5 @@
+           throw error
+         }
+-        if (job.state === 'running') {
++        if (!tabletopArm && job.state === 'running') {
+           await ego.cancelBlock(requestId)
+           job = await ego.wait(job.id, config.waitSeconds, exec.signal)
+--- a/cordis.patch.yml
++++ b/cordis.patch.yml
+@@ -55,5 +55,5 @@
+           tiltSeconds: 3.2
+           dwellSeconds: 1.5
+-        waitSeconds: 180
++        waitSeconds: 600
+         retryPositionM: 0.02
+         maxObservationAgeS: 30

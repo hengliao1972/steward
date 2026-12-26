@@ -418,7 +418,7 @@ def serve(backend, host: str, port: int, banner: str = "") -> None:
             self._handle("POST")
 
     server = HTTPServer((host, port), Handler)  # single thread: the GL context belongs to this thread
-    print(f"robot port up on {host}:{port} {banner}", flush=True)
+    print(f"robot port up on {host}:{server.server_port} {banner}", flush=True)
     server.serve_forever()
 
 

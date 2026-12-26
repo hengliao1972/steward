@@ -1,0 +1,113 @@
+{
+  "deposit": {
+    "intent": "Carry to the visible neutral tray and release",
+    "actions": [
+      {
+        "action": "move_tcp",
+        "frame": "base",
+        "position": [
+          0.48,
+          0.1,
+          0.11
+        ],
+        "orientation": [
+          0,
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "action": "move_tcp",
+        "frame": "base",
+        "position": [
+          0.48,
+          0.1,
+          0.02
+        ],
+        "orientation": [
+          0,
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "action": "gripper",
+        "mode": "close",
+        "expect": "holding"
+      },
+      {
+        "action": "move_tcp",
+        "frame": "base",
+        "position": [
+          0.48,
+          0.1,
+          0.11
+        ],
+        "orientation": [
+          0,
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "action": "move_tcp",
+        "frame": "base",
+        "position": [
+          0.6,
+          -0.08,
+          0.11
+        ],
+        "orientation": [
+          0,
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "action": "move_tcp",
+        "frame": "base",
+        "position": [
+          0.6,
+          -0.08,
+          0.038
+        ],
+        "orientation": [
+          0,
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "action": "gripper",
+        "mode": "open",
+        "expect": "empty"
+      },
+      {
+        "action": "move_tcp",
+        "frame": "base",
+        "position": [
+          0.6,
+          -0.08,
+          0.11
+        ],
+        "orientation": [
+          0,
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "estimate": 44,
+    "removed": 1,
+    "reserve": 6,
+    "used": 0,
+    "limit": 50,
+    "remaining": 50
+  }
+}

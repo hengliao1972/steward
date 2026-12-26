@@ -1,4 +1,4 @@
-"""Align Doro command blocks with control transitions. Unknown motions require review."""
+"""Align RSI command blocks with control transitions. Unknown motions require review."""
 
 import json
 from itertools import groupby, pairwise
@@ -37,6 +37,10 @@ def align_tools(calls, steps):
         }
         if call["tool"] == "Execute" and "started" in fb and "finished" in fb:
             stamps = [fb["started"], fb["finished"]]
+            require(
+                all(type(t) in (float, int) and np.isfinite(t) for t in stamps),
+                f"Execute step {call['step']} has incomplete stamps",
+            )
             a, b = [int(np.argmin(abs(clock - t))) for t in stamps]
             require(
                 np.allclose(clock[[a, b]], stamps, atol=0.0001, rtol=0) and a == now and b >= a,
@@ -216,9 +220,28 @@ def command_kind(row):
     return c.get("gripper") or next(iter(c))
 
 
+def _settling_start(steps):
+    """The first passive transition starts one step before its measured exposure."""
+    return next((i - 1 for i, step in enumerate(steps) if "settling_motion" in step), len(steps) - 1)
+
+
+def _evidence(steps, start, end):
+    return {
+        "holding_before": steps[start]["gripper"].get("holding"),
+        "holding_after": steps[end]["gripper"].get("holding"),
+        "holding_changes": [
+            {"step": i, "holding": steps[i]["gripper"].get("holding")}
+            for i in range(start + 1, end + 1)
+            if steps[i]["gripper"].get("holding") != steps[i - 1]["gripper"].get("holding")
+        ],
+        "task_success_at_end": steps[end]["success"],
+    }
+
+
 def annotate(uid, ep, steps, commands, calls):
-    """Build a tree of half-open action ranges, and a lookup row for every transition."""
+    """Keep reviewed command ranges separate from any passive motion in the final Execute."""
     n, clock = len(steps) - 1, [s["time"] for s in steps]
+    cutoff = _settling_start(steps)
     events, blocks = align_tools(calls, steps)
     groups = []
     for k, items in groupby(enumerate(commands), key=lambda x: x[1]["step"]):
@@ -227,13 +250,8 @@ def annotate(uid, ep, steps, commands, calls):
     require(groups and groups[0]["start_step"] == 0 and groups[-1]["start_step"] <= n, "invalid commands")
     terminal = groups.pop()["command_rows"] if groups[-1]["start_step"] == n else []
     for i, g in enumerate(groups):
-        g["end_step"] = groups[i + 1]["start_step"] if i + 1 < len(groups) else n
+        g["end_step"] = groups[i + 1]["start_step"] if i + 1 < len(groups) else cutoff
         require(g["end_step"] > g["start_step"], "unordered command stream")
-    changes = [
-        {"step": i, "holding": r["gripper"]["holding"]}
-        for i, r in enumerate(steps)
-        if i and r["gripper"]["holding"] != steps[i - 1]["gripper"]["holding"]
-    ]
     nodes = []
 
     def node(level, key, title, start, end, parent=None, **more):
@@ -317,15 +335,14 @@ def annotate(uid, ep, steps, commands, calls):
                     mid,
                     command_kind=kind,
                     command_rows=[i for g in chunk for i in g["command_rows"]],
-                    evidence={
-                        "holding_before": steps[start]["gripper"]["holding"],
-                        "holding_after": steps[end]["gripper"]["holding"],
-                        "holding_changes": [v for v in changes if start < v["step"] <= end],
-                        "task_success_at_end": steps[end]["success"],
-                    },
+                    evidence=_evidence(steps, start, end),
                 )
                 pos += len(chunk)
-        require(pos > first and groups[pos - 1]["end_step"] == z, "unclassified commands in Execute")
+        require(pos > first and groups[pos - 1]["end_step"] == min(z, cutoff), "unclassified commands in Execute")
+        if z > cutoff:
+            mid = node("skill", "settling", "等待场景稳定", cutoff, z, sub)
+            node("primitive", "hold_position", "保持当前姿态", cutoff, z, mid,
+                 command_kind="hold", command_rows=[], evidence=_evidence(steps, cutoff, z))
     require(pos == len(groups), "unclassified actions")
     # The same row in tool_calls.jsonl carries the full arguments and feedback.
     return {
@@ -390,12 +407,16 @@ def observed(uid, ep, steps, commands, calls, events):
     for i, c in enumerate(commands):
         grouped.setdefault(c["step"], []).append(i)
     terminal = grouped.pop(n, [])
-    boundaries = sorted({0, n, *grouped, *(event[k] for event in events for k in ("start_step", "end_step"))})
+    cutoff = _settling_start(steps)
+    boundaries = sorted({0, cutoff, n, *grouped, *(event[k] for event in events for k in ("start_step", "end_step"))})
     intervals = []
     for a, b in pairwise(boundaries):
         active = tuple(e["row"] for e in events if e["start_step"] <= a and b <= e["end_step"])
         rows = grouped.get(a, [])
-        skill, action, kind = observed_motion([commands[r]["command"] for r in rows], steps[a], steps[b])
+        if a >= cutoff:
+            skill, action, kind = "settling", "hold_position", "hold"
+        else:
+            skill, action, kind = observed_motion([commands[r]["command"] for r in rows], steps[a], steps[b])
         intervals.append((active, skill, action, kind, a, b, rows))
     for attempt, (active, parts) in enumerate(groupby(intervals, key=lambda part: part[0]), 1):
         parts = list(parts)
@@ -415,11 +436,6 @@ def observed(uid, ep, steps, commands, calls, events):
             items = list(items)
             mid = add("skill", skill, items[0][4], items[-1][5], sub)
             for _, _, action, kind, x, y, cmdrows in items:
-                changes = [
-                    {"step": i, "holding": steps[i]["gripper"].get("holding")}
-                    for i in range(x + 1, y + 1)
-                    if steps[i]["gripper"].get("holding") != steps[i - 1]["gripper"].get("holding")
-                ]
                 add(
                     "primitive",
                     action,
@@ -428,12 +444,7 @@ def observed(uid, ep, steps, commands, calls, events):
                     mid,
                     command_kind=kind,
                     command_rows=cmdrows,
-                    evidence={
-                        "holding_before": steps[x]["gripper"].get("holding"),
-                        "holding_after": steps[y]["gripper"].get("holding"),
-                        "holding_changes": changes,
-                        "task_success_at_end": steps[y]["success"],
-                    },
+                    evidence=_evidence(steps, x, y),
                 )
     return {
         "episode_id": uid,

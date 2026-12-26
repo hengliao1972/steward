@@ -58,8 +58,8 @@ def _fake_dsh(tmp_path):
         "    fh.write(sys.stdin.buffer.read().decode('utf-8'))\n"
         "with open(os.path.join(home, 'cwd'), 'w', encoding='utf-8') as fh:\n"
         "    fh.write(os.getcwd())\n"
-        "if 'DORO_MEMORY_FILE' in os.environ:\n"
-        "    memory = os.environ['DORO_MEMORY_FILE']\n"
+        "if 'RSI_MEMORY_FILE' in os.environ:\n"
+        "    memory = os.environ['RSI_MEMORY_FILE']\n"
         "    os.makedirs(os.path.dirname(memory), exist_ok=True)\n"
         "    with open(memory, 'x') as f: f.write('{\"type\":\"exit\",\"reason\":\"gave_up\",\"summary\":\"Blocked\",\"modelCalls\":2}\\n')\n"
         f"sys.stdout.buffer.write({lines!r}.encode('utf-8') + b'\\n')\n"))
@@ -275,17 +275,17 @@ def _robot_ego(calls: list, identity=None) -> JsonServer:
     return JsonServer(routes).start()
 
 
-@pytest.mark.parametrize("target,profile", [("world", "world-task"), ("robot", "ego"), ("robot", "doro")])
+@pytest.mark.parametrize("target,profile", [("world", "world-task"), ("robot", "ego"), ("robot", "rsi")])
 def test_console_routes_sys2_without_keys_and_restores_the_profile_default(tmp_path, monkeypatch, target, profile):
-    for key in ("DORO_MODEL", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for key in ("RSI_MODEL", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     home = _home(tmp_path, "home", profile)
     (home / "profiles" / profile / "package.json").write_text("{}")
     ego = _robot_ego([])
     try:
         cfg = ChatConfig(dsh=_fake_dsh(tmp_path), cwd=tmp_path, env_file=tmp_path / ".env",
-                         world_home=home, robot_home=home, doro_home=home, ego_api=ego.url,
-                         controller="doro-bot" if profile == "doro" else "robot-1")
+                         world_home=home, robot_home=home, rsi_home=home, ego_api=ego.url,
+                         controller="rsi" if profile == "rsi" else "robot-1")
         chat = HarnessChat(cfg, lambda: "unused")
         options = chat.state()["agents"][target]["modelOptions"]
         assert options["models"]["sys-2"] == () and options["default"] != "sys-2"
@@ -297,7 +297,7 @@ def test_console_routes_sys2_without_keys_and_restores_the_profile_default(tmp_p
         patch = (home / "patch.yml").read_text()
         assert "provider: sys-2" in patch and "sys2.js" in patch and "reasoningEffort" not in patch
         assert ("steward-ego-reflection" in patch) == (profile == "ego")
-        if profile == "doro":
+        if profile == "rsi":
             with pytest.raises(HttpError, match="OPENAI_API_KEY"):
                 chat.send(target, "needs default key")
             monkeypatch.setenv("OPENAI_API_KEY", "fixture")
@@ -309,23 +309,23 @@ def test_console_routes_sys2_without_keys_and_restores_the_profile_default(tmp_p
         ego.stop()
 
 
-def test_doro_switches_model_and_effort_on_the_next_turn_in_the_same_session(tmp_path, monkeypatch):
-    home = _home(tmp_path, "doro-bot", "doro")
-    (home / "profiles/doro/package.json").write_text("{}")
+def test_rsi_switches_model_and_effort_on_the_next_turn_in_the_same_session(tmp_path, monkeypatch):
+    home = _home(tmp_path, "rsi", "rsi")
+    (home / "profiles/rsi/package.json").write_text("{}")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("DORO_MODEL", raising=False)
+    monkeypatch.delenv("RSI_MODEL", raising=False)
     ego = _robot_ego([])
     try:
         chat = HarnessChat(ChatConfig(dsh=_fake_dsh(tmp_path), cwd=tmp_path, env_file=tmp_path / ".env",
-                                      doro_home=home, controller="doro-bot", ego_api=ego.url), lambda: "unused",
+                                      rsi_home=home, controller="rsi", ego_api=ego.url), lambda: "unused",
                            scenario_verdict=lambda task: lambda: {"task": task, "scenarioTask": "score-only task",
                                                                   "goal": {"checks": ["world-only check"]}, "sample": "turn_end"})
         expected = json.loads((Path(__file__).parent / "expected/doro-chat-models.json").read_text(encoding="utf-8"))
         assert json.loads(json.dumps(chat.state()["agents"]["robot"]["modelOptions"])) == expected
-        monkeypatch.setenv("DORO_MODEL", "gateway-default")
+        monkeypatch.setenv("RSI_MODEL", "gateway-default")
         options = chat.state()["agents"]["robot"]["modelOptions"]
         assert options["default"] == "gateway-default" and options["models"]["gateway-default"] == ()
         for target, model, effort in [("robot", "gpt-4.1-mini", "high"), ("robot", "gpt-6.2-astra", "none"),
@@ -337,19 +337,19 @@ def test_doro_switches_model_and_effort_on_the_next_turn_in_the_same_session(tmp
         assert chat.state()["messages"] == []
         chat.send("robot", " go 场景建模时的\n", model="gpt-6.1-terra", reasoning_effort="none")
         _wait_idle(chat, "robot")
-        assert chat.agents["robot"].doro_outcome["reason"] == "gave_up"
-        verdict_file, = (home / "doro-verdicts").glob("*.json")
+        assert chat.agents["robot"].rsi_outcome["reason"] == "gave_up"
+        verdict_file, = (home / "rsi-verdicts").glob("*.json")
         verdict = json.loads(verdict_file.read_text())
         assert verdict["task"] == " go 场景建模时的\n" and verdict["sample"] == "turn_end"
-        assert verdict["doroOutcome"] == chat.agents["robot"].doro_outcome
-        memory = Path(verdict["doroOutcome"]["memoryFile"])
+        assert verdict["rsiOutcome"] == chat.agents["robot"].rsi_outcome
+        memory = Path(verdict["rsiOutcome"]["memoryFile"])
         assert verdict_file.stem == memory.stem
         responses = (home / "patch.yml").read_text()
-        assert "provider: doro-openai-responses" in responses and 'reasoningEffort: "off"' in responses
+        assert "provider: rsi-openai-responses" in responses and 'reasoningEffort: "off"' in responses
         chat.send("robot", "continue", model="gpt-4.1-mini")
         _wait_idle(chat, "robot")
-        assert len(list((home / "doro-verdicts").glob("*.json"))) == 2
-        for visible in ((home / "stdin").read_text(), memory.read_text(), json.dumps(chat.doro_context("", 0)),
+        assert len(list((home / "rsi-verdicts").glob("*.json"))) == 2
+        for visible in ((home / "stdin").read_text(), memory.read_text(), json.dumps(chat.rsi_context("", 0)),
                         json.dumps(chat.robot_transcript())):
             assert "world-only check" not in visible and "score-only task" not in visible
         patch = (home / "patch.yml").read_text()
@@ -375,10 +375,10 @@ def test_doro_switches_model_and_effort_on_the_next_turn_in_the_same_session(tmp
             assert "--session-id\nsession-1" in (home / "argv").read_text()
         with pytest.raises(HttpError, match="OPENAI_API_KEY"):
             chat.send("robot", "switch", model="gpt-4.1-mini")
-        monkeypatch.setenv("DORO_MODEL", "gemini-robotics-er-2-preview")
+        monkeypatch.setenv("RSI_MODEL", "gemini-robotics-er-2-preview")
         chat.send("robot", "use default")
         _wait_idle(chat, "robot")
-        assert chat.agents["robot"].doro_outcome["reason"] == "gave_up"
+        assert chat.agents["robot"].rsi_outcome["reason"] == "gave_up"
         assert "--session-id\nsession-1" in (home / "argv").read_text()
     finally:
         ego.stop()
@@ -605,23 +605,123 @@ def test_ego_runtime_control_blocks_other_clients_until_released(kitchen_root, t
         host.stop()
 
 
-def test_doro_context_keeps_published_experience_and_resets_only_task_memory(tmp_path, monkeypatch):
-    from steward.doro import publish_experience
+@pytest.mark.parametrize("override", [None, "v9", "v11"])
+def test_robotwin_binds_dual_arm_policy_and_experience_only_for_that_body(tmp_path, monkeypatch, override):
+    from steward.rsi import BASE_POLICY, publish_experience
+    from steward.rsi_v9 import ROBOTWIN, ROBOTWIN_EXPERIENCE, ROBOTWIN_POLICY
 
-    home = _home(tmp_path, "doro-bot", "doro")
-    (home / "profiles/doro/package.json").write_text("{}")
+    for key in ("RSI_VERSION", "RSI_MODEL", "RSI_EXPERIENCE_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    if override:
+        monkeypatch.setenv("RSI_VERSION", override)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-test")
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
-    monkeypatch.delenv("DORO_MODEL", raising=False)
-    monkeypatch.delenv("DORO_EXPERIENCE_FILE", raising=False)
-    monkeypatch.delenv("DORO_MAX_MODEL_CALLS", raising=False)
+    home = _home(tmp_path, "rsi", "rsi")
+    (home / "profiles/rsi/package.json").write_text("{}")
+    other = publish_experience(home, 0, "Mobile arm.")
+    script = _launcher(tmp_path, """import json, pathlib
+memory = pathlib.Path(os.environ["RSI_MEMORY_FILE"])
+memory.parent.mkdir(parents=True, exist_ok=True)
+lesson = pathlib.Path(os.environ["RSI_EXPERIENCE_FILE"]).read_text(encoding="utf-8")
+record = {"version": os.environ["RSI_VERSION"], "message": sys.stdin.read(), "lesson": lesson}
+(memory.parent / "input.json").write_text(json.dumps(record))
+memory.write_text(json.dumps({"type":"exit","reason":"completed","summary":"ok","modelCalls":1}))
+print(json.dumps({"type":"final","sessionId":"session-1","text":"done"}))
+""")
+    identity = EgoIdentity.create("w:one", ROBOTWIN, skills=("grasp",), arms=("L", "R"), fixed_base=True)
+    ego = _robot_ego([], lambda: identity)
+    config = ChatConfig(dsh=script, cwd=tmp_path, env_file=tmp_path / ".env", rsi_home=home, controller="rsi")
+    chat = HarnessChat(config, lambda: "")
+    try:
+        target = EgoTarget(ego.url, identity)
+        chat.bind_robot(target)
+        chat.send("robot", "Inspect the table")
+        _wait_idle(chat, "robot")
+        assert not chat.agents["robot"].turn_error
+        record = json.loads((home / "rsi-memory/input.json").read_text())
+        assert record["version"] == (override or "v11")
+        summary = chat.state()["messages"][-1]
+        assert summary["role"] == ("system" if override == "v9" else "assistant")
+        assert summary["text"] == "ok"
+        assert record["message"].startswith(ROBOTWIN_POLICY.read_text(encoding="utf-8").strip())
+        assert record["lesson"] == chat.rsi_context("", 0)["experience"]["text"] == ROBOTWIN_EXPERIENCE.read_text(encoding="utf-8")
+        chat.bind_robot(EgoTarget(ego.url, EgoIdentity.create("w:two", "cobot-magic")))
+        assert chat.agents["robot"].brief.startswith(BASE_POLICY)
+        assert chat.rsi_context("", 0)["experience"]["text"] == other.text()
+        config.rsi_policy = BASE_POLICY
+        config.rsi_experience = other.path
+        chat.bind_robot(target)
+        assert chat.agents["robot"].brief.startswith(BASE_POLICY)
+        assert chat.rsi_context("", 0)["experience"]["text"] == other.text()
+    finally:
+        chat.stop()
+        ego.stop()
+
+
+def test_robocasa_binds_the_pandaomron_policy_and_respects_overrides(tmp_path, monkeypatch):
+    from steward import rsi_v11
+    from steward.rsi import BASE_POLICY
+
+    monkeypatch.delenv("RSI_VERSION", raising=False)
+    monkeypatch.delenv("RSI_MODEL", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-test")
+    home = _home(tmp_path, "rsi", "rsi")
+    (home / "profiles/rsi/package.json").write_text("{}")
+    script = _launcher(tmp_path, """import json, pathlib
+memory = pathlib.Path(os.environ["RSI_MEMORY_FILE"])
+memory.parent.mkdir(parents=True, exist_ok=True)
+record = {"version": os.environ["RSI_VERSION"], "message": sys.stdin.read()}
+(memory.parent / "input.json").write_text(json.dumps(record))
+memory.write_text(json.dumps({"type":"exit","reason":"completed","summary":"ok","modelCalls":1}))
+print(json.dumps({"type":"final","sessionId":"session-1","text":"done"}))
+""")
+    identity = EgoIdentity.create("w:panda", rsi_v11.ROBOCASA, skills=("grasp",))
+    ego = _robot_ego([], lambda: identity)
+    config = ChatConfig(dsh=script, cwd=tmp_path, env_file=tmp_path / ".env", rsi_home=home, controller="rsi")
+    chat = HarnessChat(config, lambda: "")
+    try:
+        target = EgoTarget(ego.url, identity)
+        chat.bind_robot(target)
+        chat.send("robot", "Inspect the counter.")
+        _wait_idle(chat, "robot")
+        assert not chat.agents["robot"].turn_error
+        record = json.loads((home / "rsi-memory/input.json").read_text())
+        assert record["version"] == "v11"
+        assert record["message"].startswith(rsi_v11.POLICY.read_text(encoding="utf-8").strip())
+        summary = chat.state()["messages"][-1]
+        assert summary["role"] == "assistant" and summary["text"] == "ok"
+        chat.bind_robot(EgoTarget(ego.url, EgoIdentity.create("w:other", "cobot-magic")))
+        assert chat.agents["robot"].brief.startswith(BASE_POLICY)
+        config.rsi_policy = "Custom policy"
+        chat.bind_robot(target)
+        assert chat.agents["robot"].brief.startswith(config.rsi_policy)
+        chat.bind_robot(None)
+        config.rsi_policy = None
+        monkeypatch.setenv("RSI_VERSION", "v8")
+        chat.bind_robot(target)
+        assert chat.agents["robot"].brief.startswith(BASE_POLICY)
+    finally:
+        chat.stop()
+        ego.stop()
+
+
+def test_rsi_context_keeps_published_experience_and_resets_only_task_memory(tmp_path, monkeypatch):
+    from steward.rsi import publish_experience
+
+    home = _home(tmp_path, "rsi", "rsi")
+    (home / "profiles/rsi/package.json").write_text("{}")
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+    monkeypatch.delenv("RSI_MODEL", raising=False)
+    monkeypatch.delenv("RSI_EXPERIENCE_FILE", raising=False)
+    monkeypatch.delenv("RSI_MAX_MODEL_CALLS", raising=False)
     first = publish_experience(home, 0, "Read hand feedback.")
     script = _launcher(tmp_path, """import json, pathlib
 task = sys.stdin.read()
-path = pathlib.Path(os.environ["DORO_MEMORY_FILE"])
+path = pathlib.Path(os.environ["RSI_MEMORY_FILE"])
 path.parent.mkdir(parents=True, exist_ok=True)
-lesson = pathlib.Path(os.environ["DORO_EXPERIENCE_FILE"]).read_text()
+lesson = pathlib.Path(os.environ["RSI_EXPERIENCE_FILE"]).read_text()
 with path.open("x") as stream:
-    print(json.dumps({"type": "task", "maxModelCalls": int(os.environ["DORO_MAX_MODEL_CALLS"])}), file=stream)
+    print(json.dumps({"type": "task", "maxModelCalls": int(os.environ["RSI_MAX_MODEL_CALLS"])}), file=stream)
     print(json.dumps({"type": "input", "message": [{"type": "text", "text": task}]}), file=stream, flush=True)
     if task.endswith("first task"):
         while not (path.parent.parent / "finish").exists():
@@ -632,8 +732,8 @@ print(json.dumps({"type":"final","sessionId":"session-1","text":"done"}), flush=
     ego = _robot_ego([])
     try:
         chat = HarnessChat(ChatConfig(dsh=script, cwd=tmp_path, env_file=tmp_path / ".env",
-                                      doro_home=home, controller="doro-bot", ego_api=ego.url), lambda: "unused")
-        context = chat.doro_context("", 0)
+                                      rsi_home=home, controller="rsi", ego_api=ego.url), lambda: "unused")
+        context = chat.rsi_context("", 0)
         assert context["experience"] == {"file": first.path.name, "revision": 1, "text": first.text()}
         assert context["memory"] is None and context["selected"] == "default"
         assert [o["id"] for o in context["options"]] == ["default", "v1"]
@@ -642,75 +742,75 @@ print(json.dumps({"type":"final","sessionId":"session-1","text":"done"}), flush=
             with pytest.raises(HttpError, match="调用上限"):
                 chat.send("robot", "invalid budget", max_model_calls=invalid)
         chat.send("robot", "first task", max_model_calls=64)
-        assert chat.doro_context("", 0)["memory"]["status"] == "running"
+        assert chat.rsi_context("", 0)["memory"]["status"] == "running"
         publish_experience(home, 1, "Read hand feedback. Inspect the support.")
-        updated = chat.doro_context("", 0)
+        updated = chat.rsi_context("", 0)
         assert updated["experience"]["revision"] == 2
         assert updated["memory"]["experience"]["revision"] == 1
         (home / "finish").touch()
         _wait_idle(chat, "robot")
-        old = chat.doro_context("", 0)["memory"]
+        old = chat.rsi_context("", 0)["memory"]
         assert old["maxModelCalls"] == old["entries"][0]["maxModelCalls"] == 64
         assert old["entries"][-1]["summary"] == first.text()
         assert old["status"] == "completed"
-        assert chat.doro_context(old["id"], old["next"])["memory"]["entries"] == []
+        assert chat.rsi_context(old["id"], old["next"])["memory"]["entries"] == []
         chat.send("robot", "second task")
         _wait_idle(chat, "robot")
-        new = chat.doro_context(old["id"], old["next"])["memory"]
+        new = chat.rsi_context(old["id"], old["next"])["memory"]
         assert new["maxModelCalls"] == new["entries"][0]["maxModelCalls"] == 100
         assert new["start"] == 0 and new["id"] != old["id"]
         assert new["instruction"] == "second task" and new["experience"]["revision"] == 2
         assert new["entries"][-1]["summary"] == updated["experience"]["text"]
-        candidates = home / "doro-experience/candidates"
+        candidates = home / "rsi-experience/candidates"
         candidates.mkdir()
         candidate = candidates / "易碎物间取杯.txt"
         candidate.write_text("Lift before retracting.", encoding="utf-8")
-        saved = (home / "doro-experience/v2.txt").stat().st_mtime_ns + 1_000_000_000
+        saved = (home / "rsi-experience/v2.txt").stat().st_mtime_ns + 1_000_000_000
         os.utime(candidate, ns=(saved, saved))
         choice = "candidate/" + candidate.name
-        following = chat.doro_context("", 0)
+        following = chat.rsi_context("", 0)
         assert following["selected"] == "default" and following["experience"]["file"] == candidate.name
         chat.send("robot", "follow the latest iteration")
         candidate.write_text("Reobserve the support.", encoding="utf-8")
         os.utime(candidate, ns=(saved, saved))
         _wait_idle(chat, "robot")
-        assert chat.doro_context("", 0)["memory"]["entries"][-1]["summary"] == "Lift before retracting."
-        chat.config.doro_experience = first.path
-        assert chat.doro_context("", 0)["experience"]["text"] == first.text()
+        assert chat.rsi_context("", 0)["memory"]["entries"][-1]["summary"] == "Lift before retracting."
+        chat.config.rsi_experience = first.path
+        assert chat.rsi_context("", 0)["experience"]["text"] == first.text()
         chat.select_experience("latest")
-        assert chat.doro_context("", 0)["experience"]["text"] == "Reobserve the support."
-        chat.config.doro_experience = None
+        assert chat.rsi_context("", 0)["experience"]["text"] == "Reobserve the support."
+        chat.config.rsi_experience = None
         with pytest.raises(HttpError, match="列表"):
             chat.select_experience("../" + candidate.name)
         chat.select_experience(choice)
-        preview = chat.doro_context("", 0)
+        preview = chat.rsi_context("", 0)
         assert preview["selected"] == choice and preview["experience"]["text"] == candidate.read_text()
         assert preview["memory"]["experience"]["file"] == candidate.name
         chat.send("robot", "test candidate")
         chat.select_experience("v1")
         _wait_idle(chat, "robot")
-        previous = chat.doro_context("", 0)
+        previous = chat.rsi_context("", 0)
         assert previous["memory"]["experience"] == {"file": candidate.name, "revision": None}
         assert previous["memory"]["entries"][-1]["summary"] == candidate.read_text()
         chat.send("robot", "use older revision")
         _wait_idle(chat, "robot")
-        assert chat.doro_context("", 0)["memory"]["entries"][-1]["summary"] == first.text()
+        assert chat.rsi_context("", 0)["memory"]["entries"][-1]["summary"] == first.text()
         chat.select_experience(choice)
         candidate.unlink()
         with pytest.raises(HttpError, match="移除"):
             chat.send("robot", "removed candidate")
-        assert chat.doro_context("", 0)["experience"]["error"]
+        assert chat.rsi_context("", 0)["experience"]["error"]
         chat.select_experience("default")
         chat.reset("robot")
-        assert chat.doro_context(old["id"], 0) == updated | {"memory": None}
-        assert (home / "doro-memory" / old["file"]).is_file()
+        assert chat.rsi_context(old["id"], 0) == updated | {"memory": None}
+        assert (home / "rsi-memory" / old["file"]).is_file()
     finally:
         (home / "finish").touch()
         ego.stop()
 
 
 def test_latest_iteration_advances_between_candidates_and_publications(tmp_path):
-    from steward.doro import experience_options, publish_experience, register_candidate
+    from steward.rsi import experience_options, publish_experience, register_candidate
 
     initial = publish_experience(tmp_path, 0, "Original lesson")
     clock = initial.path.stat().st_mtime_ns
@@ -731,10 +831,10 @@ def test_latest_iteration_advances_between_candidates_and_publications(tmp_path)
     assert options["candidate/z-first.txt"].text() == "z-first"
 
 
-def test_doro_memory_paging_waits_for_the_whole_utf8_line(tmp_path):
-    from steward.doro import DoroExperience, DoroTask
+def test_rsi_memory_paging_waits_for_the_whole_utf8_line(tmp_path):
+    from steward.rsi import RSIExperience, RSITask
     path = tmp_path / "turn.jsonl"
-    task = DoroTask(path, "观察", DoroExperience(None, 0))
+    task = RSITask(path, "观察", RSIExperience(None, 0))
     line = json.dumps({"type": "exit", "summary": "完成"}, ensure_ascii=False).encode()
     assert task.memory_page("", 0)["entries"] == []
     path.write_bytes(b'{"type":"task"}\n' + line[:-2])

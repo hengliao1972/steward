@@ -6,20 +6,20 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import uuid
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 
-from . import LIBERO_FAMILY, default_root
+from . import LIBERO_FAMILY, conversation, deepseek, default_root
 from .annotation import align_tools, annotate, observed, require
+from .robocasa_settling import MAX_SECONDS, STABLE_FRAMES, stable
 
 ROOT = default_root()
 VERSION = "steward.trajectory/3"
@@ -197,6 +197,8 @@ def build_metadata(ep, ev, description, batch, run, uid, ordinal, saved_at, cal,
     elif ep["benchmark"] == "robocasa":
         require(int(ep["params"]["seed"]) == ev["seed"] == ep["seed"], "RoboCasa seed mismatch")
         m.update(native_split=ev["split"], layout_id=ev["layout_id"], style_id=ev["style_id"])
+        if "settling_steps" in ev:
+            m.update(evaluator_steps=ev["success_step"], **{k: ev[k] for k in SETTLING_FIELDS})
     else:
         m["params"] = ep["params"]
     return m
@@ -245,7 +247,25 @@ def add_state(a, d, raw, commands):
 
 
 def video_rate(m):
-    return Fraction(m["control_freq"]).limit_denominator(1000)
+    return Fraction(m.get("video_fps", m["control_freq"])).limit_denominator(1000)
+
+
+def verify_video_clock(m, arrays):
+    """Check the shared camera clock independently of actions and depth."""
+    if not any(k in m for k in ("video_fps", "video_frames")) and "video_time_s" not in arrays:
+        return
+    require("video_time_s" in arrays and "video_fps" in m and "video_frames" in m, "incomplete video clock")
+    stamps = arrays["video_time_s"]
+    fps = m["video_fps"]
+    require(type(fps) in (float, int) and np.isfinite(fps) and fps > 0
+            and stamps.shape == (m["video_frames"],) and len(stamps) >= 2
+            and np.all(np.isfinite(stamps)) and np.all(np.diff(stamps) > 0)
+            and np.allclose(stamps[[0, -1]], arrays["time_s"][[0, -1]], rtol=0, atol=1e-8),
+            "invalid video time axis")
+    # The final control endpoint may fall before the next scheduled exposure.
+    offsets = (stamps - stamps[0]) * fps - np.arange(len(stamps))
+    require(np.all(offsets[:-1] >= -1e-6) and np.all(offsets < 1) and offsets[-1] > -1,
+            "missed video exposure")
 
 
 def encode(rgb, m, out):
@@ -253,7 +273,7 @@ def encode(rgb, m, out):
     for i, cam in enumerate(m["cameras"]):
         video = rgb[cam] if isinstance(rgb, dict) else rgb[:, i]
         n, h, w, k = video.shape
-        require((n, k) == (m["frames"], 3) and video.dtype == np.uint8, "invalid video input")
+        require((n, k) == (m.get("video_frames", m["frames"]), 3) and video.dtype == np.uint8, "invalid video input")
         subprocess.run(
             [
                 "ffmpeg",
@@ -272,6 +292,9 @@ def encode(rgb, m, out):
                 str(video_rate(m)),
                 "-i",
                 "pipe:0",
+                # ffmpeg can round an inferred rate even when the input rate is exact.
+                "-r",
+                str(video_rate(m)),
                 "-an",
                 "-c:v",
                 "libx264",
@@ -280,7 +303,7 @@ def encode(rgb, m, out):
                 "-threads",
                 "2",
                 "-g",
-                str(max(1, round(m["control_freq"]))),
+                str(max(1, round(video_rate(m)))),
                 "-preset",
                 "veryfast",
                 "-movflags",
@@ -294,10 +317,18 @@ def encode(rgb, m, out):
         )
 
 
-def from_source(d, m):
+def _archive_calls(d):
+    calls = rows(d / "decisions.jsonl")
+    for call in calls:
+        if isinstance(call.get("feedback"), str):
+            call["feedback"] = conversation.clean_feedback(call["feedback"])
+    return calls
+
+
+def from_source(d, m, calls):
     raw = rows(d / "steps.jsonl")
     commands = rows(d / "commands.jsonl")
-    ep, calls = read(d / "episode.json"), rows(d / "decisions.jsonl")
+    ep = read(d / "episode.json")
     if m["benchmark"] in ("libero", "robocasa"):
         tree = annotate(m["episode_id"], ep, raw, commands, calls)
     else:
@@ -327,7 +358,15 @@ def entry(m):
     if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,200}", task):
         prefix = re.sub("[^a-zA-Z0-9_-]+", "-", task).strip("-_")[:160] or "task"
         task = prefix + "-" + fingerprint(task)[:12]
-    path = f"{ds}/{safe(task)}/{saved:%Y%m%d-%H%M}_{uid}"
+    leaf = f"{saved:%Y%m%d-%H%M}_{uid}"
+    if "collection_date" in m:
+        date = datetime.strptime(m["collection_date"], "%Y-%m-%d")
+        require(re.fullmatch(r"v[0-9]+", m["version"]), "expected an RSI version for dated collections")
+        split = "val" if m["split"] == "validation" else m["split"]
+        family = "rsi" if m.get("controller") == "rsi" else "doro"
+        ds = f"{date:%m_%d}_{family}{m['version'].upper()}_{safe(m['benchmark'])}_{split}"
+        leaf = uid
+    path = f"{ds}/{safe(task)}/{leaf}"
     return dict(
         path=path,
         dataset=ds,
@@ -354,15 +393,18 @@ def scan(root):
     for ds in root.iterdir():
         if not ds.is_dir() or ds.name.startswith("."):
             continue
-        require(ds.name.rsplit("_", 1)[-1] in SPLITS and not ds.is_symlink(), f"unexpected folder {ds}")
+        require(ds.name.rsplit("_", 1)[-1] in (*SPLITS, "val") and not ds.is_symlink(), f"unexpected folder {ds}")
         for task in ds.iterdir():
             if task.name.startswith("."):
+                continue
+            if task.name == "tools.json":
+                require(task.is_file() and not task.is_symlink(), f"invalid shared tools file {task}")
                 continue
             require(task.is_dir() and not task.is_symlink(), f"unexpected task path {task}")
             for d in task.iterdir():
                 if d.name.startswith("."):
                     continue
-                require(d.is_dir() and not d.is_symlink(), f"expected a timestamped episode directory at {d}")
+                require(d.is_dir() and not d.is_symlink(), f"expected an episode directory at {d}")
                 m = read(d / "metadata.json")
                 require(root / entry(m)["path"] == d, f"unexpected directory name {d}")
                 metas.append(m)
@@ -373,7 +415,9 @@ def scan(root):
 
 
 def key(m):
-    return m["batch"], m["split"], m["source_run"]
+    """Scope dated runs to a collection while preserving historical archive keys."""
+    scope = entry(m)["dataset"] if "collection_date" in m else m["split"]
+    return m["batch"], scope, m["source_run"]
 
 
 def index(root, records):
@@ -388,17 +432,62 @@ def index(root, records):
     return result
 
 
+SETTLING_FIELDS = ("settling_steps", "settling_complete", "recorded_steps")
+
+
+def verify_settling(benchmark, ev, n, count, arrays):
+    """Verify neutral controls, motion bounds and the first stable interval after official success."""
+    size = ev.get("settling_steps")
+    freq = ev.get("control_freq")
+    require(
+        benchmark == "robocasa" and ev.get("success") is True
+        and "settling_error" not in ev and type(ev.get("success_step")) is int
+        and type(count) is int and 0 < count == ev["success_step"] <= ev["horizon_steps"]
+        and type(freq) in (int, float) and np.isfinite(freq) and freq > 0
+        and type(size) is int and STABLE_FRAMES <= size <= np.ceil(MAX_SECONDS * freq)
+        and type(ev.get("recorded_steps")) is int and n == ev["recorded_steps"] == count + size
+        and type(ev.get("settling_complete")) is bool,
+        "invalid RoboCasa settling counters",
+    )
+    for key in ("settling", "success"):
+        require(key in arrays and arrays[key].dtype == np.bool_, f"missing or invalid settling column {key}")
+    require(np.array_equal(arrays["settling"], np.arange(n + 1) > count)
+            and np.array_equal(arrays["success"], np.arange(n + 1) >= count),
+            "invalid settling or success flags")
+    require("settling_motion" in arrays, "missing settling measurements")
+    tail = arrays["settling_motion"]
+    require(tail.shape == (size, 2) and tail.dtype.kind == "f" and np.isfinite(tail).all()
+            and np.all(tail >= 0) and np.all(tail[:, 1] <= np.pi), "invalid RoboCasa body motion")
+    first_stable = next((i for i in range(STABLE_FRAMES, size + 1) if stable(tail[:i], freq)), None)
+    require((ev["settling_complete"] and first_stable == size)
+            or (not ev["settling_complete"] and first_stable is None and size == np.ceil(MAX_SECONDS * freq)),
+            "RoboCasa settling does not match measured motion")
+    action = arrays["action"]
+    require(action.shape == (n, 12) and action[count - 1, 6] in (-1, 0, 1)
+            and np.all(action[count:, :6] == 0) and np.all(action[count:, 7:11] == 0)
+            and np.all(action[count:, 11] == -1) and np.all(action[count:, 6] == action[count - 1, 6]),
+            "unexpected robot motion during fixture settling")
+
+
 def verify_episode(d, m, video=True):
     cameras = m["cameras"]
     expected = {"metadata.json", "annotations.json", "tool_calls.jsonl", "trajectory.npz"}
+    if (d / "conversation.json").exists():
+        expected.add("conversation.json")
+    if "observations" in m:
+        expected.add("observations")
     expected.update(safe(c) + ".mp4" for c in cameras)
     require(
-        {p.name for p in d.iterdir()} == expected and all(p.is_file() and not p.is_symlink() for p in d.iterdir()),
+        {p.name for p in d.iterdir()} == expected and all(
+            not p.is_symlink() and (p.is_dir() if p.name == "observations" else p.is_file()) for p in d.iterdir()
+        ),
         f"unexpected or missing files {d}",
     )
     n = m["steps"]
     require(m["frames"] == n + 1 and len(set(cameras)) == len(cameras), "invalid sizes")
-    require(m["success_step"] == (n if m["success"] else None), "success step differs from the verdict")
+    settling = any(key in m for key in SETTLING_FIELDS)
+    if not settling:
+        require(m["success_step"] == (n if m["success"] else None), "success step differs from the verdict")
     with np.load(d / "trajectory.npz", allow_pickle=False) as z:
         action = z["action"]
         width = m.get("action_dim")
@@ -424,11 +513,16 @@ def verify_episode(d, m, video=True):
             require(z["tcp_xyz_wxyz"].shape == (n + 1, 7), "invalid TCP size")
         for k in m.get("state_columns", ["holding", "gripper_state", "finger_qpos"]) + ["time_s", "success"]:
             require(k in z and len(z[k]) == n + 1, "incomplete " + k)
+        verify_video_clock(m, z)
         times = np.diff(z["time_s"])
         require(np.all(np.isfinite(times) & (times > 0)) and m["control_freq"] > 0, "invalid time axis")
         if m.get("timing") != "variable":
             require(np.allclose(times, 1 / m["control_freq"]), "invalid time axis")
-        require(np.flatnonzero(z["success"]).tolist() == ([n] if m["success"] else []), "invalid success flags")
+        if settling:
+            verify_settling(m["benchmark"], m, n, m.get("evaluator_steps"), z)
+        else:
+            require("settling" not in z and "settling_motion" not in z and np.flatnonzero(z["success"]).tolist() == ([n] if m["success"] else []),
+                    "invalid success flags")
         sizes = {}
         if "depth_keys" not in m:
             depth = z["depth_mm"]
@@ -442,6 +536,8 @@ def verify_episode(d, m, video=True):
             sizes[cam] = (intr["height"], intr["width"])
             require(view.shape == (n + 1, *sizes[cam]) and view.dtype == np.uint16, "invalid camera depth")
         command_steps = z["command_step"]
+        if settling:
+            require(np.all(command_steps < m["evaluator_steps"]), "commands after RoboCasa success")
         require(
             len(command_steps) == len(z["command_json"])
             and np.all(np.diff(command_steps) >= 0)
@@ -479,9 +575,14 @@ def verify_episode(d, m, video=True):
         require(cursor == n, "incomplete " + level)
     require(covered + t["terminal_command_rows"] == list(range(len(command_steps))), "command alignment")
     calls = rows(d / "tool_calls.jsonl")
+    if "conversation.json" in expected:
+        load_conversation(d, m, calls)
     require(len(t["tool_events"]) == len(calls), "wrong number of calls")
     for i, event in enumerate(t["tool_events"]):
         require(event["row"] == i and 0 <= event["start_step"] <= event["end_step"] <= n, "invalid tool event")
+    if "observations" in m:
+        from .observation_dataset import verify_observations
+        verify_observations(d, m, calls, t["tool_events"])
     by_call = {r["call"]: (r, t["tool_events"][i]) for i, r in enumerate(calls)}
     for s in nodes.values():
         if s["level"] == "subtask":
@@ -525,19 +626,119 @@ def verify_episode(d, m, video=True):
                 )
             )["streams"][0]
             require(
-                int(v["nb_read_frames"]) == n + 1
+                int(v["nb_read_frames"]) == m.get("video_frames", n + 1)
                 and Fraction(v["r_frame_rate"]) == video_rate(m)
                 and (v["height"], v["width"]) == sizes[c],
                 f"unsynced camera {c}",
             )
 
 
+def _episode_messages(folder, meta, messages):
+    """Attach recorded camera paths for dated collections and RoboTwin training."""
+    training = meta.get("benchmark") == "robotwin" and meta.get("split") == "train"
+    if "observations" not in meta or not (training or "collection_date" in meta):
+        return messages
+    root = folder / "observations"
+    return conversation.with_camera_images(messages, rows(root / "index.jsonl"), rows(root / "requests.jsonl"))
+
+
+def _native_images(folder, meta, sample):
+    if "observations" not in meta:
+        require(all(t["images"] is None for t in sample["targets"]), "unexpected DeepSeek image input")
+        return sample
+    obs = folder / "observations"
+    return deepseek.with_observations(sample, rows(obs / "index.jsonl"), rows(obs / "requests.jsonl"))
+
+
+def load_conversation(folder, m, calls):
+    """Join a model dialogue to its recorded request context for SFT or the viewer."""
+    path = folder / "conversation.json"
+    tools = folder.parent.parent / "tools.json"
+    require(path.is_file() and not path.is_symlink(), f"invalid conversation at {path}")
+    text = path.read_text(encoding="utf-8")
+    sample = json.loads(text)
+    if isinstance(sample, dict) and set(sample) == {"messages", "tools"}:
+        frames, attempts = [], []
+        if "observations" in m:
+            obs = folder / "observations"
+            frames, attempts = rows(obs / "index.jsonl"), rows(obs / "requests.jsonl")
+        sample = deepseek.restore(text, sample, m, calls, frames, attempts)
+        conversation.verify(sample, m, calls)
+        return sample
+    if isinstance(sample, dict) and sample.get("format") == deepseek.FORMAT:
+        conversation.verify(sample, m, calls)
+        require(sample == _native_images(folder, m, sample), "DeepSeek image references differ from observations")
+        return sample
+    require(tools.is_file() and not tools.is_symlink(), f"missing or invalid shared tools at {tools}")
+    require(isinstance(sample, dict) and set(sample) == {"messages"}, f"expected only messages at {path}")
+    sample["tools"] = read(tools)
+    conversation.verify(sample, m, calls)
+    messages = sample["messages"]
+    if any("images" in msg for msg in messages):
+        expected = _episode_messages(folder, m, conversation.text_messages(messages))
+        require(messages == expected, f"conversation image references differ from observations at {path}")
+    return sample
+
+
+@contextmanager
+def publish_conversation(out, split_dir, m, calls, sample):
+    """Publish only model-facing messages and tools for DeepSeek. Preserve legacy catalogs."""
+    if sample is None:
+        yield False
+        return
+    conversation.verify(sample, m, calls)
+    tools = split_dir / "tools.json"
+    new_tools = False
+    if sample.get("format") == deepseek.FORMAT:
+        payload = _native_images(out, m, sample)
+        content = deepseek.dump_training(payload)
+    else:
+        payload = {"messages": _episode_messages(out, m, sample["messages"])}
+        content = emit(payload)
+        require(not tools.is_symlink(), f"refusing symlinked tools at {tools}")
+        new_tools = not tools.exists()
+        if not new_tools:
+            require(read(tools) == sample["tools"], f"tool definitions differ from {tools}, use a separate dataset root")
+    path = out / "conversation.json"
+    added = not path.exists()
+    if not added:
+        require(read(path) == json.loads(content), f"conversation changed at {path}")
+    if new_tools:
+        write(tools, emit(sample["tools"]))
+    try:
+        if added:
+            write(path, content)
+        yield added
+    except BaseException:
+        if added:
+            path.unlink(missing_ok=True)
+        if new_tools:
+            tools.unlink()
+        raise
+
+
+def import_conversation(runs, out, m):
+    """Keep publication open through the archive episode's final rename."""
+    if runs is None:
+        return nullcontext(False)
+    root = runs / safe(m["source_run"])
+    homes = [(root / directory, memory) for directory, memory in
+             (("rsi", "rsi-memory"), ("doro-bot", "doro-memory")) if (root / directory).is_dir()]
+    require(len(homes) == 1, f"expected one native controller home under {root}")
+    home, directory = homes[0]
+    memories = list((home / directory).glob("*.jsonl"))
+    require(len(memories) == 1, f"expected a single RSI task under {home}")
+    sample = conversation.build(home, rows(memories[0]), m)
+    return publish_conversation(out, out.parent.parent, m, rows(out / "tool_calls.jsonl"), sample)
+
+
 def store_episode(d, m, out):
-    a, tree = from_source(d, m)
+    calls = _archive_calls(d)
+    a, tree = from_source(d, m, calls)
     write(out / "metadata.json", emit(m))
     write(out / "annotations.json", emit(tree))
     np.savez_compressed(out / "trajectory.npz", **a)
-    shutil.copyfile(d / "decisions.jsonl", out / "tool_calls.jsonl")
+    write(out / "tool_calls.jsonl", as_lines(calls))
     with np.load(d / "replay.npz", allow_pickle=False) as z:
         encode(z["rgb"], m, out)
     verify_episode(out, m)
@@ -545,8 +746,9 @@ def store_episode(d, m, out):
 
 def compare_source(d, m, p):
     require(read(p / "metadata.json") == m, "metadata changed")
-    require(sha(d / "decisions.jsonl") == sha(p / "tool_calls.jsonl"), "tool calls changed")
-    a, tree = from_source(d, m)
+    calls = _archive_calls(d)
+    require(calls == rows(p / "tool_calls.jsonl"), "tool calls changed")
+    a, tree = from_source(d, m, calls)
     require(tree == read(p / "annotations.json"), "annotation changed")
     with np.load(p / "trajectory.npz", allow_pickle=False) as data:
         require(
@@ -556,9 +758,10 @@ def compare_source(d, m, p):
 
 def ingest(root, args):
     records = scan(root)
+    runs = getattr(args, "rsi_runs", None)
     seen = {key(r): r for r in records}
     ordinal = max((r["ordinal"] for r in records), default=0)
-    added = skipped = 0
+    added = skipped = backfilled = 0
     try:
         for d, ep, batch in source(args.source.resolve(), args.split, args.run):
             old = seen.get((batch, args.split, d.name))
@@ -567,7 +770,11 @@ def ingest(root, args):
                 path = root / entry(old)["path"]
                 compare_source(d, m, path)
                 verify_episode(path, m, video=False)
-                skipped += 1
+                with import_conversation(runs, path, m) as written:
+                    if written:
+                        backfilled += 1
+                    else:
+                        skipped += 1
                 continue
             m = metadata(d, ep, batch, uuid.uuid4().hex[:16], ordinal + 1, save_minute())
             dst = root / entry(m)["path"]
@@ -576,12 +783,13 @@ def ingest(root, args):
                 stage = Path(tmp)
                 store_episode(d, m, stage)
                 require(not dst.exists(), f"episode ID collision {dst}")
-                stage.rename(dst)
+                with import_conversation(runs, stage, m):
+                    stage.rename(dst)
             ordinal += 1
             added += 1
     finally:
         write(root / "manifest.jsonl", as_lines(index(root, scan(root))))
-    print("new", added, "unchanged", skipped)
+    print("new", added, "unchanged", skipped, "conversations backfilled", backfilled)
 
 
 def verify(root):
@@ -619,6 +827,26 @@ def select(root, args):
             held = int(fingerprint([args.salt, group])[:16], 16) < int(args.fraction * 2**64)
             if held != (args.partition == "holdout"):
                 continue
+        if args.sft or args.multimodal_sft:
+            folder = root / row["path"]
+            path = folder / "conversation.json"
+            if m["split"] != "train" or not m["success"] or not m.get("training_eligible", True) or not path.is_file():
+                continue
+            sample = load_conversation(folder, m, rows(folder / "tool_calls.jsonl"))
+            if sample.get("format") == deepseek.FORMAT:
+                for item in deepseek.samples(sample, multimodal=args.multimodal_sft, directory=row["path"] + "/"):
+                    print(emit(item, False), end="")
+                continue
+            if args.multimodal_sft:
+                if "observations" not in m:
+                    continue
+                verify_episode(folder, m, video=False)
+                frames = rows(folder / "observations/index.jsonl")
+                attempts = rows(folder / "observations/requests.jsonl")
+                for item in conversation.multimodal_samples(sample, frames, attempts, row["path"], m["episode_id"]):
+                    print(emit(item, False), end="")
+                continue
+            row = conversation.training_sample(sample)
         print(emit(row, False), end="")
 
 
@@ -630,9 +858,21 @@ def main():
     add.add_argument("--source", type=Path, required=True)
     add.add_argument("--split", choices=SPLITS, default="train")
     add.add_argument("--run", action="append", help="source run id, e.g. libero-2, repeatable")
+    add.add_argument(
+        "--rsi-runs", "--doro-runs", type=Path, help="original split directory with <run>/rsi for conversation.json"
+    )
     sub.add_parser("verify")
     sub.add_parser("index")
+    browse = sub.add_parser("browse", help="install or rebuild the offline trajectory browser")
+    browse.add_argument("--verdicts", type=Path, help="evaluation records keyed by episode ID or episodes.json")
+    browse.add_argument("--out", type=Path, help="also write a relative HTML entry at this path")
     s = sub.add_parser("select")
+    format_group = s.add_mutually_exclusive_group()
+    format_group.add_argument("--multimodal-sft", action="store_true",
+                              help="emit one assistant target per successful train decision with request image paths")
+    format_group.add_argument(
+        "--sft", action="store_true", help="emit text-only DeepSeek training targets or legacy train conversations"
+    )
     s.add_argument("--dataset")
     s.add_argument("--after", type=int, default=0)
     s.add_argument("--shard")
@@ -649,6 +889,14 @@ def main():
             verify(root)
         if args.cmd == "index":
             write(root / "manifest.jsonl", as_lines(index(root, scan(root))))
+        if args.cmd == "browse":
+            from . import browser
+
+            print(browser.build(root, verdicts=args.verdicts, output=args.out))
+        if args.cmd in ("ingest", "index") and (root / ".browser/catalog.js").is_file():
+            from . import browser
+
+            browser.build(root)
         if args.cmd == "select":
             select(root, args)
 

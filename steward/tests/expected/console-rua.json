@@ -1,0 +1,16 @@
+{
+  "ready": ["RUA 模式 · 手动控制", "可操作", "RUA 模式", "Agent 模式", false],
+  "chat": ["Agent 模式 · robot-1", "等待消息", "RUA 模式", "Agent 模式", true],
+  "agent": ["Agent 模式 · robot-1", "处理中", "接管 · RUA 模式", "Agent 模式", true],
+  "returning": ["Agent 模式 · robot-1", "正在交接", "RUA 模式", "Agent 模式", true],
+  "requests": [
+    ["/console/benchmark/run", {"benchmark":"maniskill2","split":"train","index":0,"revision":"v1","mode":"rua"}],
+    ["/console/benchmark/control", {"controlId":"sim","serial":1,"action":"lift+","size":"fine"}],
+    ["/console/benchmark/control", {"controlId":"sim","serial":3,"action":"agent","size":"fine"}],
+    ["/console/benchmark/control", {"controlId":"sim","serial":4,"action":"send","message":"只观察桌面"}],
+    ["/console/benchmark/control", {"controlId":"sim","serial":5,"action":"stop_turn"}],
+    ["/console/benchmark/control", {"controlId":"sim","serial":7,"action":"reset"}],
+    ["/console/benchmark/control", {"controlId":"sim","serial":9,"action":"send","message":"再观察夹爪"}],
+    ["/console/benchmark/control", {"controlId":"sim","serial":10,"action":"rua","size":"fine"}]
+  ]
+}

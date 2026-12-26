@@ -208,13 +208,13 @@ def test_default_world_keeps_the_selected_controller(monkeypatch):
     calls = []
 
     def run_world(args):
-        calls.append((args.scenario, args.controller, args.doro_max_model_calls))
+        calls.append((args.scenario, args.controller, args.rsi_max_model_calls))
         return 0
 
     monkeypatch.setattr(cli, "cmd_up", run_world)
     assert main(["up"]) == 0
-    assert main(["up", "--controller", "doro-bot", "--doro-max-model-calls", "4"]) == 0
-    assert calls == [("phase0-chores", "robot-1", None), ("phase0-chores", "doro-bot", 4)]
+    assert main(["up", "--controller", "rsi", "--rsi-max-model-calls", "4"]) == 0
+    assert calls == [("phase0-chores", "robot-1", None), ("phase0-chores", "rsi", 4)]
 
 
 def test_world_options_do_not_silently_switch_to_external_mode(catalog):
@@ -280,3 +280,104 @@ def test_agent_dispatches_only_the_instruction_and_scores_after_teardown(tmp_pat
     result = benchmark._drive(args, SimpleNamespace(poll=lambda: None), tmp_path, "robot", "example", "agent")
     assert result["status"] == ("passed" if success else "incomplete")
     assert events == [("robot", "move"), "chat", "api", "runtime"]
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_rsi_benchmark_defaults_to_the_configured_sam3_service(tmp_path, monkeypatch, platform):
+    from steward import cli
+
+    seen = []
+
+    def start_ego(url, port, out, wait, segmenter, **options):
+        seen.append((segmenter.config.service, options["body_controls"]))
+        return SimpleNamespace(stop=lambda: None), SimpleNamespace(url="local", stop=lambda: None)
+
+    monkeypatch.setattr(benchmark, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(cli, "_start_ego", start_ego)
+    monkeypatch.setattr(benchmark, "_drive_agent", lambda *args, **options: None)
+    args = SimpleNamespace(api_port=0, bind_wait=1, segmentation_config=None, root=tmp_path, controller="rsi")
+    benchmark._drive(args, None, tmp_path, "robot", "libero-mounted-panda", "agent")
+    assert seen == [("sam3", True)]
+
+
+def test_robocasa_rsi_uses_synchronized_rgbd_and_kitchen_prompts(tmp_path, monkeypatch):
+    from steward import cli, rsi_v11
+    from steward.ego.motion_errors import TaskCompleted
+    from steward.world import maniskill_control
+
+    monkeypatch.setenv("RSI_VERSION", "v11")
+    monkeypatch.setattr(maniskill_control, "call", lambda *args, **kwargs: {"t": .05})
+    links = []
+
+    def start_ego(url, port, out, wait, segmenter, **options):
+        assert options["action_cameras"] and options["body_controls"]
+        assert segmenter.config.vocabulary["drawer"] == "drawer"
+        assert len(segmenter.config.vocabulary) == 12
+        link = options["robot_link"]
+        links.append(link)
+        score = tmp_path / "eval.json"
+        score.write_text('{"success":false}')
+        assert link.wait_until(.05, "skill/test") == .05
+        score.write_text('{"success":true}')
+        with pytest.raises(TaskCompleted):
+            link.wait_until(.10, "skill/test")
+        return SimpleNamespace(stop=lambda: None), SimpleNamespace(url="local", stop=lambda: None)
+
+    monkeypatch.setattr(cli, "_start_ego", start_ego)
+    monkeypatch.setattr(benchmark, "_drive_agent", lambda *args, **options: None)
+    args = SimpleNamespace(api_port=0, bind_wait=1, segmentation_config=None, root=tmp_path, controller="rsi")
+    benchmark._drive(args, None, tmp_path, "robot", rsi_v11.ROBOCASA, "agent")
+    assert len(links) == 1 and links[0].closed
+
+
+@pytest.mark.parametrize("file_version,override,active", [
+    (None, None, True), ("v9", None, False), ("v9", "v11", True), ("v11", "v9", False),
+])
+def test_robotwin_checks_its_own_score_on_synchronous_commands(tmp_path, monkeypatch, file_version, override, active):
+    from steward import cli
+    from steward.rsi_v9 import ROBOTWIN
+    from steward.ego import runtime
+    from steward.ego.motion_errors import TaskCompleted
+
+    monkeypatch.delenv("RSI_VERSION", raising=False)
+    if override:
+        monkeypatch.setenv("RSI_VERSION", override)
+    config = SimpleNamespace(env_file=tmp_path / ".env")
+    if file_version:
+        config.env_file.write_text(f"RSI_VERSION={file_version}\n")
+    monkeypatch.setattr(cli, "_chat_config", lambda args: config)
+    monkeypatch.setattr(cli, "_segmenter", lambda *args: None)
+    monkeypatch.setattr(benchmark, "_drive_agent", lambda *args, **kwargs: None)
+    commands = []
+
+    def command(method, url, cmd, *, timeout):
+        assert timeout == runtime.robot_command_timeout_s()
+        assert method == "POST" and url == "http://robot/command"
+        commands.append(cmd)
+        (tmp_path / "eval.json").write_text(json.dumps({"success": len(commands) == 2}))
+
+    def start_ego(*args, **options):
+        assert options["body_controls"] and not options.get("action_cameras")
+        assert ("robot_link" in options) is active
+        if active:
+            link = options["robot_link"]
+            link.command({"gripper": {"R_link6": "close"}})
+            with pytest.raises(TaskCompleted):
+                link.command({"joints": {"R_joint1": .1}})
+            assert len(commands) == 2
+        return SimpleNamespace(stop=lambda: None), SimpleNamespace(url="local", stop=lambda: None)
+
+    monkeypatch.setattr(runtime, "call", command)
+    monkeypatch.setattr(cli, "_start_ego", start_ego)
+    args = SimpleNamespace(api_port=0, bind_wait=1, segmentation_config=None, root=tmp_path, controller="rsi")
+    benchmark._drive(args, None, tmp_path, "http://robot", ROBOTWIN, "agent")
+
+
+def test_ephemeral_robot_port_uses_the_local_bound_address(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    (tmp_path / "run.log").write_text(
+        "robot port up on 127.0.0.1:0\nrobot port up on other:4321\nrobot port up on 127.0.0.1:23456 ready\n"
+    )
+    monkeypatch.setattr(benchmark, "urlopen", lambda *a, **kw: BytesIO(b'{"embodiment":"example"}'))
+    assert benchmark._connect(SimpleNamespace(poll=lambda: None), tmp_path, 0, "example", 2) == "http://127.0.0.1:23456"

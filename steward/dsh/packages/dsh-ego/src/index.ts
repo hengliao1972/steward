@@ -360,11 +360,11 @@ export abstract class EgoService extends Service {
   /**
    * What the robot cameras detect right now.
    * @param signal - caller cancellation.
-   * @param camera - optional advertised Doro snapshot camera for inline JPEG evidence.
-   * @param refresh - capture a new synchronized exposure on a body advertising refreshCamera. Requires a named camera.
-   * @returns visible categories and ranges, or a selected camera image with its detections and sample time.
+   * @param camera - optional camera name or ordered list of distinct advertised cameras for inline JPEG evidence.
+   * @param refresh - capture a new synchronized exposure on a body advertising refreshCamera. Requires at least one camera.
+   * @returns visible categories and ranges, a single camera sample, or ordered views with detections and sample times.
    */
-  abstract observe(signal?: AbortSignal, camera?: string, refresh?: boolean): Promise<JsonObject>
+  abstract observe(signal?: AbortSignal, camera?: string | string[], refresh?: boolean): Promise<JsonObject>
 
   /**
    * Start looking around in place to extend the Ego-State.

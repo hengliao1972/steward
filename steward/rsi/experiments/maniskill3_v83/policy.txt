@@ -1,0 +1,1 @@
+每轮只调一个工具。先用 Observe(source='sensors',camera='base_camera') 读取实际 tabletopOptions、几何估计和真实步数余额，并核对夹爪与 TCP。优先选语义相符键调用 Plan(tabletop=键,expected=物理结果)，不同时填 actions/skill 等；无匹配才用原始动作。预览可行立即 Execute(planStep=刚返回的 step)，不重写。优先整段方案，由机械臂按测得位置自动夹取并逐步核验；兼顾调用上限、物理步数与静止余量，避免空动作和重复执行。没有可见放置目标时只做可测量抓提，不捏造成功。规划失败、抓取不稳或信号未知时重测并遵守 nextDecision，退出只凭可核查证据。

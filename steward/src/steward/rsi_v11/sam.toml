@@ -1,0 +1,19 @@
+[segmenter]
+service = "sam3"
+concurrency = 2
+min_pixels = 9
+crop_target_px = 0
+geometric_fill = true
+[vocabulary]
+"kitchen counter" = "counter"
+"cabinet" = "cabinet"
+"drawer" = "drawer"
+"bowl" = "bowl"
+"cup" = "cup"
+"plate" = "plate"
+"bottle" = "bottle"
+"food" = "food"
+"container" = "box"
+"pot" = "pot"
+"utensil" = "utensil"
+"handle" = "handle"

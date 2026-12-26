@@ -3,7 +3,7 @@
 #   1. Python: scene model, assets, WSim, Ego Runtime, Observer and the end-to-end mission.
 #   2. DSH plugins: TypeScript build against the pinned @deepseek-ai packages, unit tests, and the
 #      cross-language mission driven through the Ego API provider and robot tools.
-#   3. Composed-configuration snapshots of the ego and world profiles. A diff after an upstream
+#   3. Composed-configuration snapshots of the rsi, ego and world profiles. A diff after an upstream
 #      upgrade lists new or changed rows (for example new upstream tools) for review.
 # Set UPDATE_SNAPSHOTS=1 to accept the current composed configuration.
 set -euo pipefail
@@ -20,12 +20,12 @@ echo "== dsh plugins"
 (cd "$STEWARD/dsh" && pnpm run build && node --test test/*.test.mjs)
 
 echo "== composed configuration"
-if [ ! -d "$VAR/robot-1/profiles/ego" ] || [ ! -d "$VAR/world/profiles/world" ] || [ ! -d "$VAR/world/profiles/world-task" ]; then
+if [ ! -d "$VAR/rsi/profiles/rsi" ] || [ ! -d "$VAR/robot-1/profiles/ego" ] || [ ! -d "$VAR/world/profiles/world" ] || [ ! -d "$VAR/world/profiles/world-task" ]; then
   "$STEWARD/scripts/setup-dsh-profiles.sh"
 fi
 mkdir -p "$SNAPSHOTS"
 status=0
-for pair in "robot-1:ego" "world:world" "world:world-task"; do
+for pair in "rsi:rsi" "robot-1:ego" "world:world" "world:world-task"; do
   home="${pair%%:*}"
   profile="${pair##*:}"
   current="$(mktemp)"

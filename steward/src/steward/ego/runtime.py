@@ -60,12 +60,13 @@ FIXED_HEADING_NOTE = ("fixed in place and cannot turn: this robot cannot move or
                       "whose line passes through the target; its cameras are fixed, so there is no look_around")
 from steward.ego.estimator import SELF_ID, EgoEstimator, _CONTENT
 from steward.ego.localization_feedback import LocalizationFeedback
+from steward.ego.motion_errors import TaskCompleted
 from steward.ego import reflection
 from steward.ego.reflection import ReflectionConfig
 from steward.ego.roles import RoleConfig, assign_roles
 if _assembly_enabled():
     from steward.ego.public import public_json
-from steward.ego.segmenter import DepthClusters, Segmenter, SegmenterError
+from steward.ego.segmenter import DepthClusters, Segmentation, Segmenter, SegmenterError
 from steward.ego.segmentation_preview import SegmentationPreview
 from steward.ego.skills import MotionConfig, SkillExecutor, SkillFailed
 from steward.math3d import matrix_from_quat, pose_compose, pose_inverse, quat_rotate, wrap_angle, yaw_from_quat
@@ -510,6 +511,34 @@ class RobotLink:
         call("POST", f"{self.url}/clock/renew", {"hold": hold})
 
 
+class CommandStepLink(RobotLink):
+    """Check a synchronous port's verdict after every command, before checking joint targets."""
+
+    def __init__(self, url, task_completed):
+        super().__init__(url)
+        self._task_completed = task_completed
+        self._motion = threading.Lock()
+        self.episode_completed = False
+
+    def command(self, cmd: dict) -> None:
+        with self._motion:
+            if self.closed or self.episode_completed:
+                raise HttpError(409, "本回合已结束")
+            try:
+                super().command(cmd)
+            except HttpError as exc:
+                if exc.status != 409:
+                    raise
+                self._check_completion()
+                raise
+            self._check_completion()
+
+    def _check_completion(self):
+        if self._task_completed():
+            self.episode_completed = True
+            raise TaskCompleted()
+
+
 ALERT_TEXT_MAX = 1500
 QUERY_MIN_PROBABILITY = 0.2
 MATCH_REFERENCE_CELLS_MAX = 192  # cells along a reference side for match_face
@@ -638,6 +667,8 @@ class EgoRuntime:
                             if j["type"]["value"] in ("prismatic", "revolute")}
         self.segmenter = segmenter
         self.segmentation_preview = SegmentationPreview()
+        self.capture_observation = None
+        self.camera_mounts = {}
         if segmenter is not None:
             self.estimator.config.semantic_shape_weight = segmenter.config.shape_weight
             self.estimator.config.semantic_label_floor = segmenter.config.label_floor
@@ -1516,6 +1547,16 @@ class EgoRuntime:
                 return depth, up_cam, self.segmenter.clusters(depth, rgbd["fovy"], up_cam, fixed_base=True)
         return depth, up_cam, self.segmenter.clusters(depth, rgbd["fovy"], up_cam)
 
+    def _capture_segmentation(self, rgbd: dict, base: Segmentation, result: Segmentation) -> None:
+        """Keep SAM instances before depth processing for a recorded named camera."""
+        if "_stride" not in rgbd:
+            return
+        cfg = self.segmenter.config
+        rgbd["_sam"] = dict(mask=result.mask.copy(), labels=result.labels.copy(),
+                            backend=cfg.service,
+                            cache_hit=base.cached and result.zoom_cached is not False,
+                            base_cached=base.cached, zoom_cached=result.zoom_cached)
+
     def _segment(self, pairs: list[tuple[dict, dict]]) -> bool:
         """Fill ``mask`` and ``labels`` of the frames of one instant from the robot's segmenter.
 
@@ -1542,7 +1583,8 @@ class EgoRuntime:
                         [(result, rgbd["rgb"], depth, rgbd["fovy"], up_cam, None if whole is rgbd else whole["rgb"])
                          for (rgbd, whole), result, (depth, up_cam, _clusters) in zip(pairs, results, views)],
                         [clusters for _depth, _up_cam, clusters in views])
-                    for (rgbd, _whole), result, (depth, up_cam, clusters) in zip(pairs, zoomed, views):
+                    for (rgbd, _whole), base, result, (depth, up_cam, clusters) in zip(pairs, results, zoomed, views):
+                        self._capture_segmentation(rgbd, base, result)
                         result = self.segmenter.fill(result, depth, rgbd["fovy"], up_cam, clusters)
                         result = self.segmenter.peel(result, rgbd["rgb"], depth, rgbd["fovy"])
                         rgbd["mask"], rgbd["labels"] = result.mask, result.labels
@@ -1576,7 +1618,8 @@ class EgoRuntime:
                         [(result, rgbd["rgb"], depth, rgbd["fovy"], up_cam, None if whole is rgbd else whole["rgb"])
                          for (rgbd, whole), result, (depth, up_cam, _clusters) in zip(pairs, results, views)],
                         [clusters for _depth, _up_cam, clusters in views])
-                    for (rgbd, _whole), result, (depth, up_cam, clusters) in zip(pairs, zoomed, views):
+                    for (rgbd, _whole), base, result, (depth, up_cam, clusters) in zip(pairs, results, zoomed, views):
+                        self._capture_segmentation(rgbd, base, result)
                         result = self.segmenter.fill(result, depth, rgbd["fovy"], up_cam, clusters)
                         result = self.segmenter.peel(result, rgbd["rgb"], depth, rgbd["fovy"])
                         rgbd["mask"], rgbd["labels"] = result.mask, result.labels
@@ -3093,26 +3136,85 @@ class EgoRuntime:
                             "camera": camera})
         return visible
 
+    def _camera_objects(self, frame, full, pose=None):
+        """Share a single measured inventory between named and multi-camera reads."""
+        from steward.ego.rsi_objects import camera_objects
+
+        if pose is None:
+            with self._lock:
+                pose = self.estimator.camera_pose(full["header"]["odometry"], full["camera"])
+        return camera_objects(frame, full, pose, self.estimator,
+                              embodiment=self.body_controls.embodiment if self.body_controls else None,
+                              mount=self.camera_mounts.get(full["camera"]),
+                              landmarks=hasattr(self, "surface_landmarks"))
+
     def _camera_observation(self, frame, full, pose=None):
+        """Pair the unannotated RGB attachment with measurements of that exposure."""
+        objects = self._camera_objects(frame, full, pose)
         picture = Image.fromarray(full["rgb"])
         picture.thumbnail((640, 480))
         with io.BytesIO() as encoded:
             picture.save(encoded, format="JPEG")
-            return {"t": full["header"]["stamp"], "camera": full["camera"],
-                    "visible": self._visible_segments(frame, full["camera"], pose),
+            return {"t": full["header"]["stamp"], "camera": full["camera"], **objects,
                     "jpeg": base64.b64encode(encoded.getvalue()).decode("ascii")}
 
     def observe_camera(self, camera):
         """Read one named RGB camera with detections from the same exposure."""
-        if camera not in self._cameras(self.link.sensors()):
-            raise ValueError(f"Unknown active camera {camera!r}")
-        full = decode_rgbd(self.link.rgbd(camera))
-        frame = decimated(full, self._perception_rows(full), self.config.depth_join)
-        if frame["mask"] is None and not self._segment([(frame, full)]):
-            raise RuntimeError(f"Segmentation unavailable for {camera}")
-        return self._camera_observation(self._feedback_frame(frame), full)
+        return self.observe_cameras([camera])["views"][0]
+
+    @staticmethod
+    def _validate_cameras(cameras, refresh):
+        if not isinstance(refresh, bool):
+            raise ValueError("refresh must be a boolean")
+        if (not isinstance(cameras, list) or not cameras or not all(isinstance(c, str) and c for c in cameras)
+                or len(set(cameras)) != len(cameras)):
+            raise ValueError("Choose a nonempty list of distinct camera names")
+
+    def observe_cameras(self, cameras, *, refresh=False):
+        """Read the requested RGB-D frames before segmenting them together. Retain each port timestamp."""
+        self._validate_cameras(cameras, refresh)
+        if refresh:
+            raise ValueError("This body reads live cameras and does not support refresh")
+        active = self._cameras(self.link.sensors())
+        for camera in cameras:
+            if camera not in active:
+                raise ValueError(f"Unknown active camera {camera!r}")
+        capture = getattr(self, "capture_observation", None)
+        pairs = []
+        for camera in cameras:
+            full = decode_rgbd(self.link.rgbd(camera))
+            if full["camera"] != camera:
+                raise RuntimeError(f"Received the wrong frame for {camera}")
+            rows = self._perception_rows(full)
+            frame = decimated(full, rows, self.config.depth_join)
+            if capture:
+                frame["_stride"] = -(-full["depth"].shape[0] // rows)
+            pairs.append((frame, full))
+        unmasked = [(frame, full) for frame, full in pairs if frame["mask"] is None]
+        if unmasked and not self._segment(unmasked):
+            raise RuntimeError("Segmentation unavailable for " + ", ".join(f["camera"] for f, _ in unmasked))
+        views = []
+        for frame, full in pairs:
+            sample = self._camera_observation(self._feedback_frame(frame), full)
+            if capture:
+                sample["trajectoryCapture"] = capture(sample, frame, full)
+            views.append(sample)
+        return {"views": views}
 
     def observe(self) -> dict:
+        if self.body_controls:
+            from steward.ego.rsi_objects import add_view
+
+            body = self.link.sensors()
+            inventory = {"t": body["stamp"], "objects": [], "views": {}}
+            for camera in self._cameras(body):
+                whole = decode_rgbd(self.link.rgbd(camera))
+                frame = decimated(whole, self._perception_rows(whole), self.config.depth_join)
+                if frame["mask"] is None and not self._segment([(frame, whole)]):
+                    raise RuntimeError(f"Segmentation unavailable for {camera}: {self.segmentation['lastError']}")
+                add_view(inventory, camera, self._camera_objects(self._feedback_frame(frame), whole),
+                         whole["header"]["stamp"])
+            return inventory
         if _assembly_enabled():
             with self._observation_io:
                 old = getattr(self, '_observation_reason', 'periodic'), getattr(self, '_observation_skill', None)
@@ -3665,7 +3767,7 @@ class EgoRuntime:
             if self.control_owner not in (None, owner):
                 raise PermissionError(f"the robot is already controlled by {self.control_owner}")
             self.control_owner = owner
-        self.executor.stop()
+        self.stop_motion()
         return self.control()
 
     def release_control(self, owner: str) -> dict:
@@ -4122,4 +4224,5 @@ class EgoRuntime:
         return self.executor.wait(job_id, timeout).to_dict()
 
     def stop_motion(self) -> dict:
-        return self.executor.stop()
+        """Stop the executor without sending a base hold to an already completed simulator."""
+        return self.executor.stop(hold_base=not getattr(self.link, "episode_completed", False))

@@ -1,0 +1,159 @@
+{
+  "tcpInBase": {
+    "p": [
+      0.6272535426542163,
+      0.038011338489013724,
+      0.18215225636959076
+    ],
+    "q": [
+      -0.017688956660544673,
+      0.9998024636662736,
+      0.004287957401816871,
+      0.007984226977690082
+    ]
+  },
+  "tabletop": {
+    "frame": "base",
+    "tableZM": 0.0005,
+    "raised": [
+      {
+        "color": "red",
+        "xyM": [
+          0.568,
+          0.0536
+        ],
+        "topZM": 0.0508,
+        "visibleSpanXYM": [
+          0.0867,
+          0.0491
+        ],
+        "pixels": 92,
+        "longAxisXY": [
+          1,
+          -0.005
+        ]
+      },
+      {
+        "color": "blue",
+        "xyM": [
+          0.6757,
+          0.0535
+        ],
+        "topZM": 0.0509,
+        "visibleSpanXYM": [
+          0.1155,
+          0.0497
+        ],
+        "pixels": 184,
+        "longAxisXY": [
+          0.999,
+          0.043
+        ]
+      }
+    ],
+    "flatPigment": [],
+    "rodCandidates": [
+      {
+        "colors": [
+          "red",
+          "blue"
+        ],
+        "xyM": [
+          0.629,
+          0.0535
+        ],
+        "halfLengthM": 0.1044,
+        "widthM": 0.0494,
+        "topZM": 0.0508,
+        "axisXY": [
+          1,
+          -0.0009
+        ],
+        "graspDownQ": [
+          0,
+          0.9999999,
+          -0.0004643,
+          0
+        ],
+        "uprightQ": [
+          0.0003283,
+          0.7071067,
+          -0.0003283,
+          0.7071067
+        ],
+        "note": "Estimated from aligned visible parts. Quaternions are TCP wxyz in base for a centre grasp."
+      }
+    ],
+    "note": "Visible RGB-D estimates only. A top surface is not a grasp centre. Watch for occlusion."
+  },
+  "observe": {
+    "source": "sensors",
+    "camera": "base_camera"
+  },
+  "plan": {
+    "tabletop": "stand",
+    "expected": "Grasp the red-blue peg across its middle and pivot it upright, ending standing on the table with the gripper released and holding empty.",
+    "verify": {
+      "kind": "placed",
+      "target": "rodCandidates[0]",
+      "support": "tabletop"
+    }
+  },
+  "tabletopOptions": {
+    "stand": {
+      "intent": "Pinch across the rod and pivot it upright on the table",
+      "estimatedSteps": 49,
+      "stepsLeftAfter": 1
+    }
+  },
+  "budget": {
+    "used": 0,
+    "limit": 50,
+    "remaining": 50
+  },
+  "actions": [
+    {
+      "action": "move_tcp",
+      "frame": "base",
+      "position": [
+        0.59936,
+        0.053527,
+        0.02565
+      ],
+      "orientation": [
+        0,
+        0.999999892212751,
+        -0.0004642999963843799,
+        0
+      ]
+    },
+    {
+      "action": "gripper",
+      "mode": "close",
+      "expect": "holding"
+    },
+    {
+      "action": "move_tcp",
+      "frame": "base",
+      "position": [
+        0.46718,
+        0.053646,
+        0.139974
+      ],
+      "orientation": [
+        -0.000328035782698788,
+        0.6845470366183328,
+        -0.0003080461040989263,
+        -0.7289685536133791
+      ]
+    }
+  ],
+  "cost": {
+    "estimate": 49,
+    "removed": 0,
+    "reserve": 1,
+    "used": 0,
+    "limit": 50,
+    "remaining": 50
+  }
+}

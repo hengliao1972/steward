@@ -4,16 +4,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { validateArgs } from '@deepseek-ai/dsh-tools'
-import { apply } from '../packages/dsh-bundle-doro/tools.js'
-import { measure, movementResult, unchangedEvidence, validateCheck } from '../packages/dsh-bundle-doro/evidence.js'
-import { actionFields, buildDecisions } from '../packages/dsh-bundle-doro/decisions.js'
-import { pressReview, previewFit, raisedCap, shaftInHand } from '../packages/dsh-bundle-doro/fit.js'
-import { compareSideRoll } from '../packages/dsh-bundle-doro/assembly-plan.js'
-import { defaultMaxModelCalls, defaultSelection, responsesModels } from '../packages/dsh-bundle-doro/models.js'
+import { apply } from '../packages/dsh-bundle-rsi/tools.js'
+import { measure, movementResult, unchangedEvidence, validateCheck } from '../packages/dsh-bundle-rsi/evidence.js'
+import { actionFields, buildDecisions } from '../packages/dsh-bundle-rsi/decisions.js'
+import { pressReview, previewFit, raisedCap, shaftInHand } from '../packages/dsh-bundle-rsi/fit.js'
+import { compareSideRoll } from '../packages/dsh-bundle-rsi/assembly-plan.js'
+import { defaultMaxModelCalls, defaultSelection, responsesModels } from '../packages/dsh-bundle-rsi/models.js'
 
-test('Doro resolves the default robot model and maps OpenAI effort values', () => {
-  assert.equal(defaultMaxModelCalls, process.env.STEWARD_ASSEMBLY_PROFILE === 'toy' ? 300 : 100)
-  assert.deepEqual(defaultSelection(), { provider: 'doro-openai-responses', model: 'gpt-6.2-sol' })
+test('RSI resolves the default robot model and maps OpenAI effort values', () => {
+  assert.equal(defaultMaxModelCalls, 100)
+  assert.deepEqual(defaultSelection(), { provider: 'rsi-openai-responses', model: 'gpt-6.2-sol' })
   assert.deepEqual(defaultSelection('gpt-4.1-mini'), { provider: 'openai', model: 'gpt-4.1-mini' })
   const models = new Map(responsesModels.map(model => [model.id, model.reasoningEfforts]))
   assert.equal(models.get('gpt-6.2-astra').max, 'max')
@@ -22,11 +22,143 @@ test('Doro resolves the default robot model and maps OpenAI effort values', () =
   assert.equal(defaultSelection('gpt-6-luna').reasoningEffort, 'medium')
 })
 
+// Older recorded assembly views retain the original face measurements.
+function cameraObjects({ surfaceLandmarks, ...sample }) {
+  const objects = surfaceLandmarks.regions.map(({ centreM, spanM, topM, ...row }, i) => ({
+    ...row, id: 'camera:' + (i + 1), centerM: centreM, sizeM: spanM, faceTopM: topM, topM: topM?.[2],
+  }))
+  return { ...sample, objects }
+}
+
 const controls = {
   gripper: { arm: { type: 'string', enum: ['L', 'R'] }, mode: { type: 'string', enum: ['open', 'close'] } },
   move_tcp: { arm: { type: 'string', enum: ['L', 'R'] }, frame: { type: 'string', enum: ['base'] },
     position: { type: 'array', length: 3 }, orientation: { type: 'array', length: 4 } },
 }
+
+test('Exit reserves the budget reason for the last call and recovers a missing summary', async () => {
+  const body = { embodiment: 'robotwin-aloha-agilex', guide: 'Dual arm', sensors: [], joints: [], arms: ['L', 'R'], controls }
+  const task = { calls: 1, step: 1, observations: new Map() }
+  const tools = buildDecisions({}, actionFields(body), task, { maxModelCalls: 2 }, body)
+  const exit = tools.find(tool => tool.name === 'Exit')
+  let ended = 0
+  const exec = { concludeTurn() { ended++ } }
+  const args = { reason: 'model_call_limit', summary: '模型调用预算已达上限。' }
+  await assert.rejects(exit.execute(args, exec), /budget has not been reached/)
+  await assert.rejects(exit.execute({ reason: 'completed', summary: ' ' }, exec), /requires an explanation/)
+  assert.equal(ended, 0)
+  task.calls = task.step = 2
+  task.lastFeedback = { name: 'Observe', step: 1, error: true }
+  const result = await exit.execute({ ...args, summary: ' ' }, exec)
+  assert.equal(result.reason, 'model_call_limit')
+  assert.match(result.summary, /模型调用预算已达上限。.*第 1 步 Observe，返回错误。.*未确认/)
+  assert.equal(result.remainingModelCalls, 0)
+  assert.equal(ended, 1)
+})
+
+test('v11 rejects missing controls and mismatched benchmark bodies before admitting an agent', async () => {
+  for (const [embodiment, controls] of [
+    ['robotwin-aloha-agilex', { gripper: {} }],
+    ['robotwin-aloha-agilex', { move_tcp: {} }],
+    ['robocasa-panda-omron', { gripper: {}, move_tcp: {} }],
+    ['other', { contact: {}, gripper: {}, move_tcp: {} }],
+  ]) {
+    const hooks = new Map()
+    const ego = { bindBody: async () => ({ embodiment, controls }) }
+    apply({ ego, on: (event, handler) => hooks.set(event, handler) },
+      { version: 'v11', maxModelCalls: 100, waitSeconds: 2 })
+    await assert.rejects(hooks.get('agent/created')({ agent: {} }), /RSI v11 requires/)
+  }
+})
+
+test('only a successful v11 task verdict takes priority over the last-call limit', async () => {
+  const contact = { motion: { type: 'string', enum: ['upper_button'] } }
+  const body = { embodiment: 'robocasa-panda-omron', guide: 'Panda', sensors: [], joints: [], arms: [], controls: { contact } }
+  const args = { actions: [{ action: 'contact', motion: 'upper_button' }] }
+  for (const [version, state, taskCompleted, reason] of [
+    ['v11', 'succeeded', true, 'completed'],
+    ['v11', 'succeeded', undefined, 'model_call_limit'],
+    ['v11', 'succeeded', 'false', 'model_call_limit'],
+    ['v11', 'failed', true, 'model_call_limit'],
+    ['v11', 'stopped', true, 'model_call_limit'],
+    ['v8', 'succeeded', true, 'model_call_limit'],
+  ]) {
+    const task = { calls: 99, step: 99, observations: new Map() }
+    const ego = { executeBlock: async () => ({ state, postcondition: { taskCompleted } }) }
+    const tools = buildDecisions(ego, actionFields(body), task, { version, maxModelCalls: 100 }, body)
+    const execute = tools.find(tool => tool.name === 'Execute')
+    const exit = tools.find(tool => tool.name === 'Exit')
+    let ended = 0
+    const exec = { concludeTurn() { ended++ } }
+    const result = await execute.execute(args, exec)
+    assert.equal(result.nextDecision, 'Exit')
+    assert.equal(result.exitReason, reason)
+    task.calls = task.step = 100
+    if (reason === 'completed') {
+      for (const wrong of ['gave_up', 'model_call_limit']) {
+        await assert.rejects(exit.execute({ reason: wrong, summary: '停止。' }, exec), /completed/)
+      }
+      await assert.rejects(exit.execute({ reason, summary: ' ' }, exec), /requires an explanation/)
+      assert.equal(ended, 0)
+    }
+    const summary = '我已成功打开咖啡机。'
+    const final = await exit.execute({ reason: 'completed', summary }, exec)
+    assert.equal(final.reason, reason)
+    if (reason === 'completed') assert.equal(final.summary, summary)
+    assert.equal(ended, 1)
+  }
+})
+
+test('v11 keeps motion blocked after success through retries and clears the restriction on a new turn', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'doro-completed-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const hooks = new Map(), tools = new Map(), reminders = []
+  let guard
+  const agent = { session: { id: 'robot' }, steer: message => reminders.push(message), ctx: {
+    effect: fn => fn(), on: (name, handler) => hooks.set(name, handler), systemPrompt: { section() {} },
+    tools: { register: tool => tools.set(tool.name, tool), restrict() {}, guard(fn) { guard = fn } },
+  } }
+  const body = { instance: 'sim', embodiment: 'robocasa-panda-omron', guide: 'Panda', sensors: [], joints: [], arms: [],
+    controls: { contact: { motion: { type: 'string', enum: ['lever_down'] } } } }
+  const ego = { bindBody: async () => body,
+    executeBlock: async () => ({ state: 'succeeded', postcondition: { taskCompleted: true } }) }
+  apply({ ego, on: (event, handler) => hooks.set(event, handler) }, {
+    version: 'v11', maxModelCalls: 4, waitSeconds: 2, memoryDirectory: root,
+  })
+  await hooks.get('agent/created')({ agent })
+  const emit = (type, data) => hooks.get('session/event')(agent.session, { type, data })
+  const request = () => hooks.get('agent/request')({}, () => {})
+  const choose = (step, name) => {
+    const callId = 'call-' + step
+    emit('assistant/message', { step, message: { content: [{ type: 'tool-call', id: callId, name }] } })
+    return guard({ name, callId })
+  }
+  emit('turn/start', { turn: 1 })
+  await request()
+  assert.equal(choose(1, 'Execute'), undefined)
+  const result = await tools.get('Execute').execute({ actions: [{ action: 'contact', motion: 'lever_down' }] }, { agent })
+  emit('tool/result', { step: 1, message: { toolCallId: 'call-1', content: [{ type: 'text', text: JSON.stringify(result) }] } })
+  await request()
+  const denied = choose(2, 'Execute')
+  assert.match(denied, /Exit.*completed/)
+  emit('tool/result', { step: 2, message: { toolCallId: 'call-2', isError: true, content: [{ type: 'text', text: denied }] } })
+  await request()
+  emit('assistant/message', { step: 3, message: { content: [{ type: 'text', text: '完成。' }] } })
+  const signal = new AbortController().signal
+  hooks.get('agent/turn-stopping')({ signal })
+  assert.match(reminders[0].content[0].text, /成功完成.*completed/)
+  await request()
+  await hooks.get('agent/request-error')({ failure: { code: 'TIMEOUT' }, signal }, () => assert.fail('over budget'))
+  const path = join(root, 'conversation-robot', 'turn-1.jsonl')
+  const rows = readFileSync(path, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(rows.at(-1).reason, 'model_call_limit')
+  assert.equal(rows.at(-1).modelCalls, 4)
+  assert.match(rows.at(-1).summary, /TIMEOUT.*执行已成功.*未收到.*Exit/)
+  assert.ok(!rows.some(row => row.type === 'decision' && row.content.some(part => part.name === 'Exit')))
+  emit('turn/start', { turn: 2 })
+  await request()
+  assert.equal(choose(1, 'Observe'), undefined)
+})
 
 test('the tool schema uses the connected adapter’s exact commands and hand choices', () => {
   const fields = actionFields({ embodiment: 'cobot-magic', guide: 'Piper', sensors: [], joints: [],
@@ -49,8 +181,8 @@ test('navigation requires both coordinates and accepts an optional numeric headi
   assert.ok(validate({ x: 1, y: 2, yaw: 'north' }).length)
 })
 
-test('Doro binds the six decisions and read-only experience to the identified body', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'doro-tools-'))
+test('RSI binds the six decisions and read-only experience to the identified body', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'rsi-tools-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const experienceFile = join(root, 'experience.txt')
   writeFileSync(experienceFile, 'Change viewpoint when the handle is occluded.')
@@ -233,7 +365,7 @@ test('distance improvement must exceed uncertainty and repeat hints require comp
 })
 
 test('a printed transfer replays observed RGB-D decisions and sends its checked primitives exactly once', async () => {
-  const { buildDecisions } = await import('../packages/dsh-bundle-doro/decisions.js')
+  const { buildDecisions } = await import('../packages/dsh-bundle-rsi/decisions.js')
   const fixture = JSON.parse(readFileSync(new URL('./snapshots/doro-decisions/print-transfer.json', import.meta.url)))
   const body = { embodiment: 'steward-bot', printGrid: true, guide: 'Sliding arm', arms: [], sensors: [],
     controls: { navigate: { alignment: { type: 'string' } }, gripper: { expect: { type: 'string' } }, turn_wrist: {} },
@@ -350,7 +482,7 @@ test('a printed transfer replays observed RGB-D decisions and sends its checked 
 })
 
 test('Plan uses a plain visible face for a flip and omits cells with ambiguous print matches', async () => {
-  const { previewTransfer } = await import('../packages/dsh-bundle-doro/transfer.js')
+  const { previewTransfer } = await import('../packages/dsh-bundle-rsi/transfer.js')
   const grid = { side: 2, pitchM: .05, referenceSampleAt: [0, 0, .81], tiles: [
     { row: 0, col: 1, source: [.15, .25, .76], turnDeg: 90, score: .9, margin: -.03 },
   ], plainFaces: [{ source: [.15, -.1, .756], interiorColors: 2 }] }
@@ -375,7 +507,7 @@ test('Plan uses a plain visible face for a flip and omits cells with ambiguous p
 })
 
 test('a stationary rim sends a mistaken grasp to a staging point before another pour attempt', async () => {
-  const { buildDecisions } = await import('../packages/dsh-bundle-doro/decisions.js')
+  const { buildDecisions } = await import('../packages/dsh-bundle-rsi/decisions.js')
   const fixture = JSON.parse(readFileSync(new URL('./snapshots/doro-decisions/print-transfer.json', import.meta.url)))
   const lid = fixture.firstView.referenceSampleAt
   const rim = [lid[0], lid[1], lid[2] - .009]
@@ -422,7 +554,7 @@ test('a stationary rim sends a mistaken grasp to a staging point before another 
 test('toy alignment replays both measured offsets and invalidates a changed exposure or grasp', async () => {
   const views = JSON.parse(readFileSync(new URL('./snapshots/doro-decisions/toy-alignment.json', import.meta.url)))
   const body = { embodiment: 'steward-bot', guide: 'Sliding arm', arms: [], sensors: ['head_camera'],
-    surfaceLandmarks: true, feedbackSignals: { cameraFrames: ['head_camera'] },
+    objectLandmarks: true, feedbackSignals: { cameraFrames: ['head_camera'] },
     controls: { navigate: { alignment: { type: 'string' } }, gripper: { expect: { type: 'string' } },
       turn_wrist: { axis: { type: 'string', enum: ['wrist_yaw', 'wrist_roll'] } } },
     joints: Object.entries({ reach: [0, .7], lift: [0, 1.4], wrist_yaw: [-Math.PI, Math.PI], wrist_roll: [-Math.PI, Math.PI] })
@@ -432,7 +564,7 @@ test('toy alignment replays both measured offsets and invalidates a changed expo
   const state = () => ({ cameraSnapshot: { id: snapshotId, t: stamp }, self: { x: 0, y: 0, yawDeg: 0 } })
   const ego = { summary: async () => state(),
     bodyFeedback: async () => ({ grippers: { hand: { holding } }, joints: { lift: .7, reach: .45 } }),
-    observe: async () => ({ camera: 'head_camera', t: stamp, snapshotId, surfaceLandmarks: { regions: [] } }),
+    observe: async () => ({ camera: 'head_camera', t: stamp, snapshotId, objects: [] }),
     previewBlock: async () => ({ feasible: true }),
     executeBlock: async () => { motions++; return { state: 'succeeded', postcondition: {} } } }
   const tools = new Map(buildDecisions(ego, actionFields(body), task, { maxModelCalls: 500 }, body).map(t => [t.name, t]))
@@ -505,7 +637,7 @@ test('toy alignment replays both measured offsets and invalidates a changed expo
 test('release requests a later exposure and alternative grasp and docking choices remain read-only', async () => {
   const trace = JSON.parse(readFileSync(new URL('./snapshots/doro-decisions/toy-release.json', import.meta.url)))
   const body = { embodiment: 'steward-bot', guide: 'Slide', arms: [], sensors: ['head_camera'],
-    surfaceLandmarks: true, refreshCamera: true, feedbackSignals: { cameraFrames: ['head_camera'] },
+    objectLandmarks: true, refreshCamera: true, feedbackSignals: { cameraFrames: ['head_camera'] },
     controls: { navigate: { alignment: { type: 'string' } }, set_lift: { metres: { type: 'number' } },
       gripper: { mode: { type: 'string', enum: ['open', 'close'] }, expect: { type: 'string', required: false } },
       turn_wrist: { axis: { type: 'string', enum: ['wrist_yaw', 'wrist_roll'] } } },
@@ -526,8 +658,8 @@ test('release requests a later exposure and alternative grasp and docking choice
     observe: async (_signal, camera, refresh) => {
       captureRequests.push(refresh)
       if (refresh) { snapshotId++; stamp += elapsed }
-      return { camera, t: stamp, snapshotId, ...(refresh && { elapsedSinceSnapshotS: elapsed }),
-        surfaceLandmarks: { regions: [trace.bodyRegion, horizontalRegion, { ...horizontalRegion, clipped: true }] } }
+      return cameraObjects({ camera, t: stamp, snapshotId, ...(refresh && { elapsedSinceSnapshotS: elapsed }),
+        surfaceLandmarks: { regions: [trace.bodyRegion, horizontalRegion, { ...horizontalRegion, clipped: true }] } })
     } }
   const tools = new Map(buildDecisions(ego, actionFields(body), task, { maxModelCalls: 200 }, body).map(t => [t.name, t]))
   const exec = { agent: { ctx: { get() {}, llm: { resolveModelInfo: async () => ({ inputModalities: ['text'] }) } },
@@ -543,7 +675,9 @@ test('release requests a later exposure and alternative grasp and docking choice
   assert.equal((await observe()).releaseStep, trace.releaseStep)
   const view = await observe()
   assert.deepEqual(captureRequests, [true, true, false])
-  assert.equal(view.surfaceLandmarks.regions[0].regionIndex, 0)
+  assert.equal(view.objects[0].regionIndex, 0)
+  assert.equal(view.objects[0].id, 'camera:1')
+  assert.ok(!('surfaceLandmarks' in view))
   const explore = spec => call('Explore', { strategy: 'Compare grips or stations.', check: 'Check axis tilt or collision.', ...spec })
   const sideRoll = { observationStep: view.observationStep, regionIndex: 0, rollDeg: 90, baseHeadingDeg: 0 }
   const bodyAxis = (await explore({ sideRoll })).sideRoll
@@ -573,7 +707,7 @@ const fitSettings = { clearanceM: .24, toleranceM: .0006, releaseGapM: .002, dwe
 const slide = { metres: { type: 'number' }, toleranceM: { type: 'number', maximum: .01, required: false },
   holdS: { type: 'number', maximum: 5, required: false } }
 const fitBody = { embodiment: 'steward-bot', guide: 'Slide', arms: [], sensors: ['head_camera', 'hand_camera'],
-  surfaceLandmarks: true, assemblyMeasurements: true, refreshCamera: true,
+  objectLandmarks: true, assemblyMeasurements: true, refreshCamera: true,
   feedbackSignals: { cameraFrames: ['head_camera', 'hand_camera'] },
   controls: { navigate: { alignment: { type: 'string' } }, set_lift: slide, extend: slide,
     gripper: { mode: { type: 'string', enum: ['open', 'close'] }, expect: { type: 'string', required: false } },
@@ -648,7 +782,8 @@ test('a paired face remains upward and the measured wheel move rejects a stale e
 })
 
 test('shaft placement uses measured ends and refuses to invert a wide tip or park at a clipped edge', async () => {
-  const { gripped, screw, handBefore, baseBefore, stand, support, wheel } = fitTrace
+  const { screw, handBefore, baseBefore, stand, support, wheel } = fitTrace
+  const gripped = cameraObjects(fitTrace.gripped)
   const frame = { step: 1, id: 1, regions: [screw] }
   const state = { self: baseBefore, cameraSnapshot: { id: 1 } }
   const context = { frame, state, body: fitBody, feedback: handBefore, settings: fitSettings }
@@ -665,9 +800,9 @@ test('shaft placement uses measured ends and refuses to invert a wide tip or par
     alignShaft: fit.load.wristRoll > 0 ? 'wideLeft' : 'wideRight' })
   const shaft = shaftInHand(gripped, fit.load)
   assert.equal(shaft.status, 'measured')
-  const [part] = gripped.surfaceLandmarks.regions
+  const [part] = gripped.objects
   const partial = structuredClone(gripped)
-  for (const end of partial.surfaceLandmarks.regions[0].ends) delete end.widthM
+  for (const end of partial.objects[0].ends) delete end.widthM
   const measured = shaftInHand(partial, fit.load)
   assert.equal(measured.status, 'measured')
   assert.deepEqual(JSON.parse(JSON.stringify(measured)), measured)
@@ -676,7 +811,7 @@ test('shaft placement uses measured ends and refuses to invert a wide tip or par
   assert.equal(shaftInHand(offCentre, fit.load).status, 'unknown')
   offCentre.pinch.jawOpeningM = .078
   assert.equal(shaftInHand(offCentre, fit.load).status, 'measured')
-  assert.equal(shaftInHand({ ...gripped, surfaceLandmarks: { regions: [part, part] } }, fit.load).status, 'unknown')
+  assert.equal(shaftInHand({ ...gripped, objects: [part, part] }, fit.load).status, 'unknown')
   const placement = { ...context, load: { ...fit.load, frame }, feedback: stand.postcondition.bodyFeedback,
     frame: { step: 4, id: 2, regions: [wheel.regions[0], { supportPatch: support }], shaft } }
   state.cameraSnapshot.id = 2
@@ -727,9 +862,9 @@ test('a withdrawn tool yields measured head drop and keeps fastening unverified'
     },
     observe: async (_signal, camera, refresh) => {
       captured.push([camera, refresh])
-      if (camera === 'hand_camera') return phase === 1 ? inHand : withdrawn
+      if (camera === 'hand_camera') return cameraObjects(phase === 1 ? inHand : withdrawn)
       const { snapshotId, regions } = [tool, target, after][phase]
-      return { snapshotId, surfaceLandmarks: { regions } }
+      return cameraObjects({ snapshotId, surfaceLandmarks: { regions } })
     },
   }
   const fields = actionFields(fitBody)
@@ -785,7 +920,7 @@ function bench(views, preview, config = workConfig) {
       events.push([camera, refresh])
       const sample = camera === 'hand_camera' ? frame().hand : frame().sample
       assert.equal(camera, sample.camera)
-      return sample
+      return cameraObjects(sample)
     },
     bodyFeedback: async () => feedback(),
     previewBlock: async actions => {
@@ -1331,4 +1466,66 @@ test('an already tip-down screw needs no half turn and a hidden receiver stops o
     }
     assert.equal(b.events.filter(e => e[0] === 'execute').length, 1)
   }
+})
+
+test('v11 observes a chosen subset, tracks freshness per view and validates before sampling', async () => {
+  const body = { embodiment: 'robocasa-panda-omron', guide: 'Camera rig', joints: [], arms: [],
+    sensors: ['rear', 'side', 'hand'], feedbackSignals: { cameraFrames: ['rear', 'side', 'hand'] },
+    controls: { contact: { motion: { type: 'string' } } }, refreshCamera: true }
+  const reads = []
+  const task = { calls: 1, step: 1, observations: new Map(), recovery: 'Explore' }
+  const ego = {
+    summary: async () => ({ t: 1 }), bodyFeedback: async () => ({ joints: { x: .25 } }),
+    observe: async (signal, names, refresh) => {
+      reads.push([names, refresh])
+      const view = camera => ({ camera, snapshotId: 1, t: 1, objects: [], jpeg: 'YWJj', trajectoryCapture: camera })
+      return Array.isArray(names) ? { views: names.map(view) } : view(names)
+    },
+  }
+  const tool = buildDecisions(ego, actionFields(body), task, { version: 'v11', maxModelCalls: 100 }, body)
+    .find(t => t.name === 'Observe')
+  const ctx = { get: () => undefined, llm: { resolveModelInfo: async () => ({ inputModalities: ['text'] }) } }
+  const exec = { agent: { ctx, session: { requestHeader: () => ({ config: {} }) } } }
+  const observe = args => tool.execute({ source: 'sensors', ...args }, exec)
+  await assert.rejects(observe({ cameras: [] }), /nonempty/)
+  await assert.rejects(observe({ cameras: ['rear', 'rear'] }), /distinct advertised/)
+  await assert.rejects(observe({ cameras: ['missing'] }), /cameras.*must be one of/)
+  await assert.rejects(observe({ cameras: 'rear' }), /cameras.*array/)
+  await assert.rejects(observe({ camera: 'rear', cameras: ['side'] }), /Choose camera/)
+  await assert.rejects(observe({ source: 'state', cameras: ['side'] }), /source sensors/)
+  await assert.rejects(observe({ cameras: ['rear'], verify: { kind: 'holding' } }), /recheck/)
+  assert.deepEqual(reads, [])
+  const batch = await observe({ cameras: ['hand', 'rear'], refresh: true })
+  assert.deepEqual(reads, [[['hand', 'rear'], true]])
+  assert.equal(batch.remainingModelCalls, 99)
+  assert.deepEqual(batch.views.map(view => view.camera), ['hand', 'rear'])
+  assert.equal(batch.state, undefined)
+  assert.match(batch.imageUnavailable, /text only/)
+  assert.ok(!JSON.stringify(batch).includes('trajectoryCapture') && !JSON.stringify(batch).includes('jpeg'))
+  assert.equal(batch.hasNewObservation, true)
+  task.progress.requireObservation()
+  assert.equal((await observe({ camera: 'rear' })).hasNewObservation, false)
+  assert.equal((await observe({ cameras: ['hand', 'side'] })).hasNewObservation, true)
+  const one = await observe({ camera: 'side', includeState: true })
+  assert.equal(one.camera, 'side')
+  assert.equal(one.state.bodyFeedback.joints.x, .25)
+  ego.observe = async () => ({ views: [{ camera: 'hand', t: 1 }] })
+  await assert.rejects(observe({ cameras: ['rear'] }), /do not match/)
+})
+
+test('v11 refuses an oversized batch before saving any image or recording a partial capture', async () => {
+  const cameras = ['a', 'b']
+  const body = { embodiment: 'robotwin-aloha-agilex', guide: 'Two arms', joints: [], arms: ['L', 'R'],
+    sensors: cameras, feedbackSignals: { cameraFrames: cameras }, controls: { gripper: { mode: { type: 'string' } } } }
+  const task = { step: 1, calls: 1, capture: () => assert.fail('Partial capture') }
+  const ego = { observe: async () => ({ views: cameras.map(camera => ({ camera, t: 1, jpeg: 'YWJj', trajectoryCapture: camera })) }) }
+  const tool = buildDecisions(ego, actionFields(body), task, { version: 'v11', maxModelCalls: 100 }, body)
+    .find(t => t.name === 'Observe')
+  const imageLimits = { maxImageBytes: 4, maxImagesPerMessage: 1, maxMessageImageBytes: 5 }
+  const ctx = { get: () => ({ imageLimits, saveImage: () => assert.fail('Partial image write') }),
+    llm: { resolveModelInfo: async () => ({ inputModalities: ['image'] }) } }
+  const observe = () => tool.execute({ source: 'sensors', cameras }, { agent: { ctx, session: { requestHeader: () => ({ config: {} }) } } })
+  await assert.rejects(observe(), /Too many camera images/)
+  imageLimits.maxImagesPerMessage = 2
+  await assert.rejects(observe(), /size limit/)
 })
