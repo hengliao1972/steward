@@ -1,4 +1,4 @@
-"""Crease-preserving object-space shading normals for the X5 arm links."""
+"""Object-space shading normals for rigid X5 links and a deforming garment."""
 import numpy as np
 import torch
 from scipy.sparse import coo_matrix
@@ -58,14 +58,23 @@ def _corners(root, name, vertices, faces, normals):
     return _smooth(vertices, faces, normals)
 
 
-def _coefficients(root, name, mesh):
+def _coefficients(mesh, corners):
     vertices = np.asarray(mesh.vertices, np.float64)
     a, b, c = vertices[mesh.faces].transpose(1, 0, 2)
     x, y = b-a, c-a
     n = np.cross(x, y)
-    u, v, w = _corners(root, name, vertices, mesh.faces, _unit(n)).transpose(1, 0, 2)
+    u, v, w = corners(vertices, n).transpose(1, 0, 2)
     inv = 1. / np.maximum((n*n).sum(axis=1, keepdims=True), 1.e-30)
     return np.concatenate((a, np.cross(y, n)*inv, np.cross(n, x)*inv, u, v-u, w-u), axis=1)
+
+
+def _fabric_corners(weld, normals):
+    """Share seam normals across the original stitches, without welding a new fold."""
+    sums = np.stack([np.bincount(weld.ravel(), np.repeat(k, 3)) for k in normals.T], axis=1)
+    smooth = _unit(sums)[weld]
+    flat = _unit(normals)[:, None, :]
+    # Keep local shading where averaging would blend opposite sides of a fold.
+    return np.where((smooth * flat).sum(axis=2, keepdims=True) > .25, smooth, flat)
 
 
 # The front and bevels of the prismatic finger pads need sharp face normals.
@@ -73,7 +82,7 @@ _ARM = {"base_link", *(f"link{i}" for i in range(1, 7))}
 
 
 class LinkNormals:
-    """Share the same static X5 link data across left and right instances."""
+    """Share rigid link data between arms and reserve separate rows for moving fabric."""
 
     def __init__(self, meshes, assets, device):
         from physx_stack import stage_for
@@ -83,10 +92,20 @@ class LinkNormals:
         offset = 1
         for key, mesh in meshes.items():
             name = key[2:]
-            if key.startswith(("L_", "R_")) and name in _ARM:
+            if key == "target":
+                _, weld = np.unique(mesh.vertices, axis=0, return_inverse=True)
+                self.stitches = weld.reshape(-1)[mesh.faces]
+                self.fabric = slice(offset, offset + len(mesh.faces))
+                lookup.append(np.arange(len(mesh.faces), dtype=np.int32) + offset)
+                rows.append(self._fabric_rows(mesh))
+                offset += len(mesh.faces)
+            elif key.startswith(("L_", "R_")) and name in _ARM:
                 if name not in offsets:
                     offsets[name] = offset
-                    rows.append(_coefficients(stage.GetDefaultPrim(), name, mesh).astype(np.float32))
+                    def corners(vertices, normals):
+                        return _corners(stage.GetDefaultPrim(), name, vertices, mesh.faces, _unit(normals))
+
+                    rows.append(_coefficients(mesh, corners).astype(np.float32))
                     offset += len(mesh.faces)
                 lookup.append(np.arange(len(mesh.faces), dtype=np.int32) + offsets[name])
             else:
@@ -94,8 +113,14 @@ class LinkNormals:
         self.offsets = torch.as_tensor(np.concatenate(lookup), device=device)
         self.rows = torch.as_tensor(np.concatenate(rows), device=device)
 
+    def _fabric_rows(self, mesh):
+        return _coefficients(mesh, lambda _, n: _fabric_corners(self.stitches, n)).astype(np.float32)
+
+    def update_fabric(self, mesh):
+        self.rows[self.fabric].copy_(torch.as_tensor(self._fabric_rows(mesh), device=self.rows.device))
+
     def sample(self, ids, points, flat):
-        """Interpolate at the winning surface position. All non-link normals pass through."""
+        """Interpolate at the winning surface. Preserve flat normals outside the lookup."""
         index = self.offsets.index_select(0, ids.reshape(-1))
         data = self.rows.index_select(0, index).reshape(*ids.shape, 6, 3)
         a, x, y, u, dx, dy = data.unbind(-2)

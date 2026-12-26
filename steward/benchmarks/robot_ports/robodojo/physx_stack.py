@@ -141,9 +141,17 @@ def load_scene(world, profile, assets, layout):
         meshes[key] = mesh
         if key == "block_0":
             threshold = float(size[0])
-    from physx_surface import add_housings, stand_meshes
+    from physx_surface import stand_meshes
     stand, = layout["Geometry"]["camera_stand"]
     meshes.update(stand_meshes(stand_path(assets, stand), stand["scale"]))
+    meshes.update(load_arms(world, profile, assets))
+    return meshes, threshold
+
+
+def load_arms(world, profile, assets):
+    """Register both X5 chains and return their local visual meshes."""
+    meshes = {}
+    from physx_surface import add_housings
     stage = stage_for(assets / "Robots/x5/ARX.usd")
     chain, visuals = robot(stage)
     add_housings(stage.GetDefaultPrim(), visuals)
@@ -160,7 +168,7 @@ def load_scene(world, profile, assets, layout):
             records.append(dict(link, pose=values(transforms[name]), home=home))
         meshes.update({side+"_"+key: mesh for key, mesh in visuals.items()})
         world.arm(side+"_", records)
-    return meshes, threshold
+    return meshes
 
 
 class StackScene:
@@ -173,11 +181,7 @@ class StackScene:
     def __init__(self, profile, assets, task, layout, world_factory, view_factory):
         if task != "stack_blocks":
             raise ValueError("The X5 dynamics pilot supports only stack_blocks")
-        self.arm = profile["arms"][0]
-        self.scale = profile["gripper"]["scale"]
-        self.joints = [f"{s}_joint{i}" for s in "LR" for i in range(1, 9)]
-        self.cameras = {c["id"]: c for c in profile["cameras"]}
-        self.fixed = [link for link in profile["links"] if "camera" in link["body"]]
+        self.configure(profile)
         self.world = world_factory()
         try:
             saved = json.loads(layout.read_bytes())
@@ -190,6 +194,13 @@ class StackScene:
         except BaseException:
             self.close()
             raise
+
+    def configure(self, profile):
+        self.arm = profile["arms"][0]
+        self.scale = profile["gripper"]["scale"]
+        self.joints = [f"{s}_joint{i}" for s in "LR" for i in range(1, 9)]
+        self.cameras = {c["id"]: c for c in profile["cameras"]}
+        self.fixed = [link for link in profile["links"] if "camera" in link["body"]]
 
     def refresh(self):
         self.frames = self.body_frames()
@@ -217,7 +228,7 @@ class StackScene:
         angle = Rotation.from_matrix(a[:3, :3].T @ b[:3, :3]).magnitude()
         return np.max(np.abs(a[:3, 3]-b[:3, 3])) <= .15 and angle <= np.deg2rad(20)
 
-    def step(self, action):
+    def drive(self, action):
         target = []
         for tag in ("left", "right"):
             target.extend(action[tag+"_arm_joint_state"])
@@ -226,6 +237,9 @@ class StackScene:
         self.world.step(target)
         self.refresh()
         self.steps += 1
+
+    def step(self, action):
+        self.drive(action)
         points = sorted([self.frames[f"block_{i}"][:3, 3] for i in range(3)], key=lambda p: p[2])
         stacked = all(np.linalg.norm((b-a)[:2]) <= self.xy and b[2]-a[2] >= .005
                       for a, b in zip(points, points[1:]))

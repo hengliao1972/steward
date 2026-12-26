@@ -62,7 +62,7 @@ def link_hull(link):
 
 class NpuWorld:
     """Run exactly ten 4 ms substeps per call. Host reads serve USD, sensors and the evaluator."""
-    def __init__(self, device=0):
+    def __init__(self, device=0, *, garment=False):
         import torch
         import torch_npu  # Registers the Ascend device and stream API.
 
@@ -74,13 +74,15 @@ class NpuWorld:
         path = Path(lib).resolve(strict=True)
         self.digest = hashlib.sha256(path.read_bytes()).hexdigest()
         try:
-            self.kernel = ctypes.CDLL(str(path)).advance_x5_v4
+            library = ctypes.CDLL(str(path))
+            self.kernel = library.advance_x5_fold_v1 if garment else library.advance_x5_v4
         except AttributeError as exc:
             raise RuntimeError("Rebuild the X5 dynamics library with build_dynamics.sh") from exc
-        self.kernel.argtypes = [ctypes.c_void_p]*4
+        self.kernel.argtypes = [ctypes.c_void_p]*(5 if garment else 4)
         self.kernel.restype = None
         self.device = torch.device("npu:0")
         torch.npu.set_device(self.device)
+        self.trace = torch.zeros((11, 2, 16), device=self.device) if garment else None
         self.names = []
         self.boxes, self.masses, self.inertias = [], [], []
         self.host = np.zeros(416, np.float32)
@@ -108,6 +110,12 @@ class NpuWorld:
     def arm(self, prefix, links):
         import torch
 
+        if self.trace is not None and prefix == "L_" and self.names == ["table"]:
+            # Preserve the fixed kernel offsets for both arms. No cube bodies are active.
+            self.names.extend([None]*3)
+            self.boxes.extend([0.]*18)
+            self.masses.extend([0.]*3)
+            self.inertias.extend([0.]*3)
         if len(links) != 9 or (prefix, len(self.names)) not in (("L_", 4), ("R_", 13)):
             raise ValueError("Expected the two fixed X5 arms in left-right order")
         params = []
@@ -143,6 +151,8 @@ class NpuWorld:
             raise ValueError("Expected sixteen finite drive targets")
         action = torch.from_numpy(values).to(self.device)
         args = (self.model, self.state, action)
+        if self.trace is not None:
+            args += (self.trace,)
         if any(t is None or t.device != self.device or not t.is_contiguous() for t in args):
             raise RuntimeError("Expected contiguous dynamics buffers on the active NPU")
         stream = torch.npu.current_stream(self.device)
@@ -156,6 +166,8 @@ class NpuWorld:
     def frames(self):
         result = {}
         for name, t in zip(self.names, self.transforms, strict=True):
+            if name is None:
+                continue
             transform = np.eye(4)
             transform[:3, 3] = t[0]
             transform[:3, :3] = t[1:].T
@@ -165,9 +177,13 @@ class NpuWorld:
     def positions(self):
         return self.host[2:18].tolist()
 
+    def drive_openings(self):
+        """Return both final rate-limited gripper targets in metres."""
+        return self.host[388:390].copy()
+
     def contacts(self):
         pairs = np.argwhere(self.host[322:388].reshape(3, 22) > 0)
         return sorted(sorted([self.names[a+1], self.names[b]]) for a, b in pairs)
 
     def close(self):
-        self.state = self.model = None
+        self.state = self.model = self.trace = None

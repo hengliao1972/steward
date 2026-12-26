@@ -129,6 +129,7 @@ class View:
         rays = np.stack([(xx+.5-k[0, 2])/k[0, 0], (yy+.5-k[1, 2])/k[1, 1], np.ones_like(xx)], axis=-1)
         rays = rays @ camera[:3, :3].T
         xyz = camera[:3, 3]+rays*depth[..., None]
+        ground = None
         for i, (name, mesh) in enumerate(self.meshes.items()):
             if mesh.texture is None:
                 continue
@@ -138,10 +139,12 @@ class View:
             local = poses[i]
             points = (xyz[y, x]-local[:3, 3]) @ local[:3, :3]
             texels = sample(mesh, triangles[y, x]-self.offsets[name], points)
-            rgb[y, x] = np.rint(texels).astype(np.uint8)
-        rgb = self.shade(rgb, normals, rays, xyz, ids, poses)
+            rgb[y, x] = np.rint(texels[:, :3]).astype(np.uint8)
+            if name == "room_ground":
+                ground = (y, x, texels / 255)
+        rgb = self.shade(rgb, normals, rays, xyz, ids, poses, ground)
         millimeters = np.where((depth > 0) & (depth < 65.535), np.rint(depth*1000), 0)
         return rgb, millimeters.astype(np.uint16)
 
-    def shade(self, rgb, normals, rays, xyz, ids, poses):
+    def shade(self, rgb, normals, rays, xyz, ids, poses, ground):
         return self.light.shade(rgb, normals, rays, self.visibility(xyz, ids), ids, self.gloss[ids, None])

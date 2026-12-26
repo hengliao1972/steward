@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 import numpy as np
-from pxr import Gf, Usd, UsdGeom
+from pxr import Gf, Usd, UsdGeom, Vt
 
 from physx_stack import PhysxStack, matrix, stand_path
 
@@ -56,7 +56,18 @@ class Scene:
                 for name in self.engine.frames:
                     if name.startswith(side+"_"):
                         self.ops[name] = UsdGeom.Xformable(arm.GetChild(name[2:])).MakeMatrixXform()
-            for block in layout["Rigid"]["block"]:
+            self.cloth = None
+            if task == "fold_clothes":
+                garment, = layout["Garment"]["Top_Long"]
+                file = assets / "Object/RoboDojo/Garment/Top_Long" / f"{garment['category_idx']:05d}" / "object.usdz"
+                target = self.reference("target", file)
+                self.cloth = UsdGeom.Mesh(target.GetChild("mesh"))
+                if not self.cloth:
+                    raise ValueError("Missing garment mesh in the X5 stage")
+                # The deformable solver emits world coordinates, already including the USD transform.
+                self.cloth.ClearXformOpOrder()
+                self.cloth.SetResetXformStack(True)
+            for block in layout.get("Rigid", {}).get("block", []):
                 key = block["label"]
                 file = assets / "Object/RoboDojo/Rigid/block" / f"{block['category_idx']:05d}" / "object.usdz"
                 self.ops[key] = UsdGeom.Xformable(self.reference(key, file)).MakeMatrixXform()
@@ -69,7 +80,8 @@ class Scene:
             self.ops["table"] = table.MakeMatrixXform()
             table.AddScaleOp().Set(Gf.Vec3f(*layout["Table"]["scale"]))
             room = layout["Room"]
-            shell = self.reference("room", assets / "Room/Simple_Room_nolight/simple_room_nolight.usd")
+            room_file = "simple_room_nolight.usd" if room["default"] == "Simple_Room_nolight" else "base0.usd"
+            shell = self.reference("room", assets / "Room" / room["default"] / room_file)
             transform = matrix(room["default_pos"] + room["default_rot"]) @ np.diag(room["scale"]+[1.])
             UsdGeom.Xformable(shell).MakeMatrixXform().Set(Gf.Matrix4d(transform.T.tolist()))
             self.sync()
@@ -84,6 +96,11 @@ class Scene:
         return prim
 
     def sync(self):
+        if self.cloth is not None:
+            points = self.engine.vertices
+            self.cloth.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(points))
+            bounds = np.stack([points.min(axis=0), points.max(axis=0)])
+            self.cloth.GetExtentAttr().Set(Vt.Vec3fArray.FromNumpy(bounds))
         transforms = np.stack([self.engine.frames[key] for key in self.ops])
         quats = self.rotations.rot_matrices_to_quats(transforms[:, :3, :3])
         transforms[:, :3, :3] = self.rotations.quats_to_rot_matrices(quats)
@@ -104,7 +121,7 @@ class Scene:
         self.sync()
 
     def close(self):
-        self.stage = None
+        self.stage = self.cloth = None
         self.ops = {}
         self.engine.close()
 

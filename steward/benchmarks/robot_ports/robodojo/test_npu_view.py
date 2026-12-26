@@ -77,8 +77,7 @@ def test_npu_studio_capture(tmp_path):
                 assert rgb.std() > 1 and depth[240, 320] > 50
                 delta = np.abs(depth.astype(float) - mm)
                 mae = np.abs(rgb.astype(float) - ref).mean()
-                # The Ascend shader resolves the coplanar floor and uses its
-                # normal and roughness maps. Depth should still match the CPU.
+                # The shaders differ, but both project the same ground surface.
                 assert mae < 10.
                 assert (delta > 1).mean() < .001
                 metrics.append(dict(camera=name, rgb_mae=float(mae), depth_mae_mm=float(delta.mean()),

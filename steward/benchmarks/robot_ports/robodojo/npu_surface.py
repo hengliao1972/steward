@@ -6,6 +6,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
+from fineline import ground_lighting, rear_aperture
 from npu_normals import LinkNormals
 from physx_light import normalized
 from physx_surface import TableFinish
@@ -76,19 +77,21 @@ class StudioShader:
         atlas, attrs, owners, records = [], [], [], []
         slots = {}
         offset = 0
+        ground = meshes.get("room_ground")
+        floor_finish = "Fineline" if ground else "ParquetFloor"
         for i, (name, mesh) in enumerate(meshes.items()):
             attrs.append(_attributes(mesh))
             owners.append(np.full(len(mesh.faces), i, dtype=np.int32))
             if name == "table":
                 self.table_id = i
-            if mesh.finish == "ParquetFloor":
+            if not ground and mesh.finish == "ParquetFloor":
                 # The white underlay is coplanar with the parquet. Project the
                 # largest plank face's UV basis across both winners of a depth tie.
                 a, b, c = mesh.vertices[mesh.faces].transpose(1, 0, 2)
                 face = np.linalg.norm(np.cross(b - a, c - a), axis=1).argmax()
                 self.floor_uv = upload(attrs[-1][face, 3:])
                 self.floor_z = float(a[face, 2])
-            texture = mesh.texture
+            texture = None if mesh is ground else mesh.texture
             key = id(texture) if texture is not None else mesh.color
             if key not in slots:
                 if texture is None:
@@ -101,17 +104,25 @@ class StudioShader:
                 atlas.append(texture.reshape(-1, 3))
                 offset += w * h
             records.append((*slots[key], mesh.roughness, mesh.metallic, name.startswith("block_"),
-                            mesh.finish == "WoodWall", mesh.finish == "ParquetFloor"))
-        if not hasattr(self, "floor_uv"):
+                            mesh.finish == "WoodWall", mesh.finish == floor_finish))
+        if not ground and not hasattr(self, "floor_uv"):
             raise ValueError("Expected Simple_Room_nolight with a ParquetFloor material")
         if offset >= 2**24:
             raise ValueError("X5 texture atlas exceeds exact FP32 addressing")
         self.link_normals = LinkNormals(meshes, assets, device)
-        blocks = [meshes[f"block_{i}"] for i in range(3)]
-        self.block_ids = torch.as_tensor([list(meshes).index(f"block_{i}") for i in range(3)],
-                                         dtype=torch.int32, device=device)
-        self.radii = upload([np.ptp(m.vertices, axis=0).max() * .5 for m in blocks])
-        self.paint = upload([np.mean((m.texture / 255.) ** 2.2, (0, 1)) for m in blocks])
+        self.fabric = None
+        if "target" in meshes:
+            if next(iter(meshes)) != "target":
+                raise ValueError("The deforming garment must be first in the T2 geometry pack")
+            roughness = meshes["target"].roughness_map
+            self.fabric = upload(roughness.reshape(-1, 1)) / 255
+            self.fabric_height, self.fabric_width = roughness.shape
+        else:
+            blocks = [meshes[f"block_{i}"] for i in range(3)]
+            self.block_ids = torch.as_tensor([list(meshes).index(f"block_{i}") for i in range(3)],
+                                             dtype=torch.int32, device=device)
+            self.radii = upload([np.ptp(m.vertices, axis=0).max() * .5 for m in blocks])
+            self.paint = upload([np.mean((m.texture / 255.) ** 2.2, (0, 1)) for m in blocks])
         self.materials = upload(records)
         self.colors = upload(np.concatenate(atlas))
         self.attrs = upload(np.concatenate(attrs))
@@ -131,16 +142,27 @@ class StudioShader:
         self.environment = upload(np.concatenate((sharp, broad), axis=2).reshape(-1, 6))
         self.overhead = upload(sky[:12].mean(axis=(0, 1)) * [1., 1., .79])
         self.sun = upload(light.sun)
-        self.floor_key = upload(normalized(.5 * light.sun + np.array([.10, .52, .14])))
-        maps = assets / "Room" / layout["Room"]["default"] / "SubUSDs/textures"
-        floor = [TableFinish.read(maps / f"Parquet_{name}.png") for name in ("Color", "Normal", "Rough", "AO")]
-        self.parquet = upload(np.concatenate((floor[0], floor[1], floor[2][..., :1], floor[3][..., :1]),
-                                             axis=2).reshape(-1, 8)) / 255
+        bias = [0., .5, .12] if ground else [.10, .52, .14]
+        self.floor_key = upload(normalized(.5 * light.sun + np.array(bias)))
+        if ground:
+            self.window = rear_aperture(meshes)
+            surface = ground.texture
+            self.floor_uv = None
+        else:
+            maps = assets / "Room" / layout["Room"]["default"] / "SubUSDs/textures"
+            floor = [TableFinish.read(maps / f"Parquet_{name}.png") for name in ("Color", "Normal", "Rough", "AO")]
+            surface = np.concatenate((floor[0], floor[1], floor[2][..., :1], floor[3][..., :1]), axis=2)
+        self.floor_maps = upload(surface.reshape(-1, 8)) / 255
         self.filters = {}
         for sigma, stride in ((1.92, 1), (6.144, 2), (20.736, 8), (3.2, 1), (11., 4), (22., 8), (.74, 1)):
             radius = 1 if sigma == .74 else round(3 * sigma / stride)
             self.filters[sigma] = (upload(cv2.getGaussianKernel(2 * radius + 1, sigma / stride)), stride)
         self.luma = upload([.299, .587, .114])
+
+    def update_garment(self, mesh):
+        """Rebuild UV and smooth normal interpolation planes after deformation."""
+        self.attrs[:len(mesh.faces)].copy_(torch.as_tensor(_attributes(mesh), device=self.attrs.device))
+        self.link_normals.update_fabric(mesh)
 
     def _blur(self, image, sigma):
         # Broad soft shadows need far fewer samples at a coarser scale.
@@ -195,6 +217,9 @@ class StudioShader:
 
     def _metal(self, poses, xyz, reflection, spec):
         """Approximate nearby blocks as glossy reflectors with their mean linear albedo."""
+        bounce = .004 * self.tint * (-reflection[..., 2:]).clamp_min(0.)
+        if self.fabric is not None:
+            return spec * .295 + bounce
         centers = poses.index_select(0, self.block_ids)[:, :3, 3]
         delta = centers - xyz[..., None, :]
         distance2 = (delta * delta).sum(-1)
@@ -204,7 +229,6 @@ class StudioShader:
         cover = ((radius2 - (distance2 - along.square())) / (spread + 1.e-6) + .5).clamp(0, 1)
         cover = cover * (radius2 / (radius2 + spread)) * (along > 0).float()
         near = (.08**2 / (.08**2 + distance2)).amax(-1, keepdim=True)
-        bounce = .004 * self.tint * (-reflection[..., 2:]).clamp_min(0.)
         ambient = (spec * .295 + bounce) * (1 - .94 * near)
         return ambient + (cover[..., None] * self.paint).sum(-2) * .018
 
@@ -237,6 +261,10 @@ class StudioShader:
         normals = torch.where(top, _rotate(micro, table), normals)
         base = torch.where(top, base * self.tint, base)
         rough = torch.where(top, maps[..., 4:5], rough[..., None])
+        if self.fabric is not None:
+            fw, fh = self.fabric_width, self.fabric_height
+            texture = _sample(self.fabric, uv[..., 0] * fw - .5, (1 - uv[..., 1]) * fh - .5, fw, fh)
+            rough = torch.where((owner == 0)[..., None], texture, rough)
         metal = torch.where(top, maps[..., 5:6], metal[..., None])
 
         view = -F.normalize(rays, dim=-1)
@@ -260,12 +288,11 @@ class StudioShader:
         diffuse = torch.where(room, .45 + .4 * side * facing, diffuse)
         panel = .18 + .055 * reflection[..., :1] + side * (.20 + 1.2 * facing)
         diffuse = torch.where(wood, panel, diffuse)
-        floor = floor | (room & (xyz[..., 2:] < self.floor_z + .012))
-        uv = (xyz[..., None, :] * self.floor_uv[:6].reshape(2, 3)).sum(-1) + self.floor_uv[6:]
-        grain = _sample(self.parquet, uv[..., 0] * 1024 - .5, (1 - uv[..., 1]) * 1024 - .5, 1024, 1024)
-        base = torch.where(floor, grain[..., :3].pow(2.2) * .70, base)
-        ambient = (.11 + .08 * xyz[..., :1]).clamp(.03, .14)
-        diffuse = torch.where(floor, ambient * grain[..., 7:8], diffuse)
+        if self.floor_uv is not None:
+            floor = floor | (room & (xyz[..., 2:] < self.floor_z + .012))
+            uv = (xyz[..., None, :] * self.floor_uv[:6].reshape(2, 3)).sum(-1) + self.floor_uv[6:]
+        grain = _sample(self.floor_maps, uv[..., 0] * 1024 - .5, (1 - uv[..., 1]) * 1024 - .5, 1024, 1024)
+        base = torch.where(floor, grain[..., :3].pow(2.2), base)
         f0 = .04 * (1 - metal) + base * metal
         fresnel = f0 + (torch.maximum(1 - rough, f0) - f0) * (1 - nv).pow(5)
         spec = fresnel * env * (1 - .47 * shadow) * .30
@@ -276,16 +303,29 @@ class StudioShader:
         spec = torch.where(block, spec * .42, spec)
         normal = F.normalize(grain[..., 3:6] * 2 - 1, dim=-1)
         reflected = 2 * (normal * view).sum(-1, keepdim=True) * normal - view
-        cosine = (reflected * self.floor_key).sum(-1, keepdim=True).clamp(0, 1)
-        exponent = 2 / grain[..., 6:7].clamp(.15, .8).square() - 2
-        falloff = (1 - cosine) * exponent
-        highlight = .34 * torch.exp(-falloff.square()) + .025 * cosine.pow(3.)
-        spec = torch.where(floor, highlight * grain[..., 7:8], spec)
+        if self.floor_uv is None:
+            ambient, highlight = ground_lighting(xyz, reflected, normal, view, grain, self.window, self.floor_key)
+        else:
+            ambient = (.11 + .08 * xyz[..., :1]).clamp(.03, .14) * .70 * grain[..., 7:8]
+            cosine = (reflected * self.floor_key).sum(-1, keepdim=True).clamp(0, 1)
+            exponent = 2 / grain[..., 6:7].clamp(.15, .8).square() - 2
+            falloff = (1 - cosine) * exponent
+            highlight = (.34 * torch.exp(-falloff.square()) + .025 * cosine.pow(3.)) * grain[..., 7:8]
+        diffuse = torch.where(floor, ambient, diffuse)
+        spec = torch.where(floor, highlight, spec)
         spec = torch.where(metal > .7, self._metal(poses, xyz, reflection, spec), spec)
         diffuse = torch.where(metal > .7, diffuse * .18, diffuse)
         linear = base * (1 - metal) * diffuse + spec
         bright = (linear - .46).clamp_min(0.)
         linear = linear + bright / (1 + bright / .54) - bright
+        if self.fabric is not None:
+            # Two-sided diffuse and fibre highlights calibrated on flat fabric.
+            cloth_light = .85 + .69 * facing * (1 - .57 * shadow)
+            fibre = .205 * (1 - .62 * shadow) + .05 * (1 - nv).square()
+            cloth = base * cloth_light + fibre + spec
+            excess = (cloth - .74).clamp_min(0.)
+            cloth = cloth - excess + excess / (1 + excess / .26)
+            linear = torch.where((owner == 0)[..., None], cloth, linear)
         x, y = ((points[..., :2] + 1) * 384 - .5).unbind(-1)
         occlusion = _sample(self.contact, x, y, 768, 768)
         linear = torch.where(top, linear * occlusion, linear)

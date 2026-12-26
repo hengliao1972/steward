@@ -2,7 +2,7 @@
 
 English | [中文](ISAAC-NPU.zh.md)
 
-`--bench-set backend=isaac-npu` runs the dual X5 `stack_blocks` pilot on one Ascend device. The patched Isaac Sim 5.1 SimulationApp manages the OpenUSD stage. Steward supplies the AscendC solver and renderer. This path has no dependency on Kit, CUDA or RTX and produces development results only.
+`--bench-set backend=isaac-npu` runs the dual X5 `stack_blocks` and `fold_clothes` pilots on one Ascend device. The patched Isaac Sim 5.1 SimulationApp manages the OpenUSD stage. Steward supplies the AscendC solver and renderer. This path has no dependency on Kit, CUDA or RTX and produces development results only.
 
 ## Build and launch
 
@@ -45,6 +45,43 @@ python -m steward.cli --root "$build/runs" up --scenario bench:robodojo \
 
 The expected renderer is `ascend-t2-isaac-npu`. Use `--bench-mode serve` for an interactive port. If the operator library cannot load, check the CANN version, vendor directory and shared library paths. Missing NPU resources fail the run. There is no CPU rendering fallback.
 
+## Folding a shirt on Ascend
+
+Use one `Garment/Top_Long` item without rigid clutter. Include its `object.usdz`, `metadata.json` and the layout's `Material/Garment` USD and textures. Rebuild with `build_dynamics.sh` in a new directory. Keep `cloth.so` beside `dynamics.so`. If OpenUSD lives outside the Python environment, pass `--extensions /path/to/directory-containing-pxr` to `install.py`. The port has an isolated Python path.
+
+```bash
+python -m steward.cli --root "$build/runs" up --scenario bench:robodojo \
+  --bench-root "$build/manifest" --bench-mode smoke \
+  --bench-set backend=isaac-npu --bench-set task=fold_clothes
+```
+
+This checks the default evaluation layout (seed 0, layout 0, shirt 00009). Use `serve` to control both arms. Each 40 ms action runs ten X5 steps. The measured flange poses and finger openings drive twenty 2 ms cloth steps with sixteen position iterations each. AscendC integrates gravity, stretch, bending, table friction, particle and point-edge self-contact. Nearby particles attach compliantly when the pads close. The port reports a hold while particles remain attached. The arms receive no reaction force from the garment. The pads lack continuous solid contact with the cloth. The host prepares topology, updates the USD stage and evaluates the fold. T2 renders the moving mesh with updated normals and culling bounds.
+
+For the separate [public X5 replay](https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo/blob/7289160159f99f9a65d3dc56921b053e14676326/data/RoboDojo/fold_clothes/arx_x5/data/episode_0000002.hdf5), install `h5py` and use a fresh output path. The script verifies the HDF5 digest and checks that 305 recorded actions equal the following 14-component state. It fits shirt 00004's initial pose and material using this demonstration, starting with a copy of seed 0, layout 1. The original templates stay unchanged. Camera intrinsics come from the recording and wrist poses come from the simulated X5.
+
+```bash
+demo=data/RoboDojo/fold_clothes/arx_x5/data/episode_0000002.hdf5
+python "$port/replay_fold.py" --assets "$ROBODOJO_ASSETS" --demo "$demo" \
+  --out "$build/fold-2" --all-frames
+```
+
+The replay stops at the first terminal state. Omit `--all-frames` to save only selected views. Inspect `layout.json`, `eval.json`, `trajectory.npz`, the original JPEGs in `reference/`, RGB and millimetre depth PNGs in `candidate/` and per-camera RGB errors in `report.json`. The recording lacks native drive commands, depth, contacts and cloth vertex trajectories. This fitted example cannot measure policy success or establish GPU equivalence.
+
+On a 910B3 the development check passed at step 298. Both hands opened and returned home after both sleeve and hem checks passed. Two runs produced identical joint states and garment coordinates at all 299 states. The 9,455 particles took 6,360 microsteps including 0.8 s of settling. Three RGB-D readbacks together took a median 376 ms and p90 400 ms after four warm-up sets, excluding dynamics, stage updates and file writes.
+
+| [Measurements at steps 0–298](isaac-fold.csv) | Result |
+|---|---:|
+| RGB MAE out of 255, head / left wrist / right wrist | 12.87 / 19.95 / 21.51 |
+| Pooled RGB MAE / PSNR, 897 pairs | 18.11 / 17.71 dB |
+| Head garment IoU against a fixed color mask, mean / final | 88.94% / 76.76% |
+| Frames with strict triangle crossings / total frames | 65 / 299 |
+
+The offline audit projects the simulated shirt into the head view. `head_color_iou` uses a color estimate from the recorded JPEG. `head_visible_iou` also removes the projected arms from that estimate. Neither is a labeled mask. Strict crossings count nonadjacent triangle pairs with an edge through the other triangle's interior, excluding coplanar and boundary contacts. There were 259 pairs summed over frames, peaking at 11 at step 260, with zero at the final step. This check cannot rule out penetration between frames or through fingers.
+
+| Right wrist at step 153 | Head at step 298 |
+|---|---|
+| ![Simulated pinch](examples/isaac-fold-right-wrist-153.png) | ![Simulated fold](examples/isaac-fold-head-298.png) |
+
 ## RGB-D
 
 The host loads assets and prepares static triangles, UV coefficients, textures and the HDR dome. Each changed pose set triggers two T2 depth passes for contact occlusion and directional shadows. The three cameras share these maps. AscendC projects, clips and rasterizes triangles. PyTorch on Ascend evaluates materials, reflections and light visibility. The host reads back RGB bytes and unsigned 16-bit optical-axis depth in millimetres, with zero for a miss. These studio lighting approximations differ from RTX ray tracing.
@@ -59,15 +96,15 @@ bash "$port/build_physx.sh" "$build"
 PYTHONPATH="$build:$PWD/src:$PYTHONPATH" STEWARD_TEST_NPU_VIEW=1 python -m pytest -qs "$port/test_npu_view.py"
 ```
 
-On an Ascend 910B3 with CANN 9.1.0, PyTorch 2.10.0 and `torch-npu` 2.10.0.post6, the regression read 76 images and ran 52 shadow passes and 76 reflection passes for 980,936 triangles. The median total for three views was 322.3 ms and the 95th percentile was 326.0 ms. The head camera runs first and includes both light passes. Before reflection passes and normal interpolation the median for the same test was 223.4 ms.
+On an Ascend 910B3 with CANN 9.1.0, PyTorch 2.10.0 and `torch-npu` 2.10.0.post6, the regression read 76 images and ran 52 shadow passes and 76 reflection passes for 981,328 triangles. The median total for three views was 342.9 ms and the 95th percentile was 343.3 ms. The head camera runs first and includes both light passes. Before reflection passes and normal interpolation the median for the same test was 223.4 ms.
 
 | Initial view | Median readback (ms) | RGB MAE vs CPU (0–255) | Mean absolute depth error vs CPU (mm) |
 |---|---:|---:|---:|
-| Head | 143.8 | 8.01 | 0.00011 |
-| Left wrist | 87.3 | 3.99 | 0.00022 |
-| Right wrist | 91.4 | 2.83 | 0.00858 |
+| Head | 154.3 | 3.03 | 0.00007 |
+| Left wrist | 91.9 | 3.97 | 0.00022 |
+| Right wrist | 96.6 | 2.80 | 0.00104 |
 
-The image comparison holds the CPU poses fixed. The Ascend shader applies the parquet normal, roughness and occlusion maps across the coplanar floor and underlay. It approximates the finite studio light, wall reflections and light bounced onto the X5 links. The lighting was adjusted using demonstration 0000000. Its replay measures agreement on that same recording.
+For layouts with `material_0564`, both views draw the top of the [official ground cube](https://github.com/RoboDojo-Benchmark/RoboDojo/blob/d419d611ff7c5541be986c43e63420fa70e792c8/env/scene_manager/objects/ground.py#L167-L295). USD scales the translation, placing the surface at 47.5 mm in the standard layouts. Keep the entire material folder. Both shaders use a brick-bond approximation of the Fineline base color, normals, roughness and gaps. The rear window frame limits the key light reflection. Other materials retain the room parquet approximation. Lighting development used episode 0000000. Before the ground change three views took a median 322.3 ms.
 
 ## Rigid-body dynamics
 
@@ -97,10 +134,10 @@ On Ascend 910B3 the official demonstration replay reached the development stop c
 
 | Matched RGB | Frames | MAE (0–255) | PSNR (dB) |
 |---|---:|---:|---:|
-| Head | 262 | 12.88 | 22.38 |
-| Left wrist | 262 | 13.86 | 22.74 |
-| Right wrist | 262 | 12.71 | 23.82 |
-| All | 786 | 13.15 | 22.94 |
+| Head | 262 | 11.98 | 22.93 |
+| Left wrist | 262 | 13.85 | 22.75 |
+| Right wrist | 262 | 12.70 | 23.83 |
+| All | 786 | 12.84 | 23.14 |
 
 [Per-frame results](isaac-npu-rgb.csv) include frames used to adjust the lighting. The previous lighting pass on this replay gave MAE 15.54 and PSNR 21.16 dB. Differences remain in reflections, contact shadows, highlights and small texture details.
 
@@ -138,21 +175,23 @@ The recording stores measured states as subsequent action targets, three JPEG st
 
 ## Independent lighting check
 
-[Episode 0000001](https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo/blob/7289160159f99f9a65d3dc56921b053e14676326/data/RoboDojo/stack_blocks/arx_x5/data/episode_0000001.hdf5) did not inform lighting changes. Both renderers used the recording's camera matrices and the same [frozen transforms](examples/episode_0000001-poses.npz). The arm transforms come from recorded joints. Block transforms use a replay with the single-step drive solver. We estimated the 35 mm blocks from the head view at reset and the silhouettes in wrist frames 35, 118 and 197. The recording lacks block poses and depth. Excluding those four timestamps leaves 792 views with RGB MAE of 15.92 for CPU and 13.71 for NPU.
+[Episode 0000001](https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo/blob/7289160159f99f9a65d3dc56921b053e14676326/data/RoboDojo/stack_blocks/arx_x5/data/episode_0000001.hdf5) did not inform lighting changes. Both views use recorded intrinsics and [synchronized transforms](examples/episode_0000001-poses.npz). Each frame takes all links, fingers, blocks and camera mounts from one Ascend replay tick. We estimated the 35 mm blocks from the head view at reset and wrist silhouettes at frames 35, 118 and 197. The recording lacks block poses and depth. Excluding those four timestamps leaves 792 views with RGB MAE of 13.72 for CPU and 12.66 for NPU.
 
 | View | CPU MAE | NPU MAE | CPU PSNR (dB) | NPU PSNR (dB) |
 |---|---:|---:|---:|---:|
-| Head | 18.09 | 12.93 | 19.08 | 22.44 |
-| Left wrist | 12.31 | 11.68 | 23.37 | 23.55 |
-| Right wrist | 17.34 | 16.49 | 19.98 | 20.05 |
-| All | 15.92 | 13.70 | 20.46 | 21.76 |
+| Head | 13.44 | 12.19 | 21.87 | 22.78 |
+| Left wrist | 11.96 | 11.18 | 23.94 | 24.27 |
+| Right wrist | 15.73 | 14.57 | 21.72 | 22.09 |
+| All | 13.71 | 12.65 | 22.40 | 22.95 |
 
-NPU had lower RGB MAE against the official JPEGs in 785 of [804 views](isaac-views-0000001.csv). CPU and NPU differed by 5.03 RGB levels and 0.00106 mm of depth on average. Use the NPU environment with the CPU raster extension and `h5py`. Add `--frames 0 35 145 267` for a short run. Neither solver runs during the comparison. Compared with PR #109 the NPU MAE fell from 13.97 to 13.70. Both wrist views improved by about 0.40. Head MAE was unchanged to two decimal places and PSNR fell from 22.48 to 22.44 dB.
+NPU had lower RGB MAE against the official JPEGs in 788 of [804 views](isaac-views-0000001.csv). CPU and NPU differed by 3.41 RGB levels and 0.00045 mm of depth on average. Errors against the recording include replay and lighting differences. The previous archive used gripper targets as finger positions. Synchronizing poses cut maximum overlap between four pad boxes and three blocks from 17.13 to 0.0143 mm across 268 frames. This check excludes intermediate substeps.
+
+Use the NPU environment with the CPU raster extension and `h5py`. Add `--frames 35 52 145 210` for a short run. The default only renders. Add `--verify-replay` to replay 267 actions and check every body and camera pose before rendering. Use the updated archive supplied with the code. The earlier one lacks synchronized cameras.
 
 | Camera and frame | `isaac-cpu` | `isaac-npu` |
 |---|---|---|
 | Head, 145 | ![CPU](examples/episode1-cpu-head.png) | ![NPU](examples/episode1-npu-head.png) |
-| Right wrist, 35 | ![CPU](examples/episode1-cpu-wrist.png) | ![NPU](examples/episode1-npu-wrist.png) |
+| Right wrist, 52 | ![CPU](examples/episode1-cpu-wrist.png) | ![NPU](examples/episode1-npu-wrist.png) |
 
 ```bash
 demo1=data/RoboDojo/stack_blocks/arx_x5/data/episode_0000001.hdf5
@@ -160,6 +199,35 @@ hf download RoboDojo-Benchmark/RoboDojo "$demo1" --repo-type dataset --revision 
 PYTHONPATH="$build:$PWD/src:$PYTHONPATH" python "$port/compare_demo_views.py" \
   --assets "$ROBODOJO_ASSETS" --demo "$build/data/$demo1" \
   --poses "$port/examples/episode_0000001-poses.npz" --out "$build/views"
+```
+
+## Executed action replay
+
+The [third-party Hybrid records](https://huggingface.co/datasets/shuaishuaicdp/robodojo-hybrid-episodes/tree/5db2dcf5d8edd917cb9b1ed722e5a58da97751eb) separate each executed control from the next observation. Both backends replay the original 14 targets per tick from layout group 0. Each stops at a stack with both arms home, the end of the record or 550 controls. CPU uses the drive settings of `--match-x5`. Arm RMS covers the 12 measured joints over the executed prefix, excluding reset. The [eight replays](isaac-hybrid.csv) report the NPU gripper command error separately because the recorded openings are rate-limited commands.
+
+| Layout | Episode | Replayed / available | CPU (rad) | NPU (rad) | Recorded success | Stack and return on CPU / NPU |
+|---|---:|---:|---:|---:|---|---|
+| 0 | 116 | 550 / 750 | 0.004832 | 0.002891 | No | No / No |
+| 1 | 117 | 247 / 247 | 0.001639 | 0.002804 | Yes | No / No |
+| 2 | 118 | 428 / 428 | 0.001846 | 0.002131 | Yes | No / No |
+| 3 | 211 | 271 / 271 | 0.000159 | 0.000151 | Yes | Yes / Yes |
+
+Both backends reproduced only layout 3 of the three recorded successes. On layout 1 the NPU joint error peaked at 0.05471 rad during the first grasp at step 35. The records used a 750-step limit. The native environment settles the scene before reset observations, while the local pilot starts directly from the layout. These traces lack block poses, contacts and GPU physics evidence. Open-loop replay cannot measure closed-loop policy success or establish GPU parity.
+
+Only conversion requires PyArrow. Download the four Parquet files under `data/chunk-000` at the linked revision and set `records` to that directory. Use an environment with both extensions built.
+
+```bash
+python -m pip install pyarrow==20.0.0
+episodes=(116 117 118 211)
+for layout in 0 1 2 3; do
+  file="$records/file-${episodes[$layout]}.parquet"
+  record="$build/hybrid-$layout.npz"
+  python "$port/hybrid_reference.py" "$file" --layout "$layout" --out "$record"
+  for backend in isaac-cpu isaac-npu; do
+    PYTHONPATH="$build:$PWD/src:$PYTHONPATH" python "$port/replay_hybrid.py" "$record" \
+      --layout "$layout" --backend "$backend" --out "$build/$backend-$layout"
+  done
+done
 ```
 
 ## Native comparison

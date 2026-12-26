@@ -9,7 +9,7 @@ Use this optional robot port from a Steward checkout. It registers `bench:robodo
 | `cpu` (default) | All 42 simulation tasks and 12 `_random` variants | MuJoCo physics and CPU ray casting with X5 meshes and saved layouts. The controller, contact hulls, lighting and surfaces approximate the scene. Distinct colors replace textures. |
 | `cpu-usd` | All 54 CPU configurations | MuJoCo dynamics with OpenUSD meshes, texture sampling and CPU RGB-D rendering. |
 | `physx`, `isaac-cpu` | `stack_blocks` | Standalone PhysX CPU dynamics and the X5 studio lighting pass, directly or via a patched SimulationApp. |
-| `isaac-npu` | `stack_blocks` | AscendC X5 dynamics and three T2 RGB-D views on a single Ascend card. See the setup and measurements in [English](ISAAC-NPU.md) or [Chinese](ISAAC-NPU.zh.md). |
+| `isaac-npu` | `stack_blocks`, `fold_clothes` (one long-sleeved top, no clutter) | AscendC X5 dynamics and three T2 RGB-D views on a single Ascend card. See the setup and measurements in [English](ISAAC-NPU.md) or [Chinese](ISAAC-NPU.zh.md). |
 | `isaac` (experimental) | Tasks installed in the upstream RoboDojo checkout with dual X5 evaluation layouts | The native task's action and reward methods. Requires a separate working Isaac Sim environment and RTX hardware. Native execution still needs hardware validation. |
 
 ## CPU quick start
@@ -71,7 +71,7 @@ The `cpu-usd` rasterizer samples USD base colors, material subsets and a dome ma
 
 ### PhysX stacking pilot
 
-Both PhysX backends read the X5 surface materials, camera housings and stand. Keep the full `material_0122` directory with its MDL, base color, normal and ORM textures. Filtered HDR reflections, contact shadows and edge smoothing approximate the studio lighting. Depth uses the visible geometry before RGB filtering. The 54-configuration gallery uses `cpu-usd`.
+Both PhysX backends read the X5 surface materials, camera housings and stand. Keep the full `material_0122` directory with its MDL, base color, normal and ORM textures. Layouts with the Fineline ground also require the complete `material_0564` directory. Filtered HDR reflections, contact shadows and edge smoothing approximate the studio lighting. Depth uses the visible geometry before RGB filtering. The 54-configuration gallery uses `cpu-usd`.
 
 Use CMake and the standalone PhysX SDK for `--bench-set backend=physx`. For `--bench-set backend=isaac-cpu`, apply the included [Isaac Sim 5.1 source](https://github.com/isaac-sim/IsaacSim/tree/v5.1.0) patch in an isolated checkout. The patched application runs the CPU scene via a custom SimulationApp lifecycle. Native Kit, RTX and Isaac Lab remain outside this path. Follow the upstream license for each component.
 

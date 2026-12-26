@@ -88,12 +88,19 @@ def test_development_completion_never_publishes_native_success(port):
 
 def test_failed_action_invalidates_episode(port):
     def error(_):
+        port.backend.steps += 1
         raise RuntimeError("unstable")
 
+    port.frames["cam_head"] = object()
     port.backend.step = error
     with pytest.raises(RuntimeError, match="unstable"):
         port.command({"gripper": {"R": 0}})
-    assert json.loads((port.out / "eval.json").read_bytes())["success"] is None
+    record = json.loads((port.out / "eval.json").read_bytes())
+    assert record["success"] is None and record["development_success"] is None
+    assert record["steps"] == 1 and not port.frames
+    for observation in (port.capture, port.sensors, port.proprioception):
+        with pytest.raises(Unsupported, match="invalid episode"):
+            observation()
     with pytest.raises(Unsupported):
         port.command({"gripper": {"R": 0}})
 
@@ -239,7 +246,8 @@ def test_benchmark_launches_with_registered_extensions_and_matching_renderer(tmp
             npu_dynamics=dynamics if npu else None)
     root, scenes, _ = benchmark._catalog(SimpleNamespace(bench_root=tmp_path, split=None))
     spec = scenes["robodojo"]
-    result = {"mode": "smoke", "params": dict(spec["params"], backend=backend)}
+    result = {"scenario": "bench:robodojo", "renderer": "auto", "mode": "smoke",
+              "params": dict(spec["params"], backend=backend)}
 
     class LaunchRecorded(Exception):
         pass
@@ -325,3 +333,14 @@ def test_isaac_npu_allows_runtime_paths_but_rejects_missing_registered_library(t
                                 12345, tmp_path, "ascend-t2-isaac-npu")
     assert env["STEWARD_NPU_DYNAMICS"] == str(tmp_path/"runtime.so")
     assert env["STEWARD_ISAAC51_SOURCE"] == str(tmp_path)
+
+
+def test_gripper_reports_cloth_even_when_pads_reach_the_minimum_aperture(port):
+    port.backend.cloth_grasps = lambda: dict(L=3, R=0)
+    port.backend.joints.update(L_joint7=0., L_joint8=0.)
+    port.grip = dict(L=0., R=0.)
+    feedback = port.proprioception()["grippers"]
+    assert feedback["L_link6"]["holding"]
+    assert not feedback["R_link6"]["holding"]
+    port.backend.cloth_grasps = lambda: None
+    assert not port.proprioception()["grippers"]["L_link6"]["holding"]

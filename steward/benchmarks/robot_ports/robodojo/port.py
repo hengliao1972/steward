@@ -70,7 +70,7 @@ class Port(CalibratedCameras):
         record = dict(self.metadata, steps=b.steps, limit=b.limit, done=b.done, instruction=b.instruction,
                       success=bool(b.official and b.success))
         if not b.official:
-            record["development_success"] = b.success
+            record["development_success"] = None if self.failed else b.success
         if self.failed:
             record.update(success=None, done=True, invalid=True, infra_error=True)
         elif hasattr(b, "evidence"):
@@ -89,14 +89,21 @@ class Port(CalibratedCameras):
         width = (joints[side+"_joint7"] + joints[side+"_joint8"]) / 2
         return float(np.interp(width, self.profile["gripper"]["scale"], [0, 1]))
 
+    def _require_observation(self):
+        if self.failed:
+            raise Unsupported("Cannot observe an invalid episode")
+
     def proprioception(self):
+        self._require_observation()
         joints = self.backend.state()
         grippers = {}
+        cloth = self.backend.cloth_grasps() if hasattr(self.backend, "cloth_grasps") else None
         for side, target in self.grip.items():
             gap = joints[side+"_joint7"] + joints[side+"_joint8"]
+            holding = cloth[side] > 0 if cloth is not None else target < .5 and gap > .004
             grippers[side+"_link6"] = dict(value=target, driveValue=self.opening(joints, side),
                                           openingM=max(0., gap), state="open" if target >= .5 else "closed",
-                                          holding=bool(target < .5 and gap > .004), holdingHandle=False)
+                                          holding=bool(holding), holdingHandle=False)
         return dict(stamp=self.stamp, episode=self.episode, joints=joints, grippers=grippers,
                     odometry=dict(x=0., y=0., yaw=0., sigma=dict(pos=0., yaw=0.)))
 
@@ -108,9 +115,11 @@ class Port(CalibratedCameras):
                     imagingInfo=dict(renderer=self.backend.renderer, depth="mm"))
 
     def pose_cv(self, cid):
+        self._require_observation()
         return self.backend.camera(cid)
 
     def frame(self, cid):
+        self._require_observation()
         if cid not in self.frames:
             self.frames[cid] = self.backend.capture(cid, self.specs[cid])
             if hasattr(self.backend, "evidence"):
@@ -176,6 +185,7 @@ class Port(CalibratedCameras):
         except Exception:
             # The simulator may already have advanced. Never retry an uncertain action.
             self.failed = True
+            self.frames.clear()
             self.dump()
             raise
 

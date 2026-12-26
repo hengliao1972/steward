@@ -8,6 +8,26 @@ from pxr import Usd, UsdGeom, UsdShade
 from physx_stack import Mesh, matrix, stage_for
 
 
+def ground_top(ground, maps):
+    """Visible +Z face of RoboDojo's seven-metre ground cube, with face-varying UVs."""
+    if ground["geometry"] != "cube" or ground["axis"] != "Z":
+        raise ValueError("The X5 Fineline ground requires a Z-up cube")
+    half = ground["thickness"] / 2
+    # Ground._create_cube_ground authors scale before translate. USD scales
+    # the translation too, including the half-thickness offset.
+    offset = np.array(ground["default_pos"]) - [0., 0., half]
+    # Subdivide to keep the visible region in front of each wrist's near plane.
+    u, v = np.meshgrid(np.linspace(0, 1, 15), np.linspace(0, 1, 15))
+    uv = np.column_stack((u.ravel(), v.ravel()))
+    local = np.column_stack((uv * 2 - 1, np.ones(uv.shape[0])))
+    vertices = (local + offset) * [3.5, 3.5, half]
+    first = np.arange(u.size).reshape(u.shape)[:-1, :-1].ravel()
+    stride = u.shape[1]
+    faces = first[:, None] + [0, 1, stride + 1, 0, stride + 1, stride]
+    faces = faces.reshape(-1, 3)
+    return Mesh(vertices, faces, (1., 1., 1.), uv[faces], maps, finish="Fineline")
+
+
 def room_texture(path):
     image = cv2.imread(str(path), cv2.IMREAD_COLOR)
     if image is None:
@@ -56,6 +76,10 @@ def read_room(assets, layout, *, material_inputs=False):
             if scale is not None:
                 st = st*np.asarray(scale)
         result[f"room_{len(result)}"] = Mesh(xyz, indices, (1., 1., 1.), st, texture, finish=material.GetName())
+    ground = layout.get("Ground", {})
+    if material_inputs and ground.get("materials", {}).get("default") == "material_0564":
+        from fineline import fineline_maps
+        result["room_ground"] = ground_top(ground, fineline_maps(assets / "Material" / "material_0564"))
     return result
 
 
