@@ -7,6 +7,7 @@ from dataclasses import replace
 from http.client import HTTPException
 import json
 import os
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -104,6 +105,10 @@ class BenchmarkConsole:
         scenario = group["splits"][split][index]["name"] if name == "steward" else name
         args = [sys.executable, "-m", "steward.cli", "--root", str(self.root), "up", "--scenario",
                 "bench:" + scenario, "--split", split, "--index", str(index), "--bench-mode", mode, "--api-port", "0"]
+        # Inherit the requested policy, not the backend resolved for the parent World.
+        requested = os.getenv("STEWARD_RENDER_REQUESTED") or os.getenv("STEWARD_BENCH_RENDERER")
+        if requested:
+            args.extend(["--renderer", "native" if mode == "smoke" else requested])
         if save:
             args.append("--save-trajectory")
         if save_failed:
@@ -188,7 +193,7 @@ class BenchmarkConsole:
         if missing := benchmark._missing(root, spec):
             raise HttpError(409, "资源不完整：" + ", ".join(missing))
         params = entry["params"]
-        body = spec.get("suite_bodies", {}).get(params.get("suite"), spec["body"])
+        body = benchmark.episode_body(root, spec, entry)
         port = benchmark._free_port()
         runs = self.root / "batches" / "benchmarks"
         runs.mkdir(parents=True, exist_ok=True)
@@ -203,6 +208,7 @@ class BenchmarkConsole:
             deadline = time.monotonic() + 900
             url = benchmark._connect(proc, out, port, body, 900, self._stop)
             initial = benchmark._score(out)
+            benchmark.check_libero_test(entry, initial)
             if mode == "smoke":
                 windows_benchmark.smoke(url, out, name, deadline, self._stop)
                 report = json.loads((out / "smoke.json").read_bytes())

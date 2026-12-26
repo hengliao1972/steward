@@ -41,7 +41,7 @@ Kitchen furniture meshes used by the setup tool live in [libero/furniture/](libe
 
 ### Hybrid 3DGS appearance (task props)
 
-DISCOVERSE / EmbodiedGen objects ship aligned `gaussians.ply`. For a composed task scene, hybrid rendering keeps MuJoCo mesh for room / furniture / robot and composites NPU-rasterised 3DGS for props that resolve a PLY under `discoverse/objects` or `embodiedgen/objects` (hyphen asset ids such as `ds-plate` map to `ds_plate/`).
+DISCOVERSE / EmbodiedGen objects ship aligned `gaussians.ply`. For a composed task scene, hybrid rendering keeps MuJoCo mesh for room / furniture / robot and composites NPU-rasterised 3DGS for props that resolve a PLY under `discoverse/objects` or `embodiedgen/objects` (hyphen asset ids such as `ds-plate` map to `ds_plate/`). Camera depth is the mesh depth of the full scene, including those bound props.
 
 Requires local object trees (gitignored; restore before use), Ascend NPU + veld `gauss_splat`, and a steward root that already imported the matching MJCF assets:
 

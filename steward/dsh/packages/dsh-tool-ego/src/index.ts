@@ -9,7 +9,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type InferValue, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { recordingId } from '@steward/dsh-ego'
+import { EgoError, recordingId } from '@steward/dsh-ego'
 import type { EgoService, JsonObject, PredictionReceipt, SkillJob } from '@steward/dsh-ego'
 
 export const name = 'steward-tool-ego'
@@ -64,6 +64,47 @@ function jobView(job: SkillJob): JsonObject {
  */
 export function egoTools(ego: EgoService, profile = process.env.STEWARD_ASSEMBLY_PROFILE,
   attachments?: Context['attachments']): ToolDefinition[] {
+  const tools = profileTools(ego, profile, attachments)
+  if (ego.supportsPointSegmentation?.() === true) tools.push(locateTool(ego))
+  return tools
+}
+
+function locateTool(ego: EgoService): ToolDefinition {
+  return defineTool({
+    name: 'ego_locate',
+    description: 'Locate and segment one visible object in the current RGB-D view without moving the robot. '
+      + 'A vision model selects points and reviews the segmentation. Read status before using the result. '
+      + 'confirmed supports visual identification. For mixed or relative, verify with another view or a more specific target. '
+      + 'abstain or found=false gives no usable location. point_xy and bbox_xyxy are pixels. '
+      + 'mask.counts gives row-major run lengths starting with background. If rawSamplesOmitted is true, the displayed mask is a summary. '
+      + 'position_camera_m uses x right, y down, z forward. '
+      + '3D positions may be null. Never use a visual estimate directly as a grasp pose or entity id.',
+    parameters: {
+      target: { type: 'string', required: true, description: 'English noun phrase, 1–95 characters, e.g. red shoe. Start with a letter or digit. Use letters, digits, spaces, apostrophes and hyphens.' },
+      camera: { type: 'string', description: 'Exact RGB-D camera id from rgbdCameras. Omit to use the default view.' },
+    },
+    output: { schema: JSON_OUTPUT, render: (_a, v) => [{ type: 'text', text: JSON.stringify(modelLocation(v)) }] },
+    async execute({ target, camera }, exec) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9 '-]{0,94}$/.test(target)) {
+        throw new EgoError('Use an English target phrase of 1–95 characters, such as red shoe')
+      }
+      if (camera !== undefined && !camera.trim()) throw new EgoError('Supply an RGB-D camera id or omit camera')
+      return json(await ego.locate(target, camera, exec.signal))
+    },
+  })
+}
+
+/** Limit the model transcript while preserving the runtime's validated counts for program calls. */
+function modelLocation(value: Json): Json {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const mask = value.mask
+  if (!mask || typeof mask !== 'object' || Array.isArray(mask) || !Array.isArray(mask.counts)) return value
+  const runs = mask.counts.length
+  if (runs <= 512) return value
+  return { ...value, mask: { ...mask, counts: { rawSamplesOmitted: true, elementCount: runs, shape: [runs] } } }
+}
+
+function profileTools(ego: EgoService, profile: string | undefined, attachments?: Context['attachments']): ToolDefinition[] {
   return profile === 'toy' ? assemblyTools(ego) : standardTools(ego)
 }
 

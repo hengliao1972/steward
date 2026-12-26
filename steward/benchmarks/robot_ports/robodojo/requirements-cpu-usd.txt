@@ -1,0 +1,10 @@
+# Linux, Python 3.11. Native builds also require g++ and Python development headers.
+numpy==1.26.4
+scipy==1.17.1
+mujoco==4.1.0
+pillow==13.0.0
+opencv-python-headless==4.11.0.86
+usd-core==26.11
+pybind11==3.0.1
+PyYAML
+pytest

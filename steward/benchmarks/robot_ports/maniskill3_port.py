@@ -26,7 +26,8 @@ depth (``obs["sensor_data"][cam]``, int16 mm converted to metres), poses and int
 Rendering (``STEWARD_BENCH_RENDERER``, default ``native``):
   native          ManiSkill3's own SAPIEN 3 renderer (Vulkan GPU or Mesa lavapipe on CPU/NPU hosts)
   npu_tex         Ascend NPU T2 textured clay via ``sapien3_renderer.py``
-  tex_lit         Ascend NPU T3 lit PBR deferred shader (aliases: ``t3``, ``torch_render``)
+  tex_lit         Ascend NPU deferred PBR with automatic backend selection (aliases: ``t3``, ``torch_render``)
+  t4              Require fused Ascend C PBR on every external camera capture.
   module:factory  custom renderer plugin ``factory(env, cameras)`` returning ``.render(cam) -> (rgb, depth)``
 
 Usage: python maniskill3_port.py --env PickCube-v1 [--robot fetch|panda] --seed 0 --port 21831 --out RUN
@@ -103,6 +104,8 @@ TASK_TEXT = {
 def _parse_renderer_spec(raw: str | None = None) -> tuple[str, str]:
     """Return ``(canonical_mode, raw_spec)``. Lazily uses ``renderer_factory`` if present."""
     spec = (raw if raw is not None else os.environ.get("STEWARD_BENCH_RENDERER", "native")).strip() or "native"
+    if spec.lower() == "t4":
+        return "t4", "t4"
     try:
         from renderer_factory import parse_renderer  # type: ignore[import-not-found]
         parsed = parse_renderer(spec)
@@ -121,7 +124,7 @@ def _parse_renderer_spec(raw: str | None = None) -> tuple[str, str]:
     if ":" in spec:
         return "plugin", spec
     raise SystemExit(
-        f"STEWARD_BENCH_RENDERER={spec!r}: expected native, npu_tex, tex_lit, torch_render, or module:factory"
+        f"STEWARD_BENCH_RENDERER={spec!r}: expected native, npu_tex, tex_lit, t4, torch_render, or module:factory"
     )
 
 
@@ -559,7 +562,7 @@ class ManiSkill3Port(lb.LiberoPort):
         self._hidden_ids, self.hidden_objects_diag = _ms3_hidden_diagnostics(self.u)
         self._ext_renderer = None
         self._s3_renderer = None
-        if self.renderer_mode in ("npu_tex", "tex_lit"):
+        if self.renderer_mode in ("npu_tex", "tex_lit", "t4"):
             from sapien3_renderer import Sapien3Renderer
 
             first_cam = next(iter(self.cameras))
@@ -895,6 +898,8 @@ class ManiSkill3Port(lb.LiberoPort):
     def image(self, cam: str):
         if cam not in self.cameras:
             raise KeyError(f"no camera {cam!r}; port cameras: {list(self.cameras)}")
+        if self.renderer_mode == "t4" and self._s3_renderer is None:
+            raise RuntimeError("ManiSkill3 T4 renderer is unavailable")
         if self._s3_renderer is not None:
             w, h = self.cameras[cam]
             K = _np(self.obs["sensor_param"][cam]["intrinsic_cv"]).astype(np.float64)
@@ -1714,6 +1719,8 @@ class ManiSkill3Port(lb.LiberoPort):
                "show_hidden_visuals": getattr(self, "show_hidden_visuals", False),
                "hidden_objects_diag": getattr(self, "hidden_objects_diag", []),
                "official_comparable": official, "cameras": list(self.cameras)}
+        if self._s3_renderer is not None:
+            rec["renderer_runtime"] = dict(self._s3_renderer.runtime)
         self.sink.write(rec)
 
     def tcp_root(self):
@@ -1767,4 +1774,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from renderer_factory import configure_port
+
+    configure_port("maniskill3")
     main()

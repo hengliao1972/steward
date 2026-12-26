@@ -1,5 +1,7 @@
 # Steward benchmark adapters
 
+> Reference baseline scores for mainstream embodied models: [BASELINES.md](BASELINES.md) (interactive standalone HTML: [baselines.html](baselines.html)).
+
 English | [中文](README.zh.md)
 
 This is an optional, additive directory, organized like `steward/npu` and `steward/rsi`. It holds robot-port
@@ -17,6 +19,7 @@ adapters that let Steward drive public manipulation benchmarks:
 | ManiSkill2 0.5 | Franka Panda | SAPIEN 2 | [`robot_ports/`](robot_ports/) |
 | ManiSkill3 | Franka Panda | SAPIEN 3 | [`robot_ports/`](robot_ports/) |
 | MetaWorld v3 | Sawyer (mocap hand) | MuJoCo | [`robot_ports/`](robot_ports/) |
+| RoboDojo | Dual ARX X5 | MuJoCo CPU development scenes and experimental Isaac Sim adapter | [Setup](robot_ports/robodojo/README.md) |
 | RoboTwin 2.0 | ALOHA AgileX (dual-arm Piper) | SAPIEN 3 | [`robot_ports/`](robot_ports/) |
 | ALOHA (gym-aloha) | ViperX 300s (dual-arm, port only) | MuJoCo (dm_control) | [`robot_ports/`](robot_ports/) |
 | MolmoSpaces | Franka FR3 | MuJoCo | [`robot_ports/`](robot_ports/) |

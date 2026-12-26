@@ -30,6 +30,38 @@ import torch.nn.functional as F
 
 INT32_MAX = np.iinfo(np.int32).max
 MAX_PBR_LIGHTS = 16
+MUJOCO_GOURAUD = 128  # mat_f[18] holds normalized shininess, light[20:23] specular RGB.
+MUJOCO_MODULATE = 64
+MUJOCO_LIGHTS = 32  # Extended rows require matching host tiling and vector kernels.
+
+
+def _pack_mujoco_light(row, light):
+    """Append the fixed-function spotlight parameters to a positional light."""
+    direction = np.asarray(light["direction_world"], np.float32)
+    coeff = np.asarray(light["mujoco_attenuation"], np.float32)
+    ambient = np.asarray(light["ambient"], np.float32)
+    angle, power = float(light["cutoff_deg"]), float(light["exponent"])
+    if (any(v.shape != (3,) or not np.isfinite(v).all() for v in (direction, coeff, ambient))
+            or np.any(coeff < 0) or not np.any(coeff > 0) or not (0 <= angle <= 90 or angle == 180)
+            or not 0 <= power <= 128):
+        raise ValueError("Invalid MuJoCo light parameters")
+    norm = np.linalg.norm(direction)
+    if angle != 180 and (norm == 0 or not np.isfinite(norm)):
+        raise ValueError("Invalid spotlight direction")
+    row[3] = 2
+    row[7] = power
+    row[8:11] = direction / norm if angle != 180 else 0
+    row[11] = -1 if angle == 180 else (0 if angle == 90 else math.cos(math.radians(angle)))
+    row[12:15] = coeff
+    row[16:19] = ambient
+
+
+def _mujoco_falloff(row, ld, distance):
+    """ld points from the surface to the light. A cutoff of 180 degrees disables the cone."""
+    att = (row[12] + distance * (row[13] + distance * row[14])).clamp_min(1e-12).reciprocal()
+    cosine = -(ld * row[8:11]).sum(1, keepdim=True)
+    cone = torch.where(cosine >= row[11], cosine.clamp(0, 1).pow(row[7]), 0.0)
+    return torch.where(row[11] < 0, att, att * cone)
 
 
 def _check_npu_budget(device: torch.device, additional: int, operation: str) -> None:
@@ -348,6 +380,64 @@ def _to_device(arr: np.ndarray, device: torch.device, dtype: torch.dtype | None 
     return torch.as_tensor(a, device=device)
 
 
+def _mip_sizes(height, width, area):
+    """Enumerate exactly the levels written to the aligned texture atlas."""
+    if height <= 0 or width <= 0:
+        raise ValueError("Texture dimensions must be positive")
+    for _ in range(12):
+        yield height, width
+        if max(height, width) == 1 or (not area and (height % 2 or width % 2)):
+            break
+        height, width = max(1, height // 2), max(1, width // 2)
+
+
+def _texture_atlas(tp, metadata, device, area):
+    """Allocate the final atlas once. Only one texture's conversion buffers are live at a time."""
+    sizes = []
+    for i, meta in enumerate(metadata):
+        shape = meta.get("shape") or tp[f"tex_{i}"].shape
+        sizes.append(list(_mip_sizes(*shape[:2], area)))
+    pixels = sum(h * w for levels in sizes for h, w in levels)
+    if device.type == "npu":
+        _check_npu_budget(device, 16 * pixels, "PBR texture atlas")
+    atlas = torch.empty((pixels, 4), dtype=torch.float32, device=device)
+    offset = 0
+    offsets = []
+    for i, levels in enumerate(sizes):
+        img = tp[f"tex_{i}"]
+        if img.shape[:2] != levels[0]:
+            raise ValueError(f"Texture {i} dimensions differ from the scene metadata")
+        if device.type == "npu":
+            _check_npu_budget(device, 64 * img.size, "PBR texture conversion")
+        x = _to_device(img.astype(np.float32), device, torch.float32).div_(255.0)
+        if x.ndim == 2:
+            x = x[..., None]
+        if x.shape[2] == 1:
+            x = x.repeat(1, 1, 3)
+        elif x.shape[2] == 2:
+            x = torch.cat((x, x[..., :1]), dim=2)
+        x = x[..., :3]
+        if metadata[i].get("srgb", True):
+            x = _srgb_to_linear(x)
+        row = []
+        for level, (h, w) in enumerate(levels):
+            if level:
+                image = x.permute(2, 0, 1)[None]
+                if image.shape[2] % 2 or image.shape[3] % 2:
+                    reduced = F.interpolate(image.cpu(), size=(h, w), mode="area").to(device)
+                else:
+                    reduced = F.avg_pool2d(image, 2)
+                x = reduced[0].permute(1, 2, 0)
+                del image, reduced
+            row.append(offset)
+            # A contiguous four-channel copy avoids strided writes to the full device atlas.
+            atlas[offset:offset + h * w].copy_(F.pad(x.reshape(-1, 3), (0, 1)))
+            offset += h * w
+        offsets.append(row)
+        del x
+    return atlas, offsets, [[h for h, _ in a] for a in sizes], [[w for _, w in a] for a in sizes]
+
+
 def _tri3_mat3(V_tri: torch.Tensor, R_T: torch.Tensor) -> torch.Tensor:
     """Vector-core ``(N, 3, 3) @ (N, 3, 3)`` avoiding Ascend Cube 16x16 FRACTAL_NZ padding."""
     return (
@@ -389,6 +479,8 @@ class DeferredPBRShader:
         *,
         shared_geometry: dict[str, torch.Tensor] | None = None,
         sparse_texture_eval: bool = True,
+        mujoco_modulate: bool = False,
+        mujoco_gouraud: bool = False,
         vendor: Path | str | None = None,
         cann_path: Path | str | None = None,
     ) -> None:
@@ -401,6 +493,7 @@ class DeferredPBRShader:
         self._acl_lib: ctypes.CDLL | None = None
         self._acl_nnopbase: ctypes.CDLL | None = None
         self._acl_workspaces: dict[int, _PbrStreamWorkspace] = {}
+        self.ascendc_batches = 0
         self._acl_runners: OrderedDict[tuple[Any, ...], _PbrAclRunner] = OrderedDict()
         self._acl_probe_done = False
         f32 = torch.float32
@@ -441,50 +534,11 @@ class DeferredPBRShader:
             self.ntex = len(tex_meta)
             self.max_levels = 1
             if self.ntex > 0:
-                bufs, loff, lh, lw, nlev, engmips = [], [], [], [], [], []
-                off = 0
-                for i, meta in enumerate(tex_meta):
-                    img = tp[f"tex_{i}"]
-                    if self.dev.type == "npu":
-                        # Include channel conversion, the sRGB intermediates and mip generation.
-                        _check_npu_budget(self.dev, 64 * img.size, "PBR texture conversion")
-                    x = _to_device(img.astype(np.float32), self.dev, f32).div_(255.0)
-                    if x.ndim == 2:
-                        x = x[..., None]
-                    if x.shape[2] == 1:
-                        x = x.repeat(1, 1, 3)
-                    elif x.shape[2] == 2:
-                        x = torch.cat((x, x[..., :1]), dim=2)
-                    x = x[..., :3]
-                    if meta.get("srgb", True):
-                        x = _srgb_to_linear(x)
-                    o, hh, ww = [], [], []
-                    while True:
-                        h_, w_ = int(x.shape[0]), int(x.shape[1])
-                        o.append(off)
-                        hh.append(h_)
-                        ww.append(w_)
-                        bufs.append(x.reshape(-1, 3))
-                        off += h_ * w_
-                        if min(h_, w_) == 1 or len(o) >= 12 or (h_ % 2) or (w_ % 2):
-                            break
-                        x = F.avg_pool2d(x.permute(2, 0, 1)[None], 2)[0].permute(1, 2, 0)
-                    nlev.append(len(o))
-                    engmips.append(max(1, int(meta.get("mips", 1) or 1)))
-                    loff.append(o)
-                    lh.append(hh)
-                    lw.append(ww)
+                self.buf4, loff, lh, lw = _texture_atlas(tp, tex_meta, self.dev, area=mujoco_gouraud)
+                nlev = [len(row) for row in loff]
+                engmips = [max(1, int(meta.get("mips", 1) or 1)) for meta in tex_meta]
                 self.max_levels = max(nlev)
                 pad_np = lambda rows: np.array([r + [r[-1]] * (self.max_levels - len(r)) for r in rows], np.int64)
-                if self.dev.type == "npu":
-                    # Concatenated RGB, padding column and final RGBA are live together.
-                    _check_npu_budget(self.dev, 32 * off, "PBR texture atlas")
-                buf3 = torch.cat(bufs, dim=0)
-                # Width=4 (16-byte aligned) texture atlas for fast NPU index_select
-                self.buf4 = torch.cat(
-                    (buf3, torch.zeros((buf3.shape[0], 1), device=self.dev, dtype=f32)), dim=1
-                ).contiguous()
-                del buf3
                 loff_a, lh_a, lw_a = pad_np(loff), pad_np(lh), pad_np(lw)
                 maxl_np = np.minimum(np.array(nlev, np.int64), np.array(engmips, np.int64))
                 maxl_col = np.repeat(maxl_np, self.max_levels)
@@ -559,7 +613,10 @@ class DeferredPBRShader:
         self.ambient = _to_device(amb_np, self.dev, f32)
         self.ambient4 = _to_device(np.array([amb_np[0], amb_np[1], amb_np[2], 0.0], np.float32), self.dev, f32)
         self.lights: list[tuple[str, torch.Tensor, torch.Tensor]] = []
-        lights_packed = np.zeros((MAX_PBR_LIGHTS, 8), dtype=np.float32)
+        if mujoco_gouraud and (self.has_r or self.has_m or self.has_n or self.has_e):
+            raise ValueError("MuJoCo Gouraud supports only albedo textures")
+        extended = mujoco_gouraud or any("mujoco_attenuation" in light for light in lj.get("lights", []))
+        lights_packed = np.zeros((MAX_PBR_LIGHTS, 24 if extended else 8), dtype=np.float32)
         self.primary_shadow_light_idx: int = -1
         self.primary_shadow_dir_world: np.ndarray | None = None
         self.primary_shadow_half_size: float = 0.0
@@ -573,6 +630,13 @@ class DeferredPBRShader:
             col_np = np.array(lg["color"][:3], np.float32)
             col = _to_device(col_np, self.dev, f32)
             idx_l = len(self.lights)
+            if mujoco_gouraud:
+                specular = np.asarray(lg["mujoco_specular"], np.float32)
+                if specular.shape != (3,) or not np.isfinite(specular).all():
+                    raise ValueError("Invalid MuJoCo light specular RGB")
+                if "Directional" not in ltype and "mujoco_attenuation" not in lg:
+                    raise ValueError("Missing MuJoCo light attenuation")
+                lights_packed[idx_l, 20:23] = specular
             if "Directional" in ltype:
                 d_raw = np.array(lg["direction_world"][:3], np.float64)
                 d_norm = float(np.linalg.norm(d_raw))
@@ -593,10 +657,13 @@ class DeferredPBRShader:
             elif "Point" in ltype or "Spot" in ltype:
                 pos_np = np.array(lg["position_world"][:3], np.float32)
                 pos = _to_device(pos_np, self.dev, f32)
-                self.lights.append(("point", col, pos))
+                local = "mujoco_attenuation" in lg
+                self.lights.append(("mujoco" if local else "point", col, pos))
                 lights_packed[idx_l, 0:3] = col_np
                 lights_packed[idx_l, 3] = 1.0
                 lights_packed[idx_l, 4:7] = pos_np
+                if local:
+                    _pack_mujoco_light(lights_packed[idx_l], lg)
         if self.primary_shadow_light_idx < 0 and first_dir_idx >= 0:
             self.primary_shadow_light_idx = first_dir_idx
             self.primary_shadow_dir_world = first_dir_vec
@@ -609,6 +676,9 @@ class DeferredPBRShader:
             | (4 if self.has_m else 0)
             | (8 if self.has_n else 0)
             | (16 if self.has_e else 0)
+            | (MUJOCO_LIGHTS if extended else 0)
+            | (MUJOCO_MODULATE if mujoco_modulate or mujoco_gouraud else 0)
+            | (MUJOCO_GOURAUD if mujoco_gouraud else 0)
         )
         self._dummy_te = torch.zeros((8,), device=self.dev, dtype=torch.int32)
         self._dummy_shadow_map = torch.zeros((8, 8), device=self.dev, dtype=f32)
@@ -619,6 +689,13 @@ class DeferredPBRShader:
         self._acl_runtime_failed = False
         self._ensure_acl_backend()
         self._tables_ready = torch.npu.current_stream(self.dev).record_event() if self.dev.type == "npu" else None
+
+    def set_headlight(self, toward_camera: np.ndarray) -> None:
+        """Keep the reference and fused headlight direction in sync for a single camera."""
+        if not self.lights or self.lights[0][0] != "dir":
+            raise ValueError("Expected a directional headlight in slot zero")
+        self.lights_tensor[0, 4:7].copy_(torch.from_numpy(np.ascontiguousarray(toward_camera, dtype=np.float32)))
+        self.lights[0] = ("dir", self.lights[0][1], self.lights_tensor[0, 4:7])
 
     def _ensure_acl_backend(self) -> bool:
         """Load compiled ``aclnnSapienBatchPbrShade`` bindings when available on NPU."""
@@ -972,7 +1049,30 @@ class DeferredPBRShader:
                 raise RuntimeError(f"SapienBatchPbrShade reported shade_err={sh_err}")
             if sm_err:
                 raise RuntimeError(f"SapienBatchPbrShade reported sample_err={sm_err}")
+        self.ascendc_batches += 1
         return rgb, depth
+
+    def _mujoco_vertices(self, world, normal, eye, base, emission, spec, shininess, weights):
+        """GL smooth shading clamps at each vertex, before interpolation and texture modulation."""
+        view = F.normalize(eye[:, None] - world, dim=-1)
+        rgb = (emission + base * self.ambient4[:3])[:, None].expand_as(world)
+        for i, (kind, _, _) in enumerate(self.lights):
+            row = self.lights_tensor[i]
+            diffuse, light = row[:3], row[4:7]
+            if kind == "dir":
+                ld, att = light, 1.0
+            else:
+                delta = light - world
+                dist = delta.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+                ld = delta / dist
+                att = _mujoco_falloff(row, ld.reshape(-1, 3), dist.reshape(-1, 1)).view(-1, 3, 1)
+            ndl = (normal * ld).sum(-1).clamp_min(0)
+            ndh = (normal * F.normalize(ld + view, dim=-1)).sum(-1).clamp(0, 1)
+            highlight = torch.where(ndl > 0, ndh.pow(128 * shininess[:, None]), 0.) * spec[:, None]
+            rgb = rgb + att * (base[:, None] * (row[16:19] + ndl[..., None] * diffuse)
+                               + highlight[..., None] * row[20:23])
+        weights = weights / weights.sum(1, keepdim=True).clamp_min(1e-12)
+        return (rgb.clamp(0, 1) * weights[..., None]).sum(1)
 
     @torch.no_grad()
     def shade_batch_tensors(
@@ -994,6 +1094,8 @@ class DeferredPBRShader:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Pure-device batched PBR shading across ``V`` equal-resolution cameras."""
         f32 = torch.float32
+        if self.feature_flags & MUJOCO_GOURAUD and shadow_map is not None:
+            raise ValueError("MuJoCo Gouraud does not support shadow maps")
         if H <= 0 or W <= 0:
             raise ValueError(f"Expected positive image dimensions, got H={H}, W={W}")
         if Twc_batch.ndim != 3 or tuple(Twc_batch.shape[1:]) != (4, 4):
@@ -1093,7 +1195,7 @@ class DeferredPBRShader:
         d01 = (e0 * e1).sum(1)
         d11 = (e1 * e1).sum(1)
         den = d00 * d11 - d01 * d01
-        good = den.abs() > 1e-12
+        good = den.abs() > (1e-30 if self.feature_flags & MUJOCO_GOURAUD else 1e-12)
         ones = torch.ones_like(den)
         inv_dens = 1.0 / torch.where(good, den, ones)
 
@@ -1111,6 +1213,10 @@ class DeferredPBRShader:
         third = torch.full_like(den, 1.0 / 3.0)
         c1 = torch.where(good, w1.clamp(0.0, 1.0), third)
         c2 = torch.where(good, w2.clamp(0.0, 1.0), third)
+        if self.feature_flags & MUJOCO_GOURAUD:
+            # Clamping a negative first weight alone shifts even a constant UV.
+            scale = (c1 + c2).clamp_min(1.0)
+            c1, c2 = c1 / scale, c2 / scale
         c0 = torch.where(good, (1.0 - c1 - c2).clamp(0.0, 1.0), third)
 
         # ONE 32-byte-aligned gather for ALL 24 float material/UV/normal attributes!
@@ -1247,6 +1353,15 @@ class DeferredPBRShader:
                     emis = torch.where(has_e[:, None], self._bilin_flat(self.mip_meta0, tee.clamp(min=0), uv), emis)
 
         Rw = R_obj.index_select(0, o)  # (N, 3, 3)
+        if self.feature_flags & MUJOCO_GOURAUD:
+            world = torch.bmm(V_tri, Rw.transpose(1, 2)) + t_obj.index_select(0, o)[:, None]
+            normals = F.normalize(torch.bmm(cn, Rw.transpose(1, 2)), dim=-1)
+            eye = cam_p[:, None].expand(-1, hw, -1).reshape(-1, 3)
+            col = self._mujoco_vertices(world, normals, eye, base, emis, spec, rough, torch.stack((c0, c1, c2), 1))
+            if self.has_b:
+                col = col * torch.where(has_b[:, None], alb, 1.)
+            lit = (col * 255 * hit[:, None]).add(.5).clamp(0, 255).to(torch.uint8)
+            return lit.view(num_views, H, W, 3), torch.where(hit, zbuf, 0.).view(num_views, H, W)
         nl = c0[:, None] * cn[:, 0] + c1[:, None] * cn[:, 1] + c2[:, None] * cn[:, 2]
         nw = F.normalize(_mat3_vec3(Rw, nl), dim=1)
 
@@ -1309,6 +1424,12 @@ class DeferredPBRShader:
         Xw = Xw_v.reshape(n_pix, 3)
         nw = torch.where(((nw * Vd).sum(1) < 0)[:, None], -nw, nw)
 
+        # MuJoCo clamps the lit material before GL_MODULATE, including the specular term.
+        texel = None
+        if self.feature_flags & MUJOCO_MODULATE:
+            if self.has_b:
+                texel = torch.where(has_b[:, None], alb, torch.ones_like(alb))
+            alb = base
         dA = alb * (1.0 - metal)[:, None]
         F0 = (0.08 * spec * (1.0 - metal))[:, None] + alb * metal[:, None]
         NoV = (nw * Vd).sum(1).clamp(1e-6, 1.0)
@@ -1338,7 +1459,12 @@ class DeferredPBRShader:
                 lvec = lp.unsqueeze(0) - Xw
                 dd = lvec.norm(dim=1, keepdim=True).clamp(min=1e-4)
                 ld = lvec / dd
-                att = 1.0 / (dd * dd)
+                if kind == "mujoco":
+                    row = self.lights_tensor[li]
+                    att = _mujoco_falloff(row, ld, dd)
+                    dif = dif + alb * row[16:19] * att
+                else:
+                    att = 1.0 / (dd * dd)
             if shadow_vis is not None and li == shadow_idx:
                 att = att * shadow_vis
             Hh = F.normalize(ld + Vd, dim=1)
@@ -1353,7 +1479,13 @@ class DeferredPBRShader:
             spc = spc + Fr * (a2 / nom * NoL)[:, None] * e_row * att
 
         col = emis + dif + spc + self.ambient.unsqueeze(0) * alb
-        lit = ((col.clamp(0.0, 1.0) ** (1.0 / 2.2)) * 255.0 * hit[:, None]).add(0.5).clamp(0.0, 255.0).to(torch.uint8)
+        col = col.clamp(0.0, 1.0)
+        if self.feature_flags & MUJOCO_MODULATE:
+            if texel is not None:
+                col = col * texel
+        else:
+            col = col ** (1.0 / 2.2)
+        lit = (col * 255.0 * hit[:, None]).add(0.5).clamp(0.0, 255.0).to(torch.uint8)
         depth = torch.where(hit, zbuf, torch.zeros_like(zbuf))
         return lit.view(num_views, H, W, 3), depth.view(num_views, H, W)
 

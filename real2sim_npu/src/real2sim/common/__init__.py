@@ -1,0 +1,48 @@
+"""Shared internal utilities for Real2Sim v2.6."""
+from __future__ import annotations
+
+from .vlm_transport import (
+    DEFAULT_VLM_MAX_TOKENS,
+    DEFAULT_VLM_MODEL,
+    DEFAULT_VLM_THINKING_MAX_TOKENS,
+    DEFAULT_VLM_THINKING_TIMEOUT_S,
+    MAX_VLM_RESPONSE_BYTES,
+    MAX_VLM_TOKEN_BYTES,
+    RETRY_VLM_THINKING_MAX_TOKENS,
+    VLM_THINKING_ENV_VAR,
+    build_thinking_retry_payload,
+    build_vlm_chat_payload,
+    close_fd_safely,
+    connect_pinned_unix_socket,
+    extract_vlm_chat_content,
+    is_single_owner_upg,
+    open_verified_parent_dirfd,
+    open_verified_unix_socket_endpoint,
+    read_verified_token_file,
+    resolve_vlm_thinking_mode,
+    validate_unix_socket_security,
+    verify_trusted_ancestors,
+)
+
+__all__ = [
+    "DEFAULT_VLM_MODEL",
+    "DEFAULT_VLM_MAX_TOKENS",
+    "DEFAULT_VLM_THINKING_MAX_TOKENS",
+    "RETRY_VLM_THINKING_MAX_TOKENS",
+    "DEFAULT_VLM_THINKING_TIMEOUT_S",
+    "MAX_VLM_TOKEN_BYTES",
+    "MAX_VLM_RESPONSE_BYTES",
+    "VLM_THINKING_ENV_VAR",
+    "close_fd_safely",
+    "is_single_owner_upg",
+    "open_verified_parent_dirfd",
+    "verify_trusted_ancestors",
+    "open_verified_unix_socket_endpoint",
+    "validate_unix_socket_security",
+    "connect_pinned_unix_socket",
+    "read_verified_token_file",
+    "resolve_vlm_thinking_mode",
+    "build_vlm_chat_payload",
+    "extract_vlm_chat_content",
+    "build_thinking_retry_payload",
+]

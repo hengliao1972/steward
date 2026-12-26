@@ -20,6 +20,7 @@ import mujoco
 
 from steward.glrender import close_renderer, encode_image, free_camera
 from steward.viewloop import ViewSettings
+from steward.world.rendering import world_renderer
 if _assembly_enabled():
     from steward.world.sim import HIDDEN_GROUP, WorldSim, shown_fingers
 else:
@@ -99,6 +100,7 @@ class WorldViewRenderer:
                             other = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, sim.model.geom(gid).name)
                             if other >= 0:
                                 model.geom_group[other] = HIDDEN_GROUP
+            template = sim.template
             walls = sim.cutaway_wall_bodies(settings.camera)
             fingers = sim.finger_display() if _assembly_enabled() else []
             if fingers and appearance != sim.appearance:
@@ -111,7 +113,7 @@ class WorldViewRenderer:
             t = sim.time
         key = (settings.width, settings.height)
         if key not in view.renderers:
-            view.renderers[key] = mujoco.Renderer(model, settings.height, settings.width)
+            view.renderers[key] = world_renderer(model, settings.height, settings.width, scene=template)
         renderer = view.renderers[key]
         saved = {gid: int(model.geom_group[gid]) for gid, body in enumerate(model.geom_bodyid) if body in walls}
         try:
@@ -119,11 +121,12 @@ class WorldViewRenderer:
                 model.geom_group[gid] = HIDDEN_GROUP
             with shown_fingers(model, data, fingers) if _assembly_enabled() else nullcontext():
                 renderer.update_scene(data, camera=free_camera(settings.camera))
-            renderer.scene.flags[int(mujoco.mjtRndFlag.mjRND_SHADOW)] = view.shadows
+                renderer.scene.flags[int(mujoco.mjtRndFlag.mjRND_SHADOW)] = view.shadows
+                pixels = renderer.render()
         finally:
             for gid, group in saved.items():
                 model.geom_group[gid] = group
-        return encode_image(renderer.render(), "jpeg"), "image/jpeg", {"t": round(t, 3), "appearance": appearance}
+        return encode_image(pixels, "jpeg"), "image/jpeg", {"t": round(t, 3), "appearance": appearance}
 
     def close(self) -> None:
         for view in self._models.values():

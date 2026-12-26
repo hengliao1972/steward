@@ -1,5 +1,7 @@
 # Steward benchmark 适配层
 
+> 主流开源具身模型公开参考成绩见：[BASELINES.md](BASELINES.md)（交互版单文件网页：[baselines.html](baselines.html)）。
+
 [English](README.md) | 中文
 
 这是一个新增的可选目录，组织方式与 `steward/npu`、`steward/rsi` 相同。里面是 robot port 适配层，让 Steward 可以驱动公开的操作类 benchmark：
@@ -16,6 +18,7 @@
 | ManiSkill2 0.5 | Franka Panda | SAPIEN 2 | [`robot_ports/`](robot_ports/) |
 | ManiSkill3 | Franka Panda | SAPIEN 3 | [`robot_ports/`](robot_ports/) |
 | MetaWorld v3 | Sawyer（mocap 驱动的手） | MuJoCo | [`robot_ports/`](robot_ports/) |
+| RoboDojo | 双臂 ARX X5 | MuJoCo CPU 开发场景和实验性 Isaac Sim 适配器 | [运行说明](robot_ports/robodojo/README.zh.md) |
 | RoboTwin 2.0 | ALOHA AgileX（双臂 Piper） | SAPIEN 3 | [`robot_ports/`](robot_ports/) |
 | ALOHA（gym-aloha） | ViperX 300s（双臂，仅 port） | MuJoCo（dm_control） | [`robot_ports/`](robot_ports/) |
 | MolmoSpaces | Franka FR3 | MuJoCo | [`robot_ports/`](robot_ports/) |

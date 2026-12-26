@@ -1,0 +1,95 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "steward-real2sim"
+version = "6.0.0"
+description = "Unified End-to-End Multi-Embodiment Real2Sim Framework (Stage 1-6: Video->3D MJCF, Visual Self-Refine, Conveyor/Dex1/Lighting, Task Grounding, Per-Embodiment IK + Astra Teacher, Isolated Physics Verify & 3-View Render)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mujoco>=4.0.0",
+    "numpy>=1.24",
+    "scipy>=1.11",
+    "opencv-python-headless>=4.8",
+    "Pillow>=10.0",
+    "trimesh>=4.0",
+]
+
+[project.optional-dependencies]
+services = [
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "httpx>=0.27",
+    "requests>=2.31",
+    "pydantic>=2.0",
+    "python-multipart>=0.0.9",
+]
+stage1 = [
+    "steward>=0.0.1",
+    "coacd>=1.0",
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "httpx>=0.27",
+    "requests>=2.31",
+    "pydantic>=2.0",
+    "python-multipart>=0.0.9",
+    "PyYAML>=6.0",
+    "scikit-image>=0.22",
+    "imageio-ffmpeg>=0.5",
+]
+all = [
+    "steward>=0.0.1",
+    "coacd>=1.0",
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "httpx>=0.27",
+    "requests>=2.31",
+    "pydantic>=2.0",
+    "python-multipart>=0.0.9",
+    "PyYAML>=6.0",
+    "scikit-image>=0.22",
+    "imageio-ffmpeg>=0.5",
+]
+
+[project.scripts]
+real2sim = "real2sim.cli:main"
+
+[tool.setuptools]
+include-package-data = true
+packages = [
+    "real2sim",
+    "real2sim.common",
+    "real2sim.control",
+    "real2sim.control.embodiment_ik",
+    "real2sim.eval",
+    "real2sim.perception",
+    "real2sim.pipeline",
+    "real2sim.rsi",
+    "real2sim.scene",
+    "real2sim._services",
+    "real2sim._services.steward_npu",
+    "real2sim._services.steward_npu.perception",
+    "real2sim._stage1_builder",
+    "real2sim._stage1_builder.backend",
+    "real2sim._stage1_builder.robots",
+]
+
+[tool.setuptools.package-dir]
+"" = "src"
+"real2sim._services" = "services"
+"real2sim._stage1_builder" = "stage1_builder"
+
+[tool.setuptools.package-data]
+"real2sim._services" = ["*.sh", "*.json", "*.txt", "*.md", "dependencies/*", "steward_npu/LICENSE"]
+"real2sim._stage1_builder" = [
+    "*.sh",
+    "*.txt",
+    "*.in",
+    "*.sha256",
+    "*.md",
+    "robots/*.sha256",
+    "robots/*.md",
+    "dsh/**/*",
+]

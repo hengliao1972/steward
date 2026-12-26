@@ -1,8 +1,17 @@
 # 白模渲染 AscendC 工程
 
-`project` 是可直接用 CANN 编译的 910B3 AscendC 工程，包含 `op_host`、`op_kernel`、CMake、构建脚本和 `manifests` 下的 21 份算子参数清单。`ascriptor_export.json` 记录生成它的 DSL 源码哈希、Ascriptor 版本、目标芯片和编译选项。
+`project` 包含 21 个 Ascriptor 算子的参数清单和一份手写的 `SapienBatchPbrShade` 算子，共 22 个算子。工程的 910B 基准清单 `ascriptor_export.json` 记录编译器、源文件、目标芯片和工程文件哈希。手写 PBR 源码以这里的 `op_host` 和 `op_kernel` 为准。
 
-`build.py` 在输出目录内编译这份工程，日志写入 `build.log`，vendor 安装到 `custom_op/vendors/customize`。[DSL 导出说明](../ascrip_kernels/README.md)记录工程的更新方法。
+[重建和完整导出](../ascrip_kernels/README.md)说明如何校验固定快照和更新源码。`build.py` 自动重建并核对基础工程，在独立目录中选择芯片、恢复脚本执行权限、编译和安装。下面的命令在 `src_tree` 下运行，要求已加载 CANN 环境。910C 将 `ascend910b` 换成 `ascend910_93`。
+
+```bash
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export CMAKE_BUILD_PARALLEL_LEVEL=4
+build=$(mktemp -d)
+python3.11 -m proxy2real_render.custom_op.build --compute-unit ascend910b --output "$build"
+```
+
+构建日志在 `$build/build.log`，安装目录为 `$build/custom_op/vendors/customize`。安装后检查算子库和每个算子的设备目标文件。比较同一个目标芯片两次构建的 `$build/build_record.json`，其中包含原始清单的 SHA-256、实际芯片、可用的 CANN 编译器版本和设备目标文件哈希。记录不覆盖主机动态库或安装包，后者可能含构建路径或时间戳。
 
 | 阶段 | ACLNN 算子 |
 |---|---|
@@ -17,6 +26,7 @@
 | ⑦–⑨ SAPIEN T2 着色、LOD 与采样融合 | `SapienBatchShade` |
 | ⑦–⑨ RoboTwin RTfast 着色、LOD、采样与 2×2 平均 | `RoboTwinBatchShade` |
 | ⑦–⑨ CALVIN T2 远裁剪、着色、LOD 与采样融合 | `CalvinBatchShade` |
+| T4 融合着色 | `SapienBatchPbrShade` |
 | 状态归约 | `RobocasaBatchCollectFrameStatus` |
 
 `batch.py` 的 `DeviceBatchFrame` 管理各视图的设备缓冲。`aclnn.py` 加载 vendor，并把张量、ACL 描述符和工作区保留到 stream 同步。场景几何、位姿和材质常量共用，中间结果按视图分区。一个批次在同一条 NPU stream 上异步提交，③和④共用扫描算子。MODE1 提交 17 次，SAPIEN T2、RoboTwin RTfast 和 CALVIN T2 各提交 16 次。一个批次内的 ACLNN 调用共用工作区。容量和索引检查在批末读取一次，容量不足时按各视图需求的最大值扩容并重跑。

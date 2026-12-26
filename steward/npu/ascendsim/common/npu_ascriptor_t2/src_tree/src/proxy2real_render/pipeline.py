@@ -15,7 +15,7 @@ from .loaders.sapien import Episode as SapienEpisode
 from .scene import Frame
 from .ascrip_kernels.layout import BATCH_MAX_VIEWS
 from .custom_op.aclnn import _StreamWorkspace
-from .custom_op.batch import DeviceBatchFrame
+from .custom_op.batch import DeviceBatchFrame, ProjectionOverflow
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +51,9 @@ class DeviceImage:
 
 
 class Renderer:
-    def __init__(self, episode, vendor, *, geometry_only: bool = False):
+    def __init__(self, episode, vendor, *, geometry_only: bool = False, gl8: bool = False):
+        self.gl8 = gl8
+        self.projection_retries = 0
         self._lock = threading.RLock()
         self._hbm_budget = getattr(episode, "hbm_budget_bytes", None)
         if self._hbm_budget is None:
@@ -84,7 +86,7 @@ class Renderer:
             self.scene, self.near = prepare_calvin_scene(episode, self.device)
             light_dtype = np.float32
         else:
-            self.scene, self.near = prepare_scene(episode, self.device)
+            self.scene, self.near = prepare_scene(episode, self.device, geometry_only=geometry_only)
             light_dtype = np.float64
         light = np.array([-0.3, -0.6, -0.74], dtype=light_dtype)
         light /= np.linalg.norm(light)
@@ -131,6 +133,7 @@ class Renderer:
         estimated = DeviceBatchFrame.estimate_bytes(
             self.scene, len(views.cameras), views.width, views.height, capacities,
             skip_color=skip_color, camera_offsets=views.camera_offsets is not None,
+            small_groups=bool(self.projection_retries),
         )
         inputs = (
             views.poses, views.world_from_camera, views.intrinsics, views.rays,
@@ -242,7 +245,7 @@ class Renderer:
                 len(views.cameras), len(views.poses), views.width, views.height,
                 self.slot_capacity, self.entry_capacity, self.packet_capacity,
                 views.cull_exempt_views, views.camera_offsets is not None,
-                views.far_planes is not None, bool(skip_color),
+                views.far_planes is not None, bool(skip_color), self.projection_retries,
             )
             batch = self._shadow_batch if shadow else self._batch
             batch_key = self._shadow_batch_key if shadow else self._batch_key
@@ -262,12 +265,21 @@ class Renderer:
                     cann_path=self.cann_path, vendor=self.vendor, workspace=self._workspace,
                     cull_exempt_views=views.cull_exempt_views, camera_offsets=views.camera_offsets,
                     far_planes=views.far_planes, entity_rgb=views.entity_rgb, skip_color=skip_color,
+                    gl8=self.gl8, small_groups=bool(self.projection_retries),
                 )
                 if shadow:
                     self._shadow_batch, self._shadow_batch_key = batch, pool_key
                 else:
                     self._batch, self._batch_key = batch, pool_key
-            states = batch.launch()
+            try:
+                states = batch.launch()
+            except ProjectionOverflow:
+                if not self.gl8 or self.projection_retries:
+                    raise
+                batch = None
+                self._close_batch(shadow=shadow)
+                self.projection_retries += 1
+                continue
             if self._resize_raster(max(s.slots for s in states), max(s.entries for s in states),
                                    max(s.packets for s in states)):
                 batch = None

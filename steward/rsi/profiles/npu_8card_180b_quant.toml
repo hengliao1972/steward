@@ -43,21 +43,19 @@ env = { STEWARD_NPU_TEX_MEMORY_FRACTION = "0.25", OMP_NUM_THREADS = "4" }
 [task]
 backend = "benchmark"
 name = "multi-bench-180b"
-renderer = "tex_lit"
+renderer = "auto"
 seeds = [0, 1, 2, 3, 4]
 
 [[benchmark.jobs]]
 benchmark = "vlabench"
 task = "select_toy"
 seeds = [0, 1, 2, 3, 4]
-renderer = "tex_lit"
 command = "{python} /path/to/your_episode_driver.py --bench {benchmark} --task {task} --seed {seed} --out {out} --port {port}"
 
 [[benchmark.jobs]]
 benchmark = "calvin"
 task = "task_D_D"
 seeds = [0, 1, 2, 3, 4]
-renderer = "tex_lit"
 command = "{python} /path/to/your_episode_driver.py --bench {benchmark} --task {task} --seed {seed} --out {out} --port {port}"
 
 [gate]

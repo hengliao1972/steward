@@ -177,6 +177,7 @@ def test_spatial_context_ranks_stacked_drawers():
 
 @pytest.mark.parametrize("fast_label", ["box", "cookie box"])
 def test_vlm_focus_checks_specific_landmark_labels(monkeypatch, fast_label):
+    monkeypatch.setenv("STEWARD_VLM_REASONING_EFFORT", "none")
     rt = _make_runtime()
     target = _add_obj(rt, "package", "box", (0.5, 0.0, 0.8), affordances=("support-surface",))
     counter = _add_obj(rt, "counter", "counter", (0.5, 0.0, 0.65), affordances=("support-surface",))
@@ -245,6 +246,7 @@ def test_spatial_context_elevated_peers_and_enclosure_interiors(enclosure_catego
 
 @pytest.mark.parametrize("corroborates", [True, False])
 def test_vlm_effort_preserves_specific_sam_evidence(monkeypatch, corroborates):
+    monkeypatch.setenv("STEWARD_VLM_REASONING_EFFORT", "none")
     rt = _make_runtime()
     prompt = "tomato sauce"
     leader = _add_obj(rt, "e:leader", "tomato_sauce", (0.5, -0.1, 0.8))
@@ -288,6 +290,7 @@ def test_vlm_effort_preserves_specific_sam_evidence(monkeypatch, corroborates):
 
 
 def test_candidates_targeted_rescan_and_direct_focused_vlm(monkeypatch):
+    monkeypatch.setenv("STEWARD_VLM_REASONING_EFFORT", "none")
     rt = _make_runtime()
     a = _add_obj(rt, "e:a", "bottle", (0.5, -0.08, 0.8))
     b = _add_obj(rt, "e:b", "ketchup", (0.5, 0.08, 0.8))

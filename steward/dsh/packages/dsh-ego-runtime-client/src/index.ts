@@ -8,6 +8,7 @@ import z from '@deepseek-ai/schemastery'
 import { EgoError, EgoService } from '@steward/dsh-ego'
 import type { Annotation, Forgetting, Candidate, CandidateQuery, EgoQuery, FailureReport, Reflection, EgoSkill, FaceMatchResult, InspectResult, JsonObject, PredictionReceipt, ProblemReport, SkillJob, RecordingId } from '@steward/dsh-ego'
 import { saveCameraCapture } from './camera-capture.ts'
+import { parseLocation } from './location.ts'
 import { parseCameraCalibration, parseGripperPose } from './sensor-packet.ts'
 import { baseUrl, HttpJsonError, requestJson } from '@steward/http-json'
 
@@ -17,6 +18,8 @@ export interface Config {
   endpoint: string
   /** Deadline for ordinary requests in milliseconds. */
   timeoutMs: number
+  /** Deadline for a complete visual localization and mask review in milliseconds. */
+  locateTimeoutMs: number
   /** Directory for saved camera evidence relative to the robot workspace. */
   cameraCaptureDir: string
   /** Maximum decoded JPEG bytes in one camera snapshot. */
@@ -30,12 +33,14 @@ export class EgoRuntimeClient extends EgoService {
   static Config = z.object({
     endpoint: z.string().default('http://127.0.0.1:7420'),
     timeoutMs: z.number().min(100).default(15_000),
+    locateTimeoutMs: z.number().min(100).max(65_000).default(65_000),
     cameraCaptureDir: z.string().default('var/camera-captures'),
     cameraMaxBytes: z.number().min(1).default(16 * 1024 * 1024),
     owner: z.string(),
   })
 
   private base: string
+  private pointSegmentation = false
   private pythonAvailable = false
   private runtimePlugins = false
   private profileRequest?: Promise<'off' | 'toy'>
@@ -62,6 +67,7 @@ export class EgoRuntimeClient extends EgoService {
       console.error('STEWARD_HARNESS_PROFILE ' + JSON.stringify({ environment, runtime: profile, selected: profile }))
     }
     this.profile = profile
+    this.pointSegmentation = response.pointSegmentation === true
     return profile
   }
 
@@ -77,6 +83,17 @@ export class EgoRuntimeClient extends EgoService {
 
   summary(signal?: AbortSignal): Promise<JsonObject> {
     return this.call('GET', '/ego/summary', undefined, signal)
+  }
+
+  override supportsPointSegmentation(): boolean {
+    return this.pointSegmentation
+  }
+
+  async locate(target: string, camera?: string, signal?: AbortSignal): Promise<JsonObject> {
+    if (!this.pointSegmentation) throw new EgoError('Point segmentation is unavailable on this runtime')
+    const result = await this.call<unknown>('POST', '/ego/perception/locate', { target, camera },
+      signal, this.config.locateTimeoutMs)
+    return parseLocation(result, target, camera, this.profile)
   }
 
   override async bindBody(signal?: AbortSignal): Promise<JsonObject> {

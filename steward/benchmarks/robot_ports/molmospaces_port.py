@@ -677,6 +677,8 @@ class MolmoSpacesPort(lb.LiberoPort):
             "pos": pos.tolist(),
             "mat": mat_mj.tolist(),
             "fovy": float(c.fov),
+            # The port overrides both eye poses *after* updating the default free camera's light.
+            "free_camera_headlight": True,
         }
 
     # ---- robot-side state -------------------------------------------------------------------------------------
@@ -1524,4 +1526,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from renderer_factory import configure_port
+
+    configure_port("molmospaces")
     main()

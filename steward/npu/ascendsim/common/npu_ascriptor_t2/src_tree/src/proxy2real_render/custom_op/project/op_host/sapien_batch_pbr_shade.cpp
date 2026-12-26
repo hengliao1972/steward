@@ -56,7 +56,8 @@ static ge::graphStatus TilingFunc(gert::TilingContext* context)
         pixel_pitch < pixels || blocks < (pixels + 63) / 64 || rgb_pitch < 3 * pixels ||
         vertex_count < 0 || triangle_count < 0 || entity_count < 0 || ntex < 0 ||
         max_levels < 1 || ntex * max_levels > INT32_MAX || atlas_texels < 0 ||
-        atlas_texels > INT64_MAX / 16 || num_lights < 0 || feature_flags < 0 || feature_flags > 31 ||
+        atlas_texels > INT64_MAX / 16 || num_lights < 0 || feature_flags < 0 || feature_flags > 255 ||
+        ((feature_flags & 128) && ((feature_flags & 254) != 224 || shadow_size != 0)) ||
         shadow_size < 0 || shadow_size > INT32_MAX / 4 || shadow_light_idx < -1 ||
         views * blocks > INT64_MAX / 32) {
         return ge::GRAPH_FAILED;
@@ -68,7 +69,7 @@ static ge::graphStatus TilingFunc(gert::TilingContext* context)
         views * pixel_pitch, views * pixel_pitch, vertex_count * 4,
         triangle_count * 24, triangle_count * 8, (feature_flags & 16) ? triangle_count : 0,
         atlas_texels * 4, ntex * max_levels * 4, entity_count * 16,
-        views * 16, views * 8, active_lights * 8, 4,
+        views * 16, views * 8, active_lights * ((feature_flags & 32) ? 24 : 8), 4,
         shadows ? shadow_size * shadow_size : 0, shadows ? 16 : 0,
     };
     for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {

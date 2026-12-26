@@ -10,6 +10,7 @@ import dataclasses
 import json
 import math
 import os
+import runpy
 import shlex
 import shutil
 import signal
@@ -21,10 +22,15 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .bench_score import INFRA_END_REASONS
-from .openai_bridge import install_harness_model_patch
+from .openai_bridge import (CONTROLLER_KEY_ENV, PROXY_PLACEHOLDER_KEY, BridgeConfig, OpenAIBridgeServer,
+                            harness_model_patch, install_harness_model_patch)
 from .runner import copy_harness, masked_env
 
 INSTRUCTION_MARKER = "操作员任务："
+DEFAULT_VLM_BASE_URL = "https://api.deepseek.com/v1"
+CONTROLLER_BASE_URL_ENV = "STEWARD_RSI_CONTROLLER_BASE_URL"
+_PLACEHOLDER_KEYS = frozenset({"", "EMPTY", "empty", "none", "None", PROXY_PLACEHOLDER_KEY})
+_OVERRIDABLE_PORT_FLAGS = frozenset({"--split", "--track"})
 
 # Episode end reasons. Infra reasons invalidate the episode (never scored as a policy failure)
 # and make the driver exit nonzero; cancellation exits 130.
@@ -208,6 +214,9 @@ class DriverConfig:
     startup_timeout_s: float = 240.0
     stop_on_success: bool = True
     model_patch: Path | None = None
+    baseline_params: dict[str, str] | None = None
+    robotwin_seed: int | None = None
+    t4_fd: int | None = None
 
     def __post_init__(self) -> None:
         if not all(math.isfinite(t) and t > 0 for t in (self.wall_s, self.startup_timeout_s)):
@@ -229,6 +238,28 @@ def resolve_repo_root(explicit: str | Path | None = None) -> Path:
         if (parent / "steward" / "benchmarks").is_dir():
             return parent
     return Path.cwd().resolve()
+
+
+def _merge_port_args(default_args: list[str], extra_args: list[str]) -> list[str]:
+    """Append ``extra_args`` while replacing any overridable default flag (e.g. ``--split``)."""
+    overridden: set[str] = set()
+    for arg in extra_args:
+        flag = arg.split("=", 1)[0]
+        if flag in _OVERRIDABLE_PORT_FLAGS:
+            overridden.add(flag)
+    if not overridden:
+        return [*default_args, *extra_args]
+    filtered: list[str] = []
+    i = 0
+    while i < len(default_args):
+        token = default_args[i]
+        flag = token.split("=", 1)[0]
+        if flag in overridden:
+            i += 1 if "=" in token else 2
+            continue
+        filtered.append(token)
+        i += 1
+    return [*filtered, *extra_args]
 
 
 def build_port_command(cfg: DriverConfig) -> tuple[list[str], Path, dict[str, str], str]:
@@ -262,7 +293,9 @@ def build_port_command(cfg: DriverConfig) -> tuple[list[str], Path, dict[str, st
         split_args = [spec.split_task_flag, task_tail]
     suite_body = dict(spec.suite_bodies).get(str(fmt["task"]), spec.default_body)
     body = cfg.body_override or suite_body
-    argv = [port_py, str(script_path), *[a.format(**fmt) for a in spec.args], *split_args, *cfg.extra_port_args]
+    base_args = [a.format(**fmt) for a in spec.args]
+    merged_args = _merge_port_args(base_args, [*split_args, *cfg.extra_port_args])
+    argv = [port_py, str(script_path), *merged_args]
     cwd = cfg.repo_root / spec.cwd_rel
     extra_env = dict(cfg.port_env)
     if spec.profile_yaml:
@@ -294,12 +327,23 @@ def build_ego_command(cfg: DriverConfig, *, body: str, robot_url: str, ego_port:
     return cmd
 
 
-def ego_runtime_patch(ego_url: str, owner: str = "operator") -> str:
+def ego_runtime_patch(ego_url: str, owner: str = "operator", timeout_ms: int | None = None) -> str:
+    if timeout_ms is None:
+        raw_t = os.environ.get("STEWARD_EGO_CLIENT_TIMEOUT_MS", "").strip()
+        if raw_t:
+            try:
+                parsed = int(raw_t)
+                if parsed >= 1000:
+                    timeout_ms = parsed
+            except ValueError:
+                pass
+    extra = f"    timeoutMs: {int(timeout_ms)}\n" if timeout_ms is not None else ""
     return (
         "- id: steward-ego-runtime\n"
         "  config:\n"
         f"    endpoint: {json.dumps(ego_url)}\n"
         f"    owner: {owner}\n"
+        f"{extra}"
     )
 
 
@@ -530,12 +574,48 @@ class _ManagedGroup:
                 self.anchor.wait()
 
 
+def _real_key(value: str | None) -> str:
+    v = (value or "").strip()
+    return "" if v in _PLACEHOLDER_KEYS else v
+
+
+def resolve_vlm_env(env: dict[str, str]) -> dict[str, str]:
+    """Ensure ``VlmGrounder`` receives a real API key and upstream base URL (in place).
+
+    - ``STEWARD_VLM_API_KEY``: kept when it is a real key; otherwise the first real key of
+      ``DEEPSEEK_API_KEY`` / ``OPENAI_API_KEY`` (the RSI proxy placeholder and ``EMPTY`` never count).
+    - ``STEWARD_VLM_BASE_URL``: kept when set; otherwise, when a key is available, the real
+      controller upstream (``STEWARD_RSI_CONTROLLER_BASE_URL``), a non-proxy ``OPENAI_BASE_URL``,
+      or ``https://api.deepseek.com/v1``.
+    """
+    key = _real_key(env.get("STEWARD_VLM_API_KEY"))
+    if not key:
+        for name in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY"):
+            key = _real_key(env.get(name))
+            if key:
+                break
+    if key:
+        env["STEWARD_VLM_API_KEY"] = key
+    else:
+        env.pop("STEWARD_VLM_API_KEY", None)
+    if not (env.get("STEWARD_VLM_BASE_URL") or "").strip() and key:
+        base = (env.get(CONTROLLER_BASE_URL_ENV) or "").strip()
+        if not base:
+            openai_base = (env.get("OPENAI_BASE_URL") or "").strip()
+            bridge = (env.get("STEWARD_RSI_BRIDGE_URL") or "").strip()
+            if openai_base and openai_base != bridge:
+                base = openai_base
+        env["STEWARD_VLM_BASE_URL"] = base or DEFAULT_VLM_BASE_URL
+    return env
+
+
 def _base_child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = dict(os.environ)
     env.setdefault("PYTHONHASHSEED", "0")
     if extra:
         env.update(extra)
-    return env
+    env.setdefault("STEWARD_EGO_HTTP_BUDGET_S", "11.5")
+    return resolve_vlm_env(env)
 
 
 def dry_run_plan(cfg: DriverConfig) -> dict[str, Any]:
@@ -586,6 +666,13 @@ def _write_json_atomic(path: Path, obj: dict[str, Any]) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
+
+
+def _unlink_quiet(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def _install_stop_handlers() -> tuple[Callable[[], bool], Callable[[], None]]:
@@ -639,6 +726,8 @@ def _run_steward_up_episode(cfg: DriverConfig) -> int:
     report_path = cfg.out_dir / "steward_report.json"
     stop_flag = report_path.with_name("stop")
     eval_path = cfg.out_dir / "eval.json"
+    for stale in (stop_flag, report_path, eval_path):
+        _unlink_quiet(stale)
 
     stop_requested, restore_signals = _install_stop_handlers()
     up_group: _ManagedGroup | None = None
@@ -650,6 +739,7 @@ def _run_steward_up_episode(cfg: DriverConfig) -> int:
         up_argv = build_steward_up_command(cfg, dsh_home=dsh_home, report_path=report_path)
         env = _base_child_env(cfg.port_env)
         env["STEWARD_EGO_ENGINE"] = cfg.ego_engine
+        env["STEWARD_RENDER_FAILURE_FILE"] = str(cfg.out_dir.resolve() / "renderer-failure.txt")
         env.setdefault("PYTHONIOENCODING", "utf-8")
         src_dir = str(cfg.repo_root / "steward" / "src")
         env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_dir
@@ -707,11 +797,19 @@ def _run_steward_up_episode(cfg: DriverConfig) -> int:
         end_reason = END_AGENT_DONE
     infra = end_reason in INFRA_END_REASONS
 
+    requested = cfg.port_env.get("STEWARD_BENCH_RENDERER", os.getenv("STEWARD_BENCH_RENDERER", "auto"))
+    effective = cfg.port_env.get("STEWARD_RENDER_BACKEND") or os.getenv("STEWARD_RENDER_BACKEND") or requested
+    if effective == "auto":
+        effective = "t4" if cfg.port_env.get("NPU_DEVICE", os.getenv("NPU_DEVICE", "")).isdecimal() else "native"
+    if effective == "mujoco":
+        effective = "native"
+    failure = cfg.out_dir / "renderer-failure.txt"
     eval_obj: dict[str, Any] = {
         "benchmark": cfg.bench,
         "task": cfg.task,
         "seed": cfg.seed,
-        "renderer": os.environ.get("STEWARD_BENCH_RENDERER", "native"),
+        "renderer_requested": requested,
+        "renderer": "mixed" if failure.exists() else effective,
         "status": status,
         "goal_satisfied": goal.get("satisfied"),
         "goal_total": goal.get("total"),
@@ -725,7 +823,7 @@ def _run_steward_up_episode(cfg: DriverConfig) -> int:
     else:
         success = status == "passed" and not worker_rc and stop_reason is None
         eval_obj["success"] = success
-        eval_obj["official_comparable"] = True
+        eval_obj["official_comparable"] = eval_obj["renderer"] in ("native", "cpu")
         if not success:
             eval_obj["failure_reason"] = status
     _write_json_atomic(eval_path, eval_obj)
@@ -782,6 +880,51 @@ def run_episode(cfg: DriverConfig) -> int:
     return _run_port_episode(cfg)
 
 
+def _episode_memory(cfg: DriverConfig, instruction: str, env: dict[str, str]) -> tuple[str, int | None, tuple[str, ...]]:
+    """Retrieve after port initialization unless an enclosing RSI run already owns injection."""
+    from types import SimpleNamespace
+
+    from .bench_runner import BenchmarkEpisodePlan, prepare_world_icl
+    from .config import BUNDLED_LIBRARY, WorldIclConfig
+    from .world_icl.library import WorkflowLibraryStore
+
+    enabled = env.get("STEWARD_WORLD_ICL", "").strip().lower() not in ("0", "false", "off")
+    if cfg.baseline_params is None:
+        if cfg.ego_engine != "universal":
+            return "", None, ()
+        if enabled and ("STEWARD_WORLD_ICL_ACTIVATION" in env or "STEWARD_WORLD_ICL_GUIDANCE" in env):
+            return "", None, ()
+        if not enabled and env.get("STEWARD_WORLD_ICL_ACTIVATION") in ("always", "auto", "on_demand"):
+            # A parent run may disable the ledger while still supplying controller guidance.
+            return "", None, ()
+    memory = WorldIclConfig(enabled=enabled)
+    plan = BenchmarkEpisodePlan(0, 0, 0, cfg.bench, cfg.task, cfg.seed, "native", cfg.out_dir, cfg.port,
+                                {"STEWARD_RSI_INSTRUCTION": instruction}, "")
+    library = WorkflowLibraryStore(BUNDLED_LIBRARY, bootstrap_foundation=False).load() if enabled else None
+    return prepare_world_icl(SimpleNamespace(world_icl=memory), plan, env, None, library)
+
+
+def _validate_selection(cfg: DriverConfig, report: dict) -> None:
+    """Verify the port actually loaded the requested V0 task before contacting the controller."""
+    if cfg.bench == "robodojo":
+        if (report.get("official") is not False or report.get("steps") != 0 or report.get("done") is not False
+                or report.get("development_success") is not False or report.get("renderer") != "mujoco-cpu"):
+            raise ValueError("Expected a fresh RoboDojo CPU episode")
+        actual = {key: str(report.get(key)) for key in ("task", "seed", "layout", "renderer", "layout_sha256")}
+    elif cfg.bench == "libero":
+        actual = {"suite": report.get("suite"), "task-id": str(report.get("task_id")), "init": str(report.get("init"))}
+    elif cfg.bench == "robotwin":
+        actual = {"task": report.get("task"), "key": str(report.get("key"))}
+        if report.get("seed") != cfg.robotwin_seed:
+            raise ValueError("RoboTwin seed does not match the selected clean episode")
+        if report.get("task_config") != "demo_clean":
+            raise ValueError("Expected the RoboTwin demo_clean configuration")
+    else:
+        actual = {"task": report.get("task"), "split": report.get("split"), "seed": str(report.get("seed"))}
+    if actual != cfg.baseline_params:
+        raise ValueError(f"Benchmark selector mismatch: expected {cfg.baseline_params}, got {actual}")
+
+
 def _run_port_episode(cfg: DriverConfig) -> int:
     """Run the external adapter and record the verdict after all workers stop."""
     t0 = time.monotonic()
@@ -793,6 +936,7 @@ def _run_port_episode(cfg: DriverConfig) -> int:
     ego_port = cfg.port + 1
     robot_url = f"http://127.0.0.1:{cfg.port}"
     ego_url = f"http://127.0.0.1:{ego_port}"
+    _unlink_quiet(cfg.out_dir / "eval.json")
 
     stop_requested, restore_signals = _install_stop_handlers()
     port_group: _ManagedGroup | None = None
@@ -802,16 +946,33 @@ def _run_port_episode(cfg: DriverConfig) -> int:
     ego_proc: subprocess.Popen | None = None
     dsh_proc: subprocess.Popen | None = None
     acquired = False
+    bridge: OpenAIBridgeServer | None = None
     end_reason = "port_startup_failed"
     error = ""
     dsh_rc: int | None = None
 
     try:
         p_env = _base_child_env(port_extra_env)
+        if "STEWARD_RENDER_REQUESTED" not in port_extra_env and not cfg.port_cmd_template:
+            requested = p_env.get("STEWARD_BENCH_RENDERER", "auto")
+            if requested in ("auto", "cpu", "t2", "t3", "t4"):
+                # The standalone RSI wheel runs adapters from the selected checkout.
+                policy = cfg.repo_root / "steward/src/steward/render_policy.py"
+                if policy.is_file():
+                    configure = runpy.run_path(str(policy))["configure"]
+                else:
+                    from steward.render_policy import configure
+                configure(cfg.bench, requested, p_env, cfg.repo_root)
+        if cfg.baseline_params is not None:
+            for key in ("DEEPSEEK_API_KEY", "STEWARD_VLM_API_KEY", "OPENAI_API_KEY", CONTROLLER_KEY_ENV):
+                p_env.pop(key, None)
+        if cfg.t4_fd is not None:
+            p_env["STEWARD_T4_FD"] = str(cfg.t4_fd)
         port_group = _ManagedGroup()
         with (logs_dir / "port.log").open("w", encoding="utf-8") as plog:
             port_proc = port_group.spawn(
                 port_argv, cwd=port_cwd, env=p_env,
+                pass_fds=() if cfg.t4_fd is None else (cfg.t4_fd,),
                 stdin=subprocess.DEVNULL, stdout=plog, stderr=subprocess.STDOUT,
             )
         identity = _wait_http(f"{robot_url}/identity", port_proc, cfg.startup_timeout_s, "robot port",
@@ -829,6 +990,10 @@ def _run_port_episode(cfg: DriverConfig) -> int:
                 if instruction:
                     break
                 time.sleep(0.2)
+        if cfg.baseline_params is not None:
+            _validate_selection(cfg, _read_eval_json(cfg.out_dir))
+            if not instruction:
+                raise ValueError("Missing validation instruction")
         if not instruction:
             instruction = cfg.task
 
@@ -836,6 +1001,15 @@ def _run_port_episode(cfg: DriverConfig) -> int:
         ego_argv = build_ego_command(cfg, body=body, robot_url=robot_url, ego_port=ego_port)
         e_env = _base_child_env()
         e_env["STEWARD_EGO_ENGINE"] = cfg.ego_engine
+        overlay, version, ids = _episode_memory(cfg, instruction, e_env)
+        if cfg.baseline_params is not None:
+            e_env.update(STEWARD_VLM_BASE_URL=DEFAULT_VLM_BASE_URL, STEWARD_VLM_API_KEY=os.environ["DEEPSEEK_API_KEY"],
+                         STEWARD_VLM_MODEL="deepseek-flash", STEWARD_VLM_REASONING_EFFORT="low",
+                         STEWARD_VLM_RESCAN_REASONING_EFFORT="low", STEWARD_VLM_TIMEOUT_S="36",
+                         STEWARD_VLM_BUDGET_S="36", STEWARD_STARTUP_VLM_BUDGET_S="55",
+                         STEWARD_LIVE_OBSERVE_BUDGET_S="45", STEWARD_EGO_HTTP_BUDGET_S="55")
+            if e_env["STEWARD_WORLD_ICL"] != "0" and (not ids or not overlay or version != 3):
+                raise ValueError("Missing V0 workflow cards for the port instruction")
         src_dir = str(cfg.repo_root / "steward" / "src")
         e_env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{e_env['PYTHONPATH']}" if e_env.get("PYTHONPATH") else src_dir
         ego_group = _ManagedGroup()
@@ -849,16 +1023,35 @@ def _run_port_episode(cfg: DriverConfig) -> int:
                    should_stop=stop_requested)
 
         end_reason = "driver_error"
+        if cfg.baseline_params is not None:
+            if ids:
+                status = _http_json("GET", f"{ego_url}/ego/world_icl")
+                guide = _http_json("GET", f"{ego_url}/ego/world_icl/guidance")
+                expected = json.loads((cfg.out_dir / "wicl_guidance.json").read_bytes())
+                if (not status.get("enabled") or status.get("mode") != "shadow"
+                        or status.get("activation") != "always" or guide.get("cards") != expected["cards"]):
+                    raise ValueError("Ego did not load the expected V0 guidance")
+            bridge = OpenAIBridgeServer(BridgeConfig(
+                upstream_base_url=DEFAULT_VLM_BASE_URL, model="deepseek-flash", api_key=os.environ["DEEPSEEK_API_KEY"],
+                reasoning_effort="medium", system_overlay=overlay.strip(), world_icl_version=version,
+                world_icl_library_version=version, world_icl_ids=ids,
+            )).start()
+            patch = cfg.out_dir / "controller_patch.yml"
+            patch.write_text(harness_model_patch(bridge.base_url, "deepseek-flash", reasoning_effort="medium",
+                                                 context_window=1_048_576, max_tokens=32_768), encoding="utf-8")
+            cfg = dataclasses.replace(cfg, model_patch=patch)
         dsh_home = _prepare_dsh_home(cfg)
 
         ego_patch_path = cfg.out_dir / "ego_patch.yml"
-        ego_patch_path.write_text(ego_runtime_patch(ego_url, owner="operator"), encoding="utf-8")
+        ego_patch_path.write_text(ego_runtime_patch(ego_url, owner="operator", timeout_ms=60_000 if bridge else None), encoding="utf-8")
 
         _http_json("POST", f"{ego_url}/ego/control", {"action": "acquire", "owner": "operator"}, timeout_s=5.0)
         acquired = True
 
         dsh_bin = resolve_dsh_bin(cfg)
         prompt = build_robot_prompt(cfg, ego_url, instruction)
+        if overlay and bridge is None:
+            prompt = overlay + "\n\n" + prompt
         (cfg.out_dir / "driver_prompt.txt").write_text(prompt, encoding="utf-8")
         if stop_requested():
             raise DriverCancelled("stop requested before dsh start")
@@ -868,6 +1061,9 @@ def _run_port_episode(cfg: DriverConfig) -> int:
             dsh_home=dsh_home,
             proxy_active=(_resolve_model_patch(cfg) is not None),
         )
+        if bridge is not None:
+            d_env[CONTROLLER_KEY_ENV] = PROXY_PLACEHOLDER_KEY
+            d_env["OPENAI_API_KEY"] = PROXY_PLACEHOLDER_KEY
         dsh_cwd = dsh_home / "workspace"
         dsh_cwd.mkdir(parents=True, exist_ok=True)
         dsh_cmd = [dsh_bin, "--profile", "ego", "--patch", str(ego_patch_path), "--json", "-"]
@@ -892,6 +1088,10 @@ def _run_port_episode(cfg: DriverConfig) -> int:
         deadline = time.monotonic() + cfg.wall_s
         while True:
             ev = _read_eval_json(cfg.out_dir)
+            if (cfg.bench == "robodojo" and ev.get("official") is False
+                    and ev.get("development_success") is True and ev.get("done") is True):
+                # Stop on the CPU verdict without changing the port's official score on disk.
+                ev["success"] = True
             if not cfg.stop_on_success:
                 ev.pop("success", None)
             reason = _classify_port_end(
@@ -921,6 +1121,8 @@ def _run_port_episode(cfg: DriverConfig) -> int:
         for grp in (dsh_group, ego_group, port_group):
             if grp is not None:
                 grp.cleanup(grace_s=10.0)
+        if bridge is not None:
+            bridge.stop()
         restore_signals()
 
     ev = _read_eval_json(cfg.out_dir)
@@ -941,6 +1143,11 @@ def _run_port_episode(cfg: DriverConfig) -> int:
     _write_json_atomic(cfg.out_dir / "driver.json", driver_record)
     marked = dict(ev) if ev else {"benchmark": cfg.bench, "task": cfg.task, "seed": cfg.seed}
     marked["endReason"] = end_reason
+    if "STEWARD_RENDER_REQUESTED" in cfg.port_env:
+        marked["renderer_requested"] = cfg.port_env["STEWARD_RENDER_REQUESTED"]
+    if "STEWARD_RENDER_FAILURE" in cfg.port_env:
+        marked.update(renderer="cpu", official_comparable=False,
+                      renderer_runtime={"fallback": cfg.port_env["STEWARD_RENDER_FAILURE"], "t4_captures": 0})
     if infra:
         marked["infra_error"] = True
         marked.setdefault("error", error or end_reason)

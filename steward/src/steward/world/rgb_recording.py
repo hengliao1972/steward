@@ -47,6 +47,7 @@ class SensorRecording:
         self.deadline = time.monotonic() + config.timeout_s
         with sim.lock:
             self.source, self.epoch = sim.model, sim._epoch
+            self.template = sim.template
             self.model = copy.deepcopy(sim.model)
             self.origin, self.first_step = sim.time, sim.step_count
             self.stride = round(1 / (fps * sim.timestep))
@@ -132,6 +133,7 @@ class SensorRecording:
     def run(self):
         renderer = CameraRenderer()
         renderer.source = renderer.model = self.model
+        renderer.template = self.template
         try:
             while not self.finishing.is_set() or not self.queue.empty():
                 self.sim.renew(self.id)

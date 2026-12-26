@@ -1,0 +1,34 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write steward/benchmarks/README.md
+/steward-benchmark-adapters:
+  en: d89c1c772b5149b9
+  zh: 97678b788f065958
+/steward-benchmark-adapters/what-is-and-is-not-changed:
+  en: 82df34308bc6c2dc
+  zh: 1351b852bd9bce73
+/steward-benchmark-adapters/backend-matrix:
+  en: f0eddc1c88dbb0c4
+  zh: e456dfc21ecbb9a9
+/steward-benchmark-adapters/what-stock-steward-scores-through-these-adapters:
+  en: 993e6a9987d3efa5
+  zh: 6386a04bc5d5146d
+/steward-benchmark-adapters/what-stock-steward-scores-through-these-adapters/positive-controls-no-brain-no-steward-skill:
+  en: de58fb7858f580fb
+  zh: dcfd36d76df3f9f2
+/steward-benchmark-adapters/the-cameras-each-adapter-serves:
+  en: c976e8bede29ac6c
+  zh: 99be77a21a316754
+/steward-benchmark-adapters/setup-per-backend:
+  en: 3a30a69e8df11ec1
+  zh: cdf58c123d18e7e8
+/steward-benchmark-adapters/setup-per-backend/sam-3-segmentation-server:
+  en: 9734a67e2bdc1c86
+  zh: 9dd41e42e16126b8
+/steward-benchmark-adapters/setup-per-backend/rendering-per-host:
+  en: 4e5ebdae3366352b
+  zh: 03d9348974e575a0
+/steward-benchmark-adapters/plugging-in-a-renderer:
+  en: a307821021da3da3
+  zh: bbfa461cb6519138

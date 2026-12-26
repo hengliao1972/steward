@@ -154,6 +154,114 @@ def test_deferred_pbr_shader_and_3x3_pcf_shadows(tmp_path: Path) -> None:
     assert float(rgb_occ.float().mean()) < float(rgb_lit.float().mean()) - 10.0
 
 
+def test_two_spots_modulate_after_clamping_without_affecting_depth(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from steward_npu.sim_bridge import DeferredPBRShader
+
+    snap = _make_snapshot()
+    snap.ambient = [0., 0., 0.]
+    snap.metal[:] = snap.spec[:] = 0.
+    snap.base[:] = 1.
+    snap.tb[:] = 0
+    snap.textures = [(np.full((4, 4, 3), 128, np.uint8), None, False, 1)]
+    light = dict(type="Spot", color=[.75 * np.pi, .25 * np.pi, 0.], position_world=[0., 0., 1.],
+                 direction_world=[0., 0., -1.], exponent=10, cutoff_deg=10, ambient=[0., 0., 0.],
+                 mujoco_attenuation=[1., 0., 0.])
+    snap.lights = [light, light.copy()]
+    pairs, scenes, ep, _, _ = SceneCache(tmp_path).get_or_write(
+        snap, task="mj", name="spots", cam_name="front", width=3, height=1,
+        K=np.eye(3), cam2world_cv=np.eye(4), include_lit=True)
+    shader = DeferredPBRShader(pairs / ep / "pack.npz", scenes / "mj", "cpu", mujoco_modulate=True)
+    assert shader.lights_tensor.shape == (16, 24)
+    assert shader.feature_flags == 97
+    cam = np.diag([1., -1., -1., 1.])
+    cam[2, 3] = 1
+    z = torch.ones((1, 1, 3))
+    rgb, depth = shader.shade_batch(z, torch.zeros_like(z, dtype=torch.int32), np.eye(4)[None],
+                                    cam[None], ((4., 4., 1.5, .5),), 1, 3)
+    assert rgb.tolist() == [[[[0, 0, 0], [128, 64, 0], [0, 0, 0]]]]
+    assert torch.equal(depth, z)
+    assert shader.ascendc_batches == 0
+
+
+def test_gouraud_clamps_before_interpolation_and_uses_light_specular(tmp_path: Path):
+    torch = pytest.importorskip("torch")
+    from steward_npu.sim_bridge import DeferredPBRShader
+
+    snap = _make_snapshot()
+    snap.base[:] = 1
+    snap.ambient = [0., 0., 0.]
+    snap.rough[:] = 0.
+    snap.cn[0, :2] *= -1  # only the third corner sees the directional light
+    snap.lights[0].update(color=[2., 0., 0.], mujoco_specular=[0., 1., 0.])
+    pairs, scenes, ep, _, _ = SceneCache(tmp_path).get_or_write(
+        snap, task="mj", name="gl", cam_name="front", width=1, height=1,
+        K=np.eye(3), cam2world_cv=np.eye(4), include_lit=True)
+    shader = DeferredPBRShader(pairs / ep / "pack.npz", scenes / "mj", "cpu", mujoco_gouraud=True)
+    assert shader.feature_flags == 224
+    cam = np.diag([1., -1., -1., 1.])
+    cam[2, 3] = 1
+    z = torch.ones((1, 1, 1))
+    args = z, torch.zeros_like(z, dtype=torch.int32), np.eye(4)[None], cam[None], ((1., 1., .5, .5),), 1, 1
+    rgb, depth = shader.shade_batch(*args)
+    assert rgb.tolist() == [[[[128, 64, 0]]]]
+    assert torch.equal(z, depth)
+    shader.mat_f[:, 18] = 1.
+    assert shader.shade_batch(*args)[0][0, 0, 0, 1] < 5
+    with pytest.raises(ValueError, match="shadow"):
+        shader.shade_batch(*args, shadow_map=z)
+    shader.close()
+
+
+def test_gouraud_keeps_constant_texture_coordinates_at_a_snapped_edge(tmp_path: Path):
+    torch = pytest.importorskip("torch")
+    from steward_npu.sim_bridge import DeferredPBRShader
+
+    snap = _make_snapshot()
+    # At unit focal length the long edge rounds to the pixel center on the GL8 grid.
+    # Unsnapped weights there are (-0.02, 0.51, 0.51).
+    snap.V[:] = [[0., -.051, 0.], [.5, -.001, 0.], [-.5, -.001, 0.]]
+    snap.uv[:] = [.5, .5]
+    snap.base[:] = 1.
+    snap.ambient = [1., 1., 1.]
+    snap.lights = []
+    snap.tb[:] = 0
+    atlas = np.full((8, 256, 3), 224, np.uint8)
+    atlas[:, 127:129] = 32
+    snap.textures = [(atlas, None, False, 1)]
+    pairs, scenes, ep, _, _ = SceneCache(tmp_path).get_or_write(
+        snap, task="mj", name="edge", cam_name="front", width=1, height=1,
+        K=np.eye(3), cam2world_cv=np.eye(4), include_lit=True)
+    shader = DeferredPBRShader(pairs / ep / "pack.npz", scenes / "mj", "cpu", mujoco_gouraud=True)
+    try:
+        cam = np.diag([1., -1., -1., 1.])
+        cam[2, 3] = 1
+        z = torch.ones((1, 1, 1))
+        rgb, depth = shader.shade_batch(z, torch.zeros_like(z, dtype=torch.int32), np.eye(4)[None],
+                                        cam[None], ((1., 1., .5, .5),), 1, 1)
+        assert rgb.tolist() == [[[[32, 32, 32]]]]
+        assert torch.equal(depth, z)
+    finally:
+        shader.close()
+
+
+def test_gouraud_filters_odd_textures_at_lower_mip_levels(tmp_path: Path):
+    pytest.importorskip("torch")
+    from steward_npu.sim_bridge import DeferredPBRShader
+
+    snap = _make_snapshot()
+    snap.lights = []
+    snap.tb[:] = 0
+    snap.textures = [(np.full((255, 255, 3), 128, np.uint8), None, False, 12)]
+    pairs, scenes, ep, _, _ = SceneCache(tmp_path).get_or_write(
+        snap, task="mj", name="odd", cam_name="front", width=1, height=1,
+        K=np.eye(3), cam2world_cv=np.eye(4), include_lit=True)
+    shader = DeferredPBRShader(pairs / ep / "pack.npz", scenes / "mj", "cpu", mujoco_gouraud=True)
+    assert shader.max_levels == 8
+    assert shader.mip_meta[:, 0].tolist() == [255, 127, 63, 31, 15, 7, 3, 1]
+    shader.close()
+
+
 def test_sapien_renderer_serializes_concurrent_render_views(monkeypatch) -> None:
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "benchmarks" / "robot_ports"))
     import sapien3_renderer as renderer_module
@@ -161,6 +269,7 @@ def test_sapien_renderer_serializes_concurrent_render_views(monkeypatch) -> None
     first_read = threading.Event()
     second_progress = threading.Event()
     renderer = renderer_module.Sapien3Renderer.__new__(renderer_module.Sapien3Renderer)
+    renderer.mode = "tex_lit"
     renderer._owner_pid = os.getpid()
     renderer._proc = object()
     renderer._resident = True

@@ -3,6 +3,7 @@
 Exports visual geometry, UVs, vertex/face normals, PBR material factors/textures, and scene lights
 from any live SAPIEN 3 ``sapien.Scene`` and serves:
   - ``npu_tex`` (T2): Ascend NPU textured clay via ``proxy2real_render.loaders.sapien`` (SAPIEN3)
+  - ``t4``: fused PBR with embedded glTF roughness and metallic channel selection.
   - ``tex_lit`` (T3): Ascend NPU visibility + SAPIEN 3 PBR deferred lit shader (trilinear mip
     textures, roughness/metallic/normal maps, directional/point lights, GGX specular, gamma 1/2.2)
 """
@@ -57,6 +58,15 @@ def _texture_image(tex):
         img = np.repeat(img, 3, axis=2)
     img = np.ascontiguousarray(img[..., :3].astype(np.uint8))
     return img, None, srgb, mips
+
+
+def _gltf_scalar_maps(roughness, metallic):
+    """Recreate the G and B image views that SAPIEN downloads as one unswizzled glTF texture."""
+    r, m = _texture_image(roughness), _texture_image(metallic)
+    if not r[1] and not m[1] and np.array_equal(r[0], m[0]):
+        return tuple((np.repeat(r[0][..., i:i + 1], 3, axis=2), None, False, tex[3])
+                     for i, tex in ((1, r), (2, m)))
+    return r, m
 
 
 def _shape_parts(vs):
@@ -142,7 +152,7 @@ def _entity_poses(handles) -> np.ndarray:
 class Sapien3LiveExport:
     """Snapshot of a live SAPIEN 3 scene's geometry, materials, textures, and lights."""
 
-    def __init__(self, scene, *, hidden_ids=(), skip_names=(), near: float = 0.01):
+    def __init__(self, scene, *, hidden_ids=(), skip_names=(), near: float = 0.01, gltf_materials=False):
         import sapien
 
         hidden = set(int(x) for x in hidden_ids)
@@ -163,7 +173,9 @@ class Sapien3LiveExport:
             except Exception as exc:
                 self.notes.append(f"texture download failed: {exc!r}")
                 return -1
-            srgb_use = srgb if default_srgb else False
+            return _store_tex(img, fn, srgb if default_srgb else False, mips)
+
+        def _store_tex(img, fn, srgb_use, mips):
             key = (fn or hashlib.md5(img.tobytes()).hexdigest(), srgb_use)
             if key not in tex_index:
                 tex_index[key] = len(self.textures)
@@ -187,12 +199,13 @@ class Sapien3LiveExport:
                 kinds.add(tn)
                 if not ps:
                     self.notes.append(f"skipped {tn} on {e.name}")
-                parts.extend(ps)
+                gltf = gltf_materials and str(getattr(vs, "filename", "")).lower().endswith((".glb", ".gltf"))
+                parts.extend((part, gltf) for part in ps)
             if not parts:
                 continue
             k = len(self.entities)
             ntri = 0
-            for v, f, cuv, cn, mt in parts:
+            for (v, f, cuv, cn, mt), gltf in parts:
                 n = len(f)
                 rgba = np.asarray(mt.base_color, np.float32).reshape(-1)
                 if rgba.size == 3:
@@ -202,8 +215,13 @@ class Sapien3LiveExport:
                 if emis.size < 3:
                     emis = np.zeros(3, np.float32)
                 ib = _add_tex(getattr(mt, "base_color_texture", None), True)
-                ir = _add_tex(getattr(mt, "roughness_texture", None), False)
-                im = _add_tex(getattr(mt, "metallic_texture", None), False)
+                rt, mt_tex = getattr(mt, "roughness_texture", None), getattr(mt, "metallic_texture", None)
+                if gltf and rt is not None and mt_tex is not None and rt != mt_tex:
+                    ir, im = (_store_tex(img, fn, False, levels)
+                              for img, fn, _, levels in _gltf_scalar_maps(rt, mt_tex))
+                else:
+                    ir = _add_tex(rt, False)
+                    im = _add_tex(mt_tex, False)
                 inm = _add_tex(getattr(mt, "normal_texture", None), False)
                 ie = _add_tex(getattr(mt, "emission_texture", None), True)
 
@@ -510,6 +528,7 @@ def _worker_main() -> None:
             episode, renderer, lit_shader, _render_mode, cull = scenes[scene_key]
             poses = pose7_to_mat(np.asarray(msg["poses"], dtype=np.float64), normalize=False)
             views_in = msg["views"]
+            fused = bool(views_in and lit_shader is not None)
             shm_name = msg.get("shm_name")
             shm_layout = msg.get("shm_layout")
             use_shadows = bool(msg.get("shadows", False))
@@ -585,6 +604,7 @@ def _worker_main() -> None:
                             tid_batch = torch.stack([img.triangle_raw for img in images], dim=0)
                             twc_batch = np.stack([np.asarray(entry["Twc"], dtype=np.float32) for _, entry in chunk])
                             k_batch = tuple(tuple(float(v) for v in entry["K"]) for _, entry in chunk)
+                            before = lit_shader.ascendc_batches
                             lit_rgb_b, lit_depth_b = lit_shader.shade_batch(
                                 zbuf_batch,
                                 tid_batch,
@@ -599,6 +619,7 @@ def _worker_main() -> None:
                                 shadow_bias=shadow_bias,
                                 shadow_strength=shadow_strength,
                             )
+                            fused = fused and lit_shader.ascendc_batches == before + 1
                             renderer.synchronize()
                             for vi, (name, _entry) in enumerate(chunk):
                                 if shm_name and shm_layout:
@@ -633,7 +654,7 @@ def _worker_main() -> None:
                                         (np.ascontiguousarray(depth, dtype=np.float32).tobytes(), "<f4", depth.shape),
                                     )
             response = {"ok": True} if shm_name else {"frames": out_frames}
-            response["using_ascendc"] = bool(lit_shader is not None and lit_shader.using_ascendc)
+            response["using_ascendc"] = fused
             response["shadows_active"] = shadow_map is not None
             _send(protocol, response)
             index += 1
@@ -660,7 +681,7 @@ def _worker_main() -> None:
 
 
 _WORKER_LOCK = threading.RLock()
-_RESIDENT_WORKERS: dict[tuple[str, str, str], tuple[subprocess.Popen, int]] = {}
+_RESIDENT_WORKERS: dict[tuple[str, str, str, str], tuple[subprocess.Popen, int]] = {}
 
 
 def _reset_workers_after_fork() -> None:
@@ -669,7 +690,8 @@ def _reset_workers_after_fork() -> None:
     _RESIDENT_WORKERS.clear()
 
 
-os.register_at_fork(after_in_child=_reset_workers_after_fork)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_workers_after_fork)
 
 
 def _shutdown_resident_workers() -> None:
@@ -724,6 +746,8 @@ class Sapien3Renderer:
         if not math.isfinite(self._request_timeout) or self._request_timeout <= 0:
             raise ValueError("SAPIEN3_NPU_REQUEST_TIMEOUT_S must be positive and finite")
         self.mode = mode
+        if mode == "t4":
+            mode = "tex_lit"
         self._resident = os.environ.get("SAPIEN3_NPU_RESIDENT_WORKER", "1") != "0"
         self.shadows = (
             os.environ.get("SAPIEN3_NPU_SHADOWS", "0") not in ("", "0", "false", "False")
@@ -761,6 +785,8 @@ class Sapien3Renderer:
         fast_key, fast_handles = compute_fast_sapien_key(
             scene, hidden_ids=hidden_ids, skip_names=skip_names, near=near, include_lit=include_lit
         )
+        if self.mode == "t4" and fast_key is not None:
+            fast_key = hashlib.sha256(f"t4-gltf-v1:{fast_key}".encode()).hexdigest()
         ep_slot_name = f"{name}_p{os.getpid()}_{uuid.uuid4().hex[:8]}"
         episode_args = dict(
             task=task, name=ep_slot_name, cam_name=first_cam["name"], width=first_cam["W"], height=first_cam["H"],
@@ -790,7 +816,7 @@ class Sapien3Renderer:
             self.export = _CachedExportProxy(fast_handles, near, pairs / ep_id / "meta.json")
         else:
             self.export = Sapien3LiveExport(
-                scene, hidden_ids=hidden_ids, skip_names=skip_names, near=near,
+                scene, hidden_ids=hidden_ids, skip_names=skip_names, near=near, gltf_materials=self.mode == "t4",
             )
             pairs, scenes, ep_id, cache_key, from_cache = cache.get_or_write(
                 self.export, override_key=fast_key, **episode_args,
@@ -817,7 +843,8 @@ class Sapien3Renderer:
             if card is None or card == "":
                 raise RuntimeError("NPU_DEVICE must name one physical NPU card index")
 
-            worker_key = (str(card), str(vendor), str(py))
+            backend = "ascendc" if self.mode == "t4" else os.environ.get("STEWARD_NPU_PBR_BACKEND", "")
+            worker_key = (str(card), str(vendor), str(py), backend)
             my_pid = os.getpid()
             with _WORKER_LOCK:
                 entry = _RESIDENT_WORKERS.get(worker_key) if self._resident else None
@@ -842,7 +869,8 @@ class Sapien3Renderer:
                         f"exec {shlex.quote(py)} -u {shlex.quote(str(Path(__file__).resolve()))} --worker"
                     )
                     proc = subprocess.Popen(
-                        ["bash", "-c", cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+                        ["bash", "-c", cmd], env=dict(os.environ, STEWARD_NPU_PBR_BACKEND=backend),
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
                     )
                     try:
                         os.set_blocking(proc.stdin.fileno(), False)
@@ -894,6 +922,8 @@ class Sapien3Renderer:
                     }, self._request_timeout)
                     if not resp or "error" in resp or not resp.get("ok"):
                         raise RuntimeError(f"SAPIEN 3 NPU renderer error: {resp}")
+                    if self.mode == "t4" and resp["using_ascendc"] is not True:
+                        raise RuntimeError("T4 requires SapienBatchPbrShade on every capture")
                     self.runtime.update(
                         using_ascendc=resp["using_ascendc"],
                         shadows_active=resp["shadows_active"],

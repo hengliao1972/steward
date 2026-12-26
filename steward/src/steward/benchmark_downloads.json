@@ -4,11 +4,16 @@
     "scenarios/steward.toml": "af7891f0d76d2143f6c451ab26cd2657c04defae1b72aac7678de7ea6fdedbe5",
     "scenarios/steward-open.toml": "77049e50527e2d8166a759f4a770fd43a8cbc91b377df373e65c33f41aa6b53c"
   },
-  "split": "ee05797f17a333e95d53bdb9098a9567e33ee1fd11dd229ebb48395da41d5107",
+  "split": "207782ef6dfea93a21e2c78d451bb62110ade1214b9616d07e786af872f916b4",
+  "splitV2": "ee05797f17a333e95d53bdb9098a9567e33ee1fd11dd229ebb48395da41d5107",
   "splitV1": "1edd07d30c3836fbf92beff132a4277aecaeafbfc764239a0d5ed2fd6a308a04",
+  "worldRuntime": {
+    "adapters/steward/episode.py": "b449ae3d30e854ba251394af0099eb08e76b72c3a6ca96215f3056dadf7cde5a",
+    "sources/steward/config/misnames.toml": "9234f23037c8fe3db16f1026f510484b99de3d19cedef926616fdf12a0813215"
+  },
   "groups": {
     "libero": [
-      "fa244519d9e2344a72bd641ce802b8c9300795722ceca1e27a98eb5c04e07f1c"
+      "68b49952a30d95c68dac5f795572f8577f75e8e35f96090fb279b3990a574262"
     ],
     "metaworld": [
       "d21de81c1cb64348575ccc24eaad6a5cbb9d67049f2f8ec64d92c02847f377a9"
@@ -30,11 +35,11 @@
       "8f8cbe068eb0578f05f06822a917128389a8d2906eef78f234a7fe2f4420104f"
     ],
     "libero-pro": [
-      "25694139cc10d11f7e3b3596496e119219be9b8ab3c8be9f1e6d32c76da9f0b5",
+      "e80763de5bac09058283da6935050f50aeab4b228bc25e5235f622006f374bb9",
       "71bc77c372ec30b32ffad874f7e8b7fcb83e98c3401a9b374b9276e68510ea1f",
       "98f7dd3383a7a9dd6dc5e35ff25a56f2f33804385b8b387f2d2937eddd8dcf32",
       "3f030ed2d57f8b2ec8670222d6feec7b69de22ec410d5b30b21e954f75588621",
-      "c272ea3158736af90896ea38170961d573f2b5acca3bb8678791575c03e94d70"
+      "e5421ca13975ecabbe14397fce7aa875f7eafd016f2cf5731cacdeab2a537e7e"
     ],
     "robotwin": [
       "4e9577fa2ef30168511d574d46a2f7fe9626231f4affae13529268473ac0c282",
@@ -482,7 +487,7 @@
       "c1af3a06c06418a44de2d409750a52582132d5ec776ee51d9da2b5177dbc1f36"
     ],
     "libero-plus": [
-      "d5176b7191cc55557d7360f55b41b7277224bc7be6e50a9b94ef5aaf4968f294",
+      "0f480d50743505889d647dee23d067cae3f85c9678d0ac00868636e2be08b863",
       "c0bfd3c05774f01fc432273fadde0c0011c9e39c86c940602053f4e0e6badfba",
       "ca61c7ea2c987c8056d74c6942da8cccb4c469e2c4e32a938205ebe921b458c1",
       "cacf3412c0d66b490b71d1e6647d498f9bad21bc9b1a9e3c9bd494261e34eee4",
@@ -767,40 +772,6 @@
     "test-size-select": "935dced49764b766585b324b5172a801b9063f1fc879d108cfb03f7411c25297",
     "test-table-cleanup": "52f1adc2a558de28a2856f28cd6d9227151e35048a30a8d64155ae3c24d9ddc4",
     "toy-assembly": "3fd1e66bd338fb4d41b7a36d57e2496d2fe226b60305048e86d5daf46e48cc1f",
-    "cobot-errand-open": "bdfa75baa14b5f95fa023d7c9b69862c31dae7d73c67981ae20079d63a970bce",
-    "cobot-kitchen-open": "1b5f9f26ea469de26e91b0de69287ba50a9a804bc02aff1d75bf8e3df3d4ec68",
-    "cobot-screw-board-open": "94979346b222433885e5bde2f9ce32984b26656e65d84e3e27e8cfd4b66c4c48",
-    "cobot-table-open": "34c8ce9adde5eeee5780b4bc9acdee64e5fb97b2cc3c62a7713c70e7bb279cd1",
-    "merom-house-open": "c942700bbfe0eed9d1d413383d1dd65545caa134a7ced58efca5686db1b20844",
-    "phase0-chores-open": "ee613451766562094c8dfc4bf7ade353ff733cb6320ea1ae02a24cf545244594",
-    "phase0-kitchen-open": "b2519d9ac6d5fe6f06208cc17f400b9b24445330d1b24e2c38a6c87819ec9a93",
-    "phase0-shuttle-open": "526d5cbc9720fa791265fc81d4324412dfaf418cbf69aae3b99a945f7d0baf31",
-    "puzzle-cat-open": "82c7b028813ad4336028470f43ed465ca4fd368eb3c9b62738aa3bd10829f744",
-    "puzzle-dog-open": "c9b8770a2833cfce3d58588e116501f7a4dbce3f49e89d61215e19f3eba05600",
-    "puzzle-greatwall-open": "3a0bb3039d09645bcc5f1bf8a304d81e66bef4464c1d3df181a1970e4d82bc26",
-    "screw-board-open": "a69c7cffb7b996600c22f937e5311b014fef68ada97649535433a0f4eb9429d6",
-    "test-buffer-swap-open": "84917013413607b0488e37cc7c6cf94b9cc604baba144d6803c08c68b7b9204c",
-    "test-covered-stock-replenishment-open": "16ae3bf61707274ade77716dbbb87fb7e4457317f9f34ebcd8697b0b7ce4a2fd",
-    "test-dispatch-round-open": "c3faf0c6a77cf5c81b0ec975b88e32d0da30eff5d887be0bd409bcab9974ca51",
-    "test-drawer-retrieval-open": "9366a57d5042f93ae3cf6230e90525d6b567ed8f92f1aa453a7b3958a7609155",
-    "test-handle-heading-open": "6079b71169162a91b701420a7258eb1f43181f8edbb4f45ef2f72d59e80f9bb0",
-    "test-height-sort-open": "fcee8f24719c9bc1f91d957f985a2edad63ec7b9e4bfcb11631bb0ea5b410250",
-    "test-inspect-and-file-open": "c9558ae6c673a6db30cefc8e30138668abd154702f0f0a8c47ffad90a4260436",
-    "test-inspection-route-open": "fa30e5a61aafb42b4542bc65f5b6d9ecec0360399f7af1cceeaf1c37125b6dfe",
-    "test-lab-rack-deep-retrieval-open": "684802e974a0c13a73a2d3f2cd38039a451efe0f9a1192ca84354d8bba77f096",
-    "test-lab-rack-picking-open": "7631520428f8a525fd832ef882854e94219a4ad01a21cdab334ca6ba62a8b7db",
-    "test-lab-rack-sealed-packet-open": "6714e8104d9d8687c6a7285da45e677a019f7d071463c0634860d0e023aca98a",
-    "test-lab-rack-sliding-load-open": "e4b7f775855f8fa68d9c14b03c61bb3a9d38a36d8140214e67af288e1ace80bf",
-    "test-locker-exchange-open": "3a5afd4ad12a93af6120827965cfc5fdc9d42d7a6a62217c79747e57eb35d2b6",
-    "test-mixed-order-repair-open": "48b7d4137e9a6d8cbea6fc96fda1a2743e84f125a3a7d523357a5bee994f9094",
-    "test-obstacle-detour-open": "38f2f786624cc9d943a7507a639fe3894bc828adf18a13e2afd24bbd41c13c71",
-    "test-occluded-search-open": "c1321ff11ca39bf37a7820fe8fa781b3e0b5d88084a03a24f3bcc8f0b30f2ec1",
-    "test-pack-through-gate-open": "42c0d0deeb80d06becfe39fe348e0a1547820aad94c0d1e51979c6521bacf174",
-    "test-pack-two-kits-open": "c333e067904b80f454ce265cd0083698286bdc3a7adf22cd9258402bf8e0188b",
-    "test-protected-glass-open": "cd1b0fafbe5c7de67716807f873eb14e20f839a42c82d4a0a75b301ec8afeb03",
-    "test-size-select-open": "2ae85126428d341dc4ead4bc957cacd70890b7326ca5c2f539a0eb2595420a9e",
-    "test-table-cleanup-open": "6e890dfb755a960577ada1adffcb1c65da03f069370866cbd57d1322d9123271",
-    "toy-assembly-open": "b55b25b4bb22967507133097e563a1a9195bb2751bdb40ce75d9da51ee35ab46",
     "open-cookware-stow": "4956a1b70e4df9b899c91fea3e834e83901850ac9607b7c00f2237ed0af5d00d",
     "open-fruit-sort": "7d8a71ec0dfb40ecb7549a5cc7cc8386b2104a81fc91bd04456ee2e37824e171",
     "open-table-declutter": "766da95c251a0a4f122e834f8306534d3fa7fe57dfbf0054771047cabbcee996"

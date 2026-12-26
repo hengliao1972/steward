@@ -32,15 +32,38 @@ RoboTwin 着色把每路相机的块分配给全部向量核。整块同一无�
 
 CALVIN 的 T2 路径复用①–⑥。`CalvinBatchShade` 根据逐相机远平面过滤⑥的深度和三角形编号，同时完成⑦–⑨。着色通过相机平面的中心、右邻和下邻射线计算 UV 差分，按纹理尺寸选 mip，沿 V 方向翻转后使用重复寻址三线性采样。逐帧实体颜色随相机输入一同上传。连续像素命中同一三角形时复用几何、UV 和实体颜色，重复访问同一级 mip 时复用尺寸及偏移。算子用面法线光照计算最终 RGB8，并写出裁剪后的深度和三角形编号。
 
-## 导出 AscendC 工程
+## MuJoCo T4 的可选 GL8 覆盖规则
 
-在仓库根目录使用包含 Ascriptor 的开发环境执行。当前版本使用 Ascriptor `8222cd1`。
+阶段③在 Ascriptor 导出时通过 [coverage.py](stage03_clip_project/coverage.py) 和 [viewport.inc](stage03_clip_project/viewport.inc) 加入 AscendC 视口裁剪。基础 DSL 仍生成原来的投影与搬运逻辑。扩展校验编译器输出的 SHA-256，避免统一缓冲区地址或变量布局变化后错误写入。更换编译器或调整投影 DSL 时先复核布局再更新校验值。仅运行 Ascriptor 的单个 kernel 编译命令不会带上此扩展，需使用下方工程导出命令。
+
+`exempt_views` 低三位仍为相机剔除豁免，第 8 位启用 GL8，第 9 位请求小分组。GL8 将越界三角形裁到视口四边，按逆深度平面修正顶点量化误差，保留原三角形编号。普通分组含 16 个 chunk，每组最多 2048 个 slot。`counts[group, 1]` 为 1 表示启用，0 表示未启用，−1 表示超限。超限时调用端丢弃本次输出，重新检查显存预算，以每组 3 个 chunk 重试一次。该上限按每个 chunk 64 个面、近平面裁剪最多 2 个三角形、每个三角形经视口裁剪最多拆成 5 个计算，共 1920 个 slot。用已分配的空闲设备和编译好的 vendor 设置 `STEWARD_GL8_TEST_VENDOR`，可运行 `steward/npu/tests/test_gl8_projection.py` 的投影溢出用例。
+
+## 从固定快照重建
+
+在 `steward/npu/ascendsim/common/npu_ascriptor_t2/src_tree` 目录执行。Python 3.11 标准库即可重建基础工程，不要求 Git 历史、Ascriptor 或 NPU。已安装 `proxy2real-render` 时可以省略 PYTHONPATH 设置。
+
+```bash
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+python3.11 -m proxy2real_render.ascrip_kernels.project --check
+work=$(mktemp -d)
+python3.11 -m proxy2real_render.ascrip_kernels.project --output "$work/project"
+diff -qr src/proxy2real_render/custom_op/project "$work/project"
+```
+
+`--check` 核对 DSL、生成器、原始投影头文件、GL8 模板及工程文件清单，还要求仓库中的 GL8 头文件与重新生成的内容逐字节一致。`--output` 从 [未加 GL8 的阶段③头文件](stage03_clip_project/base_vec.h) 生成投影代码，使用锁定的其他阶段导出和手写 PBR 源码，完成校验后才发布到新目录。快照来自 Ascriptor 0.6.0.dev0 的 8222cd1 版本，SHA-256 由 [coverage.py](stage03_clip_project/coverage.py) 校验。其他阶段使用已导出的 AscendC，不会重新编译 Python DSL。
+
+只修改 GL8 的 `coverage.py`、`viewport.inc` 或 `custom_op/project` 里的四份手写 `sapien_batch_pbr_shade*` 源文件时，给 `--output` 增加 `--refresh-extensions`。该选项只放行这些输入及投影头文件的变化。审查差异后更新仓库工程中的投影头文件和 `ascriptor_export.json`，再执行 `--check`。其他 DSL 或编译器变更需要走完整导出。
+
+## 从 DSL 重新导出
+
+使用安装了 Ascriptor 0.6.0.dev0、修订号 `8222cd1` 的开发环境，在同一目录执行。导出器检查版本号、命令行修订号、可用的安装来源提交以及原始投影头文件。缺少安装来源记录时，修订号由调用者提供。
 
 ```bash
 export PYTHONPATH="$PWD/src:$PWD/.runtime/ascriptor-8222cd1/site"
-export_dir=$(mktemp -d "$PWD/out/ascendc-export.XXXXXXXX")
-"$runtime_python" -m proxy2real_render.ascrip_kernels.export_ascendc \
+export_dir=$(mktemp -d)
+python3.11 -m proxy2real_render.ascrip_kernels.export_ascendc \
   --ascriptor-revision 8222cd1 --output "$export_dir/project"
+diff -qr src/proxy2real_render/custom_op/project "$export_dir/project"
 ```
 
-导出目录包含完整的 C++ 工程、算子参数清单和源码来源记录。更新时用这一套导出文件更新 `custom_op/project`，DSL 和工程随同一次 Git 提交入库。[AscendC 工程与验证](../custom_op/README.md)记录构建和运行接口。
+完整导出编译 21 个 DSL 算子，加入 GL8 扩展，并从仓库工程复制手写 PBR 的注册、分块、入口和向量核四份源文件。缺文件、名称冲突或阶段③布局变化会中止导出。更新时将已审查的工程和 DSL 一起提交。[AscendC 工程与验证](../custom_op/README.md)记录 CANN 编译和结果检查方法。

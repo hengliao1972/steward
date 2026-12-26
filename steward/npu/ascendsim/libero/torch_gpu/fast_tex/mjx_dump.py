@@ -39,7 +39,8 @@ def site_color(m, s):
     return rgba
 
 
-def build_pack(m, vopt, robot_prefix=("robot", "gripper", "mount", "mobilebase"), min_alpha=0.01):
+def build_pack(m, vopt, robot_prefix=("robot", "gripper", "mount", "mobilebase"), min_alpha=0.01, *,
+               deferred=False, cylinder_slices=20):
     name = lambda b: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b) or f"body{b}"
     gg = [k for k in range(6) if vopt.geomgroup[k]]; sg = [k for k in range(6) if vopt.sitegroup[k]]
     V, F, vobj, tobj, ta, ta2, tg = [], [], [], [], [], [], []
@@ -53,20 +54,22 @@ def build_pack(m, vopt, robot_prefix=("robot", "gripper", "mount", "mobilebase")
             ent_of_body[b] = len(ent_names); ent_names.append(name(b))
         e = ent_of_body[b]
         V.append(v); F.append(f + nv); vobj.append(np.full(len(v), e)); tobj.append(np.full(len(f), e))
-        ta.append(np.tile(col[:3], (len(f), 1)) if tcol is None else tcol)
-        ta2.append(ta[-1] if tcol2 is None else tcol2)
+        if not deferred:
+            ta.append(np.tile(col[:3], (len(f), 1)) if tcol is None else tcol)
+            ta2.append(ta[-1] if tcol2 is None else tcol2)
         tg.append(np.full(len(f), code)); nv += len(v)
         return e
 
     for g in range(m.ngeom):
         if int(m.geom_group[g]) not in gg: continue
-        col = MD.geom_color(m, g)
+        col = MD.geom_color(m, g, with_tex=not deferred)
         if col[3] < min_alpha: skipped.append((f"g{g}", "alpha0")); continue
-        mesh = MD.geom_mesh(m, g)
+        mesh = MD.geom_mesh(m, g, cylinder_slices=cylinder_slices)
         if mesh is None: skipped.append((f"g{g}", f"type{int(m.geom_type[g])}")); continue
         v, f = mesh
         v = v @ MD._quat2mat(m.geom_quat[g]).T + m.geom_pos[g]
-        tc = MD.mesh_tri_color(m, g); tc2 = MD.mesh_tri_color(m, g, vflip=True) if tc is not None else None
+        tc = None if deferred else MD.mesh_tri_color(m, g)
+        tc2 = MD.mesh_tri_color(m, g, vflip=True) if tc is not None else None
         n_uv += tc is not None
         geom2ent[g] = add(v, f, int(m.geom_bodyid[g]), col, tc, tc2, g); n_geom += 1
     for s in range(m.nsite):
@@ -89,10 +92,13 @@ def build_pack(m, vopt, robot_prefix=("robot", "gripper", "mount", "mobilebase")
             x = int(m.body_parentid[x])
         cls.append(1 if robot else (2 if free else 0))
     pack = dict(V=np.concatenate(V), F=np.concatenate(F).astype(np.int32), vobj=np.concatenate(vobj).astype(np.int32),
-                tri_obj=np.concatenate(tobj).astype(np.int32), tri_albedo=np.concatenate(ta).astype(np.float32),
-                tri_albedo_vflip=np.concatenate(ta2).astype(np.float32), tri_geom=np.concatenate(tg).astype(np.int32),
+                tri_obj=np.concatenate(tobj).astype(np.int32), tri_geom=np.concatenate(tg).astype(np.int32),
                 obj_inst=np.arange(len(ent_names), dtype=np.int32), ent_names=np.array(ent_names), ent_cls=np.array(cls, np.int32),
                 near=np.float64(m.vis.map.znear * m.stat.extent))
+    if deferred:
+        # T4 samples the original textures. No preview colors or offline statistics are consumed.
+        return pack, dict(entities=len(ent_names), skipped=skipped[:30]), dict(ent_bodies=ent_bodies)
+    pack.update(tri_albedo=np.concatenate(ta).astype(np.float32), tri_albedo_vflip=np.concatenate(ta2).astype(np.float32))
     h = hashlib.sha1()
     for k in ("V", "F", "vobj", "tri_albedo"): h.update(np.ascontiguousarray(pack[k]).tobytes())
     h.update("|".join(ent_names).encode())
@@ -173,7 +179,7 @@ def hide_invisible(m, vopt, min_alpha=0.01):
     hg = [k for k in range(6) if not vopt.geomgroup[k]]; hs = [k for k in range(6) if not vopt.sitegroup[k]]
     ng = ns = 0
     for g in range(m.ngeom):
-        if vopt.geomgroup[int(m.geom_group[g])] and MD.geom_color(m, g)[3] < min_alpha and hg:
+        if vopt.geomgroup[int(m.geom_group[g])] and MD.geom_color(m, g, with_tex=False)[3] < min_alpha and hg:
             m.geom_group[g] = hg[0]; ng += 1
     for s in range(m.nsite):
         if vopt.sitegroup[int(m.site_group[s])] and site_color(m, s)[3] < min_alpha and hs:

@@ -16,9 +16,7 @@ from __future__ import annotations
 from steward.assembly_profile import enabled as _assembly_enabled
 
 
-if _assembly_enabled():
-    import contextlib
-
+import contextlib
 import copy
 import io
 import itertools
@@ -41,6 +39,7 @@ from steward.glrender import close_renderer, encode_image, free_camera
 from steward.math3d import matrix_from_quat, pose_compose, pose_inverse, quat_from_yaw, quat_mul, quat_normalize, yaw_from_quat
 from steward.scene.extent import entity_body_ids, entity_obb
 from steward.scene.fasteners import FastenConfig
+from steward.world import DEFAULT_WORLD_APPEARANCE
 from steward.world.episode_goal import KIND as EPISODE_CHECKS, EpisodeGoal
 from steward.world.cleaning import SurfaceCleaning
 from steward.world.fastening import Fastening
@@ -56,6 +55,7 @@ from steward.world.pandaomron_drive import PANDAOMRON_ACTION_DT, PandaOmronDrive
 from steward.world.pandaomron_observation import policy_state
 from steward.scene.schema import Relation, RigidTree, SceneState, exact
 from steward.world.odometry import OdometryTrack
+from steward.world.rendering import world_renderer
 
 _COLLISION_GROUPS = np.array([1, 0, 0, 1, 0, 0], dtype=np.uint8)
 HIDDEN_GROUP = 4  # not drawn by MuJoCo's default visualisation options
@@ -300,7 +300,7 @@ class WorldSim:
     if _assembly_enabled():
         def __init__(self, scene: dict, *, timestep: float = 0.002, speed: float = 1.0, seed: int = 0,
                      perception: PerceptionConfig | None = None, grasp: GraspConfig | None = None,
-                     overview_camera: dict | None = None, freeze_idle: bool = False, appearance: str = "flat",
+                     overview_camera: dict | None = None, freeze_idle: bool = False, appearance: str = DEFAULT_WORLD_APPEARANCE,
                      fasten: FastenConfig | None = None, support_fixture: bool | None = None, goal: dict | None = None,
                      imported_model: ImportedMjcf | None = None):
             self._imported_model = imported_model
@@ -339,7 +339,7 @@ class WorldSim:
     else:
         def __init__(self, scene: dict, *, timestep: float = 0.002, speed: float = 1.0, seed: int = 0,
                      perception: PerceptionConfig | None = None, grasp: GraspConfig | None = None,
-                     overview_camera: dict | None = None, freeze_idle: bool = False, appearance: str = "flat",
+                     overview_camera: dict | None = None, freeze_idle: bool = False, appearance: str = DEFAULT_WORLD_APPEARANCE,
                      fasten: FastenConfig | None = None, goal: dict | None = None,
                      imported_model: ImportedMjcf | None = None):
             self._imported_model = imported_model
@@ -1691,7 +1691,7 @@ class WorldSim:
                 width, height = sensor["intrinsics"]["width"], sensor["intrinsics"]["height"]
                 key = (width, height)
                 if key not in self._renderers:
-                    self._renderers[key] = mujoco.Renderer(self.model, height, width)
+                    self._renderers[key] = world_renderer(self.model, height, width, scene=self.template)
                 renderer = self._renderers[key]
                 from steward.world.camera_optics import clip_planes
                 with clip_planes(self.model, sensor):
@@ -1721,7 +1721,7 @@ class WorldSim:
                 width, height = sensor["intrinsics"]["width"], sensor["intrinsics"]["height"]
                 key = (width, height)
                 if key not in self._renderers:
-                    self._renderers[key] = mujoco.Renderer(self.model, height, width)
+                    self._renderers[key] = world_renderer(self.model, height, width, scene=self.template)
                 renderer = self._renderers[key]
                 renderer.update_scene(self.data, camera=self.robot_camera_name(robot_id, sensor["id"]))
                 self._shade(renderer)
@@ -1736,11 +1736,15 @@ class WorldSim:
                     renderer = self._segmentation_renderer(width, height)
                     renderer.update_scene(self.data, camera=self.robot_camera_name(robot_id, sensor["id"]))
                 renderer.enable_depth_rendering()
-                depth = renderer.render().copy()
-                renderer.disable_depth_rendering()
+                try:
+                    depth = renderer.render().copy()
+                finally:
+                    renderer.disable_depth_rendering()
                 renderer.enable_segmentation_rendering()
-                seg = renderer.render().copy()
-                renderer.disable_segmentation_rendering()
+                try:
+                    seg = renderer.render().copy()
+                finally:
+                    renderer.disable_segmentation_rendering()
                 part_of, transparent = self._geom_parts(robot_id)
         geom = np.where(seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM), seg[..., 0], -1)
         clear = np.where(geom >= 0, transparent[np.clip(geom, 0, None)], False)
@@ -1766,7 +1770,7 @@ class WorldSim:
             samples = self.model.vis.quality.offsamples
             self.model.vis.quality.offsamples = 0
             try:
-                self._renderers[key] = mujoco.Renderer(self.model, height, width)
+                self._renderers[key] = world_renderer(self.model, height, width, scene=getattr(self, "template", None))
             finally:
                 self.model.vis.quality.offsamples = samples
         return self._renderers[key]
@@ -1832,7 +1836,7 @@ class WorldSim:
         if not geoms:
             return "unknown", 1.0
         big = max(geoms, key=lambda g: float(self.model.geom_rbound[g]))
-        rgba = self.model.geom_rgba[big]
+        rgba = names.collision_colours.get(self.model.geom(big).name, self.model.geom_rgba[big])
         return color_name(rgba), float(rgba[3])
 
     @staticmethod
@@ -1990,49 +1994,31 @@ class WorldSim:
                 return
 
     def _render_now(self, camera: str | dict, width: int, height: int, fmt: str = "png") -> bytes:
-        if _assembly_enabled():
-            with self.lock:
-                key = (width, height)
-                if key not in self._renderers:
-                    self._renderers[key] = mujoco.Renderer(self.model, height, width)
-                renderer = self._renderers[key]
-                if isinstance(camera, dict):
-                    hidden = self.cutaway_walls(camera)
-                    saved = {gid: int(self.model.geom_group[gid]) for gid in hidden}
-                    try:
-                        for gid in hidden:
-                            self.model.geom_group[gid] = HIDDEN_GROUP
-                        # Free cameras are observer views; named (robot/overview) cameras keep the fixed jaws.
-                        with shown_fingers(self.model, self.data, self.finger_display()):
-                            renderer.update_scene(self.data, camera=free_camera(camera))
-                        self._shade(renderer)
-                    finally:
-                        for gid, group in saved.items():
-                            self.model.geom_group[gid] = group
-                else:
-                    renderer.update_scene(self.data, camera=camera)
-                    self._shade(renderer)
-        else:
-            with self.lock:
-                key = (width, height)
-                if key not in self._renderers:
-                    self._renderers[key] = mujoco.Renderer(self.model, height, width)
-                renderer = self._renderers[key]
-                if isinstance(camera, dict):
-                    hidden = self.cutaway_walls(camera)
-                    saved = {gid: int(self.model.geom_group[gid]) for gid in hidden}
-                    try:
-                        for gid in hidden:
-                            self.model.geom_group[gid] = HIDDEN_GROUP
+        with self.lock:
+            key = (width, height)
+            if key not in self._renderers:
+                self._renderers[key] = world_renderer(self.model, height, width, scene=self.template)
+            renderer = self._renderers[key]
+            if isinstance(camera, dict):
+                saved = {gid: int(self.model.geom_group[gid]) for gid in self.cutaway_walls(camera)}
+                try:
+                    for gid in saved:
+                        self.model.geom_group[gid] = HIDDEN_GROUP
+                    # Deferred mesh export also reads the model during render().
+                    fingers = (shown_fingers(self.model, self.data, self.finger_display())
+                               if _assembly_enabled() else contextlib.nullcontext())
+                    with fingers:
                         renderer.update_scene(self.data, camera=free_camera(camera))
                         self._shade(renderer)
-                    finally:
-                        for gid, group in saved.items():
-                            self.model.geom_group[gid] = group
-                else:
-                    renderer.update_scene(self.data, camera=camera)
-                    self._shade(renderer)
-        return encode_image(renderer.render(), fmt)
+                        pixels = renderer.render()
+                finally:
+                    for gid, group in saved.items():
+                        self.model.geom_group[gid] = group
+            else:
+                renderer.update_scene(self.data, camera=camera)
+                self._shade(renderer)
+                pixels = renderer.render()
+        return encode_image(pixels, fmt)
 
     def _shade(self, renderer: mujoco.Renderer) -> None:
         """Cast the key light when this world was built in the textured appearance."""

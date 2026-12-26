@@ -979,4 +979,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from renderer_factory import configure_port
+
+    configure_port("aloha")
     main()

@@ -1,3 +1,10 @@
-先调用 ego_state 读取本机 motionAPI、坐标系和步数限制。你必须根据本次传感器观测独立编程。先调用 ego_run_python(sam=true) 用实际 RGB-D、相机标定和 SAM 自行定位、估计目标及相关障碍或接触点，用深度反投影验证，必要时测多个视角。f0 中的 robot_json、program_tracks_json、last_motion_json 均用 json.loads(str(f[key])) 解码。可通过 result["ego_updates"] 以稳定 key 发布或修正轨迹。无法确定时换视角或编程复核，不要把夹爪状态当物体身份。
+先调用 ego_state 读取本机 motionAPI、坐标系和步数限制。你必须根据本次传感器观测独立编程。先调用 ego_run_python(sam=true) 用实际 RGB-D、相机标定和 SAM 自行定位、估计目标及相关障碍或接触点，用深度反投影验证，必要时测多个视角。f0 中的 robot_json、program_tracks_json、last_motion_json、cameras_json 均用 json.loads(str(f[key])) 解码。每次 ego_run_python 已自动将本机全部相机同步打包到 DATA/cam_<name>.npz（清单见 cameras_json，sam=true 时各相机均含 sam_mask 与 labels_json），请尽量在 1–2 次 Python 内一次融合多视角定位，不要逐个相机分轮重复调用。可通过 result["ego_updates"] 以稳定 key 发布或修正轨迹。无法确定时换视角或编程复核，不要把夹爪状态当物体身份。
 先用 ego_estimator_inspect 查看接口，自行编写并安装同一个含三个有效回调的 Python 插件。on_estimate 依据实时深度或颜色及本体反馈持续估计，on_plan 检查本次动作方案并可否决，on_motion 监测过程偏差并在必要时请求暂停。不要写空回调，不要盲目阻止全部动作。回调共享 ctx['state']，在线 Python 单元与回调的内存不共享。至少一次成功的 sam=true 单元及三个回调在位后才能动作。插件可按反馈更新，不必每步重装。
-用 ego_predict(skill="move_arms",waypoints=[...]) 或把 Python 生成的 result["waypoints"] 用 program_id 提交。预测不会运动，须用 skill_run(receipt=...) 执行。运动后读取实际位姿并用新图复查，及时修正。按剩余步数和耗时直接行动，避免重复同一失败。
+用 ego_predict(skill="move_arms",waypoints=[...]) 或把 Python 生成的 result["waypoints"] 用 program_id 提交。预测不会运动，须用 skill_run(receipt=...) 执行。优先在单次规划中提交完整多路点序列（如站位→接近→接触推拉/抓取→撤回）以减少对话轮次，运动后读取实际位姿并用新图复查，及时修正。按剩余步数和耗时直接行动，避免重复同一失败。
+RoboCasa 臂展内支持完整 6-DoF 3D tcp 目标（仅超出臂展时移动 base）；接触推拉或带阻力操作用 mode:"contact"，持续按压保持用 mode:"dwell"，接触中开合夹爪加 keep_arm:true 保持臂目标；全程关注 trialClock.remainingSteps。
+在线 Python 单元在全新无状态容器中运行（变量与临时文件不会跨轮保留），请在同一次单元内同时设置 result 和 view，可直接调用 5 个无状态纯几何/可视化助手（无需自行编写反投影或拼图代码，也不执行运动）：summarize_cameras(DATA) -> 一次性返回全部相机的深度范围与各 SAM 掩码的里程计 3D 中位数及包围盒、view = render_multiview_grid(DATA) -> 一次性把全部相机放大拼图并叠加 SAM 掩码框与编号，返回 RGB uint8 数组并保存 view.png（赋给 view 即可直接回传看图）、depth_to_odom(depth_mm, K, T_odom_camera) -> (H,W,3) 里程计点云（无效深度为 NaN）、mask_points_3d(points_odom, mask) -> (N,3) 有效 3D 点、reachability_precheck(target_odom, T_odom_base, limits) -> 返回基座系坐标、工作空间限值、超限量及底盘调整建议（仅做运动学边界检查，不保证无碰撞）。示例：
+summary = summarize_cameras(DATA)
+view = render_multiview_grid(DATA)
+result = {"summary": summary}
+cloud = depth_to_odom(f["depth_mm"], f["K"], f["T_odom_camera"])
+pts = mask_points_3d(cloud, chosen_mask)

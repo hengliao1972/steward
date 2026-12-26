@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from conftest import CAMERA_UP
-from steward.ego.providers.geometric_masks import GeometricMaskConfig, masks_from_depth
+from steward.ego.providers.geometric_masks import GeometricMaskConfig, _elevation_ref, masks_from_depth
 from steward.ego.perception import segments
 
 FLOOR = ((-1.0, -4.0, -0.1), (8.0, 4.0, 0.0))
@@ -78,3 +78,27 @@ def test_segments_accept_geometric_masks():
     cam = {"p": [0.0, 0.0, 1.0], "q": [1.0, 0.0, 0.0, 0.0]}
     segs = segments(frame, cam)
     assert len(segs) >= 1
+
+
+def test_single_plane_tabletop_elevation_when_fixed_base(box_depth):
+    """When fixed_base=True and only a single dominant table plane is in view (no floor),
+    objects resting on that tabletop are retained instead of dropped as floor-level."""
+    up = np.array([0.0, 0.0, 1.0])
+    single_plane = [(up, np.array([0.0, 0.0, -0.75]), None)]
+    assert _elevation_ref(-0.76, single_plane, up, fixed_base=False) == -0.76
+    assert _elevation_ref(-0.76, single_plane, up, fixed_base=True) == -0.90
+
+    # Thin tabletop slab filling the view (no floor or tall table legs visible -> single plane dominates h_ref)
+    tabletop = ((1.0, -1.2, 0.72), (3.0, 1.2, 0.75))
+    depth, owner = box_depth((240, 320), 60.0, [tabletop, BOWL])
+    bowl = owner == 1
+    mobile_mask = masks_from_depth(depth, 60.0, up_cam=CAMERA_UP, supports_only=True, fixed_base=False)
+    assert len(np.unique(mobile_mask[mobile_mask > 0])) == 0
+    fixed_mask = masks_from_depth(depth, 60.0, up_cam=CAMERA_UP, supports_only=True, fixed_base=True)
+    ids = np.unique(fixed_mask[fixed_mask > 0])
+    assert len(ids) == 1
+    assert (fixed_mask[bowl] > 0).mean() > 0.8 and (fixed_mask[~bowl] > 0).sum() < 0.1 * bowl.sum()
+    cfg_mask = masks_from_depth(
+        depth, 60.0, GeometricMaskConfig(fixed_base=True), up_cam=CAMERA_UP, supports_only=True
+    )
+    assert len(np.unique(cfg_mask[cfg_mask > 0])) == 1

@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write steward/benchmarks/robot_ports/README.md
+/steward-robot-ports:
+  en: cd064bf56dfa6a28
+  zh: 56207862a1a628d9
+/steward-robot-ports/running:
+  en: 1f9eb942195c5d20
+  zh: 2dc9d896bd50f4ed
+/steward-robot-ports/planar-bridge:
+  en: ca50ea904a2946e0
+  zh: bc3a6f22be8a48ef
+/steward-robot-ports/bodies:
+  en: 67127f95afd69e27
+  zh: 283f2007849b4b95

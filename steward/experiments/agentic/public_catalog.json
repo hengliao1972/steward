@@ -1,0 +1,5002 @@
+[
+  {
+    "benchmark": "libero",
+    "index": 0,
+    "params": {
+      "suite": "libero_10",
+      "task-id": "0",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将字母汤罐头和番茄酱汁放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 1,
+    "params": {
+      "suite": "libero_10",
+      "task-id": "1",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将奶油奶酪盒和黄油放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 2,
+    "params": {
+      "suite": "libero_10",
+      "task-id": "2",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "开启炉灶并放上摩卡壶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 3,
+    "params": {
+      "suite": "libero_10",
+      "task-id": "4",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将白杯和黄白杯分别摆在左右两盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 4,
+    "params": {
+      "suite": "libero_10",
+      "task-id": "5",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将书放入收纳盒后格"
+  },
+  {
+    "benchmark": "libero",
+    "index": 5,
+    "params": {
+      "suite": "libero_10",
+      "task-id": "6",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将白杯放到盘上并将布丁摆在盘右侧"
+  },
+  {
+    "benchmark": "libero",
+    "index": 6,
+    "params": {
+      "suite": "libero_10",
+      "task-id": "7",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将字母汤罐头和奶油奶酪盒放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 7,
+    "params": {
+      "suite": "libero_10",
+      "task-id": "9",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黄白杯放入微波炉并关门"
+  },
+  {
+    "benchmark": "libero",
+    "index": 8,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "0",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "关闭顶层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 9,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "1",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "关上顶层抽屉并将黑碗放到柜顶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 10,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "10",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黑碗放到柜顶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 11,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "11",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "打开顶层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 12,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "12",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将后方黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 13,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "14",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将中间的黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 14,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "16",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将前方黑碗叠在中间黑碗上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 15,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "17",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将中间黑碗叠在后方黑碗上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 16,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "19",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将摩卡壶放上炉灶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 17,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "2",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黑碗放入顶层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 19,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "23",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "关闭底层抽屉并打开顶层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 20,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "24",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黑碗放入底层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 21,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "25",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黑碗放到柜顶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 22,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "26",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将酒瓶放入底层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 24,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "28",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "关闭顶层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 25,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "3",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将后方黄油放入顶层抽屉并关上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 26,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "30",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 27,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "31",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黑碗放到柜顶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 28,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "32",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将番茄调味酱放入顶层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 29,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "33",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "关上微波炉门"
+  },
+  {
+    "benchmark": "libero",
+    "index": 31,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "35",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "打开微波炉门"
+  },
+  {
+    "benchmark": "libero",
+    "index": 32,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "37",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将白碗放到盘右侧"
+  },
+  {
+    "benchmark": "libero",
+    "index": 33,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "38",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将右侧摩卡壶放上炉灶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 34,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "40",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将平底锅放在柜子隔板上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 35,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "42",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将平底锅放在柜子隔板下方"
+  },
+  {
+    "benchmark": "libero",
+    "index": 36,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "44",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "开启炉灶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 37,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "45",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "开启炉灶并放上平底锅"
+  },
+  {
+    "benchmark": "libero",
+    "index": 38,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "46",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将字母汤罐头放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 39,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "47",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将奶油奶酪放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 40,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "48",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将番茄调味酱放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 41,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "49",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将番茄酱汁放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 42,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "50",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将字母汤罐头放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 43,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "51",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黄油放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 44,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "52",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将牛奶放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 45,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "53",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将橙汁放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 46,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "54",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将番茄酱汁放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 47,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "55",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将字母汤罐头放入托盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 48,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "56",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黄油放入托盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 49,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "58",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将番茄调味酱放入托盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 50,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "59",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将番茄酱汁放入托盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 51,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "6",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "打开底层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 52,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "60",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将左侧黑碗放入托盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 53,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "61",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将巧克力布丁放入托盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 54,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "62",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将沙拉酱放入托盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 55,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "63",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将左碗叠到右碗上再移入托盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 56,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "64",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将右碗叠到左碗上再移入托盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 57,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "65",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将红杯放到左盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 58,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "67",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将白杯放到左盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 59,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "68",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黄白杯放到右盘"
+  },
+  {
+    "benchmark": "libero",
+    "index": 60,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "7",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "打开顶层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 61,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "71",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将红杯放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 62,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "72",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将白杯放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 63,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "73",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将书放入收纳盒前格"
+  },
+  {
+    "benchmark": "libero",
+    "index": 65,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "75",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将书放入收纳盒右格"
+  },
+  {
+    "benchmark": "libero",
+    "index": 66,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "76",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黄白杯放到收纳盒右侧"
+  },
+  {
+    "benchmark": "libero",
+    "index": 67,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "77",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将书放入收纳盒后格"
+  },
+  {
+    "benchmark": "libero",
+    "index": 68,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "79",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将书放入收纳盒左格"
+  },
+  {
+    "benchmark": "libero",
+    "index": 69,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "8",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "打开顶层抽屉并放入碗"
+  },
+  {
+    "benchmark": "libero",
+    "index": 70,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "80",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将书放入收纳盒右格"
+  },
+  {
+    "benchmark": "libero",
+    "index": 71,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "81",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将书放入收纳盒前格"
+  },
+  {
+    "benchmark": "libero",
+    "index": 72,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "82",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将书放入收纳盒左格"
+  },
+  {
+    "benchmark": "libero",
+    "index": 73,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "83",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将书放入收纳盒右格"
+  },
+  {
+    "benchmark": "libero",
+    "index": 74,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "84",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将红杯放到收纳盒右侧"
+  },
+  {
+    "benchmark": "libero",
+    "index": 75,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "85",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将白杯放到收纳盒右侧"
+  },
+  {
+    "benchmark": "libero",
+    "index": 76,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "86",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将中间的书放到柜子隔板上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 77,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "87",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将左边的书放到架顶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 78,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "88",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将右边的书放到柜子隔板上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 79,
+    "params": {
+      "suite": "libero_90",
+      "task-id": "9",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 80,
+    "params": {
+      "suite": "libero_goal",
+      "task-id": "0",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "打开中层抽屉"
+  },
+  {
+    "benchmark": "libero",
+    "index": 81,
+    "params": {
+      "suite": "libero_goal",
+      "task-id": "1",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将碗放上炉灶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 82,
+    "params": {
+      "suite": "libero_goal",
+      "task-id": "2",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将酒瓶放到柜顶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 83,
+    "params": {
+      "suite": "libero_goal",
+      "task-id": "4",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将碗放到柜顶"
+  },
+  {
+    "benchmark": "libero",
+    "index": 84,
+    "params": {
+      "suite": "libero_goal",
+      "task-id": "5",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将盘子推至炉灶前"
+  },
+  {
+    "benchmark": "libero",
+    "index": 85,
+    "params": {
+      "suite": "libero_goal",
+      "task-id": "6",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将奶油奶酪放入碗中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 86,
+    "params": {
+      "suite": "libero_goal",
+      "task-id": "8",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 87,
+    "params": {
+      "suite": "libero_goal",
+      "task-id": "9",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将酒瓶放到架上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 88,
+    "params": {
+      "suite": "libero_object",
+      "task-id": "0",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda-floor",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "选出字母汤罐头并放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 89,
+    "params": {
+      "suite": "libero_object",
+      "task-id": "1",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda-floor",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "选出奶油奶酪并放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 90,
+    "params": {
+      "suite": "libero_object",
+      "task-id": "2",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda-floor",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "选出沙拉酱并放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 91,
+    "params": {
+      "suite": "libero_object",
+      "task-id": "3",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda-floor",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "选出烧烤酱并放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 92,
+    "params": {
+      "suite": "libero_object",
+      "task-id": "4",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda-floor",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "选出番茄调味酱并放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 93,
+    "params": {
+      "suite": "libero_object",
+      "task-id": "5",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda-floor",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "选出番茄酱汁并放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 94,
+    "params": {
+      "suite": "libero_object",
+      "task-id": "6",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda-floor",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "选出黄油并放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 95,
+    "params": {
+      "suite": "libero_object",
+      "task-id": "8",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda-floor",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "选出巧克力布丁并放入篮中"
+  },
+  {
+    "benchmark": "libero",
+    "index": 96,
+    "params": {
+      "suite": "libero_spatial",
+      "task-id": "1",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将烤盅旁的黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 97,
+    "params": {
+      "suite": "libero_spatial",
+      "task-id": "3",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将饼干盒上的黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 98,
+    "params": {
+      "suite": "libero_spatial",
+      "task-id": "4",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将木柜顶层抽屉里的黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 99,
+    "params": {
+      "suite": "libero_spatial",
+      "task-id": "5",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将烤盅上的黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 100,
+    "params": {
+      "suite": "libero_spatial",
+      "task-id": "6",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将饼干盒旁的黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 101,
+    "params": {
+      "suite": "libero_spatial",
+      "task-id": "7",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将炉灶上的黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 102,
+    "params": {
+      "suite": "libero_spatial",
+      "task-id": "8",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将盘子旁的黑碗放到盘上"
+  },
+  {
+    "benchmark": "libero",
+    "index": 103,
+    "params": {
+      "suite": "libero_spatial",
+      "task-id": "9",
+      "init": "0"
+    },
+    "body": "libero-mounted-panda",
+    "fixed": [
+      "suite",
+      "task-id"
+    ],
+    "instruction": "将木柜上的黑碗放到盘上"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 0,
+    "params": {
+      "task": "adjust_bottle",
+      "key": "1"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "key",
+      "task"
+    ],
+    "instruction": "选用合适的手臂抓起瓶子并使瓶口朝上"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 1,
+    "params": {
+      "task": "beat_block_hammer",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "拿起锤子敲击方块"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 2,
+    "params": {
+      "task": "blocks_ranking_size",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "从左到右按大小降序排列方块"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 3,
+    "params": {
+      "task": "click_alarmclock",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "按下闹钟顶部中央按钮"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 4,
+    "params": {
+      "task": "dump_bin_bigbin",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将小箱里的球倒进大箱"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 5,
+    "params": {
+      "task": "grab_roller",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "双臂抓住滚筒"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 6,
+    "params": {
+      "task": "handover_block",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将红色方块从左臂交给右臂后放上蓝垫"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 7,
+    "params": {
+      "task": "move_playingcard_away",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "拿起扑克牌并移离桌面"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 8,
+    "params": {
+      "task": "open_microwave",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "打开微波炉门"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 9,
+    "params": {
+      "task": "pick_diverse_bottles",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "双臂同时拿起两种不同的瓶子"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 10,
+    "params": {
+      "task": "place_a2b_left",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将物体A放在物体B左边"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 11,
+    "params": {
+      "task": "place_a2b_right",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将物体A放在物体B右边"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 12,
+    "params": {
+      "task": "place_bread_basket",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将桌上的面包全部收入篮子"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 14,
+    "params": {
+      "task": "place_container_plate",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将容器放到盘子上"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 15,
+    "params": {
+      "task": "place_dual_shoes",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "双臂将一双鞋装入鞋盒并使鞋尖朝左"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 16,
+    "params": {
+      "task": "place_object_basket",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "一臂将物品装篮、另一臂移走篮子"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 17,
+    "params": {
+      "task": "place_object_scale",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将物品放上秤"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 18,
+    "params": {
+      "task": "place_object_stand",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将物品放上支架"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 20,
+    "params": {
+      "task": "place_shoe",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将鞋放到垫子上"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 21,
+    "params": {
+      "task": "press_stapler",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "按压订书机"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 23,
+    "params": {
+      "task": "put_object_cabinet",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "一臂持物、另一臂打开抽屉后收纳物品"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 24,
+    "params": {
+      "task": "rotate_qrcode",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "转动二维码牌使其朝向机器人并放回"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 25,
+    "params": {
+      "task": "scan_object",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "双臂分别拿起扫描器和物品并扫码"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 26,
+    "params": {
+      "task": "shake_bottle",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "摇晃瓶子"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 27,
+    "params": {
+      "task": "stack_blocks_three",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "自下而上按红绿蓝堆叠方块"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 28,
+    "params": {
+      "task": "stack_blocks_two",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "将绿色方块叠在红色方块上"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 30,
+    "params": {
+      "task": "stamp_seal",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "在指定色垫上盖章"
+  },
+  {
+    "benchmark": "robotwin",
+    "index": 31,
+    "params": {
+      "task": "turn_switch",
+      "key": "0"
+    },
+    "body": "robotwin-aloha-agilex",
+    "fixed": [
+      "task"
+    ],
+    "instruction": "按下开关"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 0,
+    "params": {
+      "task": "AddMarshmallow",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "给热巧克力加棉花糖"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 1,
+    "params": {
+      "task": "AddSugarCubes",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在蛋糕盘上放两块方糖"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 2,
+    "params": {
+      "task": "AddSweetener",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按数量往搅拌机里加方糖"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 3,
+    "params": {
+      "task": "AdjustHeat",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "蔬菜入锅并调至中火"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 4,
+    "params": {
+      "task": "AdjustToasterOvenTemperature",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "调节小烤箱温度"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 5,
+    "params": {
+      "task": "AdjustWaterTemperature",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "调节水龙头水温"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 6,
+    "params": {
+      "task": "AfterwashSorting",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把洗好的果蔬按种类分碗"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 7,
+    "params": {
+      "task": "AlcoholServingPrep",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "摆放酒和酒杯"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 8,
+    "params": {
+      "task": "AlignSilverware",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按左右顺序摆放叉勺"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 9,
+    "params": {
+      "task": "ArrangeBreadBowl",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将烤好的面包装碗后上桌"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 10,
+    "params": {
+      "task": "ArrangeDrinkware",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在餐桌上摆放水壶和杯子"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 11,
+    "params": {
+      "task": "ArrangeTeaAccompaniments",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "取牛奶等茶点摆上托盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 12,
+    "params": {
+      "task": "ArrangeUtensilsByType",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按材质收纳厨具"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 13,
+    "params": {
+      "task": "AssembleCookingArray",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "肉类入锅并摆好配菜和调料"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 14,
+    "params": {
+      "task": "BalancedMealPrep",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将肉类和蔬菜配成一盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 15,
+    "params": {
+      "task": "BeverageOrganization",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将饮料集中到餐桌"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 16,
+    "params": {
+      "task": "BeverageSorting",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按是否含酒精分柜收纳饮料"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 17,
+    "params": {
+      "task": "BlendIngredients",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "放入水果并启动搅拌机"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 18,
+    "params": {
+      "task": "BlendMarinade",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "取蔬菜装机并搅打腌料"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 19,
+    "params": {
+      "task": "BowlAndCup",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把杯子套进碗里再一起撤下"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 20,
+    "params": {
+      "task": "BreadAndCheese",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "准备面包和奶酪"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 21,
+    "params": {
+      "task": "BreadSetupSlicing",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "集中面包准备切片"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 22,
+    "params": {
+      "task": "BuildAppetizerPlate",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "组合奶酪、肉和蔬菜拼盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 23,
+    "params": {
+      "task": "ButterOnPan",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "黄油入锅后开火"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 24,
+    "params": {
+      "task": "CandleCleanup",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "收起餐桌装饰品并关柜"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 25,
+    "params": {
+      "task": "CheesyBread",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把奶酪放在面包上"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 26,
+    "params": {
+      "task": "ChooseRipeFruit",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "选出未腐坏的水果放入搅拌机"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 27,
+    "params": {
+      "task": "CleanBoard",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将刀和砧板放入水槽并准备清洁剂"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 28,
+    "params": {
+      "task": "CleanMicrowave",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "打开微波炉并放入清洁海绵"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 29,
+    "params": {
+      "task": "ClearClutter",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "清洗果蔬后装盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 30,
+    "params": {
+      "task": "ClearCuttingBoard",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "清除砧板杂物并摆上蔬菜"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 31,
+    "params": {
+      "task": "ClearFreezer",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将冷冻室里的食物全部取出装碗"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 32,
+    "params": {
+      "task": "ClearReceptaclesForCleaning",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将餐桌上的容器放入水槽冲洗"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 33,
+    "params": {
+      "task": "ClearSinkArea",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将杯碗移离水槽"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 34,
+    "params": {
+      "task": "ClearSinkSpace",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "清空水槽腾出清洗空间"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 35,
+    "params": {
+      "task": "CloseCabinet",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "关闭橱柜门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 36,
+    "params": {
+      "task": "CloseDishwasher",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "关闭洗碗机门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 37,
+    "params": {
+      "task": "CloseDrawer",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "关上抽屉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 38,
+    "params": {
+      "task": "CloseElectricKettleLid",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "盖上电热水壶盖"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 40,
+    "params": {
+      "task": "CloseOven",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "关闭烤箱门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 41,
+    "params": {
+      "task": "ColorfulSalsa",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在砧板上配齐莎莎酱食材"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 42,
+    "params": {
+      "task": "CoolBakedCake",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "取出蛋糕装盘冷却并关上烤箱"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 43,
+    "params": {
+      "task": "CoolKettle",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "关火并等待后将水壶送上餐桌"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 44,
+    "params": {
+      "task": "CreateChildFriendlyFridge",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将含酒精饮料放到高层并分放果蔬"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 45,
+    "params": {
+      "task": "CutBuffetPizza",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把披萨刀送到餐桌"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 46,
+    "params": {
+      "task": "DateNight",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "摆放餐桌装饰和酒"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 47,
+    "params": {
+      "task": "DefrostByCategory",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按果蔬种类分区解冻"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 48,
+    "params": {
+      "task": "DeliverBrewedCoffee",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将咖啡送到早餐盘旁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 49,
+    "params": {
+      "task": "DessertAssembly",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将甜点组合摆到托盘上"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 50,
+    "params": {
+      "task": "DessertUpgrade",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把多份甜点从盘中移到托盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 51,
+    "params": {
+      "task": "DisplayMeatVariety",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从冰箱取不同肉类摆盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 52,
+    "params": {
+      "task": "DistributeChicken",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把锅里的鸡腿逐盘分配"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 53,
+    "params": {
+      "task": "DivideBasins",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按洗涤和晾干用途区分双槽"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 54,
+    "params": {
+      "task": "DivideBuffetTrays",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将肉类和蔬菜分托盘摆放"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 55,
+    "params": {
+      "task": "DrinkwareConsolidation",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将饮具集中收回橱柜"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 56,
+    "params": {
+      "task": "DryDishes",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将杯碗放到台面晾干"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 57,
+    "params": {
+      "task": "DryDrinkware",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将杯子倒扣在柜中晾干"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 58,
+    "params": {
+      "task": "DumpLeftovers",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "倒掉剩菜后把空碗送入水槽"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 59,
+    "params": {
+      "task": "FillBlenderJug",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "开水龙头给搅拌杯接水"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 60,
+    "params": {
+      "task": "FillKettle",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从橱柜取水壶接水"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 61,
+    "params": {
+      "task": "FilterMicrowavableItem",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "先分出水果再微波加热肉类"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 62,
+    "params": {
+      "task": "FoodCleanup",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "收起台面剩余食品并关柜"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 63,
+    "params": {
+      "task": "FreezeIceTray",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把制冰盒放入冷冻室"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 64,
+    "params": {
+      "task": "FryingPanAdjustment",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "换炉头放锅并开火"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 65,
+    "params": {
+      "task": "GarnishCupcake",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "用巧克力和肉桂搭配纸杯蛋糕"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 66,
+    "params": {
+      "task": "GatherCuttingTools",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "取出刀和削皮器放上砧板"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 67,
+    "params": {
+      "task": "GatherMarinadeIngredients",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "集中蒜和调味料准备腌料"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 68,
+    "params": {
+      "task": "GatherVegetables",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从水槽取两份蔬菜放上砧板"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 69,
+    "params": {
+      "task": "HeatMug",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把杯子放入微波炉并关门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 70,
+    "params": {
+      "task": "HeatMultipleWater",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将锅和水壶分放到两个炉头并开火"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 71,
+    "params": {
+      "task": "HotDogSetup",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "摆好热狗面包、香肠和调味瓶"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 72,
+    "params": {
+      "task": "JuiceFruitReamer",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "用榨汁器按压水果取汁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 73,
+    "params": {
+      "task": "LemonSeasoningFish",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把柠檬放到有鱼的砧板上"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 74,
+    "params": {
+      "task": "LineUpCondiments",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在炉灶附近并排摆放调味品"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 75,
+    "params": {
+      "task": "LoadCondimentsInFridge",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "腾出冰箱顶层存放调料"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 76,
+    "params": {
+      "task": "LoadFridgeByType",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将肉类和蔬菜分层放入冰箱"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 77,
+    "params": {
+      "task": "LoadFridgeFifo",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按先进先出的顺序存放肉类"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 79,
+    "params": {
+      "task": "MakeFruitBowl",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "取出柜中水果组合成果碗"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 80,
+    "params": {
+      "task": "MakeIcedCoffee",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "给咖啡加一块冰"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 81,
+    "params": {
+      "task": "MakeLoadedPotato",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将热土豆、奶酪和调味品摆上砧板"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 82,
+    "params": {
+      "task": "MaximizeFreezerSpace",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把冷冻食品集中到同一层"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 83,
+    "params": {
+      "task": "MealPrepStaging",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "分炉放锅并分锅摆放荤素食材"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 84,
+    "params": {
+      "task": "MeatSkewerAssembly",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将两串肉移到烤盘上"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 85,
+    "params": {
+      "task": "MeatTransfer",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "先取容器再装入生肉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 86,
+    "params": {
+      "task": "MicrowaveCorrectMeal",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "选择指定餐碗并启动微波炉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 87,
+    "params": {
+      "task": "MicrowaveDefrostMeat",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将肉盒放入微波炉并启动解冻"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 88,
+    "params": {
+      "task": "MicrowaveThawingFridge",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从冰箱取冻品并用微波炉解冻"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 89,
+    "params": {
+      "task": "MixCakeFrosting",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将黄油和糖放入厨师机并启动"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 90,
+    "params": {
+      "task": "MixedFruitPlatter",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将水果逐盘分配"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 91,
+    "params": {
+      "task": "MoveFreezerToFridge",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将冷冻肉移到冷藏室"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 92,
+    "params": {
+      "task": "MoveFridgeToFreezer",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将冷藏食品移到冷冻室"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 93,
+    "params": {
+      "task": "MoveToCounter",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将冰箱里的食物移到台面的盘上"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 94,
+    "params": {
+      "task": "MoveToFreezerDrawer",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将两份果蔬移入冷冻抽屉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 95,
+    "params": {
+      "task": "MultistepSteaming",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "洗菜后装锅并移上炉灶"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 96,
+    "params": {
+      "task": "OpenBlenderLid",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "打开搅拌机盖"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 97,
+    "params": {
+      "task": "OpenDishwasher",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "打开洗碗机门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 98,
+    "params": {
+      "task": "OpenElectricKettleLid",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "打开电热水壶盖"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 99,
+    "params": {
+      "task": "OpenFridge",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "打开冰箱门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 100,
+    "params": {
+      "task": "OpenFridgeDrawer",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "拉开冰箱抽屉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 101,
+    "params": {
+      "task": "OpenMicrowave",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "打开微波炉门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 102,
+    "params": {
+      "task": "OpenOven",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "打开烤箱门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 103,
+    "params": {
+      "task": "OrganizeBakingIngredients",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将鸡蛋和牛奶摆到碗旁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 104,
+    "params": {
+      "task": "OrganizeCleaningSupplies",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从柜内取清洁剂放到水槽旁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 105,
+    "params": {
+      "task": "OrganizeCondiments",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "仅收纳调料并保留干扰物"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 106,
+    "params": {
+      "task": "OrganizeMetallicUtensils",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "选出金属餐具放进抽屉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 107,
+    "params": {
+      "task": "OrganizeVegetables",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把蔬菜分放到不同砧板"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 108,
+    "params": {
+      "task": "OvenBroilFish",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将鱼装盘、推回烤架并关烤箱门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 109,
+    "params": {
+      "task": "PackDessert",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将甜点放入已有熟食的餐盒"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 110,
+    "params": {
+      "task": "PackFoodByTemp",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按冷热分装食物"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 111,
+    "params": {
+      "task": "PackFruitContainer",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将两份水果装进餐盒"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 112,
+    "params": {
+      "task": "PastryDisplay",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "摆盘展示糕点"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 113,
+    "params": {
+      "task": "PickPlaceCabinetToCounter",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从橱柜取物放上台面"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 114,
+    "params": {
+      "task": "PickPlaceCounterToMicrowave",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将台面物品放入微波炉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 115,
+    "params": {
+      "task": "PickPlaceCounterToOven",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将台面物品放入烤箱"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 116,
+    "params": {
+      "task": "PickPlaceCounterToSink",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将台面物品放入水槽"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 117,
+    "params": {
+      "task": "PickPlaceCounterToToasterOven",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将台面物品放入小烤箱"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 118,
+    "params": {
+      "task": "PickPlaceFridgeDrawerToShelf",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从冰箱抽屉取物放到搁架"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 119,
+    "params": {
+      "task": "PickPlaceFridgeShelfToDrawer",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从冰箱搁架取物放进抽屉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 120,
+    "params": {
+      "task": "PickPlaceMicrowaveToCounter",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从微波炉取物放上台面"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 121,
+    "params": {
+      "task": "PickPlaceStoveToCounter",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从炉灶取物放上台面"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 122,
+    "params": {
+      "task": "PickPlaceToasterOvenToCounter",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从小烤箱取物放上台面"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 123,
+    "params": {
+      "task": "PlaceDishesBySink",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将两件餐具摆在水槽旁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 124,
+    "params": {
+      "task": "PlaceEqualIceCubes",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "给每杯平均分配冰块"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 125,
+    "params": {
+      "task": "PlaceFoodInBowls",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "摆好两只碗并分装食物"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 126,
+    "params": {
+      "task": "PlaceMeatInMarinade",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把肉放入盛有腌料的锅里"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 127,
+    "params": {
+      "task": "PlaceMicrowaveSafeItem",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "选择可微波加热的饮品放进炉中"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 128,
+    "params": {
+      "task": "PlaceStraw",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将抽屉中的吸管放入台面杯中"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 129,
+    "params": {
+      "task": "PlaceVegetablesEvenly",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将蔬菜均匀铺入锅中"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 130,
+    "params": {
+      "task": "PlateSteakMeal",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "只取牛排与芦笋装盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 131,
+    "params": {
+      "task": "PortionFruitBowl",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "每碗分配两份水果"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 132,
+    "params": {
+      "task": "PortionOnSize",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按大小为餐盘配碗"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 133,
+    "params": {
+      "task": "PortionYogurt",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "每盘分配两杯酸奶"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 134,
+    "params": {
+      "task": "PreRinseStation",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将餐具分配到两个水槽"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 135,
+    "params": {
+      "task": "PreheatOven",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "预热烤箱"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 136,
+    "params": {
+      "task": "PrepForTenderizing",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将擀面杖放在肉旁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 137,
+    "params": {
+      "task": "PrepFridgeForCleaning",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "清出冰箱食物准备清洁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 138,
+    "params": {
+      "task": "PrepareCheeseStation",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在沙拉碗旁备好奶酪和刨丝器"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 139,
+    "params": {
+      "task": "PrepareDrinkStation",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "围绕托盘摆放杯子和水壶"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 140,
+    "params": {
+      "task": "PrepareSausageCheese",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "摆好香肠、奶酪和切片用具"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 141,
+    "params": {
+      "task": "PrepareSmoothie",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从冰箱取食材放到搅拌机旁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 142,
+    "params": {
+      "task": "PrepareSoupServing",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把汤勺从柜内移到锅边"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 143,
+    "params": {
+      "task": "PrepareStoringLeftovers",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "准备保鲜盒和铝箔收纳剩菜"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 144,
+    "params": {
+      "task": "PrepareToast",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "摆放面包和果酱准备吐司"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 145,
+    "params": {
+      "task": "PrewashFoodAssembly",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将果蔬装碗放入水槽并开水冲洗"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 146,
+    "params": {
+      "task": "QuickThaw",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把肉放入锅内开火解冻"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 147,
+    "params": {
+      "task": "RearrangeFridgeItems",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "腾出冰箱搁架放置水壶"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 148,
+    "params": {
+      "task": "RecycleBottlesBySize",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按大小分类回收空瓶"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 149,
+    "params": {
+      "task": "RecycleSodaCans",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将空饮料罐集中到炉灶旁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 150,
+    "params": {
+      "task": "RecycleStackedYogurt",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按大小叠放空酸奶盒"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 151,
+    "params": {
+      "task": "RefillCondimentStation",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从柜中取调料补到餐桌"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 152,
+    "params": {
+      "task": "RemoveBroiledFish",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "取出烤鱼装盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 153,
+    "params": {
+      "task": "RemoveCuttingBoardItems",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "清除砧板上的食材"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 154,
+    "params": {
+      "task": "ReorganizeFrozenVegetables",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "冷冻蔬菜取出装盒后放回"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 155,
+    "params": {
+      "task": "ResetCabinetDoors",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "关闭所有敞开的柜门"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 156,
+    "params": {
+      "task": "RestockCannedFood",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "用新罐头替换柜中旧罐头"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 157,
+    "params": {
+      "task": "RestockPantry",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将罐头补到已有罐头的一侧"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 158,
+    "params": {
+      "task": "RestockSinkSupplies",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将海绵和皂液器摆在水槽旁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 159,
+    "params": {
+      "task": "RetrieveIceTray",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从冷冻室取制冰盒送上餐桌"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 160,
+    "params": {
+      "task": "RetrieveMeat",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从冰箱取肉放上砧板"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 161,
+    "params": {
+      "task": "ReturnHeatedFood",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从微波炉取餐碗送上餐桌"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 162,
+    "params": {
+      "task": "ReturnWashingSupplies",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将清洁用品收回柜内"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 163,
+    "params": {
+      "task": "RinseBowls",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在流水下逐个冲洗碗并放回"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 164,
+    "params": {
+      "task": "RinseCuttingBoard",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "用热水冲洗砧板"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 165,
+    "params": {
+      "task": "RotatePan",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "旋转装有食材的锅"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 166,
+    "params": {
+      "task": "SanitizePrepCuttingBoard",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在砧板旁备好喷雾和清洁刷"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 168,
+    "params": {
+      "task": "SeasoningSpiceSetup",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从橱柜取调料和香料摆上桌"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 169,
+    "params": {
+      "task": "SeasoningSteak",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将调味罐放在牛排旁"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 170,
+    "params": {
+      "task": "ServeSteak",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "端锅上桌后将牛排装盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 172,
+    "params": {
+      "task": "SetUpSpiceStation",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在炉旁竖直摆好香料瓶"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 173,
+    "params": {
+      "task": "SetupBowls",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "每个餐位前摆一只碗"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 174,
+    "params": {
+      "task": "SetupButterPlate",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将黄油装盘并配黄油刀"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 175,
+    "params": {
+      "task": "SetupFruitBowl",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "冰箱取水果放入餐桌果碗"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 176,
+    "params": {
+      "task": "SetupFrying",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "煎锅上灶并开火"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 177,
+    "params": {
+      "task": "SetupSodaBowl",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "把两瓶汽水放到冰碗里"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 178,
+    "params": {
+      "task": "SetupWineGlasses",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按指定方向为餐盘配酒杯"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 179,
+    "params": {
+      "task": "ShakePan",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "晃动锅具翻动蔬菜后放回"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 180,
+    "params": {
+      "task": "SimmeringSauce",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "装入番茄和洋葱后开火熬酱"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 181,
+    "params": {
+      "task": "SizeSorting",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将物体从大到小堆叠"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 182,
+    "params": {
+      "task": "SlideOvenRack",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "推拉烤箱烤架"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 183,
+    "params": {
+      "task": "SnackSorting",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将零食棒放入碗中并关抽屉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 184,
+    "params": {
+      "task": "SoakSponge",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在流水下浸湿海绵"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 185,
+    "params": {
+      "task": "SortingCleanup",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将杯和碗分别放入水槽和橱柜"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 186,
+    "params": {
+      "task": "SpicyMarinade",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "摆好辛辣腌料食材和容器"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 187,
+    "params": {
+      "task": "StackBowlsInSink",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在水槽里叠碗"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 188,
+    "params": {
+      "task": "StackCans",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "在柜内将罐头分层堆放"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 189,
+    "params": {
+      "task": "StartCoffeeMachine",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按下咖啡机启动按钮"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 190,
+    "params": {
+      "task": "StartElectricKettle",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "盖好壶盖并启动电热水壶"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 191,
+    "params": {
+      "task": "StockingBreakfastFoods",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将两份早餐食品补入橱柜"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 192,
+    "params": {
+      "task": "StoreDumplings",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将锅里和盘里的饺子分装"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 193,
+    "params": {
+      "task": "StoreLeftoversByType",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按荤素分类冷藏剩菜"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 194,
+    "params": {
+      "task": "StrainerSetup",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将滤网正向放入碗中"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 195,
+    "params": {
+      "task": "SweetSavoryToastSetup",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "配齐牛油果、面包和果酱"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 196,
+    "params": {
+      "task": "SweetenCoffee",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "往咖啡加糖并配上牛奶"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 197,
+    "params": {
+      "task": "SweetenHotChocolate",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将全部方糖放入锅中"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 198,
+    "params": {
+      "task": "ThawInSink",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将食物放进水槽并打开龙头解冻"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 199,
+    "params": {
+      "task": "TiltPan",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "倾斜锅具移动食材后复位"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 200,
+    "params": {
+      "task": "ToastBagel",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "放入贝果并启动小烤箱计时"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 201,
+    "params": {
+      "task": "ToastBaguette",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "放入法棍并调节小烤箱温度"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 202,
+    "params": {
+      "task": "ToastOnCorrectRack",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "按指定烤架分放面包和肉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 203,
+    "params": {
+      "task": "TransportCookware",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将炉上锅具集中送到水槽"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 204,
+    "params": {
+      "task": "TurnOffMicrowave",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "关闭微波炉"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 205,
+    "params": {
+      "task": "TurnOffSimmeredSauceHeat",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "酱汁炖好后关火"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 206,
+    "params": {
+      "task": "TurnOffSinkFaucet",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "关闭水龙头"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 207,
+    "params": {
+      "task": "TurnOnToaster",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "压下烤面包机操作杆"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 208,
+    "params": {
+      "task": "TurnOnToasterOven",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "设置计时器启动小烤箱"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 209,
+    "params": {
+      "task": "VeggieDipPrep",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将蔬菜和蘸料碗摆上托盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 210,
+    "params": {
+      "task": "WarmCroissant",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "放入牛角包后开火加热"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 211,
+    "params": {
+      "task": "WashFish",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "从冰箱取鱼洗净后放到烤盘"
+  },
+  {
+    "benchmark": "robocasa",
+    "index": 212,
+    "params": {
+      "task": "YogurtDelightPrep",
+      "split": "pretrain",
+      "seed": "0"
+    },
+    "body": "robocasa-panda-omron",
+    "fixed": [
+      "split",
+      "task"
+    ],
+    "instruction": "将酸奶和水果摆到台面"
+  }
+]

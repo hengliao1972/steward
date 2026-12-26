@@ -709,13 +709,21 @@ class Segmenter:
             out[i].seconds = seconds  # the images were asked together: each waited for the whole batch
         return out
 
-    def clusters(self, depth: np.ndarray, fovy_deg: float, up_cam: np.ndarray) -> DepthClusters:
+    def clusters(
+        self,
+        depth: np.ndarray,
+        fovy_deg: float,
+        up_cam: np.ndarray,
+        *,
+        fixed_base: bool = False,
+    ) -> DepthClusters:
         """The depth clusters :meth:`zoom_frames` and :meth:`fill` work from. It reads only the
         depth, so a caller with several images runs it beside :meth:`segment_frames` and hands the
         result to both; they compute it themselves when it is not given.
 
         :param depth: (H, W) metres of the segmented image, with the robot's own body cleared.
-        :param up_cam: the world's up direction in the camera frame (x forward, z up)."""
+        :param up_cam: the world's up direction in the camera frame (x forward, z up).
+        :param fixed_base: whether the observing robot has a fixed tabletop base (single-plane support)."""
         cfg = self.config
         if _assembly_enabled():
             geometry = (_DepthGeometry(depth, fovy_deg, up_cam)
@@ -724,19 +732,21 @@ class Segmenter:
         if _assembly_enabled():
             if cfg.crop_prompts and cfg.crop_target_px > 0:
                 specks = support_speck_boxes(depth, fovy_deg, up_cam, min_pixels=cfg.crop_min_pixels,
-                                             max_pixels=cfg.min_pixels, _geometry=geometry)
+                                             max_pixels=cfg.min_pixels, fixed_base=fixed_base, _geometry=geometry)
         else:
             if cfg.crop_prompts and cfg.crop_target_px > 0:
-                specks = support_speck_boxes(depth, fovy_deg, up_cam, min_pixels=cfg.crop_min_pixels, max_pixels=cfg.min_pixels)
+                specks = support_speck_boxes(depth, fovy_deg, up_cam, min_pixels=cfg.crop_min_pixels,
+                                             max_pixels=cfg.min_pixels, fixed_base=fixed_base)
         filled = None
         if _assembly_enabled():
             if cfg.geometric_fill:
-                filled = masks_from_depth(depth, fovy_deg, GeometricMaskConfig(min_pixels=cfg.min_pixels), up_cam=up_cam,
-                                          supports_only=cfg.fill_supports_only, _geometry=geometry)
+                filled = masks_from_depth(depth, fovy_deg, GeometricMaskConfig(min_pixels=cfg.min_pixels, fixed_base=fixed_base),
+                                          up_cam=up_cam, supports_only=cfg.fill_supports_only, fixed_base=fixed_base,
+                                          _geometry=geometry)
         else:
             if cfg.geometric_fill:
-                filled = masks_from_depth(depth, fovy_deg, GeometricMaskConfig(min_pixels=cfg.min_pixels), up_cam=up_cam,
-                                          supports_only=cfg.fill_supports_only)
+                filled = masks_from_depth(depth, fovy_deg, GeometricMaskConfig(min_pixels=cfg.min_pixels, fixed_base=fixed_base),
+                                          up_cam=up_cam, supports_only=cfg.fill_supports_only, fixed_base=fixed_base)
         return DepthClusters(specks, filled)
 
     def fill(self, seg: Segmentation, depth: np.ndarray, fovy_deg: float, up_cam: np.ndarray,

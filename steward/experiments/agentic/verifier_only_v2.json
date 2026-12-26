@@ -1,0 +1,168 @@
+{
+  "splitVersion": "v2",
+  "split": "train",
+  "manifestSha256": "ee05797f17a333e95d53bdb9098a9567e33ee1fd11dd229ebb48395da41d5107",
+  "role": "verifier_only",
+  "cases": [
+    {
+      "benchmark": "libero",
+      "index": 64,
+      "params": {
+        "suite": "libero_90",
+        "task-id": "74",
+        "init": "0"
+      },
+      "fixed": [
+        "suite",
+        "task-id"
+      ],
+      "body": "libero-mounted-panda"
+    },
+    {
+      "benchmark": "libero",
+      "index": 23,
+      "params": {
+        "suite": "libero_90",
+        "task-id": "27",
+        "init": "0"
+      },
+      "fixed": [
+        "suite",
+        "task-id"
+      ],
+      "body": "libero-mounted-panda"
+    },
+    {
+      "benchmark": "libero",
+      "index": 30,
+      "params": {
+        "suite": "libero_90",
+        "task-id": "34",
+        "init": "0"
+      },
+      "fixed": [
+        "suite",
+        "task-id"
+      ],
+      "body": "libero-mounted-panda"
+    },
+    {
+      "benchmark": "libero",
+      "index": 18,
+      "params": {
+        "suite": "libero_90",
+        "task-id": "21",
+        "init": "0"
+      },
+      "fixed": [
+        "suite",
+        "task-id"
+      ],
+      "body": "libero-mounted-panda"
+    },
+    {
+      "benchmark": "robotwin",
+      "index": 13,
+      "params": {
+        "task": "place_bread_skillet",
+        "key": "0"
+      },
+      "fixed": [
+        "task"
+      ],
+      "body": "robotwin-aloha-agilex"
+    },
+    {
+      "benchmark": "robotwin",
+      "index": 19,
+      "params": {
+        "task": "place_phone_stand",
+        "key": "0"
+      },
+      "fixed": [
+        "task"
+      ],
+      "body": "robotwin-aloha-agilex"
+    },
+    {
+      "benchmark": "robotwin",
+      "index": 22,
+      "params": {
+        "task": "put_bottles_dustbin",
+        "key": "0"
+      },
+      "fixed": [
+        "task"
+      ],
+      "body": "robotwin-aloha-agilex"
+    },
+    {
+      "benchmark": "robotwin",
+      "index": 29,
+      "params": {
+        "task": "stack_bowls_three",
+        "key": "0"
+      },
+      "fixed": [
+        "task"
+      ],
+      "body": "robotwin-aloha-agilex"
+    },
+    {
+      "benchmark": "robocasa",
+      "index": 39,
+      "params": {
+        "task": "CloseMicrowave",
+        "split": "pretrain",
+        "seed": "0"
+      },
+      "fixed": [
+        "split",
+        "task"
+      ],
+      "body": "robocasa-panda-omron"
+    },
+    {
+      "benchmark": "robocasa",
+      "index": 78,
+      "params": {
+        "task": "LowerHeat",
+        "split": "pretrain",
+        "seed": "0"
+      },
+      "fixed": [
+        "split",
+        "task"
+      ],
+      "body": "robocasa-panda-omron"
+    },
+    {
+      "benchmark": "robocasa",
+      "index": 167,
+      "params": {
+        "task": "ScrubBowl",
+        "split": "pretrain",
+        "seed": "0"
+      },
+      "fixed": [
+        "split",
+        "task"
+      ],
+      "body": "robocasa-panda-omron"
+    },
+    {
+      "benchmark": "robocasa",
+      "index": 171,
+      "params": {
+        "task": "ServeTea",
+        "split": "pretrain",
+        "seed": "0"
+      },
+      "fixed": [
+        "split",
+        "task"
+      ],
+      "body": "robocasa-panda-omron"
+    }
+  ]
+}

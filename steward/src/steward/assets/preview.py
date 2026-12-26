@@ -12,6 +12,8 @@ from steward.glrender import close_renderer
 from steward.scene.extent import entity_obb
 from steward.scene.mjcf import build_mjcf
 from steward.scene.schema import Entity, SceneState, exact, pose
+from steward.world import DEFAULT_WORLD_APPEARANCE
+from steward.world.rendering import world_renderer
 
 VIEWS = {"front": (1.0, -1.2, 0.8), "top": (0.05, -0.05, 1.6)}
 
@@ -38,12 +40,12 @@ def render_template(template: dict, out_dir: Path, stem: str, size: tuple[int, i
 
 def render_scene(scene: SceneState, cameras: list[dict], out_dir: Path, stem: str,
                  size: tuple[int, int] = (480, 360)) -> list[Path]:
-    build = build_mjcf(scene, extra_cameras=cameras)
+    build = build_mjcf(scene, extra_cameras=cameras, appearance=DEFAULT_WORLD_APPEARANCE)
     model = build.compile()
     data = mujoco.MjData(model)
     build.apply_initial(model, data)
     out_dir.mkdir(parents=True, exist_ok=True)
-    renderer = mujoco.Renderer(model, size[1], size[0])
+    renderer = world_renderer(model, size[1], size[0], scene=scene)
     paths = []
     try:
         for cam in cameras:

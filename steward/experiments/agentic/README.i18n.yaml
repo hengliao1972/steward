@@ -3,11 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write steward/experiments/agentic/README.md
 /bridge-and-universal-lite-with-online-python:
-  en: 5c1816a4bbc95554
-  zh: 1fe1e6bf6b524262
+  en: af19cad556e53593
+  zh: c03a712611c73a27
 /bridge-and-universal-lite-with-online-python/run-a-validation-episode:
-  en: c19bb13fe61aa191
-  zh: 767601c2b90d242c
+  en: 6045cba3f50a2790
+  zh: cbe1de217a9373a5
+/bridge-and-universal-lite-with-online-python/run-a-three-role-rsi-campaign:
+  en: 467763b48b0a2fd6
+  zh: c862f303f84d1490
 /bridge-and-universal-lite-with-online-python/review-results:
   en: 326c603448cacb8d
   zh: ea3854aeeeb0b38e

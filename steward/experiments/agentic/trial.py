@@ -1,6 +1,6 @@
-"""Run a Bridge or Universal Lite episode with independent port scoring."""
+"""Run a Bridge, Universal Plus or Lite episode with independent port scoring."""
 
-from port96 import ROOT, SRC, read, save, start, stop, ready
+from port96 import ROOT, SRC, read, save, start, stop, ready, fingerprint, npu_records
 from steward_rsi.bench_driver import _classify_port_end, INFRA_END_REASONS
 import os, sys, threading, subprocess, json, time, shutil, socket, hashlib, traceback, re, collections
 from http.server import ThreadingHTTPServer
@@ -9,28 +9,98 @@ import argparse
 
 sys.path.insert(0, str(ROOT / "hooks"))
 from bridge import Bridge, Handler
-from steward.ego import lite_port_motion
+from steward.ego import lite_port_motion, plus_bench_hooks
+import lite_policy
 
 T = 1800
-PROMPTS = {"bridge": "hooks", "universal_lite": "lite"}
+PROMPTS = {"bridge": "hooks", "universal_plus": "universal", "universal_lite": "lite"}
 
 
 def engine_name():
     engine = os.environ.get("STEWARD_EGO_ENGINE", "bridge").strip().lower()
+    if os.getenv("RSI_NATIVE_CORE") == "1" and engine != "universal_lite":
+        raise ValueError("Native RSI must use a pinned explicit Lite revision")
     if engine not in PROMPTS:
         raise ValueError(f"Choose one of {', '.join(PROMPTS)}")
-    if os.getenv("RSI_REV") or os.getenv("RSI_CASE"):
-        raise ValueError("This launcher only supports standalone validation")
+    if engine != "bridge" and (os.getenv("RSI_REV") or os.getenv("RSI_CASE")):
+        if (engine != "universal_lite" or os.getenv("RSI_LITE_BIDIRECTIONAL") != "1"
+                or os.getenv("STEWARD_LITE_LEGACY_SKILLS") == "1"):
+            raise ValueError("RSI requires Bridge or the explicit, opt-in slim Lite engine")
     return engine
 
 
 def policy():
-    motion = Path(lite_port_motion.__file__)
-    kernel = {"src/steward/ego/lite_port_motion.py": hashlib.sha256(motion.read_bytes()).hexdigest()}
-    info = dict(revision="standalone", engine=engine_name(), sources=kernel)
-    if info["engine"] == "universal_lite":
-        info["legacySkills"] = os.getenv("STEWARD_LITE_LEGACY_SKILLS") == "1"
-    return info
+    kernel = {
+        f"src/steward/ego/{path.name}": hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (Path(lite_port_motion.__file__), Path(plus_bench_hooks.__file__))
+    }
+    if not os.getenv("RSI_REV"):
+        if os.getenv("RSI_NATIVE_CORE") == "1":
+            raise ValueError("Native RSI trials require a pinned revision")
+        info = dict(revision="standalone", engine=engine_name(), policySha256=None, sources=kernel)
+        if info["engine"] == "universal_lite":
+            info["legacySkills"] = os.getenv("STEWARD_LITE_LEGACY_SKILLS") == "1"
+        return "", info
+    revision = Path(os.environ["RSI_REV"]).resolve(strict=True)
+    files = {"guidance.txt": (revision / "guidance.txt").read_bytes()}
+    research = os.getenv("RSI_RESEARCH") == "1"
+    patch = revision / "robot.json"
+    if patch.is_symlink() or patch.exists() != research:
+        raise ValueError("Unpinned research mode")
+    if research:
+        from research_policy import decode
+        from research_runtime import pinned_sources
+        files[patch.name] = patch.read_bytes()
+        decode(files[patch.name].decode())
+        kernel.update(pinned_sources())
+    native = os.getenv("RSI_NATIVE_CORE") == "1"
+    core_path = revision / "lite_policy_core.py"
+    if core_path.is_symlink() or core_path.exists() != native:
+        raise ValueError("Unpinned native policy or missing candidate")
+    if native:
+        from core96 import compile_rules
+        from baseline96 import load_baseline, policysha
+        files[core_path.name] = core_path.read_bytes()
+        compile_rules(files[core_path.name].decode("utf-8"))
+        kernel["selected_baseline"] = policysha(load_baseline())
+    for name in ("helpers.py", "guards.py"):
+        if (revision / name).is_file():
+            files[name] = (revision / name).read_bytes()
+    hashes = {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}
+    sources = {
+        name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+        for name in (
+            "trial.py",
+            "port96.py",
+            "hooks/bridge.py",
+            "hooks/prompt.txt",
+            "hooks/port_motion.py",
+            "hooks/smoke.py",
+            "train_v2.json",
+        )
+    }
+    info = dict(revision=revision.name, policySha256=fingerprint(hashes), files=hashes, sources=sources | kernel)
+    if research:
+        info["researchMode"] = True
+    if engine_name() == "universal_lite":
+        info.update(engine="universal_lite", legacySkills=False, bidirectional=True)
+        if native:
+            info["nativeCore"] = True
+            info["sources"]["core96.py"] = hashlib.sha256((ROOT / "core96.py").read_bytes()).hexdigest()
+            for name in ("lite_policy_core", "lite_core_rules", "universal_objects"):
+                rel = f"src/steward/ego/{name}.py"
+                info["sources"][rel] = hashlib.sha256((SRC / rel).read_bytes()).hexdigest()
+        for root, names in (
+            (ROOT, ("lite/prompt.txt","lite_policy.py","dsh/lite_tools.js","hooks/bridge.py")),
+            (SRC, ("src/steward/ego/universal_lite.py","src/steward/ego/universal_plus.py",
+                   "src/steward/ego/lite_motion.py","src/steward/ego/universal_hooks.py",
+                   "src/steward/ego/point_location.py","src/steward/ego/server.py",
+                   "src/steward/ego/perception_python.py","dsh/packages/dsh-tool-ego/lib/index.js")),
+        ):
+            for name in names:
+                info["sources"][name] = hashlib.sha256((root / name).read_bytes()).hexdigest()
+        info["sources"]["point_service"] = fingerprint(os.getenv("STEWARD_POINT_SAM_PORT"))
+    return files["guidance.txt"].decode("utf8"), info
 
 
 def rows(f):
@@ -95,7 +165,28 @@ def profile(d, gate):
     (d / "tools.yml").write_text(tools)
 
 
-def launch_agent(d, gate, instruction, version):
+def native_rules(version):
+    """Load the exact bytes already pinned in the revision. No Python import of a candidate."""
+    from core96 import MeasuredRules, NAME
+    from baseline96 import load_baseline, policysha
+    raw = (Path(os.environ["RSI_REV"]) / NAME).read_bytes()
+    frozen = load_baseline()
+    if (hashlib.sha256(raw).hexdigest() != version["files"][NAME]
+            or policysha(frozen) != version["sources"]["selected_baseline"]):
+        raise ValueError("Revision changed after policy snapshot")
+    return MeasuredRules(frozen["core"], raw.decode("utf-8"))
+
+
+def bind_lite_revision(runtime):
+    """Use the same AST-selected, sandbox-executed helpers as Bridge, including source reuse."""
+    if not runtime.control().get("pointSegmentation"):
+        raise RuntimeError("Lite RSI requires configured optional ego_locate")
+    run, manage = runtime.cells.run, runtime.hooks.manage
+    runtime.cells.run = lambda req: run(Bridge.with_shared(runtime, req, "helpers.py"))
+    runtime.hooks.manage = lambda req: manage(Bridge.with_shared(runtime, req, "guards.py"))
+
+
+def launch_agent(d, gate, instruction, guidance, version):
     profile(d, gate)
     engine = engine_name()
     filename = "legacy.txt" if engine == "universal_lite" and version["legacySkills"] else "prompt.txt"
@@ -110,6 +201,10 @@ def launch_agent(d, gate, instruction, version):
         + (ROOT / PROMPTS[engine] / filename).read_text(encoding="utf8")
         + "\n"
     )
+    if version.get("bidirectional"):
+        prompt = lite_policy.compose(prompt, guidance)
+    else:
+        prompt += guidance
     (d / "task.txt").write_text(prompt, encoding="utf8")
     env = {
         k: v
@@ -136,6 +231,17 @@ def launch_agent(d, gate, instruction, version):
         )
     }
     env["STEWARD_EGO_ENGINE"] = engine_name()
+    if version.get("researchMode"):
+        from research_policy import TOOL_CONFIG, decode
+        from research_tool_schema import validate_tools
+        raw = (Path(os.environ["RSI_REV"])/"robot.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != version["files"]["robot.json"]:
+            raise ValueError("Changed robot declaration")
+        changes = decode(raw.decode())
+        if TOOL_CONFIG in changes:
+            env["STEWARD_RESEARCH_TOOLS_JSON"] = json.dumps(validate_tools(changes[TOOL_CONFIG]))
+    if version.get("nativeCore"):
+        env["RSI_NATIVE_CORE"] = "1"
     env.update(DSH_HOME=str(d / "dsh-home"), DEEPSEEK_API_KEY=credential())
     now = time.time()
     save(
@@ -209,23 +315,6 @@ def precheck(d, port, device, group):
         raise ValueError("No NPU precheck evidence")
 
 
-def npu_records(d, device, group):
-    path = d / "npu_frames.jsonl"
-    if not path.exists():
-        return []
-    records = [json.loads(line) for line in path.read_bytes().splitlines()]
-    if any(
-        r.get("card") != device
-        or r.get("backend") != "npu_tex"
-        or r.get("group") != group
-        or r.get("device") != "npu:0"
-        or not r.get("batch")
-        for r in records
-    ):
-        raise ValueError("Wrong renderer, group or card in NPU audit")
-    return records
-
-
 def evidence(d, events, status, score, valid):
     calls = [e for e in events if e["type"] == "tool_call"]
     finals = [e for e in events if e["type"] == "final"]
@@ -295,19 +384,27 @@ def episode(g, i, device, p, tag):
     hookstats = {}
     model_rc = None
     version = {}
+    native = None
+    isolated = None
+    isolated_state = {}
     selector = {}
     pre = 0
     path = d / "port/eval.json"
     try:
-        version = policy()
+        guidance, version = policy()
         save(d / "policy.json", version)
         shutil.copyfile(sam / "services.toml", d / "services.toml")
-        for n in (p, p + 1):
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", n))
+        from rsi_worker import port_pair
+        requested = p
+        p = port_pair(p, device if os.getenv("RSI_MANAGED_LANE") == "1" else None)
+        if p != requested:
+            print("port pair changed", requested, p, flush=True)
+            save(d / "run.json", dict(read(d / "run.json"), requested_port=requested, port=p))
         credential()
         sim = start(d, g, i, device, p)
         selector = read(d / "selector.json")
+        if selector["renderer"] not in ("npu_tex", "t4"):
+            raise ValueError("This experiment requires audited T2 or T4 rendering")
         ident = ready(d, sim, p)
         save(d / "identity.json", ident)
         if selector["body"] != ident.get("embodiment"):
@@ -325,6 +422,13 @@ def episode(g, i, device, p, tag):
             app = ThreadingHTTPServer(("127.0.0.1", p + 1), Handler)
             app.agent = b
             threading.Thread(target=app.serve_forever, daemon=True).start()
+        elif version.get("researchMode"):
+            from research_runtime import IsolatedRobot
+            initial = progress(ev)
+            isolated = IsolatedRobot(d, p, device, ident["embodiment"], version).start(
+                dict(remainingSeconds=T, physicsSteps=initial["steps"], horizonSteps=initial["limit"]))
+            b = isolated
+            save(d / "initial.json", dict(engine=engine, isolated=True))
         else:
             from steward.cli import _start_ego
             from steward.ego.segmenter import Segmenter
@@ -335,14 +439,11 @@ def episode(g, i, device, p, tag):
             )
             if b.control().get("engine") != engine:
                 raise RuntimeError("Engine mismatch between Ego and DSH")
-
-            def trial_clock():
-                progress_now = read(d / "steps.json")
-                return dict(
-                    remainingSeconds=max(0, int(now + T - time.time())) if now else T,
-                    physicsSteps=progress_now["steps"],
-                    horizonSteps=progress_now["limit"],
-                )
+            if version.get("bidirectional"):
+                bind_lite_revision(b)
+                if version.get("nativeCore"):
+                    native = b.core_rules = native_rules(version)
+                b.omit_recent_programs = "recent" in lite_policy.split_guidance(guidance)[0]
 
             save(
                 d / "initial.json",
@@ -353,13 +454,17 @@ def episode(g, i, device, p, tag):
             raise ValueError("Precheck changed robot progress or lacked an unscored start")
         save(d / "steps.json", progress(ev2))
         if not bridge:
+            def trial_clock():
+                progress_now = read(d / "steps.json")
+                return dict(remainingSeconds=max(0, int(now + T - time.time())) if now else T,
+                            physicsSteps=progress_now["steps"], horizonSteps=progress_now["limit"])
             b.trial_clock = trial_clock
         pre = len(npu_records(d, device, g))
         save(
             d / "service-start.json",
             dict(wall=time.time(), prior=len(rows(sam / "requests.jsonl")), npu_precheck=pre),
         )
-        actor, reader, now = launch_agent(d, p + 1, instruction, version)
+        actor, reader, now = launch_agent(d, p + 1, instruction, guidance, version)
         print("deepseek launched", actor.pid, now, flush=True)
         last = None
         while True:
@@ -393,12 +498,20 @@ def episode(g, i, device, p, tag):
     finally:
         end = time.time()
         save(d / "terminal.json", dict(reason=status, wall=end, error=err))
-        if b is not None:
+        if b is not None and isolated is None:
             (b.stop if bridge else b._stop_event).set()
         stop(actor)
         if reader:
             reader.join(3)
         try:
+            if isolated is not None:
+                b = None
+                try:
+                    isolated_state = isolated.close()
+                    hookstats = isolated_state["hooks"]
+                except Exception as ex:
+                    err = err or str(ex)[:320]
+                    traceback.print_exc()
             if app:
                 if bridge:
                     app.shutdown()
@@ -431,7 +544,7 @@ def episode(g, i, device, p, tag):
             nf = len(npu_records(d, device, g)) - pre
             if nf <= 0:
                 raise ValueError("No post-precheck NPU evidence")
-            if policy() != version:
+            if policy()[1] != version:
                 raise ValueError("Policy or source changed during run")
             if type(last_ev.get("success")) is not bool or last_ev.get("infra_error"):
                 raise ValueError("Invalid final port score")
@@ -486,10 +599,13 @@ def episode(g, i, device, p, tag):
         tools=len(calls),
         cells=len(cells),
         sam_cells=sams,
+        locate_calls=sum(e.get("tool") == "ego_locate" for e in calls),
+        location_results=len(rows(d / "locations.jsonl")),
         cells_ok=sum(bool(c.get("ok")) for c in cells),
         actual_seed=last_ev.get("seed"),
         npu_frames=nf,
         hooks=hookstats,
+        policySha256=version.get("policySha256"),
         policy_revision=version.get("revision"),
         **details,
     )
@@ -502,6 +618,7 @@ def episode(g, i, device, p, tag):
         "split",
         "splitVersion",
         "manifestSha256",
+        "trainSha256",
         "caseSha256",
         "selection",
         "renderer",
@@ -509,6 +626,19 @@ def episode(g, i, device, p, tag):
     ):
         if name in selector:
             report[name] = selector[name]
+    if native is not None:
+        report["native_core"] = native.summary()
+    if isolated_state:
+        report["native_core"] = isolated_state["native"]
+        report["source_hits"] = isolated_state["source_hits"]
+        report["source_lines"] = isolated_state.get("source_lines",{})
+    # Capture after DSH has closed its session. Archiving must not alter the independent score.
+    if calls:
+        from research_evidence import archive_clocks
+        try:
+            report["tool_clocks"] = archive_clocks(d, cells)
+        except (OSError, ValueError, TypeError):
+            report["tool_clocks"] = dict(incomplete=True)
     save(d / "result.json", report)
     print(json.dumps(report, ensure_ascii=False), flush=True)
     return report

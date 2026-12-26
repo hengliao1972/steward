@@ -21,11 +21,14 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from steward import benchmark_download as downloads
 from steward.assets.cobot import ARM_MOUNT_X
 from steward.assets.generators import GENERATORS
 from steward.assets.library import AssetLibrary, instantiate
 from steward.assets.preview import render_scene, render_template
 from steward.assets.validator import validate_template
+from steward.assets.world_files import read_world_scene
+from steward.authoring.household_goals import MEROM_TASK, with_household_goal
 from steward.authoring.merom import build_merom_house, merom_house_spec
 from steward.authoring.robot_tests import RETIRED_ROBOT_TESTS, ROBOT_TESTS, TEST_ASSETS, RobotTest
 from steward.authoring.imported_kitchens import PANDAOMRON, SCENARIOS as BUILTIN_KITCHENS, kitchen_scenario
@@ -42,9 +45,58 @@ class AuthoringError(ValueError):
     pass
 
 
+def published_names() -> set[str]:
+    """Names shared by mounted Worlds and the public distribution."""
+    return set(json.loads(downloads.PINS.read_bytes())["worlds"])
+
+
+def _installed_records() -> Path | None:
+    root = downloads.installation()
+    return root / downloads.WORLD / "data/scenarios" if root else None
+
+
+def _is_generated_record(name: str, record: dict) -> bool:
+    scene = record.get("scene", "")
+    versioned = scene.startswith(f"{name}-v") and scene.removeprefix(f"{name}-v").isdecimal()
+    return record.get("name") == name and (scene == name or versioned)
+
+
+def is_local_scenario(name: str, path: Path) -> bool:
+    """A local alias for an authored scene is independent of the published scenario."""
+    return path.is_file() and not _is_generated_record(name, json.loads(path.read_bytes()))
+
+
+def load_published_scenario(name: str) -> dict:
+    """Load instructions, checks and geometry from the same published scenario."""
+    try:
+        pair = published_world(name)
+        if not pair:
+            raise DownloadError("no published record")
+        record, scene = pair
+        scenario = json.loads(record.read_bytes())
+        if scenario.get("name", name) != name:
+            raise DownloadError("scenario name differs from the selected World")
+        state = read_world_scene(scene)
+        scenario = with_household_goal(scenario, state, BUILTIN_SCENARIOS, published=True)
+        return scenario | {"sceneState": state}
+    except (DownloadError, OSError, ValueError, KeyError) as exc:
+        raise AuthoringError(f"cannot load published World {name}: {exc}") from exc
+
+
+def _catalog_entry(name: str, scenario: dict) -> dict:
+    return {"name": name, "task": scenario["task"], "mission": scenario.get("mission"),
+            "robots": scenario_embodiments(scenario), "built": True}
+
+
 class AuthoringService:
-    def __init__(self, root: Path | str):
+    def __init__(self, root: Path | str, *, use_published: bool = False):
         self.root = Path(root)
+        installed = downloads.installation()
+        if installed and self.root.resolve().is_relative_to(installed.resolve()):
+            raise AuthoringError("Choose a writable data root outside the benchmark installation")
+        self.use_published = use_published
+        self._published = published_names()
+        self._published_catalog: dict[str, dict] = {}
         self.library = AssetLibrary(self.root / "assets")
         (self.root / "scenes").mkdir(parents=True, exist_ok=True)
         (self.root / "scenarios").mkdir(parents=True, exist_ok=True)
@@ -205,30 +257,43 @@ class AuthoringService:
         path = self.root / "scenes" / f"{name}.json"
         if not path.exists():
             raise AuthoringError(f"unknown scene {name!r}")
-        return json.loads(path.read_text(encoding="utf-8"))
+        return read_world_scene(path)
 
     def list_scenes(self) -> list[str]:
         return sorted(p.stem for p in (self.root / "scenes").glob("*.json"))
 
-    def scenario_catalog(self) -> list[dict]:
-        """Every scenario the host can load, with its task and the body of each robot.
+    def _uses_publication(self, name: str) -> bool:
+        local = self.root / "scenarios" / f"{name}.json"
+        if downloads.retired_world(name) and not is_local_scenario(name, local):
+            raise AuthoringError(f"retired scenario {name!r}, use {name.removesuffix('-open')!r}")
+        if name not in self._published or is_local_scenario(name, local):
+            return False
+        records = _installed_records()
+        if records and (records / local.name).is_file():
+            return True
+        return self.use_published or (not local.exists() and name.startswith("open-"))
 
-        Built scenarios are read from disk; builtin scenarios not yet built in this root are
-        listed from their specs (``built: false``) so the console can offer them and
-        :meth:`ensure_scenario` builds them on first load.
-        """
-        out: dict[str, dict] = {}
+    def scenario_catalog(self) -> list[dict]:
+        """List installed and local scenarios without downloading unselected Worlds."""
+        records = _installed_records()
+        installed = {p.stem for p in records.glob("*.json") if p.stem in self._published} if records else set()
+        out = self._published_catalog.copy() if not records else {}
         kitchens = bundle_scenes("robocasa365")
-        for name in self.list_scenarios():
+        for name in sorted(set(self.list_scenarios()) | installed):
             if name in BUILTIN_KITCHENS:
                 out[name] = {"name": name, "task": kitchens[name]["task"], "built": True,
                              "robots": {"w:robot-1": describe(PANDAOMRON)}, "fixedBody": PANDAOMRON}
                 continue
-            scenario = self.load_scenario(name)
-            if name in ROBOT_TESTS and scenario.get("testRevision", 1) < ROBOT_TESTS[name].revision:
-                continue
-            out[name] = {"name": name, "task": scenario["task"], "mission": scenario.get("mission"),
-                         "robots": scenario_embodiments(scenario), "built": True}
+            if self._uses_publication(name):
+                if name not in installed:
+                    continue
+                scenario = load_published_scenario(name)
+            else:
+                scenario = self.load_scenario(name)
+                if (name in ROBOT_TESTS and _is_generated_record(name, scenario)
+                        and scenario.get("testRevision", 1) < ROBOT_TESTS[name].revision):
+                    continue
+            out[name] = _catalog_entry(name, scenario)
         for name, builtin in BUILTIN_SCENARIOS.items():
             if name in out:
                 continue
@@ -243,10 +308,12 @@ class AuthoringService:
 
     def ensure_scenario(self, name: str) -> None:
         """Install missing builtins and refresh older generated robot tests in this data root."""
-        if name in BUILTIN_KITCHENS:
+        if name in BUILTIN_KITCHENS or self._uses_publication(name):
             return
         built = name in self.list_scenarios()
         if built and name in ROBOT_TESTS:
+            if is_local_scenario(name, self.root / "scenarios" / f"{name}.json"):
+                return
             built = self.load_scenario(name).get("testRevision", 1) >= ROBOT_TESTS[name].revision
         if name in BUILTIN_SCENARIOS and not built:
             BUILTIN_SCENARIOS[name]["build"](self)
@@ -269,6 +336,7 @@ class AuthoringService:
             if rid not in ids:
                 raise AuthoringError(f"scenario robot {rid!r} is not in scene {scenario['scene']!r}")
         record = {"perturbationPolicy": {"allowed": [], "budget": 0}, **scenario}
+        record = with_household_goal(record, scene, BUILTIN_SCENARIOS)
         path = self.root / "scenarios" / f"{scenario['name']}.json"
         path.write_text(json.dumps(record, indent=2), encoding="utf-8")
         return {"name": scenario["name"], "path": str(path)}
@@ -281,24 +349,65 @@ class AuthoringService:
             except (DownloadError, OSError, ValueError, KeyError) as exc:
                 raise AuthoringError(f"Cannot load {name}: {exc}") from exc
         path = self.root / "scenarios" / f"{name}.json"
-        if not path.exists() and (name.startswith("open-") or name.endswith("-open")):
-            try:
-                if pair := published_world(name):
-                    record, scene = pair
-                    return json.loads(record.read_bytes()) | {"sceneState": json.loads(scene.read_bytes())}
-            except (DownloadError, OSError, ValueError) as exc:
-                raise AuthoringError(f"cannot load published World {name}: {exc}") from exc
+        if self._uses_publication(name):
+            scenario = load_published_scenario(name)
+            if _assembly_enabled() and name == "toy-assembly":
+                from steward.assembly_profile import validate_toy_model
+                try:
+                    validate_toy_model(scenario)
+                except ValueError as exc:
+                    raise AuthoringError(str(exc)) from exc
+            if self.use_published and not downloads.installation():
+                self._published_catalog[name] = _catalog_entry(name, scenario)
+            return scenario
         if not path.exists():
             raise AuthoringError(f"unknown scenario {name!r}")
         scenario = json.loads(path.read_text(encoding="utf-8"))
         builtin_test = ROBOT_TESTS.get(name)
-        if builtin_test is not None and scenario.get("testRevision") == builtin_test.revision:
+        if builtin_test and _is_generated_record(name, scenario) and scenario.get("testRevision") == builtin_test.revision:
             scenario["task"] = builtin_test.task
-        return scenario | {"sceneState": self.load_scene(scenario["scene"])}
+        scene = self.load_scene(scenario["scene"])
+        restore_builtin_visuals(name, scene)
+        return with_household_goal(scenario, scene, BUILTIN_SCENARIOS) | {"sceneState": scene}
 
     def list_scenarios(self) -> list[str]:
-        names = {p.stem for p in (self.root / "scenarios").glob("*.json") if p.stem not in RETIRED_ROBOT_TESTS}
+        names = {p.stem for p in (self.root / "scenarios").glob("*.json")
+                 if p.stem not in RETIRED_ROBOT_TESTS
+                 and (not downloads.retired_world(p.stem) or is_local_scenario(p.stem, p))}
         return sorted(names | BUILTIN_KITCHENS.keys())
+
+
+def restore_builtin_visuals(name: str, scene: dict) -> None:
+    """Attach missing scans to a loaded pre-texture built-in without editing the saved scene."""
+    if name not in BUILTIN_SCENARIOS or name == "merom-house":
+        return
+    if any(g.get("when") == "textured" for e in scene["entities"] for link in e["body"]["links"]
+           for g in link["geometry"].get("visual", [])):
+        return
+    recipes = KITCHEN_ASSETS | TEST_ASSETS | TOY_ASSEMBLY_ASSETS | SCREW_BOARD_ASSETS | COBOT_FURNITURE
+    if puzzle := PUZZLES.get(name.removeprefix("puzzle-")):
+        width, depth = puzzle.table_m
+        recipes[_puzzle_table(width, depth)] = ("dining_table", {"width": width, "depth": depth})
+    for ent in scene["entities"]:
+        asset = ent.get("asset") or {}
+        links = ent["body"]["links"]
+        if ent["role"] == "robot" or any(link["geometry"].get("visual") for link in links):
+            continue
+        key = asset.get("id", "")
+        if key not in recipes:
+            continue
+        generator, params = recipes[key]
+        if generator not in GENERATORS:
+            continue
+        reference = GENERATORS[generator](**params).to_dict()["body"]["links"]
+        # Keep authored shapes, pose, dynamics and task data exactly as saved.
+        if [(link["id"], link["geometry"].get("collision")) for link in links] != [
+                (link["id"], link["geometry"].get("collision")) for link in reference]:
+            continue
+        for link, source in zip(links, reference):
+            visuals = [g for g in source["geometry"].get("visual", []) if g.get("when") == "textured"]
+            if visuals:
+                link["geometry"]["visual"] = visuals
 
 
 def _inner_floor(model: mujoco.MjModel, data: mujoco.MjData, body_name: str, obb) -> float:
@@ -774,6 +883,10 @@ def puzzle_textures(image_file: str, lid_m: float, grid: int) -> tuple[str, list
     return png_b64(lid, lid_px), pieces
 
 
+def _puzzle_table(width: float, depth: float) -> str:
+    return f"puzzle-table-{round(width * 100)}x{round(depth * 100)}"
+
+
 def puzzle_spec(name: str, image: str, seed: int) -> tuple[list[tuple[str, str, dict]], dict, dict]:
     """Assets, scene spec and goal for a picture puzzle: an open box with its printed lid on a table,
     the pieces lying shuffled and turned by quarter turns inside it.
@@ -783,7 +896,7 @@ def puzzle_spec(name: str, image: str, seed: int) -> tuple[list[tuple[str, str, 
     puzzle = PUZZLES[image]
     n = puzzle.grid
     table_w, table_d = puzzle.table_m
-    table = f"puzzle-table-{round(table_w * 100)}x{round(table_d * 100)}"
+    table = _puzzle_table(table_w, table_d)
     box_w = puzzle_box_m(n)
     lid_w = box_w + 2 * PUZZLE_BOX_WALL_M
     full, pieces = puzzle_textures(puzzle.image, lid_w, n)
@@ -893,6 +1006,16 @@ def build_default_kitchen(service: AuthoringService) -> dict:
             "puzzles": puzzles}
 
 
+COBOT_FURNITURE = {
+    "cobot-room": ("building", {"width": 4.0, "depth": 4.0, "height": 2.6}),
+    "cobot-table": ("dining_table", {"width": 1.0, "depth": 0.9}),
+    "cobot-kitchen-table": ("dining_table", {"width": 1.2, "depth": 1.0}),
+    "cobot-errand-room": ("building", {"width": 8.0, "depth": 5.0, "height": 2.6}),
+    "cobot-errand-table": ("dining_table", {"width": 1.2, "depth": 1.0}),
+    "cobot-errand-counter": ("counter", {"width": 1.8, "depth": 0.6, "height": 0.9}),
+}
+
+
 def cobot_spec() -> dict:
     """The Cobot Magic workstation: the twin parked at a tabletop, a bowl and a plate on it.
 
@@ -977,8 +1100,8 @@ def build_cobot_workstation(service: AuthoringService) -> dict:
     # so it is registered here rather than at import time (that would be a cycle).
     GENERATORS.setdefault("cobot_magic", cobot_magic)
     assets = {
-        "cobot-room": ("building", {"width": 4.0, "depth": 4.0, "height": 2.6}),
-        "cobot-table": ("dining_table", {"width": 1.0, "depth": 0.9}),
+        "cobot-room": COBOT_FURNITURE["cobot-room"],
+        "cobot-table": COBOT_FURNITURE["cobot-table"],
         "cobot-magic": ("cobot_magic", {}),
         "bowl": KITCHEN_ASSETS["bowl"],
         "plate": KITCHEN_ASSETS["plate"],
@@ -1009,7 +1132,7 @@ def build_cobot_kitchen(service: AuthoringService) -> dict:
         "cobot-magic": ("cobot_magic", {}),
         # Small enough that the whole top is inside the work camera's frame from where the robot
         # parks: a region cut by the image border never becomes a track.
-        "cobot-kitchen-table": ("dining_table", {"width": 1.2, "depth": 1.0}),
+        "cobot-kitchen-table": COBOT_FURNITURE["cobot-kitchen-table"],
         "bowl-red-large": KITCHEN_ASSETS["bowl-red-large"],
         "bowl-green-medium": KITCHEN_ASSETS["bowl-green-medium"],
         "bowl-blue-small": KITCHEN_ASSETS["bowl-blue-small"],
@@ -1085,10 +1208,10 @@ def build_cobot_errand(service: AuthoringService) -> dict:
     GENERATORS.setdefault("cobot_magic", cobot_magic)
     assets = {
         # Long enough for a 2.3 m drive around the table with room to spare at both ends.
-        "cobot-errand-room": ("building", {"width": 8.0, "depth": 5.0, "height": 2.6}),
+        "cobot-errand-room": COBOT_FURNITURE["cobot-errand-room"],
         "cobot-magic": ("cobot_magic", {}),
-        "cobot-errand-table": ("dining_table", {"width": 1.2, "depth": 1.0}),
-        "cobot-errand-counter": ("counter", {"width": 1.8, "depth": 0.6, "height": 0.9}),
+        "cobot-errand-table": COBOT_FURNITURE["cobot-errand-table"],
+        "cobot-errand-counter": COBOT_FURNITURE["cobot-errand-counter"],
         "bowl": KITCHEN_ASSETS["bowl"],
     }
     published = _publish_assets(service, assets)
@@ -1220,8 +1343,8 @@ def build_cobot_screw_board(service: AuthoringService) -> dict:
 
     GENERATORS.setdefault("cobot_magic", cobot_magic)
     assets = {
-        "cobot-room": ("building", {"width": 4.0, "depth": 4.0, "height": 2.6}),
-        "cobot-table": ("dining_table", {"width": 1.0, "depth": 0.9}),
+        "cobot-room": COBOT_FURNITURE["cobot-room"],
+        "cobot-table": COBOT_FURNITURE["cobot-table"],
         "cobot-magic": ("cobot_magic", {}),
         "screw-board": ("screw_board", {}),
         "toy-screw": ("toy_screw", {}),
@@ -1289,7 +1412,7 @@ def _build_robot_test(service: AuthoringService, name: str, case: RobotTest) -> 
 # them before they exist in a root. ``build`` may write several scenarios at once (the kitchen
 # builder saves all three Phase 0 scenarios), so the table names each one it produces.
 BUILTIN_SCENARIOS: dict[str, dict] = {
-    "merom-house": {"build": build_merom_house, "spec": merom_house_spec, "task": ""},
+    "merom-house": {"build": build_merom_house, "spec": merom_house_spec, "task": MEROM_TASK},
     "phase0-kitchen": {"build": build_default_kitchen, "spec": kitchen_spec, "task": KITCHEN_TASK},
     "phase0-shuttle": {"build": build_default_kitchen, "spec": shuttle_spec, "task": SHUTTLE_TASK},
     "phase0-chores": {"build": build_default_kitchen, "spec": chores_spec, "task": CHORES_TASK},

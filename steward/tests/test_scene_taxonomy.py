@@ -37,7 +37,7 @@ def test_scene_taxonomy_covers_the_published_splits():
     expected = {
         "robocasa": (213, 53, 50), "libero": (104, 26, 0), "robotwin": (32, 8, 10),
         "metaworld": (36, 9, 5), "steward": (22, 6, 6), "vlabench": (0, 0, 2460),
-        "libero-plus": (0, 0, 10030), "libero-pro": (0, 0, 150), "simplerenv": (0, 0, 540),
+        "libero-plus": (0, 0, 200), "libero-pro": (0, 0, 150), "simplerenv": (0, 0, 540),
         "molmospaces": (0, 0, 69), "calvin": (0, 0, 27), "maniskill3": (0, 0, 8), "aloha": (0, 0, 20),
     }
     cells, used, used_variants, totals = Counter(), set(), set(), Counter()
@@ -53,7 +53,7 @@ def test_scene_taxonomy_covers_the_published_splits():
                 used_variants.add(variant_id)
                 label = labels[label_id]
                 cells[label["environment"], label["task"]] += 1
-    assert totals == {"train": 407, "validation": 102, "test": 13375}
+    assert totals == {"train": 407, "validation": 102, "test": 3545}
     assert len(used) == len(labels) and len(used_variants) == len(variants)
     for label in labels:
         assert set(label) == {"environment", "task", "zone", "description", "template"}
@@ -62,7 +62,7 @@ def test_scene_taxonomy_covers_the_published_splits():
         assert label["task"] in data["tasks"]
     assert len({label["template"] for label in labels}) == 674
     assert len(cells) == 47
-    assert cells["通用桌面", "按位置选取"] == 2442
+    assert cells["通用桌面", "按位置选取"] == 90
 
 
 def test_training_and_validation_cover_all_primary_tasks_without_shared_templates():
@@ -85,7 +85,7 @@ def test_scene_taxonomy_distinguishes_templates_from_their_instances():
 
     base, variant = lookup("libero", "train", 99)
     assert base["template"] == "libero/libero_spatial/5" and variant == "基准"
-    assert lookup("libero-plus", "test", 9790) == (base, "相机视角")
+    assert lookup("libero-plus", "test", 4) == (base, "背景纹理")
     assert lookup("steward", "validation", 5)[0]["template"] == "steward/test-table-cleanup"
     assert lookup("metaworld", "test", 0)[0]["template"] == "metaworld/bin-picking-v3"
     assert lookup("vlabench", "test", 330)[0]["template"] == "vlabench/select_painting"

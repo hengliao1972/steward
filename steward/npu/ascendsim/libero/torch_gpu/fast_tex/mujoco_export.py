@@ -86,7 +86,7 @@ def prim_corner_normals(t, v, f, size):
     return flat
 
 
-def build_texpack(m, vopt, pack=None, min_alpha=0.01):
+def build_texpack(m, vopt, pack=None, min_alpha=0.01, *, deferred=False, cylinder_slices=20):
     gg = [k for k in range(6) if vopt.geomgroup[k]]; sg = [k for k in range(6) if vopt.sitegroup[k]]
     mode, ttex, uvs, dirs, rgbas, nrm, mats, matids = [], [], [], [], [], [], [], []; kinds = []
     texlist, texslot = [], {}          # texlist: dict(mj_texid, type, slots[1 or 6]); images: list of (h,w,3)
@@ -109,15 +109,18 @@ def build_texpack(m, vopt, pack=None, min_alpha=0.01):
             if pa >= 0: path = bytes(m.paths[pa:]).split(b"\0")[0].decode()
         except Exception: pass
         texslot[tid] = len(texlist)
-        texlist.append(dict(mj_texid=int(tid), name=name, type=("2d", "cube", "skybox")[ty], h=h, w=w, nchannel=ch, slots=slots, file=path,
-                            mean_rgb=np.round(img.reshape(-1, 3).mean(0) / 255, 4).tolist(), std_rgb=round(float(img.reshape(-1, 3).std(0).mean() / 255), 4)))
+        texlist.append(dict(mj_texid=int(tid), name=name, type=("2d", "cube", "skybox")[ty], h=h, w=w, nchannel=ch, slots=slots, file=path))
+        if not deferred:
+            pixels = img.reshape(-1, 3)
+            texlist[-1].update(mean_rgb=np.round(pixels.mean(0) / 255, 4).tolist(),
+                               std_rgb=round(float(pixels.std(0).mean() / 255), 4))
         return texslot[tid]
 
     for g in range(m.ngeom):
         if int(m.geom_group[g]) not in gg: continue
-        col = MD.geom_color(m, g)
+        col = MD.geom_color(m, g, with_tex=False)
         if col[3] < min_alpha: continue
-        mesh = MD.geom_mesh(m, g)
+        mesh = MD.geom_mesh(m, g, cylinder_slices=cylinder_slices)
         if mesh is None: continue
         v, f = mesh; nf = len(f); t = int(m.geom_type[g]); R = MD._quat2mat(m.geom_quat[g])
         rgba, mat, tid, pr = geom_material(m, g); size = mjv_size(m, g)

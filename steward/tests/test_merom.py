@@ -182,7 +182,8 @@ def test_robot_starts_and_moves_in_living_room_without_environment_contacts(tmp_
     service.ensure_scenario("merom-house")
     scenario = with_body(service.load_scenario("merom-house"), body)
     assert scenario["robots"] == ["w:robot-1"]
-    sim = WorldSim(scenario["sceneState"])
+    assert scenario["task"] == "沿备餐桌左侧的过道直行约 1.2 米，在棕色长沙发前停稳。"
+    sim = WorldSim(scenario["sceneState"], goal=scenario["goal"])
     try:
         frame = sim.sensors("w:robot-1")
         assert {"table", "sofa", "plate", "bread"} <= {d["category"] for d in frame["detections"]}
@@ -198,17 +199,48 @@ def test_robot_starts_and_moves_in_living_room_without_environment_contacts(tmp_
         addresses = [sim.model.jnt_qposadr[mujoco.mj_name2id(sim.model, mujoco.mjtObj.mjOBJ_JOINT, name)]
                      for name in names.root_joints]
         np.testing.assert_allclose(sim.data.qpos[addresses], [1.7, 7.2, math.pi / 2], atol=1e-6)
-        for target in ([1.7, 7.2, math.pi / 2], [1.7, 7.45, math.pi / 2]):
+        for y in (7.2, 7.45, 8.4):
+            target = [1.7, y, math.pi / 2]
             sim.command("w:robot-1", {"base": target})
-            for _ in range(100):
+            for _ in range(300 if y == 8.4 else 100):
                 assert all((int(sim.model.geom_bodyid[c.geom1]) in robot_bodies)
                            == (int(sim.model.geom_bodyid[c.geom2]) in robot_bodies)
                            or c.dist >= -0.001 for c in sim.data.contact)
                 sim.step(10)
             np.testing.assert_allclose(sim.data.qpos[addresses], target, atol=0.002)
+            assert sim.goal_progress()["complete"] == (y == 8.4)
         assert not np.any(sim.data.warning.number)
         sim.reset()
+        assert not sim.goal_progress()["complete"]
         np.testing.assert_allclose(sim.data.qpos[addresses], [1.7, 7.2, math.pi / 2], atol=1e-6)
+    finally:
+        sim.stop()
+
+
+def test_sofa_parking_requires_stillness_and_a_full_settling_period(tmp_path):
+    author = AuthoringService(tmp_path)
+    author.ensure_scenario("merom-house")
+    scenario = author.load_scenario("merom-house")
+    sim = WorldSim(scenario["sceneState"], goal=scenario["goal"])
+    try:
+        x, y, yaw = (sim.data.joint(j) for j in sim.build.names["w:robot-1"].root_joints)
+        y.qpos[0] = 8.4
+
+        def sample(dt, vx=0, vy=0, turn=0):
+            x.qvel[0], y.qvel[0], yaw.qvel[0] = vx, vy, turn
+            sim.data.time += dt
+            sim.step_count += 1
+            mujoco.mj_forward(sim.model, sim.data)
+            return sim.goal_progress()["complete"]
+
+        for motion in ({"vx": 0.1}, {"vy": -0.1}, {"turn": 0.2}):
+            assert not sample(0.01, **motion)
+            assert not sample(0.3, **motion)
+            assert not sample(0.01)
+            assert not sample(0.24)
+        assert sample(0.02)
+        x.qpos[0] = 2.0
+        assert not sample(0.01)
     finally:
         sim.stop()
 

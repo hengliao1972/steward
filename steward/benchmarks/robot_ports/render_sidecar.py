@@ -7,6 +7,7 @@ applies the state, runs ``mj_forward``, and renders RGB + metric depth. Physics 
 process.
 
 Modes (``--mode``):
+  - ``t4``           : T2 visibility with Ascend C deferred PBR.
   - ``npu_tex``      : ``steward_npu.renderer_tex.TexNpuRenderer`` (unlit textured clay + metric depth on NPU).
   - ``tex_lit``      : PyTorch lit rasterizer in ``steward/npu/ascendsim/common/tex_lit`` (Gouraud Blinn-Phong lights,
                        shadows, textures, reflections, transparency, and metric depth on NPU, CUDA GPU, or CPU).
@@ -33,6 +34,7 @@ Protocol on stdin/stdout: 8-byte little-endian length, then a pickled message.
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import copy
 import json
 import os
@@ -106,11 +108,11 @@ def _ensure_ascendsim_lib_paths() -> None:
 
 
 def _load_mj_renderer_cls(mode: str):
-    if mode == "npu_tex":
+    if mode in ("npu_tex", "t4"):
         _ensure_steward_npu_path()
         from steward_npu.renderer_tex.tex_renderer import TexNpuRenderer
 
-        return TexNpuRenderer
+        return partial(TexNpuRenderer, t4=True) if mode == "t4" else TexNpuRenderer
     if mode == "torch_render":
         try:
             from torch_render.mujoco import Renderer
@@ -474,7 +476,8 @@ class _TexLitBackend:
 class _PackNpuTexBackend:
     """NPU textured-clay backend initialized from a pre-exported scene pack directory."""
 
-    def __init__(self, pack_dir: str, near: float, far: float):
+    def __init__(self, pack_dir: str, near: float, far: float, *, t4=False):
+        self.t4 = t4
         import numpy as np
 
         _ensure_steward_npu_path()
@@ -487,24 +490,15 @@ class _PackNpuTexBackend:
         self.entities = int(len(ent_bodies))
         self.near = float(near)
         self.far = float(far)
-        self.key = f"sidecar_pack_{os.getpid()}_{id(self)}"
-        self._loaded = False
+        self.key = f"t4:{os.path.basename(pack_dir)}" if t4 else f"sidecar_pack_{pack_dir}"
 
     def render(self, ent_xpos, ent_xquat, cam_pose: dict, width: int, height: int):
         import numpy as np
 
         tr = self.tr
         with tr._lock:
-            worker = tr._get_worker()
-            if not self._loaded:
-                worker.request({
-                    "op": "load",
-                    "key": self.key,
-                    "pack": self.pack_path,
-                    "texpack": self.texpack_path,
-                    "entities": self.entities,
-                })
-                self._loaded = True
+            worker = tr._get_worker(t4=self.t4)
+            tr._load_scene(worker, self.key, self.pack_path, self.texpack_path, self.entities, t4=self.t4)
             xpos = np.asarray(ent_xpos, dtype=np.float64).reshape(-1, 3)
             xquat = np.asarray(ent_xquat, dtype=np.float64).reshape(-1, 4)
             poses = np.concatenate([xpos, xquat], axis=1)
@@ -516,12 +510,13 @@ class _PackNpuTexBackend:
             intrinsics = (float(fy), float(fy), width / 2.0, height / 2.0)
             pixels = int(width) * int(height)
             block = tr._block(pixels)
-            worker.request({
+            reply = worker.request({
                 "op": "render",
                 "key": self.key,
                 "poses": poses,
                 "intrinsics": intrinsics,
                 "world_from_camera": Twc,
+                "headlight_dir": tr._headlight_dir(cam_pose.get("free_camera_headlight", False)) if self.t4 else None,
                 "near": self.near,
                 "far": self.far,
                 "width": int(width),
@@ -529,6 +524,8 @@ class _PackNpuTexBackend:
                 "cull": tr._cull(),
                 "shm": block.name,
             })
+            if self.t4:
+                tr._require_t4(reply)
             rgb = np.ndarray((height, width, 3), np.uint8, block.buf, 0).copy()
             depth = np.ndarray((height, width), np.float32, block.buf, pixels * 3).copy()
             return rgb, depth
@@ -536,7 +533,7 @@ class _PackNpuTexBackend:
 
 def main():
     ap = argparse.ArgumentParser(description="Isolated render sidecar for MuJoCo robot ports.")
-    ap.add_argument("--mode", default="torch_render", choices=("npu_tex", "tex_lit", "torch_render"))
+    ap.add_argument("--mode", default="torch_render", choices=("npu_tex", "tex_lit", "torch_render", "t4"))
     args = ap.parse_args()
 
     rin, rout = sys.stdin.buffer, sys.stdout.buffer
@@ -584,7 +581,7 @@ def main():
                         )
                     else:
                         pack_npu_backend = _PackNpuTexBackend(
-                            msg["pack_dir"], near=float(msg["near"]), far=float(msg["far"])
+                            msg["pack_dir"], near=float(msg["near"]), far=float(msg["far"]), t4=args.mode == "t4"
                         )
                     info = {
                         "nq": int(msg["nq"]),
@@ -664,7 +661,9 @@ def main():
                     r = renderers.get(key)
                     if r is None:
                         r = renderers[key] = renderer_cls(m, height=h, width=w)
-                    if cam_pose is not None:
+                    if cam_pose is not None and args.mode == "t4":
+                        r.update_from_pose(d, cam_pose, scene_option=option)
+                    elif cam_pose is not None:
                         if m.ncam > 0:
                             prev_fovy = float(m.cam_fovy[0])
                             prev_pos = d.cam_xpos[0].copy()

@@ -1,0 +1,1251 @@
+{
+  "method": "wicl",
+  "version": 3,
+  "version_tag": "wicl-v3",
+  "format": "steward-wicl-library-v1",
+  "cards": [
+    {
+      "card_id": "wicl-38adf31f1b85",
+      "action_verbs": [
+        "pick",
+        "place"
+      ],
+      "object_roles": [
+        "graspable",
+        "support_surface"
+      ],
+      "operators": [
+        "on_top_of"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Read ego_state() (ego_candidates()/ego_query() if missing); disambiguate peers via sizeM, anchors & ego_inspect({entity: targetId})",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Target & support bound"
+        },
+        {
+          "goal": "Check ego_predict issues/blockers, run skill_run, confirm holding true",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "Holding confirmed"
+        },
+        {
+          "goal": "Predict & run place(on=support_id, offset:[0,0]) centered on support",
+          "arm_policy": "active_holding_arm",
+          "action_family": "place",
+          "postcondition": "Place terminal"
+        },
+        {
+          "goal": "Confirm empty gripper, payload XY well inside support footprint & bottom_z seated on support.top_z; if overhanging edge, re-pick & re-place centered once",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "Goal verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Center via place(on=support_id, offset:[0,0]); never stop if overhanging edge \u2014 verify footprint XY & bottom_z on support.top_z, re-center once"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-cf04782a6688",
+      "action_verbs": [
+        "pick",
+        "place"
+      ],
+      "object_roles": [
+        "graspable",
+        "container"
+      ],
+      "operators": [
+        "inside"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Bind payload & container in ego_state() (ego_candidates() if missing); verify open if enclosed",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Payload & container bound"
+        },
+        {
+          "goal": "Predict & run pick; lift clear of rim and confirm holding true",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "Holding confirmed"
+        },
+        {
+          "goal": "Predict & run place(on=container_id, offset:[0,0]); offset laterally only if occupied",
+          "arm_policy": "active_holding_arm",
+          "action_family": "place",
+          "postcondition": "Seated inside"
+        },
+        {
+          "goal": "Confirm empty gripper, payload XY inside cavity bounds & bottom_z seated below rim; if perched on rim/wall, re-pick & re-place centered once",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "Inside verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Center via place(on=container_id, offset:[0,0]) (lateral offset only if occupied); never stop on rim/wall \u2014 verify bottom_z below rim & re-center once"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-7019e87143a1",
+      "action_verbs": [
+        "pick",
+        "place"
+      ],
+      "object_roles": [
+        "graspable",
+        "container",
+        "articulated_enclosure"
+      ],
+      "operators": [
+        "compartment_region",
+        "inside"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Bind payload & divided container in ego_state(); check interior Z and target section",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Section bound"
+        },
+        {
+          "goal": "Predict & run pick; confirm holding true after lift",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "Holding confirmed"
+        },
+        {
+          "goal": "Run place(on=container_id, offset:[dx,dy]) into target section interior, not divider or roof",
+          "arm_policy": "active_holding_arm",
+          "action_family": "place",
+          "postcondition": "Seated in section"
+        },
+        {
+          "goal": "Confirm empty gripper and interior Z/section in ego_state()",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "Section verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Use surface-relative offset:[dx,dy] on container_id for target interior section; verify layout with 3D geometry & ego_inspect({entity: targetId})"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-c0b6e87e833a",
+      "action_verbs": [
+        "pick",
+        "place"
+      ],
+      "object_roles": [
+        "graspable",
+        "support_surface",
+        "container"
+      ],
+      "operators": [
+        "beside",
+        "between",
+        "on_top_of"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Bind anchors first in ego_state(); quantitatively rank same-category peers by 3D world position relative to robot base & anchors + ego_inspect({entity: targetId}) before picking",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Target & anchors bound"
+        },
+        {
+          "goal": "Predict & run pick on disambiguated target; confirm holding true",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "Holding confirmed"
+        },
+        {
+          "goal": "Run place with non-overlapping footprint on or beside destination anchor",
+          "arm_policy": "active_holding_arm",
+          "action_family": "place",
+          "postcondition": "Footprint separated"
+        },
+        {
+          "goal": "Verify requested spatial relation & empty gripper in ego_state()",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "Relation confirmed"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Quantitatively rank same-category peers by 3D world position relative to robot base/anchors + ego_inspect({entity: targetId}) \u2014 never guess by index"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-3bc86f34fc19",
+      "action_verbs": [
+        "pick",
+        "place"
+      ],
+      "object_roles": [
+        "graspable",
+        "support_surface",
+        "container"
+      ],
+      "operators": [
+        "on_top_of",
+        "stack"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Inventory stack items in ego_state() and plan strict bottom-up order",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Layers bound"
+        },
+        {
+          "goal": "Pick next upper item, lift clear above base, confirm holding true",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "Item held"
+        },
+        {
+          "goal": "Place onto real lower ID (on=base_id, offset:[0,0], clearance:0 if needed)",
+          "arm_policy": "active_holding_arm",
+          "action_family": "place",
+          "postcondition": "Layer seated"
+        },
+        {
+          "goal": "Verify coaxial stability & empty gripper in ego_state() before next layer",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "Stack verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Build strictly bottom-up onto real IDs (offset:[0,0]); confirm each layer stable before grasping the next"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-30277e417ec7",
+      "action_verbs": [
+        "pick",
+        "place"
+      ],
+      "object_roles": [
+        "graspable",
+        "container",
+        "support_surface"
+      ],
+      "operators": [
+        "inside",
+        "multi_object",
+        "on_top_of",
+        "put_both"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Inventory all items & destinations in ego_state(); plan sequential transfer or spatial ordering (arrange/order/rank/sort) and open closed target first",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Subgoals mapped"
+        },
+        {
+          "goal": "Complete & verify item 1's 3D position in ego_state() before moving the next",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "Item 1 confirmed"
+        },
+        {
+          "goal": "Refresh ego_state(), transfer/order remaining items sequentially (offset in shared containers)",
+          "arm_policy": "active_holding_arm",
+          "action_family": "place",
+          "postcondition": "Items placed"
+        },
+        {
+          "goal": "Confirm ALL items rest in target positions/order with empty grippers in ego_state()",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "All verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Sequential transfer & spatial ordering (arrange/order/rank/sort): verify each placed item's 3D position before moving the next"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-8377758c50d8",
+      "action_verbs": [
+        "open",
+        "close"
+      ],
+      "object_roles": [
+        "articulated_enclosure",
+        "hinged_panel",
+        "sliding_part",
+        "container"
+      ],
+      "operators": [
+        "cabinet",
+        "close_enclosure",
+        "drawer",
+        "open_enclosure",
+        "vertical_rank"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Check affordances in ego_state() first: separate detached graspable lid/cap/cover from openable door/drawer/panel (never static housing)",
+          "arm_policy": "empty_gripper",
+          "action_family": "observe",
+          "postcondition": "Part bound"
+        },
+        {
+          "goal": "If graspable lid/cap/cover, use pick + place(on=base_id, offset:[0,0]); if openable door/drawer/panel, run open/close on movable part",
+          "arm_policy": "empty_gripper",
+          "action_family": "open",
+          "postcondition": "Articulation done"
+        },
+        {
+          "goal": "Verify pose/position delta or flush seat in ego_state(); on zero travel, re-observe & re-bind once",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "State verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "articulation_step_m": {
+          "name": "articulation_step_m",
+          "value": 0.08,
+          "min_val": 0.02,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Check affordances first: detached graspable lid/cap/cover -> pick + place(on=base_id, offset:[0,0]); openable door/drawer/panel -> open/close & verify delta"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-8c4e3c3c7404",
+      "action_verbs": [
+        "open",
+        "close",
+        "pick",
+        "place"
+      ],
+      "object_roles": [
+        "articulated_enclosure",
+        "hinged_panel",
+        "sliding_part",
+        "container",
+        "graspable"
+      ],
+      "operators": [
+        "cabinet",
+        "close_after",
+        "close_enclosure",
+        "drawer",
+        "inside",
+        "open_enclosure",
+        "open_first",
+        "vertical_rank"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Bind enclosure front (Z rank if stacked), payload & dest",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Tracks bound"
+        },
+        {
+          "goal": "Open closed enclosure FIRST; re-observe interior",
+          "arm_policy": "empty_gripper",
+          "action_family": "open",
+          "postcondition": "Interior open"
+        },
+        {
+          "goal": "Pick payload; confirm holding true",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "Held"
+        },
+        {
+          "goal": "Place inside open cavity (never roof) or extract to dest",
+          "arm_policy": "active_holding_arm",
+          "action_family": "place",
+          "postcondition": "Seated"
+        },
+        {
+          "goal": "Close if requested; verify final state in ego_state()",
+          "arm_policy": "empty_gripper",
+          "action_family": "close",
+          "postcondition": "Verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "articulation_step_m": {
+          "name": "articulation_step_m",
+          "value": 0.08,
+          "min_val": 0.02,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Open closed enclosure FIRST -> pick -> place in cavity (never roof/top); verify vertical= Z"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-809422101c20",
+      "action_verbs": [
+        "press",
+        "open",
+        "close"
+      ],
+      "object_roles": [
+        "control_actuator",
+        "articulated_enclosure",
+        "support_surface"
+      ],
+      "operators": [
+        "turn_off",
+        "turn_on"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Isolate child control or latch (button, knob, lever, handle, lock) via ego_state()/ego_candidates(), never bulk housing",
+          "arm_policy": "empty_gripper",
+          "action_family": "observe",
+          "postcondition": "Control bound"
+        },
+        {
+          "goal": "Actuate push/toggle/rotary controls & latches (lock/unlock/latch/twist/rotate) via open (activate/start/raise), close (deactivate/stop/lower), or pick on standalone buttons",
+          "arm_policy": "empty_gripper",
+          "action_family": "press",
+          "postcondition": "Actuation done"
+        },
+        {
+          "goal": "Verify state/pose delta in ego_state(); if unchanged, retry opposite direction or re-bind child actuator once",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "State verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "articulation_step_m": {
+          "name": "articulation_step_m",
+          "value": 0.08,
+          "min_val": 0.02,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Target isolated child controls/latches (push/toggle/rotary/lock/twist); verify state/pose delta & retry opposite direction or re-bind once if unchanged"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-38a8058e577d",
+      "action_verbs": [
+        "press",
+        "open",
+        "close",
+        "pick",
+        "place"
+      ],
+      "object_roles": [
+        "control_actuator",
+        "graspable",
+        "articulated_enclosure",
+        "support_surface",
+        "container"
+      ],
+      "operators": [
+        "inside",
+        "on_top_of",
+        "turn_off",
+        "turn_on"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Bind payload, surface/cavity, door & child control in ego_state()",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Bound"
+        },
+        {
+          "goal": "Follow causal order: open/load/close before starting, OR activate first when requested",
+          "arm_policy": "closer_free_arm",
+          "action_family": "place",
+          "postcondition": "Transfer done"
+        },
+        {
+          "goal": "Actuate child control via valid open (on/start/raise), close (off/stop/lower), or pick",
+          "arm_policy": "empty_gripper",
+          "action_family": "press",
+          "postcondition": "Actuated"
+        },
+        {
+          "goal": "Confirm BOTH payload placement and control/door state in ego_state()",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "Verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "articulation_step_m": {
+          "name": "articulation_step_m",
+          "value": 0.08,
+          "min_val": 0.02,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Follow causal order (open closed door before loading); actuate child control via open/close/pick"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-4bc15524c225",
+      "action_verbs": [
+        "push",
+        "wipe"
+      ],
+      "object_roles": [
+        "graspable",
+        "sliding_part",
+        "support_surface"
+      ],
+      "operators": [],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Locate movable target & goal zone/support in ego_state(); avoid controls",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Target bound"
+        },
+        {
+          "goal": "Use wipe(on=support, offset, endOffset) for flat sliding/wiping, or pick+place for graspable items",
+          "arm_policy": "closer_free_arm",
+          "action_family": "push",
+          "postcondition": "Relocated"
+        },
+        {
+          "goal": "Verify target rests in goal zone via ego_state(); adjust once if short",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "Zone verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "articulation_step_m": {
+          "name": "articulation_step_m",
+          "value": 0.08,
+          "min_val": 0.02,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Respect contact mode: wipe(on, offset, endOffset) for flat sliders/wiping; pick+place for graspable relocation; avoid controls"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-4fbf2afe400c",
+      "action_verbs": [
+        "mate",
+        "pour"
+      ],
+      "object_roles": [
+        "fastener",
+        "graspable",
+        "container",
+        "support_surface"
+      ],
+      "operators": [
+        "inside"
+      ],
+      "embodiment_tags": [
+        "tabletop",
+        "mobile",
+        "bimanual",
+        "humanoid"
+      ],
+      "stages": [
+        {
+          "goal": "Bind payload/vessel and mating slot/hole/peg/receptacle in ego_state()/ego_candidates()",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Pair bound"
+        },
+        {
+          "goal": "Pick payload/vessel and confirm holding true after lifting clear of rims",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "Holding confirmed"
+        },
+        {
+          "goal": "Align coaxially above slot/hole/peg center (place(on=target_id, offset:[0,0]) or assemble_onto) for insert/fit/seat/hang/slot, or lift above rim before pour",
+          "arm_policy": "active_holding_arm",
+          "action_family": "mate",
+          "postcondition": "Terminal"
+        },
+        {
+          "goal": "Confirm final seated Z depth, engagement, or transferred contents in ego_state()",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "Verified live"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "For insert/fit/seat/hang/slot, align coaxially above slot/hole/peg center (offset:[0,0]) before seating and verify final Z depth in ego_state()"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-047a12fbdfa6",
+      "action_verbs": [
+        "navigate"
+      ],
+      "object_roles": [
+        "support_surface",
+        "articulated_enclosure",
+        "container"
+      ],
+      "operators": [],
+      "embodiment_tags": [
+        "mobile"
+      ],
+      "stages": [
+        {
+          "goal": "Read ego_state() first; call ego_explore() only if target fixture is absent",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Zone localized"
+        },
+        {
+          "goal": "Predict & run navigate to a clear front stance facing the target fixture",
+          "arm_policy": "any_free_arm",
+          "action_family": "navigate",
+          "postcondition": "Base docked"
+        },
+        {
+          "goal": "Refresh ego_state() once docked and confirm unobstructed view/reach",
+          "arm_policy": "any_free_arm",
+          "action_family": "verify",
+          "postcondition": "Stance verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Let macros auto-dock when aligned; navigate explicitly when far, blocked, or ego_predict flags stance issues"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-e4a91e2cdbe0",
+      "action_verbs": [
+        "handover",
+        "pick",
+        "place"
+      ],
+      "object_roles": [
+        "graspable",
+        "support_surface",
+        "container"
+      ],
+      "operators": [],
+      "embodiment_tags": [
+        "bimanual"
+      ],
+      "stages": [
+        {
+          "goal": "Locate payload & target side in ego_state() (ego_query() if missing)",
+          "arm_policy": "any_free_arm",
+          "action_family": "observe",
+          "postcondition": "Payload bound"
+        },
+        {
+          "goal": "Pick with closer free arm ('L'/'R'); confirm holdingLeft/Right ID",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "Source holding"
+        },
+        {
+          "goal": "Try at most 1 mid-air pick(target=held_id, arm='L'/'R' non-holding arm); if failed, place(on=support_id, offset:[dx,dy]) & re-pick",
+          "arm_policy": "opposite_free_arm",
+          "action_family": "handover",
+          "postcondition": "Receiver holding"
+        },
+        {
+          "goal": "Place from receiving arm if requested and verify empty gripper & goal",
+          "arm_policy": "active_holding_arm",
+          "action_family": "place",
+          "postcondition": "Verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        },
+        "release_height_margin_m": {
+          "name": "release_height_margin_m",
+          "value": 0.02,
+          "min_val": 0.005,
+          "max_val": 0.08,
+          "trust_radius": 0.015
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Never loop failed mid-air handovers: after 1 miss, stage via place(on=support_id, offset:[dx,dy]), retract & re-pick with the non-holding 'L'/'R' arm"
+      ],
+      "foundation": true
+    },
+    {
+      "card_id": "wicl-ed3acac0a561",
+      "action_verbs": [
+        "pick",
+        "mate"
+      ],
+      "object_roles": [
+        "graspable",
+        "fastener",
+        "container"
+      ],
+      "operators": [
+        "multi_object",
+        "put_both"
+      ],
+      "embodiment_tags": [
+        "bimanual"
+      ],
+      "stages": [
+        {
+          "goal": "Locate paired targets/wide object; partition L left, R right",
+          "arm_policy": "dual_coordinated",
+          "action_family": "observe",
+          "postcondition": "Bound"
+        },
+        {
+          "goal": "Grasp first side ('L'/'R'); confirm holding true",
+          "arm_policy": "closer_free_arm",
+          "action_family": "pick",
+          "postcondition": "First held"
+        },
+        {
+          "goal": "Grasp opposite side/item without crossing midline",
+          "arm_policy": "opposite_free_arm",
+          "action_family": "pick",
+          "postcondition": "Both held"
+        },
+        {
+          "goal": "Complete coordinated lift, mate, or offset dual place & verify",
+          "arm_policy": "dual_coordinated",
+          "action_family": "verify",
+          "postcondition": "Verified"
+        }
+      ],
+      "params": {
+        "approach_clearance_m": {
+          "name": "approach_clearance_m",
+          "value": 0.08,
+          "min_val": 0.03,
+          "max_val": 0.2,
+          "trust_radius": 0.03
+        },
+        "grasp_height_frac": {
+          "name": "grasp_height_frac",
+          "value": 0.5,
+          "min_val": 0.15,
+          "max_val": 0.95,
+          "trust_radius": 0.1
+        },
+        "post_grasp_lift_m": {
+          "name": "post_grasp_lift_m",
+          "value": 0.12,
+          "min_val": 0.04,
+          "max_val": 0.25,
+          "trust_radius": 0.04
+        }
+      },
+      "status": "active",
+      "helpful": 1,
+      "harmful": 0,
+      "uncited_rounds": 0,
+      "revisions": 0,
+      "source": "foundation",
+      "lessons": [
+        "Partition arms to own sides (L/R), confirm first arm holding before commanding opposite; never pass on:'table'"
+      ],
+      "foundation": true
+    }
+  ],
+  "history": []
+}

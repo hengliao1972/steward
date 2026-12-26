@@ -116,6 +116,7 @@ class Measurements:
             if stamp + 1e-5 < rt.stamp:
                 raise ValueError("motion advanced past this frame. Measure again.")
             ids = copy(rt._next_eid)
+            rules = getattr(rt, "core_rules", None)
             by_id = {x["id"]: key for key, x in self.records.items()}
             batch, records = {}, {}
             for row in rows:
@@ -144,6 +145,12 @@ class Measurements:
                              (prev["requires_measurement"] and prev["frame"] == handle)):
                     raise ValueError("supply a fresh frame for this measurement")
                 obj = _measurement(row, ref, stamp, camera, handle)
+                if rules is not None:
+                    raw = obj.confidence
+                    adjusted = rules.estimate(raw, obj.uncertainty_m, float(obj.size.min()))
+                    obj.confidence = _scalar(adjusted, "core confidence", 0., raw)
+                    obj.categories[obj.category] = obj.confidence
+                    rt.audit("core", function="estimate", before=raw, after=obj.confidence)
                 batch[ref] = obj
                 records[key] = dict(key=key, id=ref, label=obj.label, center_m=obj.center.tolist(),
                                     size_m=obj.size.tolist(), yaw_deg=math.degrees(obj.yaw),

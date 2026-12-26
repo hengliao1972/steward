@@ -6,12 +6,17 @@ const calls = [], signal = AbortSignal.timeout(10000);
 const summary = {motionAPI:'waypoints',program_tracks:[{id:'e:2'}],trialClock:{physicsSteps:2},
     rgbdCameras:['head_camera'],currentSkill:null,plugin:{active:true}};
 const job = {id:'lite-job-1',state:'succeeded',log:[],postcondition:{actual:{stamp:5}}};
+const location = {ok:true,found:true,status:'confirmed',camera:'head_camera',target:'red shoe',stamp:12,
+    point_xy:[1,1],bbox_xyxy:[1,1,2,2],pixel_count:4,mask:{size_hw:[3,4],counts:[5,2,2,2,1]},
+    position_camera_m:[0,0.1,0.8],position_odom_m:null};
+let pointSegmentation=false;
 const server = createServer(async (req,res)=>{
     let data = '';
     for await (const chunk of req) data += chunk;
     const args = data ? JSON.parse(data) : null;
     calls.push([req.method,req.url,args]);
-    const response = req.url==='/ego/control' ? {assemblyProfile:'off',perceptionPython:true,runtimePlugins:true}
+    const response = req.url==='/ego/control' ? {assemblyProfile:'off',perceptionPython:true,runtimePlugins:true,pointSegmentation}
+        : req.url==='/ego/perception/locate' ? location
         : req.url==='/ego/perception/python' ? {ok:true,program_id:'prog-1',sam:args.sam}
         : req.url==='/ego/estimator/plugin' ? args
         : req.url==='/ego/summary' ? summary : req.url==='/ego/predict'
@@ -28,10 +33,10 @@ try {
         base:'http://127.0.0.1:'+server.address().port,
         config:{timeoutMs:5000,owner:'test-owner'},
     });
-    async function tools(engine){
+    async function tools(engine,client=ego){
         process.env.STEWARD_EGO_ENGINE=engine;
         const ts=new Map();
-        await apply({ego,attachments:{},tools:{register(t){assert(!ts.has(t.name));ts.set(t.name,t);}}});
+        await apply({ego:client,attachments:{},tools:{register(t){assert(!ts.has(t.name));ts.set(t.name,t);}}});
         return ts;
     }
     delete process.env.STEWARD_LITE_LEGACY_SKILLS;
@@ -115,6 +120,26 @@ try {
     await assert.rejects(invoke('ego_gripper',{action:'bad'}));
     await assert.rejects(invoke('ego_base_delta',{dx:0.01,dy:0}));
     assert.equal(calls.length,n);
+    for (const engine of ['bridge','universal_plus','universal_lite']) {
+        const profiles=[];
+        for (pointSegmentation of [false,true]) {
+            const client=Object.assign(Object.create(EgoRuntimeClient.prototype),{
+                base:ego.base,config:EgoRuntimeClient.Config({endpoint:ego.base}),
+            });
+            const before=calls.length;
+            const active=await tools(engine,client);
+            profiles.push([...active.keys()]);
+            assert.equal(active.has('ego_locate'),pointSegmentation,engine);
+            const expected=[['GET','/ego/control',null]];
+            if (pointSegmentation) {
+                const args={target:location.target,camera:location.camera};
+                assert.deepEqual(await active.get('ego_locate').execute(args,{signal}),location);
+                expected.push(['POST','/ego/perception/locate',args]);
+            }
+            assert.deepEqual(calls.slice(before),expected,engine);
+        }
+        assert.deepEqual(profiles[1],[...profiles[0],'ego_locate'],engine);
+    }
     console.log('PASS: stock, universal, lite',s.size,u.size,slim.size,l.size);
 } finally {
     await new Promise(resolve=>server.close(resolve));

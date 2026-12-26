@@ -7,27 +7,32 @@ not in this module.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 from pathlib import Path
+import re
 
+from steward.assets.world_files import visual_cache, visual_source, write_mesh
 from steward.math3d import quat_from_yaw
 from steward.scene.schema import mesh, pose
 
-_VISUAL = Path(__file__).resolve().parents[3] / "assets" / "visual"
-_POLY = _VISUAL / "polyhaven"
-_GSO = _VISUAL / "gso"
 
-
-def _fit(folder: Path, asset: str, size: tuple[float, float, float]) -> Path:
-    src = folder / asset / f"{asset}.obj"
-    dest = folder / "fitted" / f"{asset}-{size[0]:.3f}-{size[1]:.3f}-{size[2]:.3f}.obj"
+def _fit(folder: Path, asset: str, size: tuple[float, float, float] | float, *,
+         axes: tuple[int, ...] = (0, 1, 2)) -> Path:
+    """Fit three dimensions or scale uniformly to the longest of the selected axes."""
+    content = (folder / asset / f"{asset}.obj").read_bytes()
+    tag = "-".join(f"{side:.3f}" for side in size) if isinstance(size, tuple) else f"{size:.3f}"
+    dest = visual_cache(folder, f"fitted/{asset}-{tag}.obj", content=content, parameters=(size, axes))
     if dest.is_file():
         return dest
-    lines = src.read_text(encoding="utf-8").splitlines()
-    verts = [tuple(float(v) for v in line.split()[1:4]) for line in lines if line.startswith("v ")]
-    lo = [min(p[i] for p in verts) for i in range(3)]
-    hi = [max(p[i] for p in verts) for i in range(3)]
-    scale = tuple(size[i] / (hi[i] - lo[i]) for i in range(3))
+    lines = content.decode("utf-8").splitlines()
+    verts = _vertices(lines)
+    extent = _extent(verts)
+    if not isinstance(size, tuple):
+        # Keep the same rounding as the three-dimension fit for existing scans.
+        factor = size / max(extent[i] for i in axes)
+        size = tuple(side * factor for side in extent)
+    scale = tuple(size[i] / extent[i] for i in range(3))
     out = []
     index = 0
     for line in lines:
@@ -39,8 +44,7 @@ def _fit(folder: Path, asset: str, size: tuple[float, float, float]) -> Path:
             out.append(f"v {x * scale[0]:.6f} {y * scale[1]:.6f} {z * scale[2]:.6f}")
         else:
             out.append(line)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text("\n".join(out) + "\n", encoding="utf-8")
+    write_mesh(dest, ("\n".join(out) + "\n").encode("utf-8"))
     return dest
 
 
@@ -55,25 +59,22 @@ def _geom(folder: Path, asset: str, size: tuple[float, float, float], rgba: list
     return _scan(mesh(str(obj), None, rgba, str(png)))
 
 
-def _extent(folder: Path, asset: str) -> list[float]:
-    src = folder / asset / f"{asset}.obj"
-    verts = [tuple(float(v) for v in line.split()[1:4])
-             for line in src.read_text(encoding="utf-8").splitlines() if line.startswith("v ")]
+def _vertices(lines: list[str]) -> list[tuple[float, ...]]:
+    return [tuple(float(v) for v in line.split()[1:4]) for line in lines if line.startswith("v ")]
+
+
+def _extent(verts: list[tuple[float, ...]]) -> list[float]:
     return [max(p[i] for p in verts) - min(p[i] for p in verts) for i in range(3)]
 
 
 def _fit_diameter(folder: Path, asset: str, diameter: float) -> Path:
     """One scale for every axis, taken from the widest horizontal span."""
-    extent = _extent(folder, asset)
-    scale = diameter / max(extent[0], extent[1])
-    return _fit(folder, asset, (extent[0] * scale, extent[1] * scale, extent[2] * scale))
+    return _fit(folder, asset, diameter, axes=(0, 1))
 
 
 def _fit_height(folder: Path, asset: str, height: float) -> Path:
     """One scale for every axis, taken from the height, so a mug or a glass is not stretched."""
-    extent = _extent(folder, asset)
-    scale = height / extent[2]
-    return _fit(folder, asset, (extent[0] * scale, extent[1] * scale, extent[2] * scale))
+    return _fit(folder, asset, height, axes=(2,))
 
 
 def _textured(folder: Path, asset: str, obj: Path, rgba: list[float]) -> dict:
@@ -88,8 +89,9 @@ def bowl_mesh(radius: float, height: float, rgba: list[float]) -> dict:
     multiplies it.
     """
     del height
-    obj = _fit_diameter(_GSO, "cereal_bowl", radius * 2)
-    png = _GSO / "cereal_bowl" / "cereal_bowl.png"
+    gso = visual_source("gso")
+    obj = _fit_diameter(gso, "cereal_bowl", radius * 2)
+    png = gso / "cereal_bowl" / "cereal_bowl.png"
     return _scan(mesh(str(obj), None, list(rgba), str(png)))
 
 
@@ -99,7 +101,7 @@ def table_mesh(width: float, depth: float, height: float) -> dict:
     The three axes are scaled separately so objects placed on the collision top stay on the wood.
     A draped scan was not used: its cloth made the top smaller than the collision.
     """
-    return _geom(_POLY, "wooden_table_02", (width, depth, height), [1.0, 1.0, 1.0, 1.0])
+    return _geom(visual_source("polyhaven"), "wooden_table_02", (width, depth, height), [1.0, 1.0, 1.0, 1.0])
 
 
 def chair_mesh(seat: float, back_height: float) -> dict:
@@ -109,8 +111,9 @@ def chair_mesh(seat: float, back_height: float) -> dict:
     collision seat and is not used to squash the scan into a square.
     """
     del seat
-    obj = _fit_height(_POLY, "dining_chair_02", back_height)
-    return _textured(_POLY, "dining_chair_02", obj, [1.0, 1.0, 1.0, 1.0])
+    poly = visual_source("polyhaven")
+    obj = _fit_height(poly, "dining_chair_02", back_height)
+    return _textured(poly, "dining_chair_02", obj, [1.0, 1.0, 1.0, 1.0])
 
 
 def mug_mesh(radius: float, height: float, rgba: list[float]) -> dict:
@@ -121,15 +124,35 @@ def mug_mesh(radius: float, height: float, rgba: list[float]) -> dict:
     del radius
     tint = [0.25 + 0.75 * float(c) for c in rgba[:3]]
     tint.append(float(rgba[3]) if len(rgba) > 3 else 1.0)
-    obj = _fit_height(_GSO, "coffee_mug", height)
-    return _textured(_GSO, "coffee_mug", obj, tint)
+    gso = visual_source("gso")
+    obj = _fit_height(gso, "coffee_mug", height)
+    return _textured(gso, "coffee_mug", obj, tint)
 
 
 def plate_mesh(radius: float, height: float, rgba: list[float]) -> dict:
-    """Scanned round plate, scaled uniformly to this plate's diameter. The photograph is untinted."""
-    del height, rgba
-    obj = _fit_diameter(_GSO, "salad_plate", radius * 2)
-    return _textured(_GSO, "salad_plate", obj, [1.0, 1.0, 1.0, 1.0])
+    """Fit the scanned plate rim to the support height used to place objects on it."""
+    gso = visual_source("gso")
+    obj = _fit(gso, "salad_plate", (radius * 2, radius * 2, height))
+    return _textured(gso, "salad_plate", obj, [1.0, 1.0, 1.0, 1.0])
+
+
+@lru_cache(maxsize=8)
+def _plate_height(content: bytes) -> float:
+    heights = [float(line.split()[3]) for line in content.splitlines() if line.startswith(b"v ")]
+    return max(heights) - min(heights)
+
+
+def fitted_plate(visual: dict, height: float) -> dict:
+    """Fit older diameter-only scans in memory without altering saved assets or custom meshes."""
+    if visual.get("when") != "textured" or "scale" in visual:
+        return visual
+    path = Path(visual["ref"])
+    if path.parts[-4:-1] != ("visual", "gso", "fitted") or not path.match("salad_plate-*.obj"):
+        return visual
+    actual = _plate_height(path.read_bytes())
+    if math.isclose(actual, height, abs_tol=1e-6):
+        return visual
+    return {**visual, "scale": [1.0, 1.0, height / actual]}
 
 
 def cup_mesh(radius: float, height: float, rgba: list[float]) -> dict:
@@ -139,28 +162,26 @@ def cup_mesh(radius: float, height: float, rgba: list[float]) -> dict:
     textured-glass test forbids a material.
     """
     del radius
-    obj = _fit_height(_GSO, "tumbler_cup", height)
+    gso = visual_source("gso")
+    obj = _fit_height(gso, "tumbler_cup", height)
     if len(rgba) > 3 and float(rgba[3]) < 0.9:
         return _scan(mesh(str(obj), None, list(rgba)))
-    return _textured(_GSO, "tumbler_cup", obj, list(rgba))
+    return _textured(gso, "tumbler_cup", obj, list(rgba))
 
 
 def wine_glass_mesh(height: float, rgba: list[float]) -> dict:
     """Stemmed wine glass, scaled uniformly to the collision stack's height. No photograph."""
-    obj = _fit_height(_GSO, "wine_glass", height)
+    obj = _fit_height(visual_source("gso"), "wine_glass", height)
     return _scan(mesh(str(obj), None, list(rgba)))
 
 
 def _fit_span(folder: Path, asset: str, length: float, axis: int = 0) -> Path:
     """One scale for every axis, taken from one axis of the scan."""
-    extent = _extent(folder, asset)
-    scale = length / extent[axis]
-    return _fit(folder, asset, (extent[0] * scale, extent[1] * scale, extent[2] * scale))
+    return _fit(folder, asset, length, axes=(axis,))
 
 
 def _fit_longest(folder: Path, asset: str, length: float) -> Path:
-    extent = _extent(folder, asset)
-    return _fit_span(folder, asset, length, max(range(3), key=lambda i: extent[i]))
+    return _fit(folder, asset, length)
 
 
 def _photo(folder: Path, asset: str, obj: Path) -> dict:
@@ -169,22 +190,25 @@ def _photo(folder: Path, asset: str, obj: Path) -> dict:
 
 def counter_mesh(width: float, depth: float, height: float) -> dict:
     """Long wooden cabinet, fitted to this counter's top. The slatted front faces local -y."""
-    obj = _fit(_POLY, "modern_cabinet", (width, depth, height))
-    png = _POLY / "modern_cabinet" / "modern_cabinet.png"
+    poly = visual_source("polyhaven")
+    obj = _fit(poly, "modern_cabinet", (width, depth, height))
+    png = poly / "modern_cabinet" / "modern_cabinet.png"
     return _scan(mesh(str(obj), pose([0, 0, 0], quat_from_yaw(math.pi)), [1.0, 1.0, 1.0, 1.0], str(png)))
 
 
 def sideboard_mesh(length: float, depth: float, height: float) -> dict:
     """The same cabinet turned so its length runs along local y and its front faces +x."""
-    obj = _fit(_POLY, "modern_cabinet", (length, depth, height))
-    png = _POLY / "modern_cabinet" / "modern_cabinet.png"
+    poly = visual_source("polyhaven")
+    obj = _fit(poly, "modern_cabinet", (length, depth, height))
+    png = poly / "modern_cabinet" / "modern_cabinet.png"
     return _scan(mesh(str(obj), pose([0, 0, 0], quat_from_yaw(-math.pi / 2)), [1.0, 1.0, 1.0, 1.0], str(png)))
 
 
 def cabinet_mesh(width: float, depth: float, height: float) -> dict:
     """Painted nightstand. Width runs along local y and the front faces +x."""
-    obj = _fit(_POLY, "nightstand", (width, depth, height))
-    png = _POLY / "nightstand" / "nightstand.png"
+    poly = visual_source("polyhaven")
+    obj = _fit(poly, "nightstand", (width, depth, height))
+    png = poly / "nightstand" / "nightstand.png"
     return _scan(mesh(str(obj), pose([0, 0, 0], quat_from_yaw(-math.pi / 2)), [1.0, 1.0, 1.0, 1.0], str(png)))
 
 
@@ -205,12 +229,14 @@ def split_drawer_front(asset: str, size: tuple[float, float, float], yaw: float,
     kind = "skin" if photo_front else "hole"
     tag = (f"{size[0]:.3f}-{size[1]:.3f}-{size[2]:.3f}"
            f"-{y0:.3f}-{y1:.3f}-{z0:.3f}-{z1:.3f}-{kind}")
-    shell_path = _POLY / "fitted" / f"{asset}-shell-{tag}.obj"
-    front_path = _POLY / "fitted" / f"{asset}-front-{tag}.obj"
-    png = str(_POLY / asset / f"{asset}.png")
+    poly = visual_source("polyhaven")
+    fitted = _fit(poly, asset, size)
+    parameters = (str(fitted), yaw, opening, origin, photo_front)
+    shell_path = visual_cache(poly, f"fitted/{asset}-shell-{tag}.obj", parameters=parameters)
+    front_path = visual_cache(poly, f"fitted/{asset}-front-{tag}.obj", parameters=parameters)
+    png = str(poly / asset / f"{asset}.png")
     ready = shell_path.is_file() and (front_path.is_file() or not photo_front)
     if not ready:
-        fitted = _fit(_POLY, asset, size)
         verts, uvs, faces = _parse_obj(fitted)
         entity = [_rotate(v, yaw) for v in verts]
         front_x = max(p[0] for p in entity)
@@ -245,37 +271,36 @@ def scanned_drawer(asset: str, size: tuple[float, float, float], yaw: float,
     pose and rides that joint. Both parts use the whole object's scale, so the drawer stays in
     its hole.
     """
-    extent = _extent(_POLY, asset)
+    poly = visual_source("polyhaven")
+    source = poly / asset / f"{asset}.obj"
+    extent = _extent(_vertices(source.read_text(encoding="utf-8").splitlines()))
     scale = tuple(size[i] / extent[i] for i in range(3))
-    tag = (f"{size[0]:.3f}-{size[1]:.3f}-{size[2]:.3f}"
-           f"-{origin[0]:.3f}-{origin[1]:.3f}-{origin[2]:.3f}")
-    shell_path = _scale_obj(_POLY / asset / f"{asset}-shell.obj", scale,
-                            _POLY / "fitted" / f"{asset}-shell-{tag}.obj")
-    drawer_path = _scale_obj(_POLY / asset / f"{asset}-drawer.obj", scale,
-                             _POLY / "fitted" / f"{asset}-drawer-{tag}.obj",
-                             lambda v: _sub(_rotate(v, yaw), origin))
-    png = str(_POLY / asset / f"{asset}.png")
+    shell_path = _scale_obj(source.with_name(f"{asset}-shell.obj"), scale)
+    drawer_path = _scale_obj(source.with_name(f"{asset}-drawer.obj"), scale, yaw=yaw, origin=origin)
+    png = str(poly / asset / f"{asset}.png")
     shell = _scan(mesh(str(shell_path), pose([0, 0, 0], quat_from_yaw(yaw)), [1.0, 1.0, 1.0, 1.0], png))
     drawer = _scan(mesh(str(drawer_path), pose(), [1.0, 1.0, 1.0, 1.0], png))
     return shell, drawer
 
 
-def _scale_obj(source: Path, scale: tuple[float, float, float], dest: Path, transform=None) -> Path:
+def _scale_obj(source: Path, scale: tuple[float, float, float], *, yaw: float = 0.0,
+               origin: tuple[float, float, float] | None = None) -> Path:
+    content = source.read_bytes()
+    dest = visual_cache(source.parent.parent, f"fitted/{source.name}", content=content, parameters=(scale, yaw, origin))
     if dest.is_file():
         return dest
     out = []
-    for line in source.read_text(encoding="utf-8").splitlines():
+    for line in content.decode("utf-8").splitlines():
         if line.startswith("mtllib") or line.startswith("usemtl"):
             continue
         if line.startswith("v "):
             point = tuple(float(v) * scale[i] for i, v in enumerate(line.split()[1:4]))
-            if transform is not None:
-                point = transform(point)
+            if origin is not None:
+                point = _sub(_rotate(point, yaw), origin)
             out.append(f"v {point[0]:.6f} {point[1]:.6f} {point[2]:.6f}")
         else:
             out.append(line)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text("\n".join(out) + "\n", encoding="utf-8")
+    write_mesh(dest, ("\n".join(out) + "\n").encode("utf-8"))
     return dest
 
 
@@ -329,17 +354,44 @@ def _write_obj(path: Path, verts: list[tuple[float, float, float]], uvs: list[st
         lines.append(f"v {x:.6f} {y:.6f} {z:.6f}")
     lines.extend(uvs)
     lines.extend(face_lines)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_mesh(path, ("\n".join(lines) + "\n").encode("utf-8"))
 
 
 def _surface_box(size: tuple[float, float, float], tile: float) -> Path:
     """A box centred on the origin. Each face carries its own texture coordinates, in metres."""
-    dest = _POLY / "surfaces" / f"box-{size[0]:.3f}-{size[1]:.3f}-{size[2]:.3f}-{tile:.2f}.obj"
+    name = f"surfaces/box-v2-{size[0]:.3f}-{size[1]:.3f}-{size[2]:.3f}-{tile:.2f}.obj"
+    dest = visual_cache(visual_source("polyhaven"), name, parameters=(size, tile))
     if dest.is_file():
         return dest
+    write_mesh(dest, _surface_obj(size, tile))
+    return dest
+
+
+def read_mesh(path: Path) -> bytes:
+    """Orient built-in surface triangles in memory, leaving installed scene files intact."""
+    if path.parts[-4:-1] == ("visual", "polyhaven", "surfaces"):
+        match = re.fullmatch(r"box-(\d+\.\d{3})-(\d+\.\d{3})-(\d+\.\d{3})-(\d+\.\d{2})\.obj", path.name)
+        if match:
+            x, y, z, tile = map(float, match.groups())
+            return _surface_obj((x, y, z), tile)
+    content = path.read_bytes()
+    # The source scans below use inward winding, including the cut-out cabinet and drawer parts.
+    # Keep each OBJ vertex and its UV together so camera rays hit the outer surface.
+    if (path.parts[-4:-1] in {("visual", "polyhaven", "fitted"), ("visual", "gso", "fitted")}
+            and path.suffix == ".obj" and path.stem.partition("-")[0] in {
+                "wooden_table_02", "dining_chair_02", "modern_cabinet", "nightstand", "painted_cabinet", "wine_glass"}):
+        lines = content.splitlines()
+        for index, line in enumerate(lines):
+            if line.startswith(b"f "):
+                face = line.split()
+                lines[index] = b" ".join(face[:2] + face[:1:-1])
+        return b"\n".join(lines) + b"\n"
+    return content
+
+
+def _surface_obj(size: tuple[float, float, float], tile: float) -> bytes:
     hx, hy, hz = (c / 2 for c in size)
-    # Four corners per face, outward counter-clockwise, then that face's plane coordinates.
+    # Four corners per face in UV order, then that face's plane coordinates.
     faces = (
         ((-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz), (size[0], size[1])),
         ((-hx, -hy, -hz), (-hx, hy, -hz), (hx, hy, -hz), (hx, -hy, -hz), (size[0], size[1])),
@@ -349,58 +401,65 @@ def _surface_box(size: tuple[float, float, float], tile: float) -> Path:
         ((hx, -hy, -hz), (-hx, -hy, -hz), (-hx, -hy, hz), (hx, -hy, hz), (size[0], size[2])),
     )
     lines = []
-    for corners, (span_u, span_v) in ((face[:4], face[4]) for face in faces):
-        base = len([line for line in lines if line.startswith("v ")])
+    for index, face in enumerate(faces):
+        corners, (span_u, span_v) = face[:4], face[4]
         for i, corner in enumerate(corners):
             lines.append(f"v {corner[0]:.5f} {corner[1]:.5f} {corner[2]:.5f}")
             uu = (0.0, span_u / tile, span_u / tile, 0.0)[i]
             vv = (0.0, 0.0, span_v / tile, span_v / tile)[i]
             lines.append(f"vt {uu:.5f} {vv:.5f}")
-        a = base + 1
-        lines.append(f"f {a}/{a} {a+1}/{a+1} {a+2}/{a+2}")
-        lines.append(f"f {a}/{a} {a+2}/{a+2} {a+3}/{a+3}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return dest
+        a = index * 4 + 1
+        # Side UVs wind inward. Reverse only the triangle order to keep the photograph in place.
+        b, c, d = (a + 1, a + 2, a + 3) if index < 2 else (a + 3, a + 2, a + 1)
+        lines.append(f"f {a}/{a} {b}/{b} {c}/{c}")
+        lines.append(f"f {a}/{a} {c}/{c} {d}/{d}")
+    return ("\n".join(lines) + "\n").encode("ascii")
 
 
 def surface_mesh(size: tuple[float, float, float], at: dict, texture: str, tile: float = 1.0) -> dict:
     """A flat surface the size of a floor or a wall, covered with a repeating photograph."""
     obj = _surface_box(tuple(size), tile)
-    png = _POLY / "surfaces" / f"{texture}.png"
+    png = visual_source("polyhaven") / "surfaces" / f"{texture}.png"
     return _scan(mesh(str(obj), at, [1.0, 1.0, 1.0, 1.0], str(png)))
 
 
 def teddy_mesh(height: float) -> dict:
     """Scanned plush bear. The scan lies down, so ``height`` sizes its longest axis."""
-    return _photo(_GSO, "teddy_bear", _fit_longest(_GSO, "teddy_bear", height))
+    gso = visual_source("gso")
+    return _photo(gso, "teddy_bear", _fit_longest(gso, "teddy_bear", height))
 
 
 def scissors_mesh(length: float) -> dict:
     """Scanned scissors lying flat, handles toward -x and blades toward +x."""
-    return _photo(_GSO, "scissors", _fit_span(_GSO, "scissors", length, 0))
+    gso = visual_source("gso")
+    return _photo(gso, "scissors", _fit_span(gso, "scissors", length, 0))
 
 
 def airplane_mesh(length: float) -> dict:
     """Scanned toy airplane, nose toward +x, scaled uniformly to this airplane's length."""
-    return _photo(_GSO, "toy_plane", _fit_span(_GSO, "toy_plane", length, 0))
+    gso = visual_source("gso")
+    return _photo(gso, "toy_plane", _fit_span(gso, "toy_plane", length, 0))
 
 
 def screwdriver_mesh(length: float) -> dict:
     """Scanned screwdriver lying on its side, tip toward +x."""
-    return _photo(_GSO, "screwdriver", _fit_span(_GSO, "screwdriver", length, 0))
+    gso = visual_source("gso")
+    return _photo(gso, "screwdriver", _fit_span(gso, "screwdriver", length, 0))
 
 
 def pistol_mesh(length: float) -> dict:
     """Pistol lying flat, slide along +x and grip toward -y, scaled uniformly to this length."""
-    return _photo(_POLY, "service_pistol", _fit_span(_POLY, "service_pistol", length, 0))
+    poly = visual_source("polyhaven")
+    return _photo(poly, "service_pistol", _fit_span(poly, "service_pistol", length, 0))
 
 
 def pill_mesh(height: float) -> dict:
     """Scanned supplement bottle, scaled uniformly to this bottle's height."""
-    return _photo(_GSO, "pill_bottle", _fit_height(_GSO, "pill_bottle", height))
+    gso = visual_source("gso")
+    return _photo(gso, "pill_bottle", _fit_height(gso, "pill_bottle", height))
 
 
 def perfume_mesh(height: float) -> dict:
     """Scanned small cosmetic bottle, scaled uniformly to this bottle's height."""
-    return _photo(_GSO, "perfume_bottle", _fit_height(_GSO, "perfume_bottle", height))
+    gso = visual_source("gso")
+    return _photo(gso, "perfume_bottle", _fit_height(gso, "perfume_bottle", height))

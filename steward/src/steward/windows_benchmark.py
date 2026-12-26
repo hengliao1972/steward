@@ -197,7 +197,9 @@ def smoke(url, out, name, deadline, cancel=None):
     if name != "robocasa":
         read("/clock/wait", {"seconds": 1.0, "timeoutS": remaining()})
         idle = _score(out)
-    if name == "aloha":
+    if name == "robodojo":
+        joint = "L_joint1"
+    elif name == "aloha":
         joint = "vx300s_right/waist"
     elif name == "molmospaces":
         joint = next((key for key in before if key.endswith("fr3_joint1")), None)

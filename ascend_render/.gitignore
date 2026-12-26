@@ -1,0 +1,8 @@
+build*/
+*.so
+*.log
+bundle/
+source.zip
+__pycache__/
+results/
+kernel_meta/

@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-alpha.2/steward-world-names/guide.md
+/:
+  en: d00d5426a82d697a
+  zh: c6aa24d53e79b808
+/steward-uses-one-name-per-built-in-world:
+  en: 1a4816cb926e3b7c
+  zh: 78e29f140a540d15
+/steward-uses-one-name-per-built-in-world/change:
+  en: af96be663b079423
+  zh: 1d1a34610d528262
+/steward-uses-one-name-per-built-in-world/migration:
+  en: 986861e3948d1d6f
+  zh: be980020bd8bcd28

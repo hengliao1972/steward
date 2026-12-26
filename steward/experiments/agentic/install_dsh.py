@@ -1,4 +1,4 @@
-"""Register the two opt-in robot tool sets in a compiled Steward DSH copy."""
+"""Register the three opt-in robot tool sets in a compiled Steward DSH copy."""
 
 from __future__ import annotations
 
@@ -11,10 +11,11 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 DEFAULT_DSH = HERE.parents[1] / "dsh"
 INDEX = Path("packages/dsh-tool-ego/lib/index.js")
-ENTRY = "export function egoTools(ego, profile = process.env.STEWARD_ASSEMBLY_PROFILE, attachments) {"
+ENTRY = "function profileTools(ego, profile, attachments) {"
 GATE = """    // Begin Steward experimental dispatcher
     switch (process.env.STEWARD_EGO_ENGINE?.trim().toLowerCase()) {
         case "bridge": return portTools(ego, profile, attachments);
+        case "universal_plus": return universalPlusTools(ego, profile, attachments);
         case "universal_lite": return universalLiteTools(ego, profile, attachments);
     }
     // End Steward experimental dispatcher"""

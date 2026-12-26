@@ -1,0 +1,239 @@
+{
+  "date_sgt": "2026-12-17",
+  "deployment": {
+    "server.py": {
+      "bytes": 11319,
+      "sha256": "9de43266a7bc3543541846ce23a80f9ff97c5fa0267c59ea77c47c24ca970a27"
+    },
+    "start_sam3_card3.sh": {
+      "bytes": 456,
+      "sha256": "7834d8cd3da9f0dfd7ad012e563d5259529f4f8e3f1020c6d9d2f288ad10925b"
+    },
+    "start_server.sh": {
+      "bytes": 303,
+      "sha256": "c36b6f83644e1f1975904fff07b94800ecfdf4ea52db2655824e03bba30d1e93"
+    }
+  },
+  "hy3dshape": {
+    "files": {
+      "__init__.py": {
+        "bytes": 1291,
+        "sha256": "0f1e25ebf237dc86e9d7afe8d72a80cffd2a0f6dcbef7c87619453585683a444"
+      },
+      "pipelines.py": {
+        "bytes": 32781,
+        "sha256": "5e9ec239fc82af055556bb792c39ebad9f324f9682dc8a90d3039e54a2e9bba2"
+      },
+      "utils/utils.py": {
+        "bytes": 4634,
+        "sha256": "09fda07cb7e7aafbbc2d0a0a808d312d6687bcb1a939c33cdf9f88dc07d42ca0"
+      }
+    },
+    "patch_sha256": "49affe91897f6a983583452bbd2ad574ae4c3aa3abfe7d7304c58fc5ccdc0917",
+    "source_commit": "82920d643c0dc2f7bfd7255f45f62d386edfe60c",
+    "tree": {
+      "files": 41,
+      "sha256": "cb8bca1da2551417cb188754737bfda96c989f86726fdbfe95b72fb33d8086c2"
+    }
+  },
+  "models": {
+    "depth-anything-v2-metric-indoor/config.json": {
+      "bytes": 1544,
+      "sha256": "7f11f0b5807ab40d7adf08bc90761492a871dec28589b7bdb79e88e81fb53c54"
+    },
+    "depth-anything-v2-metric-indoor/model.safetensors": {
+      "bytes": 1341322868,
+      "sha256": "04d3295ff4f9cbee72b8998a85930fe870b45ba4431e7af47415fbded02388ca"
+    },
+    "depth-anything-v2-metric-indoor/preprocessor_config.json": {
+      "bytes": 437,
+      "sha256": "533b16a60445d7cab5086d39b45f92be45624b977972c62d5984d93e98366063"
+    },
+    "hunyuan3d-2.1/hunyuan3d-dit-v2-1/config.yaml": {
+      "bytes": 2078,
+      "sha256": "a9e9b66f0163a9b827d730633ac88f47fcc8e3071dcbb9ee12d88ef7537c5c6e"
+    },
+    "hunyuan3d-2.1/hunyuan3d-dit-v2-1/model.fp16.ckpt": {
+      "bytes": 7366389768,
+      "sha256": "6b519fc7242f78e9b5f47ea4d55668fe3d944a2d27332f4ca68d29a6ff603f5e"
+    },
+    "hunyuan3d-2.1/hunyuan3d-vae-v2-1/config.yaml": {
+      "bytes": 409,
+      "sha256": "2f778706feb2a7c25b41f88733b3986cef3dff85f95e747fef902173e548ad8e"
+    },
+    "hunyuan3d-2.1/hunyuan3d-vae-v2-1/model.fp16.ckpt": {
+      "bytes": 655648152,
+      "sha256": "5cbe97f25e6e7abd4bccc80ab07524ec0c86d24118486a9ba49bb5dfb070288a"
+    },
+    "sam3/sam3.pt": {
+      "bytes": 3450062241,
+      "sha256": "9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e"
+    },
+    "siglip-so400m-patch14-384/config.json": {
+      "bytes": 576,
+      "sha256": "adc04928d8fd19a61822584fe0cf2e813e5ebac17f3e49fb1ea096860ae6457b"
+    },
+    "siglip-so400m-patch14-384/model.safetensors": {
+      "bytes": 3511950624,
+      "sha256": "ea2abad2b7f8a9c1aa5e49a244d5d57ffa71c56f720c94bc5d240ef4d6e1d94a"
+    },
+    "siglip-so400m-patch14-384/preprocessor_config.json": {
+      "bytes": 368,
+      "sha256": "f59da2f87c3cd079bd4f8f3037e81b277c60c498e279a8020331f67a5a3157e8"
+    },
+    "siglip-so400m-patch14-384/special_tokens_map.json": {
+      "bytes": 409,
+      "sha256": "2b6a1ff67a27e0df9ac0c7d93250fc0d87431c7b366b3d5669217104f9088a26"
+    },
+    "siglip-so400m-patch14-384/spiece.model": {
+      "bytes": 798330,
+      "sha256": "1e5036bed065526c3c212dfbe288752391797c4bb1a284aa18c9a0b23fcaf8ec"
+    },
+    "siglip-so400m-patch14-384/tokenizer.json": {
+      "bytes": 2399357,
+      "sha256": "c6e405cb7c670d56636a9402c81023a55bc6c3c53d89cf02b92f5c5005bfe920"
+    },
+    "siglip-so400m-patch14-384/tokenizer_config.json": {
+      "bytes": 711,
+      "sha256": "d6423dae508cc3a129d22ea443841c111832a1a73125b8f25ea8736951698bcb"
+    }
+  },
+  "observed_health": {
+    "18461": {
+      "http": 200,
+      "status": "ready",
+      "workers": 1
+    },
+    "7450": {
+      "http": 200,
+      "loaded": {
+        "depth": true,
+        "hunyuan3d": true,
+        "siglip": true
+      },
+      "models_present": {
+        "depth_anything_v2": false,
+        "hunyuan3d_2_1": false,
+        "siglip_so400m": false
+      },
+      "ok": true
+    }
+  },
+  "packages": {
+    "accelerate": "1.16.0",
+    "diffusers": "0.43.0",
+    "einops": "0.8.2",
+    "fastapi": "0.165.2",
+    "ftfy": "6.3.1",
+    "huggingface-hub": "2.6.0",
+    "hydra-core": "1.3.8",
+    "imageio": "2.38.2",
+    "iopath": "0.1.10",
+    "matplotlib": "3.11.2",
+    "numpy": "1.26.4",
+    "omegaconf": "2.3.1",
+    "onnxruntime": "1.32.0",
+    "opencv-python-headless": "4.11.0.86",
+    "packaging": "26.3",
+    "pillow": "13.0.0",
+    "protobuf": "7.37.0",
+    "psutil": "7.2.2",
+    "pycocotools": "2.0.11",
+    "pydantic": "2.14.4",
+    "pydantic-core": "2.50.5",
+    "pyyaml": "6.0.4",
+    "regex": "2026.12.6",
+    "rembg": "2.0.91",
+    "requests": "2.34.2",
+    "rich": "15.0.0",
+    "safetensors": "0.8.0",
+    "sam3": "0.1.0",
+    "scikit-image": "0.26.0",
+    "scipy": "1.17.1",
+    "sentencepiece": "0.2.3",
+    "setuptools": "84.2.1",
+    "timm": "1.0.31",
+    "tokenizers": "0.23.3",
+    "torch": "2.10.0",
+    "torch-npu": "2.10.0",
+    "torchvision": "0.25.0",
+    "tqdm": "4.70.1",
+    "transformers": "5.27.1",
+    "trimesh": "5.2.5",
+    "typing-extensions": "4.16.0",
+    "uvicorn": "0.56.0"
+  },
+  "sam3": {
+    "files": {
+      "pyproject.toml": {
+        "bytes": 2770,
+        "sha256": "255f5d8d1db011459878e3de296a6afc84e03a8dda2bfa756a4de304aaff6366"
+      },
+      "sam3/assets/bpe_simple_vocab_16e6.txt.gz": {
+        "bytes": 1356917,
+        "sha256": "924691ac288e54409236115652ad4aa250f48203de50a9e4722a6ecd48d6804a"
+      },
+      "sam3/model/box_ops.py": {
+        "bytes": 6004,
+        "sha256": "2d1a11337f1db93ccd87132319716cf68b215c59fa51e43416bdad7ab30c8151"
+      },
+      "sam3/model/data_misc.py": {
+        "bytes": 8171,
+        "sha256": "f07db3864727a41b36d7e1168e29b0438c443b9ca690ab9171a120754ac192ee"
+      },
+      "sam3/model/sam3_image_processor.py": {
+        "bytes": 8932,
+        "sha256": "cb52a75ff84d46e62fbf8d18cd080b77814ab54d9e99b44763676ad194246853"
+      },
+      "sam3/model_builder.py": {
+        "bytes": 42722,
+        "sha256": "8080ef3325de25ea9ecef931987439ab21e7e8dd1fe150cf3e8a6d9bc2130ec5"
+      }
+    },
+    "patch_hashes": {
+      "sam3/model/decoder.py": "5b1133fd2830309b2835b2c8fa4fc4e2d83711eb2d77ab82cca02526f79172c1",
+      "sam3/model/position_encoding.py": "8c0e46db1480cb44f6ac63feffdc058ea81e3d1b026abf1c4f1b16ac28dff068",
+      "sam3/model/sam3_tracker_utils.py": "f8c152b672d4a021771a4262c6c3bb6d8565348de9b93f7b3146f3499d2ac332",
+      "sam3/model_builder.py": "8080ef3325de25ea9ecef931987439ab21e7e8dd1fe150cf3e8a6d9bc2130ec5"
+    },
+    "tree": {
+      "files": 152,
+      "sha256": "85a8428b2255333c301d1c93aa6aca50e62dc5f09399c6f61744c61d9c6918f9"
+    }
+  },
+  "sam_wrapper": {
+    "__init__.py": {
+      "bytes": 79,
+      "sha256": "0797f2f0f30cf8c1968db014597c9022ac04fc048bd7e45554b461b5e22e04b6"
+    },
+    "perception/__init__.py": {
+      "bytes": 42,
+      "sha256": "84b25e6bfd751bcdf55226a9fde78450604fc9978a6b24326b298e2ee7db8065"
+    },
+    "perception/decoder_meta.py": {
+      "bytes": 1763,
+      "sha256": "30d98da59f3ea7a248cd6443a828f1b0bd999ab1ce28e4713fbdd1f0aecac213"
+    },
+    "perception/graph_accel.py": {
+      "bytes": 4919,
+      "sha256": "3ccc03f47715d69d93c9715a954b8359dbdbb5f2fbd01933351b652299a55fc4"
+    },
+    "perception/sam3_api_srv.py": {
+      "bytes": 23766,
+      "sha256": "1b3354400e158eee7b3393a79999b43397ba5f34af0f75d9548b085d66358b4b"
+    }
+  },
+  "sam_wrapper_commit": "1982afb7bba0a39221b476c6299885649aeb87f0",
+  "system": {
+    "arch": "aarch64",
+    "cann": "9.1.0",
+    "driver": "26.1.1.1",
+    "host": "ascend-910b3-host",
+    "kernel": "5.10.0-182.0.0.95.r3450_281.hce2.aarch64",
+    "libc": [
+      "glibc",
+      "2.34"
+    ],
+    "python": "3.11.18"
+  }
+}

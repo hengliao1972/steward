@@ -5,7 +5,8 @@ Pinned v2 validation selectors. Index and fixed parameters must agree before dis
 import hashlib
 import json
 
-REVISION = "ee05797f17a333e95d53bdb9098a9567e33ee1fd11dd229ebb48395da41d5107"
+from catalog96 import REVISION, TAXONOMY_DIGESTS
+
 CASES = {
     "robotwin": {0: "click_bell", 1: "handover_mic", 2: "pick_dual_bottles",
                  3: "place_burger_fries", 6: "place_mouse_pad", 7: "shake_bottle_horizontally"},
@@ -41,7 +42,7 @@ def validate(raw):
 
 def validate_coverage(taxonomy):
     """Use Steward's v2 labels to detect repeated tasks, suites or kitchen areas."""
-    if taxonomy["revision"] != REVISION or KITCHENS.keys() != CASES["robocasa"].keys():
+    if taxonomy["revision"] not in TAXONOMY_DIGESTS or KITCHENS.keys() != CASES["robocasa"].keys():
         raise ValueError("Expected the reviewed v2 task labels and kitchen seeds")
     if len(set(KITCHENS.values())) != 6:
         raise ValueError("Expected distinct RoboCasa seeds")

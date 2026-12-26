@@ -34,6 +34,7 @@ from pathlib import Path
 from steward.embodiments import EMBODIMENTS
 from steward.net import HttpError
 from steward.phases import LATEST_PHASE, PHASES, load_misnames
+from steward.world import DEFAULT_WORLD_APPEARANCE
 from steward.world.chat import TURN_BUDGET_S
 
 STEWARD_DIR = Path(__file__).resolve().parents[2]
@@ -194,10 +195,10 @@ def _host(args, run_dir: Path, start: bool = True):
                        wca_port=args.wca_port, robot_ports=ports, chat=_chat_config(args),
                        phase=args.phase, fallback_phase=LATEST_PHASE, bind_wait_s=getattr(args, "bind_wait", 0.0),
                        pause_on_perception_fault=getattr(args, "pause_on_perception_fault", False),
-                       freeze_idle=args.freeze_idle, body=getattr(args, "body", None),
+                       freeze_idle=args.freeze_idle, body=getattr(args, "body", None), use_published=True,
                        dispatch_task=getattr(args, "dispatch_task", False),
                        odom_drift=getattr(args, "odom_drift", False),
-                       appearance=getattr(args, "appearance", "flat"),
+                       appearance=getattr(args, "appearance", DEFAULT_WORLD_APPEARANCE),
                        misnames=load_misnames(args.misnames_config) if getattr(args, "misnames_config", "") else None)
     return host.start() if start else host
 
@@ -302,7 +303,8 @@ def _start_ego(robot_url: str, api_port: int, out_dir: Path, bind_wait_s: float 
                action_cameras: bool = False, body_controls: bool = False):
     from steward.authoring.imported_kitchens import PANDAOMRON
 
-    engine = os.environ.get("STEWARD_EGO_ENGINE", "stock").strip().lower()
+    default_engine = "universal_lite" if body == "robodojo-arx-x5" else "stock"
+    engine = os.environ.get("STEWARD_EGO_ENGINE", default_engine).strip().lower()
     assisted = engine == "universal_lite"
     if assisted and (body_controls or action_cameras):
         raise ValueError(f"{engine} expects a standard Robot Port")
@@ -646,11 +648,8 @@ def cmd_up(args) -> int:
 
 
 def cmd_demo(args) -> int:
-    from steward.authoring.service import AuthoringService, build_default_kitchen
     from steward.mission import MissionFailed, cup_to_table
 
-    if "phase0-kitchen" not in AuthoringService(args.root).list_scenarios():
-        build_default_kitchen(AuthoringService(args.root))
     run_dir = Path(args.root) / "runs" / ("demo-" + time.strftime("%Y%m%d-%H%M%S"))
     host = _host(args, run_dir)
     runtime, api = _start_ego(host.robot_servers["w:robot-1"].url, 0, run_dir / "ego",
@@ -814,7 +813,7 @@ def _cobot_scripted(args) -> int:
     from steward.phases import phase_modules
 
     run_dir = Path(args.root) / "runs" / ("cobot-" + time.strftime("%Y%m%d-%H%M%S"))
-    host = _host(args, run_dir)  # builds the builtin scenario on first use
+    host = _host(args, run_dir)
     sim = host.sim
     robot_id = host.scenario["robots"][0]
     if host.embodiments[robot_id]["id"] != "cobot-magic":
@@ -961,10 +960,6 @@ def cmd_shuttle(args) -> int:
         def world_scene():
             return call("GET", f"{args.wca.rstrip('/')}/wca/scene")
     else:
-        from steward.authoring.service import AuthoringService, build_default_kitchen
-
-        if args.scenario not in AuthoringService(args.root).list_scenarios():
-            build_default_kitchen(AuthoringService(args.root))
         run_dir = Path(args.root) / "runs" / ("shuttle-" + time.strftime("%Y%m%d-%H%M%S"))
         host = _host(args, run_dir)
         runtime, api = _start_ego(host.robot_servers["w:robot-1"].url, 0, run_dir / "ego",
@@ -1047,11 +1042,8 @@ def cmd_chores(args) -> int:
             boxes = {g["id"]: g for g in call("GET", f"{wca}/console/state")["groundTruth"]}
             return call("GET", f"{wca}/wca/scene"), boxes
     else:
-        from steward.authoring.service import AuthoringService, build_default_kitchen
         from steward.world.console import console_state
 
-        if args.scenario not in AuthoringService(args.root).list_scenarios():
-            build_default_kitchen(AuthoringService(args.root))
         run_dir = Path(args.root) / "runs" / ("chores-" + time.strftime("%Y%m%d-%H%M%S"))
         host = _host(args, run_dir)
         runtime, api = _start_ego(host.robot_servers["w:robot-1"].url, 0, run_dir / "ego",
@@ -1204,9 +1196,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--freeze-idle", action="store_true",
                        help="no world time passes while no robot acts, e.g. while the agents think")
         p.add_argument("--seed", type=int, default=0)
-        if name in ("up", "world"):
-            p.add_argument("--appearance", choices=("flat", "textured"), default="flat",
-                           help="flat keeps the primitive colours; textured draws the open mesh assets")
+        p.add_argument("--appearance", choices=("flat", "textured"), default=DEFAULT_WORLD_APPEARANCE,
+                       help="new Worlds use textured mesh assets by default; flat uses primitive colours")
         p.add_argument("--phase", choices=sorted(PHASES), default=None,
                        help="phase level of the replaceable modules for every episode (switchable at run time "
                             f"from the console); default: the scenario's declared level, else {LATEST_PHASE}")
@@ -1338,6 +1329,23 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "apply_localization", False) and args.localization_config is None:
         args.localization_config = str(LOCALIZATION_CONFIG)
     override = args.cmd == "up" and args.bench_root
+    render_env = {}
+    if args.cmd == "up" and (args.renderer or not os.getenv("STEWARD_RENDER_BACKEND")):
+        from steward.render_policy import WORLD, configure
+
+        requested = args.renderer or os.getenv("STEWARD_BENCH_RENDERER", "auto")
+        env = dict(os.environ)
+        try:
+            configure(WORLD, requested, env, Path(__file__).resolve().parents[3])
+        except ValueError as exc:
+            parser.error(str(exc))
+        for key in env.keys() | os.environ.keys():
+            if env.get(key) != os.getenv(key):
+                render_env[key] = os.getenv(key)
+                if key in env:
+                    os.environ[key] = env[key]
+                else:
+                    os.environ.pop(key, None)
     previous = os.getenv("STEWARD_BENCH_ROOT")
     if override:
         os.environ["STEWARD_BENCH_ROOT"] = str(args.bench_root.resolve())
@@ -1351,6 +1359,11 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"steward: a port is already in use ({exc}); stop the other run or pass "
                          f"different --wca-port / --robot-port / --api-port values") from None
     finally:
+        for key, old in render_env.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
         if override:
             if previous is None:
                 os.environ.pop("STEWARD_BENCH_ROOT", None)

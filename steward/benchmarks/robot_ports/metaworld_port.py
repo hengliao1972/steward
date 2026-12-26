@@ -48,6 +48,54 @@ TASK_TEXT = {
 }
 
 
+def _is_active_goal_site(
+    name: str,
+    alpha: float,
+    site_pos,
+    site_xpos,
+    target_pos,
+) -> bool:
+    """Return True if a MuJoCo site is MetaWorld's visible active goal marker."""
+    if alpha <= 0.0 or not name:
+        return False
+    low = name.lower()
+    if low == "goal":
+        return True
+    if "goal" in low and target_pos is not None:
+        tpos = np.asarray(target_pos, dtype=float)
+        return bool(
+            np.linalg.norm(np.asarray(site_xpos, dtype=float) - tpos) < 1e-3
+            or np.linalg.norm(np.asarray(site_pos, dtype=float) - tpos) < 1e-3
+        )
+    return False
+
+
+def _configure_goal_site_visibility(model, data, target_pos=None) -> list[str]:
+    """Hide non-goal debug/robot sites via alpha=0 while keeping active goal marker sites visible.
+
+    Mutating ``site_rgba[..., 3]`` (rather than ``opt.sitegroup[:] = 0``) works uniformly across:
+    - Native ``mujoco.Renderer`` / ``mjv_updateScene`` (omits alpha==0 sites from both RGB and depth,
+      while keeping the active goal sphere in RGB and depth for 3D localization);
+    - ``render_sidecar.py`` via ``sim.model.get_xml()`` / ``mj_saveLastXML`` (serializes runtime
+      ``site_rgba`` and ``site_pos``, whereas ``site_group`` mutations are not emitted);
+    - NPU/PyTorch renderers (``npu_tex``, ``tex_lit``, ``torch_render``), whose ``mjx_dump.hide_invisible``
+      automatically moves ``alpha == 0`` sites into a hidden site group.
+    """
+    import mujoco
+
+    kept: list[str] = []
+    for i in range(int(model.nsite)):
+        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_SITE, i) or ""
+        alpha = float(model.site_rgba[i, 3])
+        if _is_active_goal_site(name, alpha, model.site_pos[i], data.site_xpos[i], target_pos):
+            kept.append(name)
+        else:
+            model.site_rgba[i, 3] = 0.0
+            if int(model.site_matid[i]) >= 0:
+                model.site_matid[i] = -1
+    return kept
+
+
 class MetaWorldPort(lb.LiberoPort):
     """Reuses the LIBERO port's sensor, imaging and evaluator code paths; the environment is MetaWorld's."""
 
@@ -66,6 +114,9 @@ class MetaWorldPort(lb.LiberoPort):
         self.mw_obs, _ = self.env.reset()
         self.max_steps = int(self.env.max_path_length)
         self.m, self.d = self.env.model, self.env.data
+        self.visible_goal_sites = _configure_goal_site_visibility(
+            self.m, self.d, getattr(self.env, "_target_pos", None)
+        )
         self.episode = f"metaworld-{task}-v{variant}"
         self.cameras = {c: (IMG, IMG) for c in CAMERAS}
         for c in CAMERAS:
@@ -92,7 +143,8 @@ class MetaWorldPort(lb.LiberoPort):
             self._gl = {}
             self.renderer = None
         else:
-            self.renderer = rf.load_mujoco_renderer(self, hide_groups=(), hide_sites=True)
+            # Non-goal marker sites are hidden via site_rgba[..., 3] = 0; keep active goal sites visible.
+            self.renderer = rf.load_mujoco_renderer(self, hide_groups=(), hide_sites=False)
         np.save(os.path.join(out, "state0.npy"), np.concatenate([self.d.qpos, self.d.qvel]))
         if frame_dt > 0:
             os.makedirs(os.path.join(out, "frames"), exist_ok=True)
@@ -190,9 +242,9 @@ class MetaWorldPort(lb.LiberoPort):
         r = self._gl.get((w, h))
         if r is None:
             r = self._gl[(w, h)] = mujoco.Renderer(self.m, h, w)
-        # sites are markers (MetaWorld draws its end-effector and goal sites as coloured spheres), not bodies: hidden
+        # Non-goal marker sites (e.g. leftEndEffector/rightEndEffector/basesite) are hidden via alpha=0 at init;
+        # keep default sitegroups enabled so MetaWorld's active goal marker sphere remains visible in RGB and depth.
         opt = mujoco.MjvOption()
-        opt.sitegroup[:] = 0
         r.update_scene(self.d, camera=cam, scene_option=opt)
         rgb = r.render().copy()
         r.enable_depth_rendering()
@@ -263,7 +315,8 @@ class MetaWorldPort(lb.LiberoPort):
                "horizon_steps": self.max_steps, "steps": self.steps, "sim_t": round(float(self.d.time), 3),
                "success_now": self.success_now, "success": self.success_step is not None,
                "success_step": self.success_step, "info": self.last_info, "n_frames": self.n_frames,
-               "telemetry_frames": self.telemetry_frames, "body": BODY, "renderer": lb.renderer_choice(),
+               "telemetry_frames": self.telemetry_frames, "body": BODY, "renderer": rf.effective_renderer(self),
+               "renderer_runtime": getattr(self.renderer, "info", None),
                "official_comparable": rf.is_native(),
                "cameras": list(self.cameras), "image": IMG,
                "rot_ignored_deg": round(self.rot_ignored, 2)}
@@ -296,4 +349,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from renderer_factory import configure_port
+
+    configure_port("metaworld")
     main()

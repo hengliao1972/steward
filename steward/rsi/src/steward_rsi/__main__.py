@@ -1,4 +1,4 @@
-"""Command line: ``python -m steward_rsi {check,run,score,review,save-start,round,gate,export-sft,proxy,bench-driver,rehearse,restore-world-icl}``."""
+"""Command line: ``python -m steward_rsi {check,run,score,review,save-start,round,gate,export-sft,proxy,rehearse,bench-driver}``."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ import time
 from pathlib import Path
 
 from . import providers
-from .bench_driver import DriverConfig, dry_run_plan, resolve_repo_root, run_episode
-from .bench_runner import dry_run_benchmark_text, execute_benchmark, plan_benchmark
+from .bench_driver import DriverConfig, dry_run_plan as dry_run_driver_plan, resolve_repo_root, run_episode as run_bench_driver
+from .bench_runner import (_CAPABILITY_NOTE, build_world_icl_guidance_payload, dry_run_benchmark_text,
+                           execute_benchmark, library_exclude_sources, lint_world_icl_load, plan_benchmark)
 from .bench_score import find_benchmark_runs, score_benchmark_runs
 from .config import Config, ConfigError, load, resolve_api_key, resolve_controller_key
 from .distill import export_sft
@@ -26,8 +27,20 @@ from .runner import RoundExistsError, dry_run_text, execute, plan
 from .scene import load_goal, load_spec
 from .score import find_runs, score_runs
 from .start_state import save_start
-from .world_icl import store
-from .world_icl.inference import InferenceMemory
+from .world_icl import (
+    PlaybookStore,
+    WorkflowLibraryStore,
+    default_library_path,
+    default_playbook_path,
+    extract_bddl_s1_cards,
+    extract_s1_cards,
+    infer_scopes,
+    lint_library,
+    lint_playbook,
+    load_published_wicl_pair,
+    run_world_rehearsal,
+)
+from .world_icl.linter import task_denylist
 
 
 def _cfg(args) -> Config:
@@ -127,8 +140,6 @@ def cmd_check(args) -> int:
     rows: list[tuple[str, str, str]] = []
     try:
         cfg = _cfg(args)
-        if cfg.world_icl.enabled:
-            InferenceMemory.load(cfg)
     except ConfigError as error:
         print(f"FAIL config: {error}")
         return 1
@@ -170,6 +181,35 @@ def cmd_check(args) -> int:
     rows.append(("OK" if perception.is_file() else "WARN", "perception config",
                  f"{perception} (run `steward services` to test reachability)"))
     rows += controller_checks(cfg, offline=args.offline)
+    if cfg.world_icl.enabled:
+        pb_path = cfg.world_icl.playbook_path or default_playbook_path(cfg.output_dir)
+        pb, lib = load_published_wicl_pair(cfg, include_library=(cfg.world_icl.stage == "b"))
+        task_re = task_denylist(cfg.task.jobs)
+        viols = lint_playbook(
+            pb,
+            global_token_budget=cfg.world_icl.global_token_budget,
+            scoped_token_budget=cfg.world_icl.scoped_token_budget,
+            task_re=task_re,
+        )
+        lib_viols = []
+        lib_detail = ""
+        if cfg.world_icl.stage == "b" and lib is not None:
+            lib_path = cfg.world_icl.library_path or default_library_path(cfg.output_dir)
+            lib_viols = lint_library(lib, task_re=task_re)
+            lib_detail = f", library={lib.version_tag} ({len(lib.cards)} cards, {len(lib_viols)} lint issues) at {lib_path}"
+        total_viols = len(viols) + len(lib_viols)
+        status = "FAIL" if (total_viols and cfg.world_icl.strict_lint) else ("WARN" if total_viols else "OK")
+        detail = (
+            f"stage={cfg.world_icl.stage} anchor_mode={cfg.world_icl.anchor_mode} "
+            f"mode={cfg.world_icl.mode} ego_ledger={cfg.world_icl.ego_ledger_mode} "
+            f"playbook={pb.version_tag} ({len(pb.active_entries())} active/probation, {len(viols)} lint issues) at {pb_path}"
+            f"{lib_detail}"
+        )
+        if cfg.controller.provider != "openai_compat":
+            if status == "OK":
+                status = "WARN"
+            detail += '; playbook prompt injection requires [controller].provider = "openai_compat" (inner ego ledger only)'
+        rows.append((status, "world_icl", detail))
     slots = len(cfg.machine.devices) * cfg.machine.episodes_per_device
     busy = [cfg.machine.base_port + 10 * s + k for s in range(slots) for k in range(3)
             if not _port_free(cfg.machine.base_port + 10 * s + k)]
@@ -217,6 +257,39 @@ def _run_round_episodes(cfg: Config, round_dir: Path, *, dry_run: bool) -> bool:
     try:
         if cfg.controller.provider == "openai_compat":
             key, _ = resolve_controller_key(cfg.controller)
+            overlay, w_ver, w_ids = "", None, ()
+            guidance_payload: dict | None = None
+            if cfg.world_icl.enabled and cfg.world_icl.activation != "off":
+                pb, lib = load_published_wicl_pair(cfg, include_library=(cfg.world_icl.stage == "b"))
+                scopes = infer_scopes(embodiment="steward-bot", capabilities=cfg.task.name, extra_scopes=cfg.world_icl.scopes)
+                lint_world_icl_load(cfg, pb, lib)
+                guidance_payload = build_world_icl_guidance_payload(
+                    cfg, scopes, pb, library=lib, instruction=cfg.task.name,
+                )
+                if cfg.world_icl.activation in ("on_demand", "auto"):
+                    overlay, w_ver, w_ids = _CAPABILITY_NOTE, pb.version, ()
+                else:
+                    pb_overlay, pb_ids = pb.render_context(
+                        scopes,
+                        global_token_budget=cfg.world_icl.global_token_budget,
+                        scoped_token_budget=cfg.world_icl.scoped_token_budget,
+                    )
+                    parts = [pb_overlay] if pb_overlay else []
+                    ids = list(pb_ids)
+                    if lib is not None and lib.cards:
+                        lib_overlay, lib_ids = lib.render_context(
+                            cfg.task.name,
+                            scopes,
+                            top_k=cfg.world_icl.library_top_k,
+                            token_budget=cfg.world_icl.library_token_budget,
+                            exclude_sources=library_exclude_sources(cfg),
+                            min_match_score=cfg.world_icl.library_min_match_score,
+                        )
+                        if lib_overlay:
+                            parts.append(lib_overlay)
+                            ids.extend(lib_ids)
+                    overlay = "\n\n".join(parts)
+                    w_ver, w_ids = pb.version, tuple(ids)
             for ep in plans:
                 trace = (ep.dir / "trace.jsonl") if cfg.controller.record_traces else None
                 bridge = OpenAIBridgeServer(BridgeConfig(
@@ -226,12 +299,20 @@ def _run_round_episodes(cfg: Config, round_dir: Path, *, dry_run: bool) -> bool:
                     reasoning_effort=cfg.controller.reasoning_effort,
                     timeout_s=cfg.controller.timeout_s,
                     trace_path=trace,
-                    **(ep.guidance.bridge_options() if ep.guidance else {}),
+                    system_overlay=overlay,
+                    world_icl_version=w_ver,
+                    world_icl_ids=w_ids,
                 )).start()
                 bridges.append(bridge)
                 ep.harness_patch = harness_model_patch(bridge.base_url, cfg.controller.model,
                                                        api_key_env=CONTROLLER_KEY_ENV)
                 ep.env_set[CONTROLLER_KEY_ENV] = PROXY_PLACEHOLDER_KEY
+                if guidance_payload is not None:
+                    ep.world_icl_guidance = guidance_payload
+                if overlay:
+                    ep.world_icl_overlay = overlay
+                    ep.world_icl_version = w_ver
+                    ep.world_icl_ids = list(w_ids)
         execute(cfg, plans, round_dir)
     finally:
         for bridge in bridges:
@@ -308,44 +389,12 @@ def cmd_round(args) -> int:
     if _run_round_episodes(cfg, round_dir, dry_run=args.dry_run):
         return 0
     _score(cfg, [round_dir], round_dir / "score")
-    if args.no_review:
-        return 0
-    _review(cfg, round_dir / "score", [round_dir])
-    if cfg.world_icl.enabled and cfg.world_icl.learn and not args.no_rehearse:
-        _rehearse(cfg, round_dir, offline=False)
-    return 0
-
-
-def _rehearse(cfg: Config, directory: Path, *, offline: bool) -> None:
-    from .world_icl.rehearse import run_world_rehearsal
-
-    store.require_learning(cfg)
-
-    def replay(subset: Config, trial: Path) -> None:
-        _run_round_episodes(subset, trial, dry_run=False)
-        _score(subset, [trial], trial / "score")
-
-    try:
-        report = run_world_rehearsal(cfg, directory, replay, provider=None if offline else _advisor(cfg))
-    except (OSError, ValueError) as exc:
-        raise ConfigError(f"Cannot rehearse {directory}: {exc}") from exc
-    print(f"World-ICL rehearsal report: {report}")
-
-
-def cmd_rehearse(args) -> int:
-    _rehearse(_cfg(args), Path(args.round_dir), offline=args.offline)
-    return 0
-
-
-def cmd_restore_world_icl(args) -> int:
-    cfg = _cfg(args)
-    try:
-        current = store.latest(cfg)
-        pair = InferenceMemory.revision(cfg, args.revision)
-        revision = store.publish(cfg, pair, current, {"restoredFrom": args.revision})
-    except OSError as exc:
-        raise ConfigError(f"Cannot restore World-ICL memory: {exc}") from exc
-    print(f"Restored World-ICL revision {args.revision} as revision {revision}")
+    if not args.no_review:
+        _review(cfg, round_dir / "score", [round_dir])
+    if cfg.world_icl.enabled and cfg.world_icl.mode == "full" and not args.no_review and not args.no_rehearse:
+        provider = _advisor(cfg)
+        rep = run_world_rehearsal(cfg, round_dir, round_dir / "wicl_rehearsal", provider=provider)
+        print(rep.markdown())
     return 0
 
 
@@ -358,6 +407,8 @@ def cmd_bench_driver(args) -> int:
         if not k.strip():
             raise ConfigError("--port-env requires a nonempty name")
         port_env[k.strip()] = v
+    if args.renderer:
+        port_env["STEWARD_BENCH_RENDERER"] = args.renderer
     try:
         dcfg = DriverConfig(
             bench=args.bench,
@@ -383,11 +434,191 @@ def cmd_bench_driver(args) -> int:
             model_patch=Path(args.model_patch).resolve() if args.model_patch else None,
         )
         if args.dry_run:
-            print(json.dumps(dry_run_plan(dcfg), indent=2))
+            print(json.dumps(dry_run_driver_plan(dcfg), indent=2))
             return 0
-        return run_episode(dcfg)
+        return run_bench_driver(dcfg)
     except (ValueError, OSError, KeyError) as exc:
         raise ConfigError(str(exc)) from exc
+
+
+def cmd_rehearse(args) -> int:
+    cfg = _cfg(args)
+    pb_path = Path(args.playbook) if args.playbook else (
+        cfg.world_icl.playbook_path or default_playbook_path(cfg.output_dir)
+    )
+    lib_path = Path(args.library) if args.library else (
+        cfg.world_icl.library_path or default_library_path(cfg.output_dir)
+    )
+    if args.init_playbook:
+        store = PlaybookStore(pb_path, bootstrap_foundation=True)
+        pb = store.load()
+        viols = lint_playbook(
+            pb,
+            global_token_budget=cfg.world_icl.global_token_budget,
+            scoped_token_budget=cfg.world_icl.scoped_token_budget,
+            task_re=task_denylist(cfg.task.jobs),
+        )
+        print(f"playbook {pb.version_tag} at {pb_path} ({len(pb.entries)} entries, {len(viols)} lint violations)")
+        if viols:
+            for v in viols:
+                print(f"FAIL {v.entry_id} {v.rule}: {v.detail}")
+            return 1
+        return 0
+    extra_excluded = (
+        {int(s) for s in args.exclude_seeds.split(",") if s.strip()}
+        if getattr(args, "exclude_seeds", None)
+        else set()
+    )
+    if args.extract_s1:
+        sources = [Path(p) for p in args.extract_s1]
+        missing = [str(s) for s in sources if not s.exists()]
+        if missing:
+            raise ConfigError(f"--extract-s1 source path(s) not found: {', '.join(missing)}")
+        task_re = task_denylist(cfg.task.jobs)
+        cards, rejected = extract_s1_cards(
+            sources,
+            exclude_seeds=set(cfg.gate.holdout_seeds) | extra_excluded,
+            strict_lint=cfg.world_icl.strict_lint,
+            task_re=task_re,
+        )
+        lib_store = WorkflowLibraryStore(lib_path, bootstrap_foundation=cfg.world_icl.bootstrap_foundation)
+        base_lib = lib_store.load()
+        cand_lib = base_lib.clone()
+        for card in cards:
+            cand_lib.upsert(card)
+        lib_viols = lint_library(cand_lib, task_re=task_re)
+        if lib_viols and cfg.world_icl.strict_lint:
+            shown = "; ".join(f"{v.entry_id} {v.rule}: {v.detail}" for v in lib_viols[:4])
+            raise ConfigError(f"--extract-s1 failed library lint with strict_lint = true: {shown}")
+        quarantined = sum(1 for r in rejected if r.get("quarantined"))
+        merged = lib_store.commit(
+            base_lib,
+            cand_lib,
+            summary={
+                "event": "s1_replay_extract",
+                "sources": [str(s) for s in sources],
+                "extracted": len(cards),
+                "quarantined": quarantined,
+                "rejected": len(rejected),
+            },
+        )
+        print(
+            f"library {merged.version_tag} at {lib_path} "
+            f"(extracted={len(cards)}, quarantined={quarantined}, rejected={len(rejected)}, total_cards={len(merged.cards)})"
+        )
+        if not args.baseline:
+            return 0
+    if not args.baseline:
+        raise ConfigError("baseline round directory is required unless --init-playbook or --extract-s1 is set")
+    baseline = Path(args.baseline)
+    out_dir = Path(args.out) if args.out else ((baseline.parent if baseline.is_file() else baseline) / "wicl_rehearsal")
+    score_path = Path(args.score_json) if getattr(args, "score_json", None) else None
+    provider = None if args.offline else _advisor(cfg)
+    report = run_world_rehearsal(
+        cfg,
+        baseline,
+        out_dir,
+        score_path=score_path,
+        playbook_path=pb_path,
+        library_path=lib_path,
+        stage=args.stage,
+        anchor_mode=args.anchor_mode,
+        anchor_policy=args.anchor_policy,
+        provider=provider,
+        max_tries=args.max_tries,
+        max_episodes=args.max_episodes,
+        max_anchors=args.max_anchors,
+        exclude_seeds=extra_excluded or None,
+    )
+    print(report.markdown())
+    return 0
+
+
+def cmd_extract_bddl_s1(args) -> int:
+    cfg = load(args.config) if (args.config and Path(args.config).is_file()) else None
+    bddl_sources = [Path(p) for p in (args.sources or ())]
+    if not bddl_sources:
+        raise ConfigError("extract-bddl-s1 requires at least one BDDL file or directory")
+    missing = [str(s) for s in bddl_sources if not s.exists()]
+    if missing:
+        raise ConfigError(f"BDDL source path(s) not found: {', '.join(missing)}")
+    demo_sources = [Path(p) for p in (args.demo_json or ())]
+    missing_demo = [str(s) for s in demo_sources if not s.exists()]
+    if missing_demo:
+        raise ConfigError(f"--demo-json path(s) not found: {', '.join(missing_demo)}")
+    split_manifest = Path(args.split_manifest) if args.split_manifest else None
+    if split_manifest is not None and not split_manifest.is_file():
+        raise ConfigError(f"--split-manifest file not found: {split_manifest}")
+
+    cfg_holdouts = set(cfg.gate.holdout_seeds) if cfg is not None else set()
+    cli_excluded = (
+        {int(s) for s in args.exclude_seeds.split(",") if s.strip()}
+        if args.exclude_seeds
+        else set()
+    )
+    excluded = cfg_holdouts | cli_excluded
+    allowed_inits = (
+        {int(s) for s in args.allowed_inits.split(",") if s.strip()}
+        if args.allowed_inits
+        else None
+    )
+    embodiments = (
+        [t.strip().lower() for t in args.embodiment.split(",") if t.strip()]
+        if getattr(args, "embodiment", None)
+        else None
+    )
+    task_re = task_denylist(cfg.task.jobs) if cfg is not None else None
+    strict_lint = cfg.world_icl.strict_lint if cfg is not None else True
+
+    cards, rejected = extract_bddl_s1_cards(
+        bddl_sources,
+        track=args.track,
+        demo_json_sources=demo_sources,
+        split_manifest=split_manifest,
+        allowed_inits=allowed_inits,
+        exclude_seeds=excluded,
+        embodiment_tags=embodiments,
+        strict_lint=strict_lint,
+        task_re=task_re,
+    )
+    lib_path = (
+        Path(args.library)
+        if args.library
+        else (
+            cfg.world_icl.library_path or default_library_path(cfg.output_dir)
+            if cfg is not None
+            else Path("wicl_library.json")
+        )
+    )
+    bootstrap = (not args.no_bootstrap_foundation) and (cfg.world_icl.bootstrap_foundation if cfg is not None else False)
+    lib_store = WorkflowLibraryStore(lib_path, bootstrap_foundation=bootstrap)
+    base_lib = lib_store.load()
+    cand_lib = base_lib.clone()
+    for card in cards:
+        cand_lib.upsert(card)
+    lib_viols = lint_library(cand_lib, task_re=task_re)
+    if lib_viols and strict_lint:
+        shown = "; ".join(f"{v.entry_id} {v.rule}: {v.detail}" for v in lib_viols[:4])
+        raise ConfigError(f"extract-bddl-s1 failed library lint with strict_lint = true: {shown}")
+    quarantined = sum(1 for r in rejected if r.get("quarantined"))
+    merged = lib_store.commit(
+        base_lib,
+        cand_lib,
+        summary={
+            "event": f"s1_bddl_track_{args.track}",
+            "track": args.track,
+            "sources": [str(s) for s in bddl_sources],
+            "extracted": len(cards),
+            "quarantined": quarantined,
+            "rejected": len(rejected),
+        },
+    )
+    print(
+        f"library {merged.version_tag} at {lib_path} "
+        f"(track={args.track}, extracted={len(cards)}, quarantined={quarantined}, "
+        f"rejected={len(rejected)}, total_cards={len(merged.cards)})"
+    )
+    return 0
 
 
 def cmd_gate(args) -> int:
@@ -447,6 +678,7 @@ def cmd_export_sft(args) -> int:
 
 
 def cmd_proxy(args) -> int:
+    cfg = None
     base_url = args.upstream
     model = args.model or ""
     api_key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
@@ -460,12 +692,41 @@ def cmd_proxy(args) -> int:
         key, _ = resolve_controller_key(cfg.controller)
         api_key = key.reveal()
         effort = effort or cfg.controller.reasoning_effort
+    overlay_parts: list[str] = []
+    w_ver = None
+    w_ids_list: list[str] = []
+    extra = [s.strip() for s in (args.scopes or "").split(",") if s.strip()]
+    scopes = infer_scopes(extra_scopes=extra)
+    if args.playbook:
+        pb = PlaybookStore(Path(args.playbook), bootstrap_foundation=True).load()
+        pb_overlay, pb_ids = pb.render_context(scopes)
+        if pb_overlay:
+            overlay_parts.append(pb_overlay)
+            w_ids_list.extend(pb_ids)
+        w_ver = pb.version
+    if args.library:
+        lib = WorkflowLibraryStore(Path(args.library), bootstrap_foundation=True).load()
+        lib_overlay, lib_ids = lib.render_context(
+            args.instruction or "",
+            scopes,
+            min_match_score=cfg.world_icl.library_min_match_score if cfg is not None else 1.50,
+        )
+        if lib_overlay:
+            overlay_parts.append(lib_overlay)
+            w_ids_list.extend(lib_ids)
+        if w_ver is None:
+            w_ver = lib.version
+    overlay = "\n\n".join(overlay_parts)
+    w_ids = tuple(w_ids_list)
     bcfg = BridgeConfig(
         upstream_base_url=base_url,
         model=model,
         api_key=api_key,
         reasoning_effort=effort,
         trace_path=Path(args.trace) if args.trace else None,
+        system_overlay=overlay,
+        world_icl_version=w_ver,
+        world_icl_ids=w_ids,
     )
     if args.print_patch:
         print(harness_model_patch(f"http://{args.host}:{args.port}/v1", model, api_key_env=CONTROLLER_KEY_ENV),
@@ -491,16 +752,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--dry-run", action="store_true", help="print commands and environment; start nothing")
         if name == "round":
             p.add_argument("--no-review", action="store_true", help="stop after scoring")
-            p.add_argument("--no-rehearse", action="store_true", help="skip learning after review")
+            p.add_argument("--no-rehearse", action="store_true", help="skip World-ICL rehearsal even if mode=full")
         p.set_defaults(fn=fn)
-    p = sub.add_parser("rehearse", help="validate World-ICL edits on scored Dev episodes")
-    p.add_argument("round_dir", help="scored RSI round directory")
-    p.add_argument("--offline", action="store_true",
-                   help="generate edits without the advisor API. Replays still run the controller.")
-    p.set_defaults(fn=cmd_rehearse)
-    p = sub.add_parser("restore-world-icl", help="publish a prior memory pair as a new revision")
-    p.add_argument("revision", type=int, help="published revision number or 0 for configured inputs")
-    p.set_defaults(fn=cmd_restore_world_icl)
     p = sub.add_parser("score", help="score episode directories and write the funnel")
     p.add_argument("runs", nargs="+", help="a round directory or episode directories")
     p.add_argument("--out", help="output directory (default: <run>/score)")
@@ -530,7 +783,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True, help="output SFT JSONL path")
     p.add_argument("--exclude-seeds", help="comma-separated holdout seeds to exclude")
     p.add_argument("--official-only", action="store_true", help="keep only official_comparable=true episodes")
-    p.add_argument("--strip-world-icl", action="store_true", help="remove injected World-ICL guidance and citations")
+    p.add_argument("--strip-world-icl", action="store_true",
+                   help="strip injected [WORLD-ICL OPERATING PLAYBOOK] blocks from messages[0] for standalone SFT")
     p.set_defaults(fn=cmd_export_sft)
     p = sub.add_parser("proxy", help="run the standalone recording proxy for an OpenAI-compatible endpoint")
     p.add_argument("--upstream", help="OpenAI-compatible base URL (default: [controller].base_url)")
@@ -542,12 +796,54 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--trace", help="optional trace.jsonl output path (incremental rows)")
     p.add_argument("--print-patch", action="store_true",
                    help="print the Harness cordis.patch.yml rows that point at this proxy, then serve")
+    p.add_argument("--playbook", help="optional World-ICL playbook JSON to inject statically into system prompt")
+    p.add_argument("--library", help="optional Stage B World-ICL workflow library JSON to inject statically")
+    p.add_argument("--instruction", default="", help="optional task instruction hint for Stage B card retrieval")
+    p.add_argument("--scopes", default="", help="comma-separated extra World-ICL scopes (e.g. EMBODIMENT:mobile,SKILL:articulated)")
     p.set_defaults(fn=cmd_proxy)
+    for alias in ("rehearse", "world-icl"):
+        p = sub.add_parser(alias, help="run transactional World-ICL rehearsal or initialize foundation playbook")
+        p.add_argument("baseline", nargs="?", help="scored baseline round directory")
+        p.add_argument("--score-json", "--score", dest="score_json",
+                       help="optional path to score.json (or score directory) if not under <baseline>/score.json or <baseline>/score/score.json")
+        p.add_argument("--out", help="rehearsal output directory (default: <baseline>/wicl_rehearsal)")
+        p.add_argument("--playbook", help="playbook JSON path override")
+        p.add_argument("--library", help="Stage B workflow library JSON path override")
+        p.add_argument("--stage", choices=("a", "b"), help="override [world_icl].stage (a or b)")
+        p.add_argument("--anchor-mode", choices=("zero_demo", "s1_replay", "auto"), help="override [world_icl].anchor_mode")
+        p.add_argument("--extract-s1", action="append", default=[],
+                       help="extract & lint Stage B S1 workflow cards from replay/run dir(s) into the library")
+        p.add_argument("--max-tries", type=int, help="override [world_icl].max_rehearsal_tries")
+        p.add_argument("--max-episodes", type=int, help="override [world_icl].max_rehearsal_episodes")
+        p.add_argument("--max-anchors", type=int, help="override [world_icl].max_rehearsal_anchors")
+        p.add_argument("--exclude-seeds", help="comma-separated holdout seeds to strictly quarantine during rehearsal")
+        p.add_argument("--anchor-policy", choices=("stratified", "all_passing"),
+                       help="override [world_icl].anchor_policy (stratified or all_passing)")
+        p.add_argument("--offline", action="store_true", help="use deterministic fallback reflector without advisor API")
+        p.add_argument("--init-playbook", action="store_true", help="bootstrap & lint the foundation playbook, then exit")
+        p.set_defaults(fn=cmd_rehearse)
+    p = sub.add_parser(
+        "extract-bddl-s1",
+        help="extract lint-verified World-ICL workflow cards from BDDL files and demo summaries",
+    )
+    p.add_argument("sources", nargs="+", help="BDDL file(s) or directory(ies) containing *.bddl")
+    p.add_argument("--track", choices=("a", "b"), default="b",
+                   help="Track b (cross-task train->val+test skill cards) or Track a (within-task init cards)")
+    p.add_argument("--demo-json", action="append", default=[],
+                   help="optional pre-extracted JSON demo summary file(s) or directory(ies)")
+    p.add_argument("--split-manifest", help="optional benchmark-splits manifest JSON (Track b train filter)")
+    p.add_argument("--allowed-inits", help="comma-separated allowed init indices (default: 0 for track a)")
+    p.add_argument("--exclude-seeds", help="comma-separated holdout seeds/inits to quarantine")
+    p.add_argument("--embodiment", help="comma-separated embodiment tags for extracted cards (default: tabletop)")
+    p.add_argument("--library", help="output Stage B workflow library JSON path")
+    p.add_argument("--no-bootstrap-foundation", action="store_true",
+                   help="do not seed the generic zero-demo foundation cards into a new library")
+    p.set_defaults(fn=cmd_extract_bddl_s1)
     p = sub.add_parser("bench-driver", help="run one benchmark episode (robot port -> steward ego -> isolated dsh)")
     p.add_argument("--bench", required=True, help="declarative port adapter name (e.g. metaworld, aloha, robocasa, robotwin)")
     p.add_argument("--task", required=True, help="benchmark task/env/suite identifier")
     p.add_argument("--seed", type=int, required=True, help="episode seed/variant/key")
-    p.add_argument("--out", required=True, help="fresh episode output directory")
+    p.add_argument("--out", required=True, help="episode output directory")
     p.add_argument("--port", type=int, required=True, help="robot port TCP port (ego API uses port+1)")
     p.add_argument("--repo-root", help="Steward repository root (auto-detected if omitted)")
     p.add_argument("--port-python", help="Python interpreter for the benchmark simulator port")
@@ -560,12 +856,13 @@ def main(argv: list[str] | None = None) -> int:
                         "environment (default: $STEWARD_EGO_ENGINE or universal)")
     p.add_argument("--body", help="explicit body profile override (default: port /identity embodiment)")
     p.add_argument("--instruction", help="explicit instruction override (default: eval.json lang/instruction)")
-    p.add_argument("--port-cmd", help="custom port command template overriding built-in PORT_SPECS")
+    p.add_argument("--port-cmd", help="custom shell command template overriding built-in PORT_SPECS")
     p.add_argument("--extra-port-arg", action="append", default=[], help="extra argument appended to port CLI")
+    p.add_argument("--renderer", choices=("auto", "native", "cpu", "t2", "t3", "t4"))
     p.add_argument("--port-env", action="append", default=[], help="KEY=VALUE environment override for the port process")
     p.add_argument("--model-patch", help="optional Harness model patch YAML (default: $STEWARD_RSI_MODEL_PATCH)")
     p.add_argument("--wall-s", type=float, default=1800.0,
-                   help="episode seconds (port mode excludes startup, default: 1800)")
+                   help="agent wall-clock limit in seconds after startup (default: 1800, matching wall_minutes=30)")
     p.add_argument("--startup-timeout-s", type=float, default=240.0, help="startup wait timeout in seconds")
     p.add_argument("--no-stop-on-success", action="store_true", help="keep waiting for dsh exit after eval.json success=true")
     p.add_argument("--dry-run", action="store_true", help="print resolved launch commands as JSON without running")
@@ -573,6 +870,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.fn(args)
+    except KeyboardInterrupt:
+        print("interrupted: skipped scoring/review/rehearsal for the unfinished round", file=sys.stderr)
+        return 130
     except (ConfigError, providers.ProviderError, RoundExistsError, FileNotFoundError, LookupError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

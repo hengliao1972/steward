@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-alpha.2/steward-world-icl/guide.md
+/:
+  en: 41255f3d732a51a3
+  zh: 5a21da1330e35563
+/steward-rsi-loads-world-icl-by-default:
+  en: a63435a19b1f6eac
+  zh: 0d96a26b6cde6dc1
+/steward-rsi-loads-world-icl-by-default/change:
+  en: 01efb2d9b9412247
+  zh: c8a1a24fb01e15e7
+/steward-rsi-loads-world-icl-by-default/migration:
+  en: 25c24579598755d3
+  zh: c6cd0c6e923d7920

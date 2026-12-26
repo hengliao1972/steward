@@ -200,20 +200,24 @@ class HybridNpuRenderer:
     def height(self) -> int:
         return self._mesh.height
 
+    def _hide_mesh_props(self) -> bool:
+        return os.environ.get("STEWARD_HYBRID_HIDE_MESH_PROPS", "1") != "0" and bool(self._bindings)
+
+    def _update_mesh_scene(self, *, hide_props: bool) -> None:
+        if hide_props:
+            with gs_bindings.hide_bound_geoms(self._model, self._bindings):
+                self._mesh.update_scene(self._data, camera=self._camera, scene_option=self._scene_option)
+        else:
+            self._mesh.update_scene(self._data, camera=self._camera, scene_option=self._scene_option)
+
     def update_scene(self, data: mujoco.MjData, camera=-1, scene_option=None) -> None:
         self._data = data
         self._camera = camera
         self._scene_option = scene_option
         self._buffers = None
-        if self._mesh_kind == "npu_tex":
-            self._mesh.update_scene(data, camera=camera, scene_option=scene_option)
-        else:
-            hide_props = os.environ.get("STEWARD_HYBRID_HIDE_MESH_PROPS", "1") != "0"
-            if hide_props and self._bindings:
-                with gs_bindings.hide_bound_geoms(self._model, self._bindings):
-                    self._mesh.update_scene(data, camera=camera, scene_option=scene_option)
-            else:
-                self._mesh.update_scene(data, camera=camera, scene_option=scene_option)
+        # Keep bound props in the mesh scene so camera depth can use their geometry.
+        # RGB hiding happens in the render pass.
+        self._mesh.update_scene(data, camera=camera, scene_option=scene_option)
 
     def enable_depth_rendering(self) -> None:
         self._mode = 1
@@ -238,11 +242,16 @@ class HybridNpuRenderer:
                 self._handed_out = set()
             result = self._buffers[self._mode]
             if result is None and self._mode == 2 and self._mesh_kind == "mujoco":
+                hide_props = self._hide_mesh_props()
+                if hide_props:
+                    self._update_mesh_scene(hide_props=True)
                 self._mesh.enable_segmentation_rendering()
                 try:
                     result = self._mesh.render().copy()
                 finally:
                     self._mesh.disable_segmentation_rendering()
+                    if hide_props:
+                        self._update_mesh_scene(hide_props=False)
                 self._buffers = (self._buffers[0], self._buffers[1], result)
             if out is not None:
                 np.copyto(out, result)
@@ -253,16 +262,22 @@ class HybridNpuRenderer:
             return result
 
     def _render_mesh_layers(self) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-        hide_props = os.environ.get("STEWARD_HYBRID_HIDE_MESH_PROPS", "1") != "0"
+        hide_props = self._hide_mesh_props()
         if self._mesh_kind == "npu_tex":
-            if hide_props and self._bindings:
+            if hide_props:
                 with gs_bindings.hide_bound_geoms(self._model, self._bindings):
-                    return self._mesh._render_all()
+                    rgb, _depth_hidden, seg = self._mesh._render_all()
+                _rgb_full, depth, _seg_full = self._mesh._render_all()
+                return rgb, depth, seg
             return self._mesh._render_all()
-        # Native mujoco.Renderer path: render RGB and depth (and segmentation only when requested).
+        # Native mujoco.Renderer path: RGB (and optional segmentation) hide 3DGS-bound
+        # mesh props; depth keeps those props so the camera depth map still contains them.
+        self._update_mesh_scene(hide_props=hide_props)
         self._mesh.disable_depth_rendering()
         self._mesh.disable_segmentation_rendering()
         rgb = self._mesh.render().copy()
+        if hide_props:
+            self._update_mesh_scene(hide_props=False)
         self._mesh.enable_depth_rendering()
         try:
             depth = self._mesh.render().copy().astype(np.float32)
@@ -270,11 +285,15 @@ class HybridNpuRenderer:
             self._mesh.disable_depth_rendering()
         seg = None
         if self._mode == 2:
+            if hide_props:
+                self._update_mesh_scene(hide_props=True)
             self._mesh.enable_segmentation_rendering()
             try:
                 seg = self._mesh.render().copy()
             finally:
                 self._mesh.disable_segmentation_rendering()
+                if hide_props:
+                    self._update_mesh_scene(hide_props=False)
         return rgb, depth, seg
 
     def _render_all(self) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:

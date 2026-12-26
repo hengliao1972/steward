@@ -1,7 +1,7 @@
 """No-motion preflight on an existing public robot port. Use a fresh directory."""
 import argparse,json,shutil,sys
 from pathlib import Path
-from bridge import Bridge
+from bridge import Bridge, DUAL_ARM
 
 
 def verify(bridge):
@@ -37,7 +37,7 @@ def on_motion(ctx):
 """
     z=bridge.api('/ego/estimator/plugin',dict(action='install',name='preview',revision=0,source=hooks))
     assert z['active'] and len(z['hooks'])==3
-    wp={'gripper':'open'} if bridge.group!='robotwin' else {'gripper_left':'open'}
+    wp={'gripper':'open'} if bridge.group not in DUAL_ARM else {'gripper_left':'open'}
     q=bridge.api('/ego/predict',dict(skill='move_arms',params=dict(waypoints=[wp])))
     assert q['feasible'],q['issues']
     print('no-motion PASS',bridge.hooks.status()['stats'],flush=True)
@@ -45,7 +45,7 @@ def on_motion(ctx):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument('group',choices=('libero','robocasa','robotwin'))
+    p.add_argument('group',choices=('libero','robocasa',*DUAL_ARM))
     p.add_argument('port',type=int)
     p.add_argument('services',type=Path)
     p.add_argument('folder',type=Path)

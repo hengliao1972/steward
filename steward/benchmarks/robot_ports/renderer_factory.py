@@ -1,12 +1,13 @@
 """Shared renderer selection and loading for benchmark robot ports.
 
-Controlled by ``STEWARD_BENCH_RENDERER`` (default ``"native"``):
+Port scripts resolve auto before importing the simulator. The factory accepts these resolved modes:
   - ``native``: the benchmark environment's built-in renderer (official-comparable).
   - ``npu_tex`` (alias ``t2``): textured clay NPU renderer (``steward_npu.renderer_tex.TexNpuRenderer``),
     in-process when MuJoCo >= 3 and importable (unless ``STEWARD_RENDER_SIDECAR=1`` or ``LB_SIDE_PY`` is set),
     otherwise isolated via ``render_sidecar.py --mode npu_tex``.
   - ``tex_lit`` (aliases ``t3``, ``torch_lit``): PyTorch lit rasterizer (lighting, textures, shadows,
     reflections, transparency, and metric depth) via ``render_sidecar.py --mode tex_lit``.
+  - ``t4``: fused MuJoCo Gouraud or GGX, and Ascend C PBR for RoboTwin and ManiSkill3. Other ports reject this mode.
   - ``torch_render``: backward-compatible sidecar alias (``render_sidecar.py --mode torch_render``).
   - ``module.path:factory_fn``: external pluggable renderer factory returning either an object with
     ``.render(cam, width, height) -> (rgb_u8, depth_f64)`` or a ``mujoco.Renderer``-compatible object/class.
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import atexit
 import copy
+from functools import partial
 import importlib
 import json
 import os
@@ -24,14 +26,16 @@ import struct
 import subprocess
 import sys
 import tempfile
+import warnings
 from typing import Any
 
 import numpy as np
 
-SUPPORTED_RENDERERS = "native, npu_tex (t2), tex_lit (t3, torch_lit), torch_render, or module.path:factory_fn"
+SUPPORTED_RENDERERS = "native, npu_tex (t2), tex_lit (t3, torch_lit), t4, torch_render, or module.path:factory_fn"
 
 _ALIASES = {
     "native": ("native", "native"),
+    "t4": ("t4", "t4"),
     "npu_tex": ("npu_tex", "npu_tex"),
     "t2": ("npu_tex", "npu_tex"),
     "tex_lit": ("tex_lit", "tex_lit"),
@@ -39,6 +43,40 @@ _ALIASES = {
     "torch_lit": ("tex_lit", "tex_lit"),
     "torch_render": ("torch_render", "torch_render"),
 }
+
+
+def record_cpu_recovery(exc: Exception) -> None:
+    """Keep a late CPU switch visible even when the simulator exits before its next score dump."""
+    marker = os.getenv("STEWARD_RENDER_FAILURE_FILE")
+    if marker:
+        with open(marker, "w", encoding="utf-8") as out:
+            out.write(type(exc).__name__ + "\n")
+
+
+def configure_port(group: str) -> None:
+    """Resolve a directly launched port once, before importing a simulator or GL."""
+    if os.getenv("STEWARD_RENDER_REQUESTED"):
+        return  # A launcher already selected the backend and configured recovery.
+    import runpy
+    from pathlib import Path
+
+    requested = os.getenv("STEWARD_BENCH_RENDERER") or "auto"
+    root = Path(__file__).resolve().parents[2]
+    policy = root / "src/steward/render_policy.py"
+    if policy.is_file():
+        configure = runpy.run_path(str(policy))["configure"]
+    else:
+        # A standalone adapter bundle may have neither the checkout nor the Python SDK.
+        try:
+            from steward.render_policy import configure
+        except ModuleNotFoundError as exc:
+            if exc.name not in ("steward", "steward.render_policy"):
+                raise
+            if requested == "auto":
+                warnings.warn("No Steward render policy installed, using native rendering", RuntimeWarning)
+                os.environ["STEWARD_BENCH_RENDERER"] = "native"
+            return
+    configure(group, requested, os.environ, root.parent)
 
 
 def parse_renderer(value: str | None = None) -> tuple[str, str]:
@@ -68,6 +106,42 @@ def is_native(value: str | None = None) -> bool:
     return parse_renderer(value)[0] == "native"
 
 
+def render_step_camera(port, cam: str):
+    """Reuse raw T4 pixels between steps in single-threaded LIBERO and RoboCasa ports."""
+    renderer = port.renderer
+    w, h = port.cameras[cam]
+    if not isinstance(renderer, (SidecarCameras, InProcessMjCameras, RecoveringCameras)) or renderer.info["mode"] != "t4":
+        return renderer.render(cam, w, h)
+
+    # RoboCasa can move during idle steps that don't count toward the episode horizon.
+    step = port.sim_steps if hasattr(port, "sim_steps") else port.steps
+    factor = os.environ.get("STEWARD_T4_RGB_SSAA", "1")
+    if factor not in ("1", "2"):
+        raise ValueError("STEWARD_T4_RGB_SSAA must be 1 or 2")
+    key = (step, float(port.d.time), w, h, factor)
+    frames = getattr(renderer, "_step_frames", None)
+    if frames is None:
+        frames = renderer._step_frames = {}
+    if cam not in frames or frames[cam][0] != key:
+        rgb, depth = renderer.render(cam, w, h)
+        if factor == "2":
+            # Keep the center ray's metric depth. Mixing foreground and background invents surfaces.
+            depth = depth.copy()
+            if renderer.info["mode"] != "t4":
+                return rgb, depth
+            high, _ = renderer.render(cam, 2 * w, 2 * h)
+            if renderer.info["mode"] != "t4":
+                return renderer.render(cam, w, h)
+            total = high.reshape(h, 2, w, 2, 3).sum(axis=(1, 3), dtype=np.uint16)
+            rgb = ((total + 2) // 4).astype(np.uint8)
+        renderer.info["rgb_ssaa"] = int(factor)
+        frames[cam] = key, rgb.copy(), depth.copy()
+        return rgb, depth
+    renderer.info["cache_hits"] = renderer.info.get("cache_hits", 0) + 1
+    _, rgb, depth = frames[cam]
+    return rgb.copy(), depth.copy()
+
+
 def _make_mj_option(hide_groups=(0,), hide_sites: bool = False):
     import mujoco
 
@@ -85,6 +159,7 @@ class InProcessMjCameras:
     def __init__(self, port, renderer_cls, *, hide_groups=(0,), hide_sites: bool = False):
         self.port = port
         self.renderer_cls = renderer_cls
+        self.info = dict(mode=renderer_choice(), captures=0)
         self.renderers: dict[tuple[int, int], Any] = {}
         self.option = _make_mj_option(hide_groups=hide_groups, hide_sites=hide_sites)
 
@@ -93,11 +168,15 @@ class InProcessMjCameras:
         r = self.renderers.get(key)
         if r is None:
             r = self.renderers[key] = self.renderer_cls(self.port.m, height=key[1], width=key[0])
-        r.update_scene(self.port.d, camera=cam, scene_option=self.option)
+        if self.info["mode"] == "t4" and hasattr(self.port, "camera_pose"):
+            r.update_from_pose(self.port.d, self.port.camera_pose(cam), scene_option=self.option)
+        else:
+            r.update_scene(self.port.d, camera=cam, scene_option=self.option)
         r.disable_depth_rendering()
         rgb = r.render()
         r.enable_depth_rendering()
         metres = r.render()
+        self.info["captures"] += 1
         r.disable_depth_rendering()
         return np.ascontiguousarray(rgb, dtype=np.uint8), np.asarray(metres, dtype=np.float64)
 
@@ -193,14 +272,24 @@ def _ensure_exporter_paths() -> None:
 
 
 def _export_scene_pack(port, *, mode: str, hide_groups=(0,), hide_sites: bool = False):
-    """Export live ``port.m`` into a temporary scene-pack directory for MuJoCo-version-independent sidecar rendering."""
-    import mujoco
+    """Store a live model for the sidecar. T4 owns a persistent export cache, other modes use temporary packs."""
+    vopt = _make_mj_option(hide_groups=hide_groups, hide_sites=hide_sites)
+    if mode == "t4":
+        source = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "npu", "src"))
+        if os.path.isdir(source) and source not in sys.path:
+            sys.path.insert(0, source)
+        from steward_npu.renderer_tex import scene_export
+        from steward_npu.renderer_tex.mujoco_gl import shading_mode
+
+        export = scene_export.export_model(port.m, vopt, deferred=True, gouraud=shading_mode() == "gouraud")
+        near = float(port.m.vis.map.znear) * float(port.m.stat.extent)
+        far = float(port.m.vis.map.zfar) * float(port.m.stat.extent)
+        return str(export.directory.resolve()), export.ent_bodies, near, far
 
     _ensure_exporter_paths()
     import mjx_dump as MX
     import mujoco_export as TE
 
-    vopt = _make_mj_option(hide_groups=hide_groups, hide_sites=hide_sites)
     mc = copy.deepcopy(port.m)
     MX.hide_invisible(mc, vopt)
     pack, _pinfo, aux = MX.build_pack(mc, vopt)
@@ -274,19 +363,27 @@ class SidecarCameras:
         self.port = port
         self._pack_tmpdir: str | None = None
         self._ent_bodies: np.ndarray | None = None
+        t4_fd = env.get("STEWARD_T4_FD") if mode == "t4" else None
         self.proc = subprocess.Popen(
+            # Only the T4 sidecar shares this episode's private channel.
             [py, "-u", side, "--mode", mode],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            pass_fds=() if t4_fd is None else (int(t4_fd),),
             env=env,
         )
         atexit.register(self.close)
-        info = self._init_model(port, mode=mode, hide_groups=hide_groups, hide_sites=hide_sites)
+        try:
+            info = self._init_model(port, mode=mode, hide_groups=hide_groups, hide_sites=hide_sites)
+        except BaseException:
+            self.close()
+            raise
         if info["nq"] != port.m.nq or info["nmocap"] != port.m.nmocap:
             self.close()
             raise SystemExit(
                 f"render sidecar model differs: {info} vs nq={port.m.nq} nmocap={port.m.nmocap}"
             )
+        self.info = dict(info, captures=0)
         print("render sidecar:", json.dumps(info), flush=True)
 
     def _init_model(self, port, *, mode: str, hide_groups, hide_sites: bool) -> dict:
@@ -314,7 +411,7 @@ class SidecarCameras:
         td, ent_bodies, near, far = _export_scene_pack(
             port, mode=mode, hide_groups=hide_groups, hide_sites=hide_sites
         )
-        self._pack_tmpdir = td
+        self._pack_tmpdir = None if mode == "t4" else td
         self._ent_bodies = ent_bodies
         return self._call({
             "op": "init",
@@ -369,6 +466,7 @@ class SidecarCameras:
             if cam_pose is not None:
                 req["cam_pose"] = cam_pose
         rep = self._call(req)
+        self.info["captures"] += 1
 
         def _arr(v):
             return np.frombuffer(v[0], dtype=np.dtype(v[1])).reshape(v[2]).copy() if isinstance(v, tuple) else v
@@ -455,7 +553,62 @@ def load_mujoco_renderer(port, *, hide_groups=(0,), hide_sites: bool = False):
         return None
     if kind == "plugin":
         return load_plugin(spec, port, hide_groups=hide_groups, hide_sites=hide_sites)
-    if kind == "npu_tex":
+    options = dict(hide_groups=hide_groups, hide_sites=hide_sites)
+    if kind == "t4" and os.getenv("STEWARD_RENDER_FALLBACK") == "cpu":
+        return RecoveringCameras(port, options)
+    return _accelerated(port, kind, **options)
+
+
+class RecoveringCameras:
+    """Keep the live model and data when an automatic T4 camera fails."""
+
+    def __init__(self, port, options):
+        self.port, self.options = port, options
+        self.backend = None
+        try:
+            self.backend = _accelerated(port, "t4", **options)
+        except (ImportError, RuntimeError, OSError, MemoryError, EOFError) as exc:
+            self._recover(exc)
+
+    @property
+    def info(self):
+        return self.backend.info
+
+    def _recover(self, exc):
+        import mujoco
+
+        previous = self.info["captures"] if self.backend else 0
+        if self.backend:
+            self.backend.close()
+        if os.getenv("MUJOCO_GL") != "osmesa":
+            raise RuntimeError("CPU fallback requires MUJOCO_GL=osmesa before startup") from exc
+        warnings.warn(f"T4 failed ({exc}), switching to CPU MuJoCo", RuntimeWarning)
+        record_cpu_recovery(exc)
+        self.backend = InProcessMjCameras(self.port, mujoco.Renderer, **self.options)
+        self.info.update(mode="cpu", requested="t4", fallback=type(exc).__name__, t4_captures=previous)
+
+    def render(self, cam, width, height):
+        if self.info["mode"] == "t4":
+            try:
+                return self.backend.render(cam, width, height)
+            except (ImportError, RuntimeError, OSError, MemoryError, EOFError) as exc:
+                self._recover(exc)
+        return self.backend.render(cam, width, height)
+
+    def close(self):
+        self.backend.close()
+
+
+def effective_renderer(port):
+    """Distinguish a recovered episode from a strict renderer run."""
+    info = getattr(port.renderer, "info", None) or {}
+    if os.getenv("STEWARD_RENDER_FAILURE"):
+        return "cpu"
+    return info.get("mode", renderer_choice())
+
+
+def _accelerated(port, kind, *, hide_groups, hide_sites):
+    if kind in ("npu_tex", "t4"):
         force_sidecar = os.environ.get("STEWARD_RENDER_SIDECAR", "").strip() == "1"
         side_py_set = bool(os.environ.get("LB_SIDE_PY", "").strip()) and os.environ.get(
             "STEWARD_RENDER_SIDECAR", ""
@@ -463,8 +616,10 @@ def load_mujoco_renderer(port, *, hide_groups=(0,), hide_sites: bool = False):
         if not force_sidecar and not side_py_set and _mujoco_major() >= 3:
             tex_cls = _try_import_npu_tex()
             if tex_cls is not None:
+                if kind == "t4":
+                    tex_cls = partial(tex_cls, t4=True)
                 return InProcessMjCameras(port, tex_cls, hide_groups=hide_groups, hide_sites=hide_sites)
-        return SidecarCameras(port, mode="npu_tex", hide_groups=hide_groups, hide_sites=hide_sites)
+        return SidecarCameras(port, mode=kind, hide_groups=hide_groups, hide_sites=hide_sites)
     if kind == "tex_lit":
         return SidecarCameras(port, mode="tex_lit", hide_groups=hide_groups, hide_sites=hide_sites)
     if kind == "torch_render":

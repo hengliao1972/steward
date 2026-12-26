@@ -3,6 +3,7 @@
 import atexit
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -14,6 +15,7 @@ import mujoco
 import numpy as np
 
 from . import protocol, scene_export
+from .mujoco_gl import gl8_enabled, shading_mode
 
 _ORIGINAL = mujoco.Renderer
 _lock = threading.RLock()
@@ -21,6 +23,33 @@ _worker = None
 _loaded = set()  # scene keys resident in the current worker
 _models = {}  # id(model) -> (model, static signature, {dynamic signature: SceneExport})
 _blocks = {}  # pixel count -> shared memory block
+
+
+class _TaskWorker:
+    """Client for the validation controller's worker. It never owns the NPU process."""
+
+    def __init__(self, fd):
+        self.owner_pid = os.getpid()
+        self.fd = fd
+        with socket.socket(fileno=os.dup(int(fd))) as channel:
+            self.stream = channel.makefile("rwb")
+
+    def request(self, message):
+        try:
+            protocol.send(self.stream, message)
+            reply = protocol.receive(self.stream)
+        except (EOFError, OSError) as error:
+            self.close()
+            raise RuntimeError("Lost the shared T4 render worker") from error
+        if not reply.get("ok"):
+            raise RuntimeError("T4 renderer: " + reply.get("error", "unknown error"))
+        return reply
+
+    def alive(self):
+        return not self.stream.closed
+
+    def close(self):
+        self.stream.close()
 
 
 class _Worker:
@@ -77,12 +106,16 @@ def _cull():
     return float(value)
 
 
-def _get_worker():
+def _get_worker(*, t4=False):
     global _worker
+    fd = os.environ.get("STEWARD_T4_FD") if t4 else None
+    if _worker is not None and _worker.owner_pid == os.getpid() and getattr(_worker, "fd", None) != fd:
+        _worker.close()
+        _worker = None
     # A worker belongs to the process that started it; a forked child starts its own.
     if _worker is None or _worker.owner_pid != os.getpid() or not _worker.alive():
         _loaded.clear()
-        _worker = _Worker()
+        _worker = _Worker() if fd is None else _TaskWorker(fd)
     return _worker
 
 
@@ -94,18 +127,62 @@ def _block(pixels):
     return block
 
 
-def _scene_for(model, option):
+def _scene_for(model, option, *, t4=False):
     entry = _models.get(id(model))
     if entry is None or entry[0] is not model:
+        if t4:
+            _models.clear()
         entry = (model, scene_export.static_signature(model), {})
         _models[id(model)] = entry
     _, static_key, exports = entry
-    dynamic = scene_export.dynamic_signature(model, option)
+    mode = shading_mode() if t4 else None
+    gl8 = t4 and gl8_enabled()
+    dynamic = (mode, gl8, scene_export.dynamic_signature(model, option, lighting=t4))
     export = exports.get(dynamic)
     if export is None:
-        export = scene_export.export_model(model, option, static_key=static_key)
+        export = scene_export.export_model(model, option, static_key=static_key, gouraud=mode == "gouraud",
+                                           deferred=t4, gl8=gl8)
+        if t4:
+            exports.clear()
         exports[dynamic] = export
     return export
+
+
+def _load_scene(worker, key, pack, texpack, entities, *, t4):
+    """Called under _lock. Release the previous T4 geometry before uploading its replacement."""
+    if key in _loaded:
+        return None
+    if _loaded and (t4 or any(k.startswith("t4:") for k in _loaded)):
+        _loaded.clear()
+        worker.request({"op": "clear"})
+    if isinstance(worker, _TaskWorker):
+        # The controller and the benchmark port can have different working directories.
+        pack, texpack = Path(pack).resolve(), Path(texpack).resolve()
+    reply = worker.request(dict(op="load", key=key, t4=t4, gl8=t4 and gl8_enabled(), shading=shading_mode() if t4 else None,
+                                pack=str(pack), texpack=str(texpack), entities=entities))
+    _loaded.add(key)
+    return reply["timing"]
+
+
+def _require_t4(reply, *, depth_sites=False):
+    """Reject older workers that cannot confirm MuJoCo texture modulation."""
+    if reply.get("using_ascendc") is not True or reply.get("mujoco_modulate") is not True:
+        raise RuntimeError("T4 requires confirmed fused PBR with MuJoCo modulation. Rebuild the worker and operators.")
+    if reply.get("timing", {}).get("shading") != shading_mode():
+        raise RuntimeError("T4 worker did not confirm the requested MuJoCo shading mode")
+    if gl8_enabled() and reply["timing"].get("coverage") != "gl8":
+        raise RuntimeError("T4 worker did not confirm GL8 coverage")
+    if depth_sites and reply["timing"].get("depth_site_pass") is not True:
+        raise RuntimeError("T4 worker did not confirm the MuJoCo depth site pass")
+
+
+def clear_scene_cache():
+    """Release all exported World models and device scenes between independent previews."""
+    with _lock:
+        _loaded.clear()
+        _models.clear()
+        if _worker is not None and _worker.owner_pid == os.getpid() and _worker.alive():
+            _worker.request({"op": "clear"})
 
 
 def shutdown_worker():
@@ -113,7 +190,7 @@ def shutdown_worker():
     with _lock:
         worker, _worker = _worker, None
         _loaded.clear()
-        if worker is not None:
+        if worker is not None and worker.owner_pid == os.getpid():
             worker.close()
         for block in _blocks.values():
             block.close()
@@ -127,10 +204,20 @@ def shutdown_worker():
 atexit.register(shutdown_worker)
 
 
+def _headlight_dir(free_camera):
+    """MuJoCo sets the headlight before MolmoSpaces overrides the stereo view."""
+    if not free_camera:
+        return None
+    camera = mujoco.MjvCamera()
+    az, el = np.radians([camera.azimuth, camera.elevation])
+    return [np.cos(az) * np.cos(el), np.sin(az) * np.cos(el), np.sin(el)]
+
+
 class TexNpuRenderer:
     """Drop-in for ``mujoco.Renderer``: RGB (unlit textured clay), depth and segmentation."""
 
-    def __init__(self, model, height=240, width=320, max_geom=10000, font_scale=None):
+    def __init__(self, model, height=240, width=320, max_geom=10000, font_scale=None, *, t4=False):
+        self._t4 = t4
         self._model = model
         self._height = int(height)
         self._width = int(width)
@@ -162,9 +249,36 @@ class TexNpuRenderer:
 
     def update_scene(self, data, camera=-1, scene_option=None):
         _ORIGINAL.update_scene(self, data, camera, scene_option)
+        self._port_camera = None
+        self._free_camera_headlight = False
         self._data = data
         self._option = scene_option or self._scene_option
         self._buffers = None
+
+    def update_from_pose(self, data, pose, scene_option=None):
+        """Use a port camera in MuJoCo axes without modifying model cameras or simulation data."""
+        position = np.asarray(pose["pos"], dtype=np.float64).reshape(3)
+        rotation = np.asarray(pose["mat"], dtype=np.float64).reshape(3, 3)
+        fovy = float(pose["fovy"])
+        if not 0 < fovy < 180 or not np.isfinite(position).all() or not np.isfinite(rotation).all():
+            raise ValueError("Expected a finite camera pose and vertical FOV in (0, 180)")
+        self.update_scene(data, camera=-1, scene_option=scene_option)
+        # Preserve the port's float64 projection for rasterization. Rounding through
+        # mjvGLCamera can turn a shared edge into a background pixel at the far plane.
+        transform = np.eye(4)
+        transform[:3, :3] = rotation @ np.diag([1., -1., -1.])
+        transform[:3, 3] = position
+        focal = .5 * self._height / np.tan(np.deg2rad(fovy) / 2.)
+        self._port_camera = (focal, focal, self._width / 2., self._height / 2.), transform
+        self._free_camera_headlight = pose.get("free_camera_headlight", False)
+        for eye in self.scene.camera:
+            eye.pos = position
+            eye.up = rotation[:, 1]
+            eye.forward = -rotation[:, 2]
+            eye.orthographic = False
+            eye.frustum_center = eye.frustum_width = 0.
+            eye.frustum_top = eye.frustum_near * np.tan(np.radians(fovy) / 2)
+            eye.frustum_bottom = -eye.frustum_top
 
     def enable_depth_rendering(self):
         self._mode = 1
@@ -200,30 +314,44 @@ class TexNpuRenderer:
 
     def _render_all(self):
         started = time.perf_counter()
-        export = _scene_for(self._model, self._option)
+        # Start CANN imports before CPU scene conversion on a standalone T4 launch.
+        worker = _get_worker(t4=True) if self._t4 else None
+        exporting = time.perf_counter()
+        export = _scene_for(self._model, self._option, t4=self._t4)
         exported = time.perf_counter()
-        worker = _get_worker()
-        load = None
-        if export.key not in _loaded:
-            load = worker.request({"op": "load", "key": export.key, "pack": str(export.pack),
-                                   "texpack": str(export.texpack), "entities": len(export.ent_bodies)})["timing"]
-            _loaded.add(export.key)
+        if worker is None:
+            worker = _get_worker()
+        key = "t4:" + export.key if self._t4 else export.key
+        load = _load_scene(worker, key, export.pack, export.texpack, len(export.ent_bodies), t4=self._t4)
         loaded = time.perf_counter()
         intrinsics, world_from_camera, near, far = scene_export.camera_from_scene(self._scene, self._width, self._height)
+        if self._port_camera is not None:
+            intrinsics, world_from_camera = self._port_camera
         pixels = self._width * self._height
         block = _block(pixels)
-        reply = worker.request({"op": "render", "key": export.key,
+        site_poses = None
+        if export.depth_sites:
+            from .mujoco_sites import site_transforms
+
+            site_poses = site_transforms(self._data, export.depth_sites)
+        reply = worker.request({"op": "render", "key": key,
+                                "site_poses": site_poses,
                                 "poses": scene_export.entity_poses(self._data, export.ent_bodies),
                                 "intrinsics": intrinsics, "world_from_camera": world_from_camera,
+                                "headlight_dir": _headlight_dir(self._free_camera_headlight),
                                 "near": near, "far": far, "width": self._width, "height": self._height,
                                 "cull": _cull(),
                                 "shm": block.name})
+        if self._t4:
+            _require_t4(reply, depth_sites=site_poses is not None)
         h, w = self._height, self._width
         rgb = np.ndarray((h, w, 3), np.uint8, block.buf, 0).copy()
         depth = np.ndarray((h, w), np.float32, block.buf, pixels * 3).copy()
         seg = np.ndarray((h, w, 2), np.int32, block.buf, pixels * 7).copy()
         done = time.perf_counter()
-        self.last_timing = {"export_s": exported - started, "export_from_cache": export.from_cache,
+        self.last_timing = {"export_s": exported - exporting, "export_from_cache": export.from_cache,
+                            "worker_start_s": exporting - started, "load_wait_s": loaded - exported,
+                            "shared_worker": isinstance(worker, _TaskWorker),
                             "worker_load": load, "worker": reply["timing"], "frame_s": done - loaded,
                             "adapter_wall_s": done - started, "width": w, "height": h}
         recording = os.environ.get("STEWARD_OPERATOR_RECORD_DIR")

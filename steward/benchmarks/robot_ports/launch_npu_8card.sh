@@ -3,12 +3,12 @@
 #
 # Starts SAM 3 perception service replicas on SAM3_CARDS (default: 0,1) and runs
 # a list of benchmark smoke/evaluation commands round-robin across RENDER_CARDS
-# (default: 2,3,4,5,6,7) with unified NPU rendering (npu_tex or tex_lit).
+# (default: 2,3,4,5,6,7) with automatic rendering on supported ports.
 #
 # Usage:
 #   SAM3_CKPT=/path/to/sam3.pt \
 #   NPU_PYTHON=/path/to/steward-npu/bin/python \
-#   STEWARD_BENCH_RENDERER=tex_lit \
+#   STEWARD_BENCH_RENDERER=auto \
 #     bash launch_npu_8card.sh --jobs-file jobs.txt
 #
 # Each non-empty, non-comment line in jobs.txt is a shell command that reads
@@ -26,7 +26,7 @@ SAM3_CKPT="${SAM3_CKPT:-}"
 NPU_PYTHON="${NPU_PYTHON:-python3}"
 CANN_SET_ENV="${CANN_SET_ENV:-}"
 STEWARD_NPU_TEX_VENDOR="${STEWARD_NPU_TEX_VENDOR:-}"
-STEWARD_BENCH_RENDERER="${STEWARD_BENCH_RENDERER:-tex_lit}"
+STEWARD_BENCH_RENDERER="${STEWARD_BENCH_RENDERER:-auto}"
 STEWARD_NPU_TEX_MEMORY_FRACTION="${STEWARD_NPU_TEX_MEMORY_FRACTION:-0.25}"
 OUT_DIR="${OUT_DIR:-$PWD/npu_8card_out}"
 JOBS_FILE=""
@@ -166,7 +166,7 @@ while IFS= read -r cmd || [ -n "$cmd" ]; do
   fi
 done < "$JOBS_FILE"
 
-for p in "${WORKER_PIDS[@]:-}"; do
+for p in "${WORKER_PIDS[@]}"; do
   wait "$p" || fail=$((fail + 1))
 done
 

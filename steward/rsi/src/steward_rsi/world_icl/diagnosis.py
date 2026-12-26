@@ -334,6 +334,7 @@ def _inspect_trace(
         if "world_icl_ids" in row:
             supplied = {value for value in (row["world_icl_ids"] or []) if isinstance(value, str)}
             valid_ids = supplied if valid_ids is None else valid_ids & supplied
+        # Collect explicitly recorded citations if present.
         for cid in row.get("cited_ids") or []:
             if isinstance(cid, str) and (valid_ids is None or cid in valid_ids) and cid not in cited:
                 cited.append(cid)
@@ -541,38 +542,68 @@ def analyze_round(
     diag_eps: list[EpisodeDiagnosis] = []
     excluded_holdout = 0
     failure_counts: collections.Counter[str] = collections.Counter()
-
     seen_runs: set[str] = set()
+    allowed_parents = {fallback_base.resolve()}
+    if rdir.is_dir():
+        allowed_parents.add(rdir.resolve())
+
+    # Phase 1: strictly validate and reserve EVERY scored run identity (including holdout rows)
+    # BEFORE filtering holdout seeds or reading any episode receipts/traces from disk.
+    dev_rows: list[tuple[dict[str, Any], str, int, bool]] = []
     for ep in raw_eps:
         if not isinstance(ep, dict) or not isinstance(ep.get("valid"), bool):
             raise ConfigError("Expected scored episodes with a boolean valid flag")
-        if not ep["valid"]:
-            continue
         seed = _safe_seed(ep.get("seed"))
-        if seed in holdout:
-            excluded_holdout += 1
-            continue
-        run_name = ep.get("run")
-        if not isinstance(run_name, str) or not run_name or run_name in (".", "..") or Path(run_name).name != run_name:
-            raise ConfigError("Expected an episode directory name in score.json")
+        run_name = ep.get("run") if "run" in ep else ep.get("episode")
+        if (
+            not isinstance(run_name, str)
+            or not run_name
+            or run_name in (".", "..")
+            or Path(run_name).name != run_name
+        ):
+            raise ConfigError("Expected a valid episode directory name in score.json")
         if run_name in seen_runs:
             raise ConfigError(f"Duplicate scored run {run_name}")
         seen_runs.add(run_name)
-        if not isinstance(ep.get("success", ep.get("complete")), bool):
+        if seed in holdout:
+            excluded_holdout += 1
+            continue
+        outcome_val = ep.get("success") if "success" in ep else ep.get("complete")
+        if not isinstance(outcome_val, bool):
             raise ConfigError(f"Missing or invalid result for {run_name}")
         if "officialComparable" in ep and not isinstance(ep["officialComparable"], bool):
             raise ConfigError(f"Invalid officialComparable flag for {run_name}")
+        if "official_comparable" in ep and not isinstance(ep["official_comparable"], bool):
+            raise ConfigError(f"Invalid official_comparable flag for {run_name}")
+        if not ep["valid"]:
+            continue
+        dev_rows.append((ep, run_name, seed, outcome_val))
+
+    # Phase 2: inspect validated dev episode directories strictly within the scored round.
+    for ep, run_name, seed, outcome_val in dev_rows:
         ep_dir = (
             (rdir / run_name)
-            if (run_name and rdir.is_dir() and (rdir / run_name).exists())
+            if (rdir.is_dir() and (rdir / run_name).exists())
             else (fallback_base / run_name)
         )
-        if ep_dir.resolve().parent not in {fallback_base.resolve(), rdir.resolve()}:
+        resolved_ep = ep_dir.resolve()
+        if not any(resolved_ep.is_relative_to(parent) and resolved_ep.parent == parent for parent in allowed_parents):
             raise ConfigError(f"Episode directory outside the scored round: {run_name}")
-        if (ep_dir / "episode.json").is_file():
-            meta = json.loads((ep_dir / "episode.json").read_text(encoding="utf-8"))
-            if not isinstance(meta, dict) or _safe_seed(meta.get("seed")) != seed:
+        meta_path = ep_dir / "episode.json"
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ConfigError(f"Unreadable episode.json for {run_name}: {exc}") from exc
+            if not isinstance(meta, dict):
+                raise ConfigError(f"Invalid episode.json for {run_name}")
+            if _safe_seed(meta.get("seed")) != seed:
                 raise ConfigError(f"Seed mismatch for {run_name}")
+            meta_task = meta.get("task")
+            row_task = ep.get("task") or ep.get("kit")
+            if isinstance(meta_task, str) and meta_task.strip() and isinstance(row_task, str) and row_task.strip():
+                if meta_task.strip() != row_task.strip():
+                    raise ConfigError(f"Task mismatch for {run_name}: {meta_task!r} != {row_task!r}")
         digest = receipt_digest(ep_dir / "receipts") if (ep_dir / "receipts").is_dir() else {"available": False}
         trace_rows = _read_trace_rows(ep_dir / "trace.jsonl")
         cited, ptc_errs, timeout_errs, _ = _inspect_trace(
@@ -599,7 +630,8 @@ def analyze_round(
             except (OSError, ValueError):
                 pass
         renderer = str(ep.get("renderer") or "native")
-        ok = ep.get("success", ep.get("complete"))
+        valid = True
+        ok = bool(outcome_val)
         steps = int(ep.get("steps") or 0)
         horizon = ep.get("horizonSteps")
         stage = str(ep.get("stage") or ep.get("endReason") or ("success" if ok else "incomplete"))
@@ -615,13 +647,14 @@ def analyze_round(
         mode = _classify_failure_mode(ep, digest, ptc_errs, timeout_errs, repeated, scopes=scopes)
         if not ok:
             failure_counts[mode] += 1
+        off_comp_raw = ep.get("officialComparable") if "officialComparable" in ep else ep.get("official_comparable")
         diag_eps.append(EpisodeDiagnosis(
             run=run_name,
             benchmark=bench,
             task=task,
             seed=seed,
             renderer=renderer,
-            valid=True,
+            valid=valid,
             success=ok,
             steps=steps,
             horizon_steps=int(horizon) if horizon is not None else None,
@@ -635,7 +668,7 @@ def analyze_round(
             skill_outcomes=dict(digest.get("skillOutcomes") or {}),
             recent_failures=recent_fails[-4:],
             scopes=scopes,
-            official_comparable=bool(ep.get("officialComparable", renderer == "native")),
+            official_comparable=bool(off_comp_raw) if off_comp_raw is not None else (renderer == "native"),
             lang=lang,
         ))
 

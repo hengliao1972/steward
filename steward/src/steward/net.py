@@ -31,6 +31,26 @@ if _assembly_enabled():
     from steward.json_types import numpy_json
 
 Handler = Callable[[dict, Any], Any]
+DEFAULT_HTTP_TIMEOUT_S = 30.0
+DEFAULT_COMMAND_TIMEOUT_S = 60.0
+
+
+def robot_command_timeout_s(default: float = DEFAULT_COMMAND_TIMEOUT_S) -> float:
+    """Return configured HTTP timeout for robot ``POST /command`` calls.
+
+    Reads ``STEWARD_ROBOT_COMMAND_TIMEOUT_S`` (positive finite float, floored at 5.0s);
+    falls back to ``default`` (60.0s) when unset or invalid.
+    """
+    raw = os.environ.get("STEWARD_ROBOT_COMMAND_TIMEOUT_S", "").strip()
+    if not raw:
+        return float(default)
+    try:
+        val = float(raw)
+    except ValueError:
+        return float(default)
+    if not (0.0 < val < float("inf")):
+        return float(default)
+    return max(5.0, val)
 
 
 @dataclass(frozen=True)
@@ -288,7 +308,7 @@ class JsonServer:
         self._httpd.server_close()
 
 
-def fetch(url: str, timeout: float = 10.0) -> tuple[int, bytes, dict[str, str]]:
+def fetch(url: str, timeout: float = DEFAULT_HTTP_TIMEOUT_S) -> tuple[int, bytes, dict[str, str]]:
     """GET a possibly binary resource: status, body and response headers (a 204 has an empty body).
     Raise :class:`HttpError` with the server message on an error status."""
     try:
@@ -302,7 +322,7 @@ def fetch(url: str, timeout: float = 10.0) -> tuple[int, bytes, dict[str, str]]:
         raise HttpError(exc.code, message) from None
 
 
-def call(method: str, url: str, body: Any = None, timeout: float = 10.0) -> Any:
+def call(method: str, url: str, body: Any = None, timeout: float = DEFAULT_HTTP_TIMEOUT_S) -> Any:
     """Send one JSON request; raise :class:`HttpError` with the server message on failure."""
     if _assembly_enabled():
         data = None if body is None else json.dumps(body, default=numpy_json, allow_nan=False).encode()

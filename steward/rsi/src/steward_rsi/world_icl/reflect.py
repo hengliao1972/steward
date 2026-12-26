@@ -434,7 +434,7 @@ def propose_revisions(
             rejected.extend({"stage": "reviewer", **r} for r in rev_rej if isinstance(r, dict))
             source = "llm_reflector_reviewer"
         except (ProviderError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            rejected.append({"stage": "reflector_error", "reason": type(exc).__name__})
+            rejected.append({"stage": "reflector_error", "reason": str(exc)[:200]})
             raw_candidates = []
 
     if not raw_candidates and diagnosis.failed_dev > 0 and budget > 0:
@@ -452,7 +452,7 @@ def propose_revisions(
                 continue
             scope = str(raw.get("scope") or SCOPE_GLOBAL).strip()
             kind = str(raw.get("kind") or "rule").strip().lower()
-            eid = cur_staged.next_id(scope)
+            eid = str(raw.get("id") or "").strip() or cur_staged.next_id(scope)
             raw_ev = raw.get("evidence")
             ev_list = (
                 [str(ev) for ev in raw_ev if ev is not None and not isinstance(ev, (dict, list, bool))]
@@ -1198,3 +1198,17 @@ def synthesize_zero_demo_card_updates(
             revised_ids.add(cid)
 
     return updates
+
+
+def synthesize_zero_demo_card_update(
+    diagnosis: RoundDiagnosis,
+    existing_cards: list[WorkflowCard],
+    *,
+    iteration: int | None = None,
+    task_re: Any = None,
+) -> tuple[WorkflowCard | None, dict[str, float]]:
+    """Single-card convenience wrapper around :func:`synthesize_zero_demo_card_updates`."""
+    updates = synthesize_zero_demo_card_updates(
+        diagnosis, existing_cards, iteration=iteration, task_re=task_re, max_updates=1,
+    )
+    return updates[0] if updates else (None, {})

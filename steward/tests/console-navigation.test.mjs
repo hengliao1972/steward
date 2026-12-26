@@ -353,6 +353,8 @@ function benchmarkHarness(taxonomy) {
     if (path === '/console/benchmark/taxonomy') return taxonomy;
     if (path === '/console/benchmarks') return { revision: 'v1', groups: {
       demo: { splits: { train: rows, test: [{ ...rows[0] }] }, missing: [] },
+      'libero-plus': { splits: { test: [{ name: 'libero-plus', index: 0, liberoIndex: 150,
+        params: { suite: 'libero_spatial' }, taskName: 'bowl_table_12' }] }, missing: [] },
       held: { splits: { test: [{ ...rows[0] }] }, missing: [], portOnly: true },
       steward: { splits: { train: [{ name: 'puzzle-cat', index: 0 }] }, missing: [] },
     } };
@@ -374,6 +376,17 @@ function benchmarkHarness(taxonomy) {
   const choose = (id, value) => { $(id).value = value; $(id).onchange(); };
   return { $, choose, context, calls };
 }
+
+test('LIBERO labels include the unified index while dispatch keeps the adapter index', async () => {
+  const { $, choose, calls } = benchmarkHarness();
+  await $('benchRefresh').onclick();
+  choose('benchGroup', 'libero-plus');
+  choose('benchSplit', 'test');
+  assert.match($('benchScene').options[1].text, /LIBERO #150.*libero_spatial.*bowl_table_12/);
+  choose('benchScene', '0');
+  await $('benchLoad').onclick();
+  assert.deepEqual(JSON.parse(calls[0]), { benchmark: 'libero-plus', split: 'test', index: 0, revision: 'v1', mode: 'smoke' });
+});
 
 test('Benchmark selections reset dependent fields and dispatch the original filtered index', async () => {
   const { $, choose, context, calls } = benchmarkHarness();

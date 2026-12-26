@@ -8,8 +8,8 @@
 |---|---|---|---|---|---|
 | CALVIN（env D） | `calvin_port.py` | `calvin-panda` | `--jobs jobs.json --job <task>__r<k>`（`task_D_D` 验证集初始状态） | `static` 200x200 | 绝对 TCP 位姿 + 夹爪（`robot.apply_action`），官方单步限幅 |
 | LIBERO | `libero_port.py` | `libero-mounted-panda`（`libero_object` 用 `libero-mounted-panda-floor`） | `--suite --task-id --init`（官方初始状态） | `agentview`、`robot0_eye_in_hand` 128x128 | `OSC_POSE` 增量 + 夹爪 |
-| LIBERO-Plus | `libero_plus_port.py` | `libero-mounted-panda`（地面场地用 `libero-mounted-panda-floor`） | `--suite --task-id --init`（官方扰动任务与初始状态） | `agentview`、`robot0_eye_in_hand` 128x128 | `OSC_POSE` 增量 + 夹爪 |
-| LIBERO-PRO | `libero_pro_port.py` | `libero-mounted-panda`（地面场地用 `libero-mounted-panda-floor`） | `--suite --task-id --init`（`*_lan`、`*_object`、`*_swap`、`*_task`、`libero_pro`） | `agentview`、`robot0_eye_in_hand` 128x128 | `OSC_POSE` 增量 + 夹爪 |
+| LIBERO-Plus | `libero_plus_port.py` | `libero-mounted-panda`（地面、客厅和书房使用各自的相机安装位置） | `--suite --task-id --init`（官方扰动任务与初始状态） | `agentview`、`robot0_eye_in_hand` 128x128 | `OSC_POSE` 增量 + 夹爪 |
+| LIBERO-PRO | `libero_pro_port.py` | `libero-mounted-panda`（地面、客厅和书房使用各自的相机安装位置） | `--suite --task-id --init`（`*_lan`、`*_object`、`*_swap`、`*_task`、`libero_pro`） | `agentview`、`robot0_eye_in_hand` 128x128 | `OSC_POSE` 增量 + 夹爪 |
 | VLABench | `vlabench_port.py` | `vlabench-franka` | `--track --task --episode`（评测 track JSON） | `forward`、`left` 480x480 | 经评测器 IK（`get_qpos_from_ee_pos`）将 grip-site 位姿转为关节与手指目标 |
 | ManiSkill2 0.5 | `maniskill2_port.py` | `maniskill2-panda` | `--env LiftCube-v0\|StackCube-v0 --seed` | `base_camera` 128x128 | `pd_ee_delta_pose` + 夹爪 |
 | ManiSkill3 | `maniskill3_port.py` | `maniskill3-panda` | `--env PickCube-v1\|... --seed` | `base_camera` 128x128 | `pd_ee_delta_pose` + 夹爪 |
@@ -23,6 +23,12 @@
 成功信号由 benchmark 自己在每步后判定，仅写入评测通道 `$STEWARD_EVAL_FD`（或 `<out>/eval.json`），绝不暴露给 robot port。
 
 ## 运行方式
+
+直接启动端口脚本和 `planar_bridge.py` 时默认使用 `STEWARD_BENCH_RENDERER=auto`。分配单张 `NPU_DEVICE` 后，LIBERO（含 Plus 和 PRO）、RoboCasa、MetaWorld 和 RoboTwin 优先 T4。遇到可恢复的渲染错误时告警并切换到 CPU。其余基准在自动模式下使用原生渲染。在 RoboTwin、ManiSkill3 或使用 MuJoCo 公共工厂的端口进程中设置 `STEWARD_BENCH_RENDERER=t4` 可请求 Ascend C 融合 PBR。CALVIN、ManiSkill2 和 SimplerEnv 会拒绝 T4。[评测与自进化入口](../../npu/validation/T4-GL8.md)、三个八卡配置与 `launch_npu_8card.sh` 使用同一默认策略。显式指定版本时禁止自动切换到 CPU。RoboTwin 的 `t3` 固定使用 #93 前的着色器，`tex_lit` 沿用历史选择逻辑。
+
+MuJoCo T4 在进程内和子进程中均支持 ALOHA 和 MolmoSpaces 的外部相机位姿。MolmoSpaces 切换视角后沿用默认自由相机的头灯方向。工作进程配置一致时，T4Run 可在串行运行的 LIBERO、LIBERO-Plus、LIBERO-PRO、RoboCasa、MetaWorld、ALOHA、VLABench 和 MolmoSpaces 任务间复用进程。RSI 验证清单仍只包含 LIBERO、RoboCasa 和 RoboTwin。
+
+对比 ManiSkill3 时，同时设置 `STEWARD_BENCH_RENDERER=tex_lit` 和 `STEWARD_NPU_PBR_BACKEND=torch`，确保 PyTorch 参考实现与 T4 分开运行。对于两个纹理视图共用同一张内嵌贴图的 glTF 材质，T4 从绿色通道读取粗糙度，从蓝色通道读取金属度。采集后检查 `renderer_runtime.ascendc_captures`。环境每步仍生成原生 RGB-D，控制步与外部相机读取应分开计时。
 
 9 个固定底座单臂 port 通过 `planar_bridge.py` 启动，再让 Steward 连接：
 

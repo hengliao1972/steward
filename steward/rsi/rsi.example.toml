@@ -105,13 +105,13 @@ output_dir = "runs"
 # steward/src/steward/{world,scene,authoring}/), which cannot be removed.
 # protected_paths = ["steward/dsh/", "steward/benchmarks/", "steward/src/steward/world/", "steward/src/steward/scene/", "steward/src/steward/authoring/"]
 
-# Optional inference with read-only base rules and cards.
+# Bundled V0 cards, prompt injection and advisory Ego ledger. Set false to disable all three.
 [world_icl]
-enabled = false
-# playbook_path = "playbook.json"
-# library_path = "library.json"
-# Both switches must be true to learn after round review or use rehearse and restore-world-icl.
-learn = false
-# max_rehearsal_tries = 2
-# max_rehearsal_episodes = 6  # failing Dev episodes per try
-# max_rehearsal_anchors = 6   # previously passing Dev controls per try
+enabled = true
+# mode = "inject_only"                # "inject_only" | "rehearse" | "full"
+# stage = "b"                      # "a" (playbook) | "b" (playbook + workflow cards)
+# activation = "always"         # "on_demand" | "auto" | "always" | "off"
+# anchor_mode = "zero_demo"        # "zero_demo" | "s1_replay" | "auto"
+# playbook_path = "runs/wicl/wicl_playbook.json"
+# library_path = "runs/wicl/wicl_library.json"  # overrides the bundled read-only library
+# ego_ledger = "shadow"            # "shadow" | "block" | "off"

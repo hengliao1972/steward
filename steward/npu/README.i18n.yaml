@@ -1,0 +1,37 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write steward/npu/README.md
+/optional-ascend-npu-backends:
+  en: b8d5f2cfedff3162
+  zh: 758088ee5f790163
+/optional-ascend-npu-backends/components:
+  en: e8bc6b8621308cf3
+  zh: ea7bd917244556ee
+/optional-ascend-npu-backends/dependencies-and-installation:
+  en: 687d89e1541595cd
+  zh: 56dc0eb50ff597ad
+/optional-ascend-npu-backends/enable-rendering:
+  en: 672b5b77cf59853f
+  zh: 5a02f7b974d43617
+/optional-ascend-npu-backends/start-perception:
+  en: 631887398a02a007
+  zh: b1f4850cb8e5647e
+/optional-ascend-npu-backends/measured-scope-and-limitations:
+  en: d6651135d6bf0c30
+  zh: 2659eee257a9877b
+/optional-ascend-npu-backends/t4-selection-and-evaluation:
+  en: 9716cca560c4912c
+  zh: 7446344087bab33f
+/optional-ascend-npu-backends/t2-texture-renderer-npu-tex:
+  en: efb259824f1e0448
+  zh: 0ab8d1a029a2b46f
+/optional-ascend-npu-backends/robotwin-rendering-on-ascend:
+  en: 3b36c3b90ca68ae8
+  zh: 7c1c53fe0fb8a79a
+/optional-ascend-npu-backends/offline-rendering-of-openusd-scenes:
+  en: 764ff638110d1ae3
+  zh: 34324c949095b608
+/optional-ascend-npu-backends/validation:
+  en: ef4b84089eb30f68
+  zh: 4fc7f139772be611

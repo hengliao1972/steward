@@ -40,14 +40,13 @@ env = { STEWARD_NPU_TEX_MEMORY_FRACTION = "0.25", OMP_NUM_THREADS = "4" }
 [task]
 backend = "benchmark"
 name = "multi-bench-api"
-renderer = "npu_tex"
+renderer = "auto"
 seeds = [0, 1, 2, 3]
 
 [[benchmark.jobs]]
 benchmark = "simplerenv"
 task = "coke_h"
 seeds = [0, 1, 2, 3]
-renderer = "npu_tex"
 command = '"{python}" -m steward_rsi bench-driver --bench {benchmark} --task {task} --seed {seed} --out "{out}" --port {port} --repo-root "{repo_root}"'
 
 [gate]

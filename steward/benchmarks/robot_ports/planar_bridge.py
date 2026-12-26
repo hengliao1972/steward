@@ -462,6 +462,9 @@ def install_wrappers(mod, lb, pipe=None):
 if __name__ == "__main__":
     name = sys.argv[1]
     sys.argv = [name + ".py"] + sys.argv[2:]
+    from renderer_factory import configure_port
+
+    configure_port(name.removesuffix("_port"))
     mod = importlib.import_module(name)
     lb = sys.modules.get("libero_port", sys.modules.get("lb_macro_port", mod))
     fd = os.environ.get("STEWARD_EVAL_FD")

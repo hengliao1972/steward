@@ -22,6 +22,20 @@ Use the [robot test scenarios](docs/robot-test-scenarios/README.md) to compare p
 
 See [Steward defaults and optional settings](docs/opt-in-flags.md) for perception and manipulation behavior, screw-board scoring, and the simulation settings that affect comparisons.
 
+World reports scores for the seven tasks below through `GET /wca/goal`. Published goals take precedence. Steward supplies missing checks for recognized household tasks in memory. It also supplies an instruction and goal for a legacy Merom record missing both. The final state must persist for 0.25 simulated seconds. Editing the world invalidates the episode.
+
+| Scenario | Success conditions |
+| --- | --- |
+| `phase0-kitchen` | Release the upright cup directly onto the table. |
+| `phase0-shuttle` | Move the bowl from the cabinet to the empty sideboard first. Alternate items into the next empty station. After six transfers the cup must be back on the table and the bowl on the cabinet. |
+| `phase0-chores` | Arrange the five items by footprint in a row along the table, smallest at either end. Nest the bowls on the sideboard and stand the glass and mug there. Exchange all drawer contents and close both drawers. |
+| `cobot-table` | Use one gripper at a time, place the bowl on the plate and park each arm used. |
+| `cobot-kitchen` | Nest the bowls largest to smallest on the table and leave both drinking vessels there. |
+| `cobot-errand` | Carry the bowl to the counter, raise the lift there and release the upright bowl on the counter. |
+| `merom-house` | Drive straight for about 1.2 m along the left side of the prep table and stop in front of the long brown sofa. |
+
+Size order uses the horizontal area of each physical bounding box. Areas within 1% count as ties. The arm and lift checks in `cobot-table` and `cobot-errand` require `cobot-magic`. Selecting another body leaves these two tasks unscored.
+
 The shared robot Harness session belongs to the scenario’s first robot; thinking previews and full-text reads use that robot’s actual ID. Other robots do not inherit its session.
 
 The optional [segmentation-assisted CPU localization experiment](docs/localization/README.md) uses RGB-D, semantic masks and an EKF. Add `--localization-experiment` to `steward up` or a compatible pytest motion case to enable cumulative odometry drift and fused-pose feedback together. Use `--odom-drift` or `--apply-localization` to enable one independently. Both default to off.
@@ -37,14 +51,14 @@ uv sync
 .venv/bin/steward demo          # 构建厨房并运行「把杯子放到桌上」，按 World State 判定成败
 .venv/bin/steward up --scenario phase0-shuttle --no-dispatch-task   # 常驻运行世界与机器人，搬运交给下面的 shuttle
 open http://127.0.0.1:7400/console   # 浏览器控制台：斜视主视图、相机、地图、指标、控制
-.venv/bin/steward shuttle --api http://127.0.0.1:7420 --steps 0   # 在餐桌、柜子、餐边柜之间循环搬运
+.venv/bin/steward shuttle --api http://127.0.0.1:7420 --steps 6
 ./scripts/check.sh              # Python 测试、DSH 插件编译与测试、组合配置快照比对
 .venv/bin/steward build-kitchen # 机器人模型改动后（如头部加装的广角相机）重建默认场景
 ```
 
 Use **包围盒** beside **World State** to select an object and display its oriented bounding box as a dashed outline. Use **碰撞体** to overlay the selected object's active MuJoCo collision geometry in cyan.
 
-The `shuttle` mission checks which surfaces are occupied before each move. When the estimated drawer overlaps an object on the cabinet or sideboard, the mission counts the object on the furniture if its center lies above the top and within the top’s footprint.
+The `steward shuttle` command exits after six transfers by default. With `--steps 0`, press Ctrl+C to stop it. The `shuttle` mission checks which surfaces are occupied before each move. When the estimated drawer overlaps an object on the cabinet or sideboard, the mission counts the object on the furniture if its center lies above the top and within the top’s footprint.
 
 The `chores` mission uses a short push when the drawer protrudes by more than 2 cm but less than 5 cm. After a push it checks the 2 cm limit on slide travel, subtracting the 3.5 cm handle overhang included in Phase 0 detections. When the tracked item changes both category and color, the mission looks again at its planned position and checks its size, category and color before picking it up.
 
@@ -75,6 +89,14 @@ The `cobot-magic` arm/lift geometry follows manufacturer `robot.usd`; the [embod
 AgileX preserves its arm posture until docking succeeds. Placement checks the required wrist orientation and IK continuity from measured joints; these checks do not replace full collision or dynamics planning. After successful work, both empty arms return their six joints to zero before the job completes, leaving lift and fingers unchanged. A held object or handle prevents homing; failures and cancellation do not initiate it. Homing failures are reported separately from the completed action.
 
 Passing `--misnames-config ''` disables name mappings. A switch to `phase0-misnamed` without a mapping is rejected, and the running world and later episodes retain the previous phase.
+
+## World cameras and appearance
+
+New Worlds use textured meshes for the console, robot cameras, previews and recordings. RGB, depth and instance IDs use the same geometry. Assign a physical Ascend card with `NPU_DEVICE` to use [T4](npu/validation/T4-GL8.md) by default. Without a card assignment World uses MuJoCo. Use `--appearance flat` for primitive colours. Switching appearance in the console only affects the observer. Fitted scans are cached by source path, file contents and fitting parameters.
+
+For the shared gallery, run `export STEWARD_BENCH_ROOT=/mnt/sfs_steward/steward-benchmarks` or set it to your trusted installation. Steward reads scans from `sources/steward/assets/visual/` and scenarios from `sources/steward/data/` under that root. Generated meshes go to `$XDG_CACHE_HOME/steward/meshes/` or `~/.cache/steward/meshes/` outside the installation. From the inner `steward/` directory, run `PYTHONPATH=src:npu/src python scripts/render_world_gallery.py --root "$STEWARD_BENCH_ROOT/sources/steward/data" --out previews` to export one JPEG and JSON record per scene. The gallery supports `t4`, `npu_tex` and `mujoco`. Select experimental backends such as `STEWARD_RENDER_BACKEND=npu_hybrid` only for manual World runs.
+
+Without a mount, run `PYTHONPATH=src:npu/src python scripts/render_world_gallery.py --out previews` from the same directory. The gallery covers 41 scenes, including 34 built-in Worlds, three standalone tasks (`open-cookware-stow`, `open-fruit-sort`, `open-table-declutter`) and four fixed kitchens. Remove the `-open` suffix from paired scenario names in older scripts. Specify scene names to download a subset. Omit `--resume` after an asset update to regenerate existing images.
 
 ## Doro controller
 
@@ -162,17 +184,19 @@ Use `operator` and `anchors` to rank candidates by `between`, `beside`, `on` or 
 
 For deep containers, `place` can estimate the interior height. Use `into: false` for surface placement. A completed release can return `succeeded` with `verified: false` when the object is out of view. If retraction stalls, the skill reports `failed` unless a fresh observation confirms the placement. Check the gripper and the object’s position before retrying.
 
-In `/console`, the default **Benchmark** view lets you choose a benchmark, split and scene ID. Use this view for unpartitioned local scenes or when the split manifest differs from the published v2 manifest.
+In `/console`, the default **Benchmark** view lets you choose a benchmark, split and scene ID. Use this view for unpartitioned local scenes or when the split manifest differs from the published v2.1 manifest.
 
-To browse across benchmarks, select **按场景和任务** (by scene and task). The table covers 13,884 scene instances across six environments and 13 primary tasks. Switch to template counts to group variants such as lighting and camera changes under the same task, giving 674 distinct templates overall. Select a count at the intersection of an environment and a task, then choose a template and a scene instance.
+To browse across benchmarks, select **按场景和任务** (by scene and task). The table covers 4,054 scene instances across six environments and 13 primary tasks. Switch to template counts to group variants such as lighting and camera changes under the same task, giving 674 distinct templates overall. Select a count at the intersection of an environment and a task, then choose a template and a scene instance.
 
 Both views use the original zero-based ID within each benchmark split and the same controls. The description follows the selected task. Only the matching loaded World shows goal progress. **Steward** loads built-in scenes in the current World. External adapters run independently. Use the smoke test to check the scene without a model, or confirm a single robot-1 run.
 
 On Windows, see [Native benchmark setup](#windows). The MetaWorld preview offers four views and shows the scene and wrist images with anonymous MuJoCo masks. Other native simulators offer their own camera list. With the robot-1 Ego profile configured, choose **运行任务** to start a new episode or continue the selected preview. The console displays the robot’s read-only conversation, plan, events and adapter metrics. Select Steward to return to the built-in World controls.
 
-Steward uses `--bench-root`, then `STEWARD_BENCH_ROOT`, then the mounted catalog at `/mnt/sfs_steward/steward-benchmarks`. Only select trusted installations because adapters run with your permissions. Without an installation, the same commands fetch versioned packages from `https://linxlab-research.com/steward_data/`. Listing loads only catalog metadata. A run downloads the requested World or the selected external benchmark's shared resources, which can span several gigabytes. On Linux, external adapters require Bash and the simulator’s native dependencies.
+Steward uses `--bench-root`, then `STEWARD_BENCH_ROOT`, then the mounted catalog at `/mnt/sfs_steward/steward-benchmarks`. Only select trusted installations because adapters run with your permissions. For published Worlds, `steward up` and benchmark runs use the scene, instruction and goal from the same SFS record. An existing built-in copy cannot override it. Give a custom scenario its own name. Python callers can select the same public source with `AuthoringService(root, use_published=True)` or `StewardHost(root, use_published=True)`.
 
-Downloads are checked against SHA-256 values shipped with Steward and cached under `$XDG_CACHE_HOME/steward/benchmarks` (default `~/.cache/steward/benchmarks`). Rerun the command after an interruption to reuse completed packages. A complete cache works offline. The optional open Worlds are available by name outside both split manifests.
+Without a mount, Steward reads the selected World from `https://linxlab-research.com/steward_data/steward-benchmarks/`. Each launch refreshes the two JSON files and checks the referenced meshes and textures against HTTP metadata and local SHA-256 hashes. Unchanged assets are reused. A change to either JSON file during preparation stops the launch. Retry to load the newer pair. If the initial connection fails, Steward warns before using a complete verified local snapshot. The cache lives under `$XDG_CACHE_HOME/steward/benchmarks` (default `~/.cache/steward/benchmarks`).
+
+Steward verifies downloaded adapter code and external benchmark packages against release SHA-256 values. Listing scenarios loads catalog metadata only. External simulators can require several gigabytes of shared resources, Bash and native dependencies on Linux. Resume interrupted downloads by rerunning the command. Open Worlds can be selected by name outside the split manifests.
 
 ```sh
 steward benchmark list
@@ -209,20 +233,31 @@ Read each line of `manifest.jsonl` as JSON. Resolve `path` relative to the datas
 
 Live recordings list `action_dim`, `state_columns` and `initial_state_source` in `metadata.json`. Equal-resolution cameras share the second axis of `depth_mm` in `cameras` order. For mixed resolutions, `depth_keys` maps each camera to its depth array in millimetres. RoboTwin records each accepted action. Built-in Steward tasks sample actuator controls when the simulation advances. Both use variable intervals. Align frames using `time_s`. Videos use the mean frame rate and `evaluator_steps` records the evaluator's own count.
 
-`--split train|validation|test` uses `config/benchmark-splits.v2.json` in the published catalog and on hosts with that file. A v1-only installation keeps using v1. To replay an old run, pass `--split-version v1` to both `benchmark list` and `up`. Check the recorded `manifestSha256` before reusing a zero-based `index`. For example, LIBERO Spatial task 5 moves from train index 0 to 99.
+`--split train|validation|test` defaults to the [v2.1 manifest](src/steward/benchmark-splits.v2.1.json) in the published catalog. When a mount contains the official v2 manifest, Steward reads the bundled v2.1 file without writing to the mount. Custom v2 and v1-only installations keep their original split. To replay old runs, specify the original `--split-version v1` or `--split-version v2` in both `benchmark list` and `up`. Check `manifestSha256` before reusing a zero-based `index`.
 
 | Collection | Train | Validation | Test |
 |---|---:|---:|---:|
 | RoboCasa | 213 | 53 | 50 |
-| LIBERO | 104 | 26 | 0 |
+| LIBERO | 104 | 26 | 350 |
 | RoboTwin | 32 | 8 | 10 |
 | MetaWorld | 36 | 9 | 5 |
 | Steward | 22 | 6 | 6 |
-| Seven test-only collections | 0 | 0 | 13,284 |
+| Five test-only collections | 0 | 0 | 3,104 |
 | ALOHA (port only) | 0 | 0 | 20 |
-| Total | 407 | 102 | 13,375 |
+| Total | 407 | 102 | 3,545 |
 
-V2 stratifies the training pool by skill family or suite. RoboCasa Target and MetaWorld ML45 test tasks stay in test. VLABench, LIBERO-Plus, LIBERO-PRO, SimplerEnv, MolmoSpaces, CALVIN and ManiSkill3 are test-only. The LIBERO variants measure robustness to changes in familiar tasks. V2 removes 90 duplicate LIBERO-Plus entries and archives ManiSkill2. The table counts selectors before seed sweeps. An all-collection agent run excludes ALOHA, leaving 13,355 test entries.
+V2.1 keeps the v2 training and validation tasks and changes only the LIBERO test selection. RoboCasa Target and MetaWorld ML45 test tasks stay in test. VLABench, SimplerEnv, MolmoSpaces, CALVIN and ManiSkill3 remain test-only. Counts precede seed sweeps. An all-collection agent run excludes ALOHA, leaving 3,525 test entries.
+
+The 350 LIBERO tests measure robustness to changes in familiar tasks. Base tasks can overlap with training. Indices 0–149 cover all 150 LIBERO-PRO variants. Indices 150–349 cover 200 fixed LIBERO-Plus variants, 50 each from Spatial, Object, Goal and Long. Select `libero-pro` or `libero-plus` in the console or CLI to use zero-based indices within that subset. For example, LIBERO index 150 is Plus index 0. The two subsets count once in the total.
+
+The shared 910B catalog provides `bin/steward-libero` for listing and testing scenes. The adapters use `envs/libero/bin/python` when their own entry is missing. PRO reads its object models and initial states from LIBERO-PRO. The CLI and console select the camera mount for each arena, including the living room and study. To check both cameras and an arm command without calling a model, use `--bench-mode smoke`.
+
+```sh
+steward benchmark list --split-version v2.1 --split test --benchmark libero
+steward up --scenario bench:libero --split-version v2.1 --split test --index 150 --bench-mode agent
+```
+
+For comparable results, run one episode per entry at the fixed `init=0`. Use native MuJoCo EGL rendering at 128×128, 20 Hz, at most 600 steps and a 720-second episode limit. Give the agent RGB, depth, robot state and the instruction. Keep the specified perturbations and withhold simulator ground truth. Use the simulator's goal check, count timeouts and incomplete episodes as failures, and rerun infrastructure failures. Report PRO and Plus separately, breaking each result down by base suite and perturbation. The manifest records the episode settings. Selecting the split alone does not configure the wall-clock limit.
 
 Use `steward` for the built-in collection. Pass the listed `index` or use `--all` to run the selection sequentially. The default is the first entry. Split runs reject changes to fixed selectors. Unfiltered runs allow manual selection. The split applies to the benchmark CLI and console. It does not filter previous training data or independent RSI runs.
 
@@ -234,13 +269,15 @@ To register another benchmark, install the adapter, Python environment and asset
 
 `merom-house` loads the bundled, optimized full-house layout from `phyagentos_assets_new`. Its environment uses metres and Z-up, with 132 fixed entities and 1,163 separate collision pieces: 105 objects, 15 walls and 12 floor sections. Object categories describe the furniture and contents; all imported bodies remain fixed. A Cobot Magic robot starts in the living room at `(1.7, 7.2, 0)` m, facing +Y toward the sofa. The ten doorways have 0.99–1.61 m of clear width, including baseboards. Wall sections and the lintel above each doorway are perceived separately so the navigation map preserves the opening. Original USD files and a USD decoder are not required.
 
+Keep the base center within x = 1.50–1.90 m and y = 8.25–8.55 m for 0.25 s, with speed at most 0.02 m/s and angular speed at most 0.05 rad/s.
+
 From this directory after installation:
 
 ```sh
 .venv/bin/steward --root var/merom-wide-doors up --scenario merom-house --phase phase0 --freeze-idle --wca-port 7460 --robot-port 0 --api-port 0 --no-dispatch-task --segmentation-config '' --world-harness '' --robot-harness ''
 ```
 
-Open the printed console URL. The scene also appears in the console scenario selector and is installed on first load. Meshes are extracted into the selected data root; existing scene edits are retained on subsequent loads. The [asset manifest](src/steward/assets/merom_house/manifest.json) records the source hashes, coordinate convention and geometry counts. The bundle retains the optimized worktable, open space beneath it, separate collision proxies and golden toast colors.
+Open the printed console URL. The published house uses the current SFS files on first and subsequent loads. The [local asset manifest](src/steward/assets/merom_house/manifest.json) records source hashes, coordinate conventions and geometry counts for the local builder. The house retains the optimized worktable, open space beneath it, separate collision proxies and golden toast colours.
 
 Choose Cobot Magic or Steward in the console body selector, select `merom-house`, and click **Load** to start that body at the living-room position. The CLI equivalent is `--body cobot-magic` or `--body steward-bot`. Switching bodies starts a new episode. Existing data roots retain their saved scene, including older robot-free or unlabelled copies; the command above uses a separate root to install the current bundle.
 

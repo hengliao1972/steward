@@ -8,6 +8,9 @@ max_steps 600). Cameras: the official ``agentview`` and ``robot0_eye_in_hand`` a
 plus metric depth (``camera_depths=True``). Success: ``env.check_success()`` after every ``env.step``, on the evaluator
 channel only (``<out>/eval.json`` or ``$STEWARD_EVAL_FD``).
 
+Instruction: ``OffScreenRenderEnv.language_instruction`` (parsed from the task's BDDL ``(:language ...)`` clause) takes
+precedence over ``task.language``, which LIBERO-PRO derives from the unperturbed BDDL filename.
+
 Suite registration: if the environment provides the ``adapter.libero.pro`` registrar alongside stock LIBERO, it is
 registered automatically before resolving ``--suite``; standalone LIBERO-PRO checkouts that register their suites
 directly in ``libero.libero.benchmark`` work without it.
@@ -23,6 +26,7 @@ import argparse
 import importlib
 import json
 import os
+from pathlib import Path
 import sys
 
 import numpy as np
@@ -42,6 +46,14 @@ def _register_pro_suites() -> None:
         pro_mod.register()
 
 
+def _resolve_instruction(env, task) -> str:
+    """Prefer the BDDL ``(:language ...)`` clause parsed by ``OffScreenRenderEnv`` over filename-derived ``task.language``."""
+    env_lang = str(getattr(env, "language_instruction", "") or "").strip()
+    if env_lang:
+        return env_lang
+    return str(getattr(task, "language", "") or "").strip()
+
+
 class LiberoProPort(lb.LiberoPort):
     """Reuses ``LiberoPort``'s sensor, imaging, OSC_POSE command translation and clock stepping on LIBERO-PRO."""
 
@@ -49,7 +61,14 @@ class LiberoProPort(lb.LiberoPort):
         import mujoco
         import torch
         from libero.libero import benchmark, get_libero_path
-        from libero.libero.envs import OffScreenRenderEnv
+        # The stock suite registrar supplies task order, but its simulator lacks the PRO objects.
+        package = Path(get_libero_path("benchmark_root"))
+        separate_pro = package.parts[-2:] == ("liberopro", "liberopro")
+        if separate_pro:
+            sys.path.insert(0, str(package.parents[1]))
+            from liberopro.liberopro.envs import OffScreenRenderEnv
+        else:
+            from libero.libero.envs import OffScreenRenderEnv
 
         self.out, self.frame_dt, self.max_steps = out, frame_dt, max_steps
         os.makedirs(out, exist_ok=True)
@@ -70,7 +89,7 @@ class LiberoProPort(lb.LiberoPort):
         else:
             kw.update(has_offscreen_renderer=False, use_camera_obs=False)
         self.env = OffScreenRenderEnv(**kw)
-        self.instruction = task.language or getattr(self.env, "language_instruction", "")
+        self.instruction = _resolve_instruction(self.env, task)
         self.env.seed(0)
         self.obs = self.env.reset()
         init_path = os.path.join(get_libero_path("init_states"), task.problem_folder, task.init_states_file)
@@ -81,6 +100,8 @@ class LiberoProPort(lb.LiberoPort):
             self.obs = self.env.set_init_state(states[init])
             state0 = np.asarray(states[init])
         else:
+            if separate_pro:
+                raise FileNotFoundError(f"missing LIBERO-PRO initial states at {init_path}")
             if init != 0:
                 raise FileNotFoundError(f"no init-state archive at {init_path} (only --init 0 available)")
             state0 = np.asarray(self.env.get_sim_state())
@@ -119,7 +140,8 @@ class LiberoProPort(lb.LiberoPort):
                "horizon_steps": self.max_steps, "control_freq": self.env.env.control_freq, "steps": self.steps,
                "sim_t": round(float(self.d.time), 3), "success_now": self.success_now,
                "success": self.success_step is not None, "success_step": self.success_step, "n_frames": self.n_frames,
-               "telemetry_frames": self.telemetry_frames, "body": lb.BODY, "renderer": lb.renderer_choice(),
+               "telemetry_frames": self.telemetry_frames, "body": lb.BODY, "renderer": rf.effective_renderer(self),
+               "renderer_runtime": getattr(self.renderer, "info", None),
                "official_comparable": lb.renderer_choice() == "native", "goal": self._goal_detail()}
         tmp = os.path.join(self.out, "eval.json.tmp")
         with open(tmp, "w") as f:
@@ -144,4 +166,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from renderer_factory import configure_port
+
+    configure_port("libero_pro")
     main()

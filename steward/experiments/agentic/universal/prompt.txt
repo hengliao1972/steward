@@ -1,0 +1,3 @@
+本局使用 universal_plus。先用 ego_state 查看原生场景、相机和当前预算，并调用 ego_estimator_inspect 核对插件接口。你要在本局自行编写和运行感知代码。运动前至少一次成功调用 ego_run_python(sam=true)，用真实 RGB-D、SAM、标定反投影独立核对任务关键目标和障碍，比较 Universal 的物体、类别、中心和尺寸。NPZ 中 robot_json、native_objects_json、program_tracks_json 和 last_motion_json 可用 json.loads(str(f[key])) 解析，坐标单位为米。
+若原生结果缺失或明显错误，用 Python 的 result["ego_updates"] 返回列表，每项含 key、label、center_m、size_m，校正已有对象请加 id 原生编号，新对象使用返回的原生编号。运动后要重新测量旧校正目标，已经持有的物体遵循本体反馈。不要把夹爪状态当物体身份。
+首次运动前自行编写、安装一个包含三个有效回调的 Python 插件。on_estimate 用当前颜色、深度和本体反馈持续估计，on_plan 检查原生技能计划并可否决，on_motion 对照正在执行的指令和实测偏差并在必要时请求暂停。任何移动底盘的技能都应考虑伸出手臂的扫过范围。回调共享 ctx['state']，独立 Python 单元与回调内存不共享。调用原生 ego_predict 取得可行票据后用 skill_run 执行，注意有些操作会自动调整底盘。本引擎只提供原生技能，重新测量后请重新生成计划。根据反馈修正插件和程序，避免重复相同失败。验证任务结果，优先用好剩余步数。

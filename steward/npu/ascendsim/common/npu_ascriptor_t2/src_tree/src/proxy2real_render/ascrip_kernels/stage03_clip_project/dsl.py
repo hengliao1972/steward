@@ -1,10 +1,12 @@
-"""Near-plane clipping and FP32 v23 slot production for a cold view."""
+"""Near-plane clipping and FP32 slot production.
+
+The project exporter adds the optional viewport pass after vector projection,
+before slot emission. Bits 8 and 9 of exempt_views request GL8 and small groups.
+"""
 
 import ascriptor.a2 as a
 
 from ..batch_dsl import view_worker
-
-
 from ..layout import CHUNK_SIZE as FACE_CHUNK_SIZE, PROJECT_GROUP_CAPACITY, PROJECT_GROUP_CHUNKS
 
 

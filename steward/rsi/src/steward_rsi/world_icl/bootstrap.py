@@ -1,4 +1,14 @@
-"""Default, task-independent World-ICL operating rules."""
+"""General Tier-D World-ICL Foundation Playbook (zero task/seed hardcoding).
+
+Lean 11-entry macro-first core (`G-10..G-20`): lists only valid DSH ``ego_predict`` skills
+(``pick``, ``place``, ``open``, ``close``, ``navigate``, ``assemble_onto``) with ``arm`` omitted (or
+``"L"``/``"R"`` for dual-arm), routes visible buttons/pads via ``pick`` on the control and levers via ``open``/``close``,
+waits until terminal before finishing, treats a ``succeeded`` skill as action-level
+only (verifying every requested relation and resolving ``partial_warning``, off-target placement,
+unverified actuation, or incomplete retract), encodes two-arm transfer and short-horizon surface
+transport rules, and preserves persistent-REPL async-IIFE hygiene. Passes ``linter.py`` and
+``gate.py`` with 0 violations.
+"""
 
 from __future__ import annotations
 
@@ -6,13 +16,13 @@ from .schema import PLAYBOOK_FORMAT, SCOPE_GLOBAL, WICL_METHOD, Playbook, Playbo
 
 
 def build_foundation_playbook() -> Playbook:
-    """Return general operating rules for the robot tools."""
+    """Return the verified 11-entry macro-first Tier-D foundation playbook."""
     rows: list[tuple[str, str, str, str, str]] = [
         (
             "G-10",
             "rule",
             "Planning",
-            "Prefer macro pick/place/open/close/navigate/assemble_onto with arm omitted or 'auto'. "
+            "Prefer macro pick/place/open/close/navigate/assemble_onto with arm omitted (or 'L'/'R' for dual-arm). "
             "Match category, color, and spatial relation via ego_query before acting; use surfaced atomicApi only after macro failure.",
             "Use macro results.",
         ),
@@ -74,7 +84,7 @@ def build_foundation_playbook() -> Playbook:
             "G-18",
             "rule",
             "Macro running or succeeded",
-            "NEVER finish or send a final reply while a macro runs; skill_wait until terminal. "
+            "NEVER finish or send a final reply while a macro runs; wait until terminal. "
             "A succeeded skill confirms only its action. Resolve partial_warning, off-target placement, "
             "unverified actuation, or incomplete retract; finish only after every requested relation is observed.",
             "Terminal wait; retry only partial_warning or a newly localized failed relation; verify task completion.",

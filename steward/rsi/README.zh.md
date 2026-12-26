@@ -197,7 +197,7 @@ curl -s localhost:7400/wca/scene > "$EP/world_state.json"
 在不改动 `steward/dsh/` 且 100% 保持原有 `toy-assembly` 搭飞机/小车行为兼容的前提下，`steward_rsi` 现已支持：
 
 - **模型无关 OpenAI 兼容控制器（`[controller]`、`proxy`）**：设置 `[controller].provider = "openai_compat"` 及 `base_url` / `model`（可接本地昇腾 NPU/GPU 上 `sglang`/`vllm` 部署的 4B / 180B 模型或任意 OpenAI 兼容 API）。Harness 的 `llm-pi-ai` provider（`api: openai-completions`）本身就能直连 OpenAI Chat Completions，不需要协议转换。`steward_rsi` 为每局在 `base_url` 前启动一个记录代理（`openai_bridge.py`），并让 Harness 指向它：`toy-assembly` 轮次把 home 级 `cordis.patch.yml` 写进该局的 Harness 副本（需要 `[run].isolate_harness = true`）；benchmark 任务通过 `STEWARD_RSI_MODEL_PATCH` 指向的文件拿到同样的配置，另有 `STEWARD_RSI_BRIDGE_URL`。上游密钥只留在代理里，Harness 拿到的是占位值。`record_traces = true` 时代理写 `trace.jsonl`，每次调用一行增量记录（只存比上次多出的消息，保留思考链与工具调用）。也可独立运行：`python -m steward_rsi proxy --upstream http://127.0.0.1:8396/v1 --model local-4b --print-patch`。
-- **通用多 Benchmark 跑批与打分（`[task].backend = "benchmark"`）**：通过 `[[benchmark.jobs]]` 在多卡 GPU/NPU 上并发调度任意 benchmark（自动注入 `NPU_DEVICE` / `STEWARD_BENCH_RENDERER=native|npu_tex|tex_lit` / 隔离端口与目录），统一汇总 `eval.json` 生成 `score.json` 与 `funnel.md`，无缝衔接现有 `review` 出改进建议。
+- **通用多 Benchmark 跑批与打分（`[task].backend = "benchmark"`）**：通过 `[[benchmark.jobs]]` 在多卡 GPU/NPU 上并发调度任意 benchmark（自动注入 `NPU_DEVICE` / `STEWARD_BENCH_RENDERER=auto|native|cpu|t2|t3|t4` / 隔离端口与目录），统一汇总 `eval.json` 生成 `score.json` 与 `funnel.md`，无缝衔接现有 `review` 出改进建议。
 - **Verifier 防作弊检查 + 同种子配对 A/B 验收门禁（`gate`）**：
   ```sh
   python -m steward_rsi gate --diff-base origin/main --diff-head HEAD \
@@ -209,14 +209,79 @@ curl -s localhost:7400/wca/scene > "$EP/world_state.json"
   python -m steward_rsi export-sft steward/rsi/runs/r1 --out steward/rsi/runs/sft_r1.jsonl
   ```
   仅从官方通过且不在留出集中的回合提取多轮对话（保留 `reasoning_content` 思考文本与 `tool_calls`，按内容哈希去重），导出标准 OpenAI SFT JSONL。
-- **可选的 World-ICL 记忆**。在 RSI 配置的 `[world_icl]` 下设置 `enabled = true` 即可使用内置规则和任务经验卡。省略该节或设置 `enabled = false` 时，提示词、动作预测和评分保持原样，也不记录本轮记忆。
-  RSI 根据任务和机器人选择规则及最多两张经验卡。可通过 `playbook_path` 和 `library_path` 指定相对于配置文件的只读 JSON 文件。启用后，指定文件缺失或无效会中止运行。每轮的选择结果保存在 `wicl_guidance.json` 中。
-  `openai_compat` 代理将所选内容加入系统提示词，开启轨迹记录后还会记录提供给模型和模型实际引用的编号。未使用代理时，Universal Ego 通过 `ego_state` 提供所选内容。两种方式下，`ego_state` 都会提供近期操作记录，并可在原样重试时建议调整抓法。建议不会拦截动作或更新经验库。使用 `export-sft --strip-world-icl` 可从导出样本中移除注入的系统提示块及相应引用标记。
-- **从已评分的轮次学习**。在 `[world_icl]` 中同时设置 `enabled = true` 和 `learn = true`，`round` 完成评审后才会启动回放验证。只开启 `enabled` 时，推理使用原始只读输入，忽略学习产生的版本。可用 `round --no-rehearse` 跳过本轮学习。预演和 `round --no-review` 也会跳过学习。
-  执行 `python -m steward_rsi rehearse <round_dir>` 可对已评分的轮次重新验证。RSI 在诊断前排除 `[gate].holdout_seeds` 指定的保留集和无效回合。顾问模型根据分组后的失败统计提出并复核规则。本地程序提供备用规则并调整经验卡。加上 `--offline` 可在生成建议时跳过顾问模型，回放仍会运行已配置的控制器，可能产生模型调用和仿真费用。
-  每次尝试使用候选经验重跑最多 6 个失败的开发集回合和 6 个原本成功的对照回合。`max_rehearsal_tries`、`max_rehearsal_episodes`、`max_rehearsal_anchors` 分别限制尝试次数、失败回合数和对照回合数，默认值为 2、6、6，均须为正整数。所有入选回合的结果都须可比，全部对照回合须继续成功，且至少一个收到修订建议的失败回合转为成功。若修改了全局规则且选中了至少两个失败回合，则至少需要两个转为成功。缺少成功对照时不发布。
-  每次验证的报告保存在 `<round_dir>/wicl_rehearsal/`。规则和经验卡共用一个版本，保存在 `<output_dir>/wicl/versions/`。不同实验应使用独立输出目录。学习模式读取最新的完整版本。执行 `python -m steward_rsi restore-world-icl N` 可恢复历史版本，其中 0 表示使用配置指定的原始输入。恢复时会新建版本并保留历史记录。
+- **World-ICL 记忆**。RSI 默认使用 V0 经验卡。在 `[world_icl]` 中设置 `enabled = false` 可同时关闭经验检索、提示注入和 Ego 局内记录。默认的 `inject_only` 模式不会自动演练。若需在评审后自动演练，可设置 `mode = "full"`。省略 `mode` 时，旧配置 `learn = true` 仍会选择该模式。预演、`round --no-review` 和 `round --no-rehearse` 均会跳过自动演练。
 - **8 卡昇腾 NPU 模板与卡健康体检**：见 [`SERVING_NPU.md`](SERVING_NPU.md) 与 `profiles/npu_8card_{4b,180b_quant,api}.toml`；在 NPU 主机上运行 `check` 会自动检查 `npu-smi info`，拦截处于 `Alarm` 异常状态的卡号。
+
+## Steward 性能基线 V0
+
+自进化后保留了 [15 张经验卡](src/steward_rsi/data/world_icl_v2_unified.json)，记录可复用的操作步骤、检查方法和失败后的调整建议。例如，把物品放入抽屉时，先检查开口，再确认是否抓稳，松手后复查物品的位置。Universal Ego 在 `shadow` 模式下记录尝试并提醒重复失败，不拦截动作。每局仍由评测环境判分。
+
+### 数据集 v2.1 上的表现
+
+[v2.1 清单](../src/steward/benchmark-splits.v2.1.json)仅重新定义了 LIBERO 测试集，固定为 LIBERO-PRO 的 150 项和 LIBERO-Plus 的 200 项，每项使用初态 `init=0`。其余任务和划分沿用 v2。
+
+V0 选取下表中的五个集合，共 930 项任务，计划运行 1,789 局。其中训练 407 项、601 局，验证 102 项、458 局，测试 421 项、730 局。每项运行的局数按表执行。后续性能对比可复用此表，保持任务和每任务局数一致。待补行没有已报告的成绩，不计作零分。
+
+| 评测基准 | 数据划分 v2.1 | 任务数 | 每任务局数 | 计划局数 | 成功局数 / 总局数（成功率） |
+|---|---|---:|---:|---:|---:|
+| MetaWorld | 训练 | 36 | 2 | 72 | 待补 |
+| MetaWorld | 验证 | 9 | 5 | 45 | 16/45（35.6%） |
+| MetaWorld | 测试 | 5 | 10 | 50 | 10/50（20.0%） |
+| RoboTwin | 训练 | 32 | 2 | 64 | 待补 |
+| RoboTwin | 验证 | 8 | 5 | 40 | 22/40（55.0%） |
+| RoboTwin | 测试 | 10 | 5 | 50 | 11/50（22.0%） |
+| LIBERO 系列 | 训练 | 104 | 2 | 208 | 待补 |
+| LIBERO 系列 | 验证 | 26 | 3 | 78 | 21/78（26.92%） |
+| LIBERO 系列 | 测试 | 350 | 1 | 350 | 106/350（30.29%） |
+| RoboCasa | 训练 | 213 | 1 | 213 | 待补 |
+| RoboCasa | 验证 | 53 | 5 | 265 | 待补 |
+| RoboCasa | 测试 | 50 | 5 | 250 | 13/250（5.20%） |
+| Steward 内置 | 训练 | 22 | 2 | 44 | 待补 |
+| Steward 内置 | 验证 | 6 | 5 | 30 | 待补 |
+| Steward 内置 | 测试 | 6 | 5 | 30 | 待补 |
+| **合计** | — | **930** | — | **1,789** | — |
+
+### 复现 #96 的 18 项验证结果
+
+版本 `f574966895ca24dd1ff0c43309281e5f427a4639` 在 [#96 的 18 个验证任务](https://github.com/hengliao1972/steward/pull/96)上每个任务运行一局，成功 **11/18（61.1%）**。RoboTwin 和 LIBERO 各 4/6，RoboCasa 为 3/6。详见[逐局结果](baseline-v0.csv)。这 18 局单独报告，未计入上表。
+
+在 Linux 仓库根目录执行以下命令。准备 Python 3.11 及以上版本、Steward、已构建且有 Ego 配置的 DSH、可用的 SAM 服务和已安装的 v2 评测环境。将 `STEWARD_BENCH_ROOT` 指向评测根目录，在环境中设置 `DEEPSEEK_API_KEY`。若模板不在 `steward/var/dsh/robot-1`，用 `DSH_HOME` 指定其位置。每次运行使用新输出目录。正式运行会消耗模型和仿真资源。
+
+```sh
+export PYTHONPATH="$PWD/steward/src:$PWD/steward/rsi/src${PYTHONPATH:+:$PYTHONPATH}"
+python -m steward_rsi.baseline --bench-root "$STEWARD_BENCH_ROOT" --renderer native --out runs/v0 --dry-run
+python -m steward_rsi.baseline --bench-root "$STEWARD_BENCH_ROOT" --renderer native --out runs/v0
+```
+
+评测命令先校验任务划分和经验库的哈希值，再根据每局环境给出的指令检索经验。18 局全部取得有效判分后，命令写出 `summary.json`。评测使用原生渲染、Universal Ego 和 DeepSeek Flash。控制模型推理强度为 medium，视觉模型为 low，控制模型上下文为 1,048,576 个 Token，单次输出上限为 32,768 个 Token。每次启动等待上限为 240 秒，智能体每局有 1,800 秒。基础设施错误会中止评测。如需关闭记忆做对照，在评测命令前加 `STEWARD_WORLD_ICL=0` 并更换输出目录。
+
+对比渲染管线时，在评测命令末尾加 `--renderer native`、`--renderer t2`、`--renderer t3` 或 `--renderer t4`，每次使用新的输出目录。这四个选项使用当前检出的适配器，解释器和资源仍取自评测目录。默认 `auto` 在分配昇腾卡时优先 T4，回退 CPU 时告警。`--renderer cpu` 强制软件渲染。自进化可在 `[task]` 或单个作业中设置 `renderer = "t3"`。详见[版本沿革与实测](../npu/validation/T4-GL8.md)。加 `--benchmark robotwin`、`--benchmark libero` 或 `--benchmark robocasa` 可单独跑一组 6 局。训练入口支持 `--renderer`，不接受 `--benchmark`。预演会打印适配器模式，不启动渲染进程。实际运行 T2 至 T4 时，用 `NPU_DEVICE` 指定一张物理卡，并按 [NPU 指南](../npu/README.zh.md) 配置工作进程、CANN 和算子目录。
+
+T2 使用无光照的贴图渲染。RoboTwin 对比统一关闭阴影，Native 用原生光栅化，T3 用融合前的 PyTorch 着色与进程通信实现，T4 用融合的 Ascend C PBR。若使用浅克隆，可在完整克隆中用 `git cat-file blob 7fda47e98f670c5a66c9ac16325af780fb6c9462 > t3.py` 导出源文件，然后将 `STEWARD_T3_SOURCE` 指向该文件，适配器会校验文件摘要。对比入口之外的 `tex_lit` 仍允许自动选择着色实现。LIBERO 和 RoboCasa 的 T3 使用 NPU 上的 MuJoCo PyTorch 子进程（`LB_SIDE_PY`），实验性的 T4 对 T2 可见性结果执行融合着色。上述在线对比不加载 USD。
+
+在 Linux 上，`--renderer t4` 会在首个 MuJoCo 任务前启动工作进程。串行运行的 LIBERO 和 RoboCasa 任务在卡号、解释器、库路径和 NPU 配置一致时复用该进程。每个任务独占通信通道和输出缓冲区。控制器退出时关闭工作进程。分开执行的评测命令只共享磁盘缓存。RoboTwin 仍使用自己的渲染器。
+
+MuJoCo T4 默认采用逐顶点 Blinn–Phong 光照和 Gouraud 插值。导出器按 MuJoCo 的规则处理网格法线，细分箱体表面和平面，再由 T2 光栅化。固定世界光和相机头灯分别贡献环境光、漫反射和镜面高光。聚光灯保留方向、截止角、指数和距离衰减。着色器先将顶点颜色限制到 [0, 1]，再插值并乘贴图。设置 `STEWARD_MUJOCO_SHADING=ggx` 可复现此前的单次渲染实验。
+
+可见的透明层和首个反射平面或箱体各增加一次颜色渲染。工作进程记录 `shading`、`feature_flags` 和 `color_passes`。深度和几何 ID 始终来自前景，基准端口仅返回 RGB 和深度。Gouraud 路径近似处理一层透明和一个平面反射，立方体贴图按三角形中心选面，暂不支持多重采样。阴影渲染及其开销见 [NPU 指南](../npu/README.zh.md)。
+
+MuJoCo 2.x 环境请通过 `LB_SIDE_PY` 将 XML 传给 MuJoCo 3.x 解释器。直接导出场景包需要 MuJoCo 3.x。用 `STEWARD_NPU_TEX_PYTHON` 指定昇腾工作进程的解释器。请同步重新构建 `SapienBatchPbrShade`（标志位 32 对应扩展灯光参数，64 对应贴图调制，128 对应 Gouraud）。工作进程无法确认按指定模式执行融合算子时，T4 会报错。
+
+只测渲染时，四种模式各运行一次 `steward/npu/benchmarks/robotwin_bench.py`，保持任务、种子和相机一致，设置 `--warmup 5 --steps 30 --action-steps 0 --save-snapshot reports/MODE --out reports/MODE/result.json`，另指定 `--robotwin-root`、`--renderer` 和单个 `--tasks` 值。将 `MODE` 换成对应的小写模式名。执行 `python steward/npu/benchmarks/compare_renderers.py reports` 校验配对的物理状态，汇总首尾帧各视角的 RGB 和深度误差。观测耗时包括渲染更新和相机读回。任务成功率需另跑验证集。
+
+单臂将物体放到支撑面后，即使仿真时间没有推进，Universal Ego 也会根据动作结束后这次相机观测确认物体的位置。`verified=true` 表示放置已确认。若 `requires_reobserve=true`，请重新观察场景再判断是否放好。`position_source` 标明 `placed_pos` 是观测值还是估计值。
+
+### 在训练集上继续自进化
+
+[示例配置](v0-train.toml)选取两个 LIBERO 客厅训练任务，每个任务运行两个初始状态。训练和验证都按评测任务表中的房间选择相机安装位置。按机器调整设备和后端，依次运行、评分和演练。演练会复测失败局与已通过的对照局，通过验收后将新经验写入 `steward/rsi/runs/v0-train/wicl/`。内置卡片和模型权重保持不变。这组命令从 V0 继续演练。生成这 15 张卡的完整历史训练记录尚未提供。
+
+```sh
+cfg=steward/rsi/v0-train.toml
+run=steward/rsi/runs/v0-train/train
+python -m steward_rsi --config "$cfg" run --name train
+python -m steward_rsi --config "$cfg" score "$run"
+python -m steward_rsi --config "$cfg" rehearse "$run"
+```
 
 ## 运行单次基准评测
 

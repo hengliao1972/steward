@@ -5,9 +5,10 @@ RGB frames and sends one compact OpenAI-compatible ``/chat/completions`` vision 
 to disambiguate generic or mismatched SAM 3 labels before ``dsh`` reads ``/ego/summary``,
 ``/ego/observe``, or ``/ego/query``.
 
-Configured strictly via environment variables (``STEWARD_VLM_BASE_URL``, optional
-``STEWARD_VLM_API_KEY`` and ``STEWARD_VLM_MODEL``). Disabled (graceful no-op) when
-``STEWARD_VLM_BASE_URL`` is unset.
+Configured via environment variables. The grounder is disabled when
+``STEWARD_VLM_BASE_URL`` is unset. ``STEWARD_VLM_REASONING_EFFORT`` accepts
+``none`` or ``low`` (default). ``STEWARD_VLM_IMAGE_DETAIL`` accepts ``low``
+or ``high`` (default). Fallback requests always use low image detail.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import base64
 import collections
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -89,9 +91,12 @@ class VlmConfig:
     api_key: str = "EMPTY"
     model: str = "deepseek-flash"
     timeout_s: float = 12.0
+    budget_s: float = 0.0
     max_tokens: int = 8192
     reasoning_effort: str = "low"
     image_detail: str = "high"
+    rescan_reasoning_effort: str = "low"
+    stream: bool = False
 
     @classmethod
     def from_env(cls) -> "VlmConfig":
@@ -104,17 +109,32 @@ class VlmConfig:
             timeout_s = max(2.0, float(raw_timeout)) if raw_timeout else 12.0
         except ValueError:
             timeout_s = 12.0
+        raw_budget = os.environ.get("STEWARD_VLM_BUDGET_S", "").strip()
+        try:
+            budget_s = max(2.0, float(raw_budget)) if raw_budget else 0.0
+        except ValueError:
+            budget_s = 0.0
         raw_max_tok = os.environ.get("STEWARD_VLM_MAX_TOKENS", "").strip()
         try:
             max_tokens = max(256, int(raw_max_tok)) if raw_max_tok else 8192
         except ValueError:
             max_tokens = 8192
+        reasoning_effort = os.environ.get("STEWARD_VLM_REASONING_EFFORT", "low").strip().lower()
+        rescan_effort = os.environ.get("STEWARD_VLM_RESCAN_REASONING_EFFORT", "low").strip().lower()
+        image_detail = os.environ.get("STEWARD_VLM_IMAGE_DETAIL", "high").strip().lower()
+        raw_stream = os.environ.get("STEWARD_VLM_STREAM", "").strip().lower()
+        stream = raw_stream in ("1", "true", "yes", "on")
         return cls(
             base_url=base_url,
             api_key=api_key,
             model=model,
             timeout_s=timeout_s,
+            budget_s=budget_s,
             max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort if reasoning_effort in ("none", "low") else "low",
+            image_detail=image_detail if image_detail in ("low", "high") else "high",
+            rescan_reasoning_effort=rescan_effort if rescan_effort in ("none", "low", "medium") else "low",
+            stream=stream,
         )
 
     @property
@@ -245,6 +265,7 @@ class VlmGroundResult:
     error: str | None = None
     prompt_tokens: int = 0
     attempts: int = 1
+    deferred: bool = False
 
 
 def _load_font(size: int) -> ImageFont.ImageFont:
@@ -354,12 +375,21 @@ def should_trigger_vlm(
 
     if len(objects) >= 2:
         return True
-    cats = [str(o.get("category") or "").strip().lower() for o in objects]
-    counts = collections.Counter(cats)
-    if any(c in GENERIC_AMBIGUOUS_CATEGORIES and n >= 2 for c, n in counts.items()):
+    has_req_prompts = any(str(p).strip() for p in (requested_prompts or ()))
+    if not has_req_prompts:
+        # Sparse unprompted scene with a lone unverified detection: run VLM for grounding & discovery.
         return True
-    if any(n >= 2 for n in counts.values() if n > 1):
+    lone = objects[0]
+    lone_cat = str(lone.get("category") or "").strip().lower()
+    if lone_cat in ("", "object", "unknown", "item", "thing"):
         return True
+    raw_sz = lone.get("sizeM") if lone.get("sizeM") is not None else lone.get("size")
+    if isinstance(raw_sz, (list, tuple, np.ndarray)) and len(raw_sz) >= 3:
+        try:
+            if max(float(raw_sz[0]), float(raw_sz[1]), float(raw_sz[2])) < 0.025:
+                return True
+        except (TypeError, ValueError):
+            pass
     return False
 
 
@@ -820,17 +850,122 @@ def _is_timeout_exc(exc: Exception) -> bool:
     return "timed out" in str(exc).lower() or "timeout" in type(exc).__name__.lower()
 
 
+class _DeadlineFp:
+    """Wrap an HTTPResponse.fp buffered stream so every underlying read1() enforces an absolute deadline."""
+
+    def __init__(self, orig_fp: Any, deadline: float, tighten_fn: Any) -> None:
+        self._fp = orig_fp
+        self._deadline = float(deadline)
+        self._tighten = tighten_fn
+        self._buf = bytearray()
+
+    def _fill(self, n: int = 4096) -> bytes:
+        rem = self._deadline - time.monotonic()
+        if rem <= 0.0:
+            raise TimeoutError("VLM response read exceeded request deadline")
+        self._tighten(rem)
+        chunk = self._fp.read1(max(1, int(n)))
+        if time.monotonic() > self._deadline:
+            raise TimeoutError("VLM response read exceeded request deadline")
+        return chunk
+
+    def read1(self, n: int = -1) -> bytes:
+        if self._buf:
+            if n is None or n < 0 or n >= len(self._buf):
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+            out = bytes(self._buf[:n])
+            del self._buf[:n]
+            return out
+        want = 4096 if (n is None or n < 0) else min(int(n), 4096)
+        return self._fill(want)
+
+    def read(self, n: int = -1) -> bytes:
+        out = bytearray()
+        if n is None or n < 0:
+            if self._buf:
+                out.extend(self._buf)
+                self._buf.clear()
+            while True:
+                chunk = self._fill(4096)
+                if not chunk:
+                    break
+                out.extend(chunk)
+            return bytes(out)
+        remaining = int(n)
+        if remaining <= 0:
+            return b""
+        if self._buf:
+            take = min(remaining, len(self._buf))
+            out.extend(self._buf[:take])
+            del self._buf[:take]
+            remaining -= take
+        while remaining > 0:
+            chunk = self._fill(min(remaining, 4096))
+            if not chunk:
+                break
+            out.extend(chunk)
+            remaining -= len(chunk)
+        return bytes(out)
+
+    def readinto(self, b: Any) -> int:
+        data = self.read1(len(b))
+        n = len(data)
+        b[:n] = data
+        return n
+
+    def peek(self, size: int = 0) -> bytes:
+        if self._buf:
+            return bytes(self._buf)
+        chunk = self._fill(max(1, int(size)) if size and size > 0 else 4096)
+        if chunk:
+            self._buf.extend(chunk)
+        return bytes(self._buf)
+
+    def readline(self, limit: int = -1) -> bytes:
+        max_len = None if (limit is None or limit < 0) else int(limit)
+        while True:
+            search_end = len(self._buf) if max_len is None else min(len(self._buf), max_len)
+            nl = self._buf.find(b"\n", 0, search_end)
+            if nl >= 0:
+                out = bytes(self._buf[: nl + 1])
+                del self._buf[: nl + 1]
+                return out
+            if max_len is not None and len(self._buf) >= max_len:
+                out = bytes(self._buf[:max_len])
+                del self._buf[:max_len]
+                return out
+            chunk = self._fill(4096)
+            if not chunk:
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+            self._buf.extend(chunk)
+
+    def flush(self) -> None:
+        if hasattr(self._fp, "flush"):
+            self._fp.flush()
+
+    def close(self) -> None:
+        if hasattr(self._fp, "close"):
+            self._fp.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._fp, name)
+
+
 class VlmGrounder:
     """Thread-safe Set-of-Mark VLM grounder with deterministic scene+prompt+box caching."""
 
     def __init__(self, transport: Any = None):
         self._lock = threading.Lock()
         self._cache: dict[
-            tuple[str, str, str, tuple[str, ...], tuple[tuple[int, int, int, int], ...]],
+            tuple[str, str, tuple[str, ...], tuple[tuple[int, int, int, int], ...]],
             VlmGroundResult,
         ] = {}
         self._frame_cache: dict[
-            tuple[str, str, str, tuple[tuple[int, int, int, int], ...]],
+            tuple[str, str, tuple[tuple[int, int, int, int], ...]],
             tuple[set[str], VlmGroundResult],
         ] = {}
         self._transport = transport
@@ -840,26 +975,102 @@ class VlmGrounder:
             self._cache.clear()
             self._frame_cache.clear()
 
+    @staticmethod
+    def _tighten_resp_socket_timeout(resp: Any, rem: float) -> None:
+        """Tighten underlying socket timeout on an HTTPResponse before reading body chunks."""
+        timeout = max(0.001, float(rem))
+        for attr_chain in (
+            ("fp", "raw", "_sock"),
+            ("fp", "raw"),
+            ("raw", "_fp", "fp", "raw", "_sock"),
+            ("raw", "_fp", "fp", "raw"),
+            ("fp", "_sock"),
+            ("fp",),
+            ("_sock",),
+        ):
+            cur = resp
+            for attr in attr_chain:
+                cur = getattr(cur, attr, None)
+                if cur is None:
+                    break
+            if cur is not None and callable(getattr(cur, "settimeout", None)):
+                try:
+                    cur.settimeout(timeout)
+                except OSError:
+                    pass
+                return
+        if callable(getattr(resp, "settimeout", None)):
+            try:
+                resp.settimeout(timeout)
+            except OSError:
+                pass
+
     def _default_post(self, url: str, headers: dict[str, str], body: bytes, timeout_s: float) -> bytes:
-        deadline = time.monotonic() + max(1.0, float(timeout_s))
+        req_budget = max(0.05, float(timeout_s))
+        deadline = time.monotonic() + req_budget
         last_exc: Exception | None = None
         for attempt in range(4):
             rem = deadline - time.monotonic()
+            if rem <= 0.05:
+                if last_exc is None:
+                    last_exc = TimeoutError("VLM request deadline exceeded")
+                break
             if rem <= 0.5 and attempt > 0:
                 break
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+            retry_after: float | None = None
             try:
-                with urllib.request.urlopen(req, timeout=max(1.0, min(float(timeout_s), rem))) as resp:
-                    return resp.read()
+                sock_timeout = max(0.05, min(req_budget, rem))
+                with urllib.request.urlopen(req, timeout=sock_timeout) as resp:
+                    orig_fp = getattr(resp, "fp", None)
+                    if orig_fp is not None and callable(getattr(orig_fp, "read1", None)):
+                        resp.fp = _DeadlineFp(
+                            orig_fp,
+                            deadline,
+                            lambda rem_s, _r=resp: self._tighten_resp_socket_timeout(_r, rem_s),
+                        )
+                    ctype = str(resp.headers.get("Content-Type") or "").lower()
+                    if "text/event-stream" in ctype:
+                        chunks: list[bytes] = []
+                        while True:
+                            rem_read = deadline - time.monotonic()
+                            if rem_read <= 0.0:
+                                raise TimeoutError("VLM request deadline exceeded before SSE read")
+                            self._tighten_resp_socket_timeout(resp, rem_read)
+                            line = resp.readline()
+                            if time.monotonic() > deadline:
+                                raise TimeoutError("SSE stream exceeded VLM request deadline")
+                            if not line:
+                                break
+                            chunks.append(line)
+                            if line.strip() == b"data: [DONE]":
+                                break
+                        return b"".join(chunks)
+                    rem_read = deadline - time.monotonic()
+                    if rem_read <= 0.0:
+                        raise TimeoutError("VLM request deadline exceeded before response read")
+                    self._tighten_resp_socket_timeout(resp, rem_read)
+                    payload = resp.read()
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("VLM response body read exceeded request deadline")
+                    return payload
             except urllib.error.HTTPError as exc:
                 last_exc = exc
                 if exc.code not in (429, 500, 502, 503, 504) or attempt >= 3:
                     raise
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                raw_ra = exc.headers.get("Retry-After") if exc.headers else None
+                if raw_ra:
+                    try:
+                        retry_after = max(0.2, min(8.0, float(raw_ra)))
+                    except ValueError:
+                        retry_after = None
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
                 last_exc = exc
                 if attempt >= 3:
                     raise
-            delay = min(4.0, (0.8 * (2 ** attempt)) + random.uniform(0.0, 0.4))
+            delay = retry_after if retry_after is not None else min(
+                4.0, (0.8 * (2 ** attempt)) + random.uniform(0.0, 0.4)
+            )
             if time.monotonic() + delay + 0.5 >= deadline:
                 break
             time.sleep(delay)
@@ -879,6 +1090,7 @@ class VlmGrounder:
         primary_rot_deg: int = 0,
         crop_rot_by_id: dict[str, int] | None = None,
         timeout_s: float | None = None,
+        deadline: float | None = None,
         max_boxes: int = DEFAULT_MAX_BOXES,
         max_crops: int = DEFAULT_MAX_CROPS,
     ) -> VlmGroundResult:
@@ -959,6 +1171,7 @@ class VlmGrounder:
                 req_max_crops: int,
                 req_timeout_s: float,
                 *,
+                abs_deadline: float,
                 compact_dim: int = 512,
                 is_fallback: bool = False,
             ) -> tuple[dict[str, VlmBoxAnnotation], tuple[str, ...], int, int, Exception | None]:
@@ -1019,7 +1232,7 @@ class VlmGrounder:
                 else:
                     combined_panel = primary_panel
 
-                effective_detail = "low" if is_fallback else conf.image_detail
+                effective_detail = conf.image_detail
                 image_contents: list[dict[str, Any]] = [
                     {
                         "type": "image_url",
@@ -1080,15 +1293,27 @@ class VlmGrounder:
                     )
                 )
                 if is_fallback:
+                    fb_miss = (
+                        "list any unboxed requested item, marker, or visible manipulable object/actuator (color+shape) in \"_missing_prompts\". "
+                        if len(box_lines) <= 4
+                        else "list any unboxed requested item/marker (color+shape) in \"_missing_prompts\". "
+                    )
                     user_text = (
                         img_intro
                         + f"Requested prompts: {prompt_line}\n"
                         + "Boxes (size_m=[dx,dy,dz] m):\n"
                         + "\n".join(box_lines)
-                        + "\nBe brief (<=40 words thought). Report each object's true name & real color (never the box outline color); list any unboxed requested item/marker (color+shape) in \"_missing_prompts\". "
-                        "Return ONLY compact JSON, e.g. {\"boxes\":{\"1\":{\"label\":\"mug\",\"color\":\"white\",\"note\":\"ceramic mug\"}},\"_missing_prompts\":[]}."
+                        + "\nBe brief (<=40 words thought). Report each object's true name & real color (never the box outline color); "
+                        + fb_miss
+                        + "Return ONLY compact JSON, e.g. {\"boxes\":{\"1\":{\"label\":\"mug\",\"color\":\"white\",\"note\":\"ceramic mug\"}},\"_missing_prompts\":[]}."
                     )
                 else:
+                    rule4_text = (
+                        "4) If any requested object, colored target/goal marker, or other visible unboxed manipulable object/actuator on the workspace is OUTSIDE all boxes, "
+                        "list up to 4 concise color+shape descriptions (e.g. 'red target circle', 'black dial', 'green peg', 'small handle') in \"_missing_prompts\".\n"
+                        if len(box_lines) <= 4
+                        else "4) If any requested object or colored target/goal marker is visible OUTSIDE all boxes, list concise color+shape (e.g. 'red target circle', 'green sphere') in \"_missing_prompts\".\n"
+                    )
                     user_text = (
                         img_intro
                         + f"Requested prompts: {prompt_line}\n"
@@ -1101,8 +1326,8 @@ class VlmGrounder:
                         "under-counter pull (dz<=0.32, z<1.10)->'drawer', upper/tall (dz>=0.38 or z>=1.20)->'cabinet door'/'upper cabinet', open shelf->'cabinet shelf', tall fridge panel->'open fridge door'/'closed fridge door', "
                         "woven container (xy>=0.13, dz>=0.09)->'basket'; near_robot_base->'robot base'/'robot gripper'. Do not infer open/closed state from size alone.\n"
                         "3) Match exact Requested prompt ONLY when 1 box clearly matches visually & geometrically (never repeat one brand; for 'left ...'/'right ...' peers use extreme img_xy[0]; for unmatched abstract goal/target/marker assign it to an isolated colored sphere/circle/disc/ring/pad). Keep 'note' consistent with 'size_rank'.\n"
-                        "4) If any requested object or colored target/goal marker is visible OUTSIDE all boxes, list concise color+shape (e.g. 'red target circle', 'green sphere') in \"_missing_prompts\".\n"
-                        "Return ONLY compact JSON: {\"boxes\":{\"1\":{\"label\":\"<noun>\",\"color\":\"<true color>\",\"note\":\"<2-3 word cue>\"}},\"_missing_prompts\":[]}."
+                        + rule4_text
+                        + "Return ONLY compact JSON: {\"boxes\":{\"1\":{\"label\":\"<noun>\",\"color\":\"<true color>\",\"note\":\"<2-3 word cue>\"}},\"_missing_prompts\":[]}."
                     )
                 payload: dict[str, Any] = {
                     "model": conf.model,
@@ -1118,14 +1343,14 @@ class VlmGrounder:
                     ],
                     "temperature": 0.0,
                     "max_tokens": min(conf.max_tokens, 1024) if is_fallback else conf.max_tokens,
-                    "stream": False,
+                    "stream": bool(conf.stream),
                     "reasoning_effort": effort,
                 }
                 raw_req = json.dumps(payload).encode("utf-8")
                 sys_text = str(payload["messages"][0]["content"])
                 est_tok = len(sys_text + " " + user_text) / 4.2
                 lowres_max_tok = max(140.0, est_tok + 160.0)
-                deadline = time.monotonic() + req_timeout_s
+                attempt_deadline = min(time.monotonic() + req_timeout_s, abs_deadline)
                 best_annotations: dict[str, VlmBoxAnnotation] = {}
                 best_missing: tuple[str, ...] = ()
                 best_ptok = 0
@@ -1133,14 +1358,33 @@ class VlmGrounder:
                 last_exc: Exception | None = None
                 max_vlm_tries = 10
                 for vlm_try in range(1, max_vlm_tries + 1):
-                    rem = deadline - time.monotonic()
+                    rem = attempt_deadline - time.monotonic()
+                    if rem <= 0.05:
+                        if last_exc is None and not best_annotations and not best_missing:
+                            last_exc = TimeoutError("VLM caller deadline exceeded")
+                        break
                     if vlm_try > 1 and (rem <= 1.0 or (rem <= 2.5 and (best_annotations or best_missing))):
                         break
-                    try_timeout = (min(req_timeout_s, max(2.0, rem)) if self._transport is None else req_timeout_s)
+                    if self._transport is not None and deadline is None and vlm_try == 1 and not is_fallback:
+                        try_timeout = req_timeout_s
+                    else:
+                        try_timeout = min(req_timeout_s, rem)
                     try:
                         raw_resp = sender(conf.completions_url, headers, raw_req, try_timeout)
-                    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, KeyError) as exc:
+                    except (
+                        urllib.error.URLError,
+                        urllib.error.HTTPError,
+                        http.client.HTTPException,
+                        TimeoutError,
+                        OSError,
+                        ValueError,
+                        KeyError,
+                    ) as exc:
                         last_exc = exc
+                        best_tries = max(best_tries, vlm_try)
+                        break
+                    if time.monotonic() > abs_deadline:
+                        last_exc = TimeoutError("VLM caller deadline exceeded during response read")
                         best_tries = max(best_tries, vlm_try)
                         break
                     text, ptok = _parse_chat_completion_response(raw_resp)
@@ -1159,24 +1403,38 @@ class VlmGrounder:
                         break
                 return best_annotations, best_missing, best_ptok, best_tries, last_exc
 
-            eff_timeout_s = max(2.0, float(timeout_s)) if timeout_s is not None else max(2.0, float(conf.timeout_s))
-            call_deadline = time.monotonic() + eff_timeout_s
-            # Reserve fallback budget on live HTTP so an overview-only retry actually runs if primary times out.
-            if self._transport is None and eff_timeout_s >= 12.0:
-                reserve_fb = min(12.0 if eff_timeout_s >= 24.0 else FALLBACK_TIMEOUT_S, eff_timeout_s * 0.35)
-                primary_timeout_s = max(8.0, eff_timeout_s - reserve_fb)
+            eff_timeout_s = max(0.05, float(timeout_s)) if timeout_s is not None else max(0.05, float(conf.timeout_s))
+            if timeout_s is not None:
+                # Never expand an explicit caller timeout up to a larger configured budget_s.
+                eff_budget_s = min(eff_timeout_s, float(conf.budget_s)) if float(conf.budget_s) > 0.0 else eff_timeout_s
             else:
-                primary_timeout_s = eff_timeout_s
+                eff_budget_s = float(conf.budget_s) if float(conf.budget_s) > 0.0 else eff_timeout_s
+            now_t = time.monotonic()
+            call_deadline = now_t + eff_budget_s
+            if deadline is not None:
+                call_deadline = min(call_deadline, float(deadline))
+            rem_total_s = max(0.0, call_deadline - now_t)
+            if rem_total_s <= 0.05:
+                return VlmGroundResult(annotations={}, error="TimeoutError: VLM caller deadline exceeded", attempts=0)
+            # Reserve fallback budget on live HTTP only when total budget is large enough
+            # not to starve the primary VLM call below typical live TTFT (~12-18s).
+            if self._transport is None and rem_total_s >= 26.0:
+                reserve_fb = min(12.0, rem_total_s - 18.0)
+                primary_timeout_s = min(eff_timeout_s, rem_total_s - reserve_fb)
+            else:
+                primary_timeout_s = min(eff_timeout_s, rem_total_s)
             best_annotations, best_missing, best_ptok, best_tries, last_exc = _send_ground_once(
                 boxes,
                 secondary_views,
                 eff_max_crops,
                 primary_timeout_s,
+                abs_deadline=call_deadline,
             )
 
             # Fast overview-only fallback retry on timeout: <=5 boxes, 0 zoom crops, no closeup panel, detail=low
             rem_after_primary = call_deadline - time.monotonic()
-            can_fallback = (self._transport is not None) or (rem_after_primary >= 2.5)
+            min_fb_rem = 0.15 if self._transport is not None else 2.5
+            can_fallback = rem_after_primary >= min_fb_rem
             has_heavier_primary = (len(boxes) > FALLBACK_MAX_BOXES or eff_max_crops > 0 or bool(secondary_views))
             if (
                 not best_annotations
@@ -1187,16 +1445,13 @@ class VlmGrounder:
                 and (has_heavier_primary or self._transport is None)
             ):
                 fb_boxes = list(boxes[:FALLBACK_MAX_BOXES])
-                fb_timeout_s = (
-                    min(FALLBACK_TIMEOUT_S, eff_timeout_s)
-                    if self._transport is not None
-                    else min(14.0, eff_timeout_s, max(6.0, rem_after_primary))
-                )
+                fb_timeout_s = min(FALLBACK_TIMEOUT_S, eff_budget_s, rem_after_primary)
                 fb_anns, fb_missing, fb_ptok, fb_tries, fb_exc = _send_ground_once(
                     fb_boxes,
                     None,
                     0,
                     fb_timeout_s,
+                    abs_deadline=call_deadline,
                     compact_dim=384 if self._transport is None else 512,
                     is_fallback=(self._transport is None),
                 )
@@ -1216,6 +1471,14 @@ class VlmGrounder:
                     annotations={},
                     error=f"{type(last_exc).__name__}: {last_exc}",
                     attempts=max(1, best_tries),
+                    deferred=True,
+                )
+            if time.monotonic() > call_deadline:
+                return VlmGroundResult(
+                    annotations={},
+                    error="TimeoutError: VLM caller deadline exceeded",
+                    attempts=max(1, best_tries),
+                    deferred=True,
                 )
             result = VlmGroundResult(
                 annotations=best_annotations,
@@ -1235,5 +1498,13 @@ class VlmGrounder:
                     merged_prompts = (set(prev_f[0]) if prev_f is not None else set()) | set(sorted_prompts)
                     self._frame_cache[frame_key] = (merged_prompts, result)
             return result
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, KeyError) as exc:
+        except (
+            urllib.error.URLError,
+            urllib.error.HTTPError,
+            http.client.HTTPException,
+            TimeoutError,
+            OSError,
+            ValueError,
+            KeyError,
+        ) as exc:
             return VlmGroundResult(annotations={}, error=f"{type(exc).__name__}: {exc}")

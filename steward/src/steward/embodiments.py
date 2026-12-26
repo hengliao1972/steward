@@ -155,6 +155,10 @@ def with_body(scenario: dict, embodiment_id: str) -> dict:
             return copy.deepcopy(scenario)
         raise ValueError("PandaOmron requires its installed RoboCasa365 kitchen")
     out = copy.deepcopy(scenario)
+    # A replacement body can lack the named joints or the rest posture used by the scorer.
+    required = (out.get("goal") or {}).get("requiredBody")
+    if required and required != embodiment_id:
+        del out["goal"]
     robots = set(out["robots"])
     entities = out["sceneState"]["entities"]
     for i, ent in enumerate(entities):

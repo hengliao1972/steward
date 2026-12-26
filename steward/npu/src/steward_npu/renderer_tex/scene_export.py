@@ -74,11 +74,23 @@ STATIC_FIELDS = ("geom_type", "geom_bodyid", "geom_dataid", "site_type", "site_b
                  "tex_adr", "tex_data", "body_parentid", "body_jntadr", "body_jntnum", "jnt_type")
 
 
-def dynamic_signature(model, option) -> str:
+def dynamic_signature(model, option, *, lighting=True) -> str:
     digest = hashlib.sha1()
     _hash_arrays(digest, model, DYNAMIC_FIELDS)
+    if lighting:
+        _hash_arrays(digest, model, ("light_active", "light_type", "light_directional", "light_bodyid",
+                                     "light_mode", "light_pos", "light_dir", "light_diffuse", "light_ambient",
+                                     "light_cutoff", "light_exponent", "light_attenuation", "light_castshadow"))
+        if np.any(model.light_bodyid):
+            _hash_arrays(digest, model, ("body_pos", "body_quat", "body_mocapid", "body_weldid"))
+        if np.any(model.light_castshadow):
+            _hash_arrays(digest, model.vis.map, ("znear",))
+        _hash_arrays(digest, model.vis.headlight, ("active", "ambient", "diffuse", "specular"))
+        _hash_arrays(digest, model, ("light_specular", "mat_reflectance", "mat_shininess", "mat_specular", "mat_emission"))
+        _hash_arrays(digest, model.vis.quality, ("numquads", "shadowsize", "numslices", "numstacks"))
+        _hash_arrays(digest, model.vis.map, ("zfar", "shadowclip", "shadowscale"))
+        _hash_arrays(digest, model.stat, ("extent",))
     digest.update(repr(_option_groups(option)).encode())
-    # znear is not part of the key: each view passes its own near plane (clip_planes changes it per sensor)
     return digest.hexdigest()
 
 
@@ -98,6 +110,7 @@ class SceneExport:
     triangles: int
     export_s: float
     from_cache: bool
+    depth_sites: tuple[int, ...] = ()
 
     @property
     def pack(self) -> Path:
@@ -108,10 +121,13 @@ class SceneExport:
         return self.directory / "texpack.npz"
 
 
-def export_model(model, option, cache_root=None, *, static_key=None) -> SceneExport:
+def export_model(model, option, cache_root=None, *, static_key=None, gouraud=False, deferred=False, gl8=False) -> SceneExport:
     """Export ``model`` as seen with ``option``; reuse an existing cache entry with the same key."""
     mjx_dump, mujoco_export, exporter_hash = _load_exporter()
-    key = hashlib.sha256("|".join((FORMAT_VERSION, mujoco.__version__, exporter_hash,
+    if gl8 and not gouraud:
+        raise ValueError("GL8 export requires Gouraud shading")
+    variant = "gl12-gl8" if gl8 else "gl12" if gouraud else "ggx" if deferred else "base"
+    key = hashlib.sha256("|".join((FORMAT_VERSION, variant, mujoco.__version__, exporter_hash,
                                    static_key or static_signature(model),
                                    dynamic_signature(model, option))).encode()).hexdigest()[:24]
     root = Path(cache_root or paths.cache_dir())
@@ -121,25 +137,37 @@ def export_model(model, option, cache_root=None, *, static_key=None) -> SceneExp
         if meta_path.is_file():
             meta = json.loads(meta_path.read_text())
             return SceneExport(key, directory, np.load(directory / "ent_bodies.npy"), meta["near"],
-                               meta["triangles"], 0.0, True)
+                               meta["triangles"], 0.0, True, tuple(meta.get("depth_sites", ())))
         started = time.perf_counter()
         work = copy.deepcopy(model)  # hide_invisible edits geom groups; keep the live model untouched
         vopt = mujoco.MjvOption()
         vopt.geomgroup[:] = option.geomgroup
         vopt.sitegroup[:] = option.sitegroup
         mjx_dump.hide_invisible(work, vopt)
-        pack, info, aux = mjx_dump.build_pack(work, vopt)
-        texpack, _ = mujoco_export.build_texpack(work, vopt, pack)
+        options = {"deferred": True} if gouraud or deferred else {}
+        if gouraud:
+            options["cylinder_slices"] = int(model.vis.quality.numslices)
+        pack, info, aux = mjx_dump.build_pack(work, vopt, **options)
+        texpack, _ = mujoco_export.build_texpack(work, vopt, pack, **options)
+        sites, site_pack = (), None
+        if gouraud:
+            from .mujoco_gl import prepare_display_lists
+            from .mujoco_sites import depth_site_pack
+
+            sites, site_pack = depth_site_pack(model, option, mjx_dump, pack["near"], gl8=gl8)
+            prepare_display_lists(work, pack, texpack)
         tmp = root / f".tmp_{key}_{os.getpid()}_{threading.get_ident()}"
         tmp.mkdir(parents=True, exist_ok=True)
         np.savez(tmp / "pack.npz", **pack)
         np.savez(tmp / "texpack.npz", **texpack)
+        if sites:
+            np.savez(tmp / "depth_sites.npz", **site_pack)
         np.save(tmp / "ent_bodies.npy", np.asarray(aux["ent_bodies"], np.int64))
         elapsed = time.perf_counter() - started
         (tmp / "meta.json").write_text(json.dumps({
             "format": FORMAT_VERSION, "mujoco": mujoco.__version__, "exporter_sha256_16": exporter_hash,
             "near": float(pack["near"]), "triangles": int(len(pack["F"])), "entities": int(info["entities"]),
-            "skipped": info["skipped"], "export_s": elapsed}, indent=1))
+            "skipped": info["skipped"], "depth_sites": sites, "export_s": elapsed}, indent=1))
         try:
             os.replace(tmp, directory)
         except OSError:  # another process published the same key first
@@ -147,7 +175,7 @@ def export_model(model, option, cache_root=None, *, static_key=None) -> SceneExp
 
             shutil.rmtree(tmp, ignore_errors=True)
         return SceneExport(key, directory, np.asarray(aux["ent_bodies"], np.int64), float(pack["near"]),
-                           int(len(pack["F"])), elapsed, False)
+                           int(len(pack["F"])), elapsed, False, sites)
 
 
 def entity_poses(data, ent_bodies) -> np.ndarray:

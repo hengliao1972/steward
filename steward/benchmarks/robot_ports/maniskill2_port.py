@@ -163,6 +163,8 @@ class EvalSink:
 def _parse_renderer_spec(raw: str | None = None) -> tuple[str, str]:
     """Return ``(canonical_mode, raw_spec)``. Lazily uses ``renderer_factory`` if present."""
     spec = (raw if raw is not None else os.environ.get("STEWARD_BENCH_RENDERER", "native")).strip() or "native"
+    if spec.lower() == "t4":
+        raise SystemExit("ManiSkill2 does not support T4. Select native, npu_tex, tex_lit or a plugin.")
     try:
         from renderer_factory import parse_renderer  # type: ignore[import-not-found]
         parsed = parse_renderer(spec)
@@ -1157,4 +1159,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from renderer_factory import configure_port
+
+    configure_port("maniskill2")
     main()

@@ -66,3 +66,14 @@ export STEWARD_ASSEMBLY_PROFILE=off STEWARD_RUNTIME_PLUGINS=1
 cd experiments/agentic
 python -B -m unittest universal.test_universal_objects lite.test_lite_motion lite.test_lite_integration
 ```
+
+## Optional visual localization
+
+Set `STEWARD_POINT_SAM_PORT` on the robot worker after starting the
+[local point segmentation service](../../npu/POINT_SAM.md). When the robot
+advertises `pointSegmentation`, DSH adds `ego_locate(target, camera?)`.
+The service checks a target against RGB and a segmented region. The robot
+uses the same camera packet for depth. Treat mixed or relative matches as
+hypotheses and verify them with RGB-D. An abstention supplies no point.
+Localization does not move the robot, edit tracks or replace the SAM and
+callback checks required for scoring.

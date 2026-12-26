@@ -34,24 +34,24 @@ def test_console_switches_world_appearance_without_reloading_the_episode(tmp_pat
 
         url = host.wca.url
         state = call("GET", f"{url}/console/state")
-        assert state["worldAppearance"] == "flat"
+        assert state["worldAppearance"] == "textured"
         call("POST", f"{url}/console/view", {"camera": state["view"], "width": 320, "height": 240, "fps": 10})
-        flat = _frame(url, "flat")
+        textured = _frame(url, "textured")
         appearance_url = f"{url}/console/world-appearance"
         with pytest.raises(HttpError, match="appearance must be flat or textured"):
             call("POST", appearance_url, {"appearance": "unknown"})
 
-        assert call("POST", appearance_url, {"appearance": "textured"}) == {"appearance": "textured"}
-        textured = _frame(url, "textured")
-        assert call("GET", f"{url}/console/state")["worldAppearance"] == "textured"
+        assert call("POST", appearance_url, {"appearance": "flat"}) == {"appearance": "flat"}
+        flat = _frame(url, "flat")
+        assert call("GET", f"{url}/console/state")["worldAppearance"] == "flat"
         assert np.count_nonzero(np.ptp(np.asarray(textured), axis=2) > 20) > 1000
         assert textured.tobytes() != flat.tobytes()
         assert host.sim is sim
-        assert sim.appearance == "flat"
+        assert sim.appearance == "textured"
         assert (sim.episode, sim.step_count, sim.time) == ticket
         assert policy_state(sim.data) == before
 
-        call("POST", appearance_url, {"appearance": "flat"})
-        assert _frame(url, "flat").tobytes() == flat.tobytes()
+        call("POST", appearance_url, {"appearance": "textured"})
+        assert _frame(url, "textured").tobytes() == textured.tobytes()
     finally:
         host.stop()

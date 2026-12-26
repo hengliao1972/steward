@@ -20,6 +20,10 @@ from steward.diagnosis import classify_failure
 from steward.ego.classify import SHAPES, UNKNOWN, prototype
 
 
+# Stock failure causes too generic to carry a remedy; a World-ICL physical diagnosis may replace them.
+GENERIC_PHYSICAL_CAUSES = frozenset({"unknown", "grasp-miss", "out-of-reach"})
+
+
 @dataclass
 class ReflectionConfig:
     candidate_limit: int = 6  # candidates returned when the caller gives no limit
@@ -268,7 +272,10 @@ def mentioned(arguments: dict | None, message: str) -> list[str]:
 
 
 def reflect(objects: list[dict], evidence: dict[str, Evidence], prompt_words: dict[str, list[str]],
-            cfg: ReflectionConfig, failure: dict) -> dict:
+            cfg: ReflectionConfig, failure: dict, *,
+            physical_diagnosis: dict | None = None,
+            world_ledger: list[dict] | None = None,
+            merge_cause: bool = True) -> dict:
     """Evidence for reflecting on one failed step.
 
     :param objects: Ego API summary objects.
@@ -277,6 +284,12 @@ def reflect(objects: list[dict], evidence: dict[str, Evidence], prompt_words: di
     :param cfg: thresholds.
     :param failure: ``{tool?, arguments?, message, name?, size?}``; ``name`` and ``size`` describe
         what the instruction asked for when the agent knows them.
+    :param physical_diagnosis: optional World-ICL physical transition diagnosis
+        (``{key, label, advice, evidence?}``) derived from the episode's Tier-D state ledger.
+    :param world_ledger: optional compact slice of recent physical state transitions.
+    :param merge_cause: fold ``physical_diagnosis`` into ``cause``. A generic stock cause
+        (``GENERIC_PHYSICAL_CAUSES``) is replaced by the physical diagnosis; a specific stock cause keeps its
+        key, label and remedy and gets the ledger advice appended. ``False`` attaches the diagnosis only.
     :returns: the failure cause with its usual remedy, the objects the call was about (``missing``
         lists ids the Ego-State no longer holds), and, for a cause in ``candidate_causes``, candidates for the sought object: by
         ``name``/``size``, else by the category the call asked for or of its first target, plus the
@@ -300,13 +313,34 @@ def reflect(objects: list[dict], evidence: dict[str, Evidence], prompt_words: di
         found = candidates(objects, evidence, prompt_words, cfg, name, size, exclude) if (name or size) else []
         seen = {c["id"] for c in found} | set(exclude)
         found += candidates(objects, evidence, prompt_words, cfg, exclude=list(seen))[:max(0, cfg.candidate_limit - len(found))]
-    return {
-        "cause": {"key": cause.key, "label": cause.label, "advice": cause.advice},
+    cause_dict = {"key": cause.key, "label": cause.label, "advice": cause.advice}
+    if (merge_cause and isinstance(physical_diagnosis, dict) and physical_diagnosis.get("key")
+            and physical_diagnosis.get("advice")):
+        pd_key = str(physical_diagnosis["key"])
+        pd_label = str(physical_diagnosis.get("label") or pd_key)
+        pd_advice = str(physical_diagnosis["advice"])
+        if cause.key in GENERIC_PHYSICAL_CAUSES:
+            cause_dict = {"key": pd_key, "label": pd_label, "advice": pd_advice}
+        else:
+            # A specific stock cause (no-space, path-blocked, arm-blocked, base-blocked, perception-missing,
+            # support-unknown, low-confidence) names the real remedy: keep it, append the ledger advice.
+            cause_dict = {
+                "key": cause.key,
+                "label": cause.label,
+                "advice": f"{cause.advice}；补充（物理账本）：{pd_advice}",
+            }
+    result: dict = {
+        "cause": cause_dict,
         "sought": {"name": name, "size": size},
         "targets": targets,
         "missing": [i for i in ids if i not in by_id],
         "candidates": found,
     }
+    if physical_diagnosis is not None:
+        result["physicalDiagnosis"] = physical_diagnosis
+    if world_ledger is not None:
+        result["worldLedger"] = world_ledger
+    return result
 
 
 def _brief(entry: dict) -> str:

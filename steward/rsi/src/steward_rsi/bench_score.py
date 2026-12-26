@@ -101,7 +101,16 @@ def score_benchmark_episode(run_dir: Path) -> dict:
     except (TypeError, ValueError):
         seed = 0
     stage = _infer_stage(ev, ep)
-    renderer = str(ev.get("renderer") or ep.get("renderer") or "native")
+    actual = ev.get("renderer") or ep.get("renderer") or "native"
+    runtime = ev.get("renderer_runtime") or {}
+    if isinstance(actual, dict):
+        runtime = actual
+        actual = actual.get("renderer", "unknown")
+        if actual == "native SAPIEN 3":
+            actual = "native"
+    renderer = str(actual)
+    if runtime.get("fallback"):
+        renderer = "mixed" if runtime.get("t4_captures") else "cpu"
     ep_end = str(ep.get("endReason") or "")
     ev_end = str(ev.get("endReason") or "")
     if ep_end in ("", "completed") and (ev_end == "timeout" or (infra and ev_end)):
@@ -116,7 +125,7 @@ def score_benchmark_episode(run_dir: Path) -> dict:
         "seed": seed,
         "renderer": renderer,
         # A record without the field is comparable only when it used the native renderer.
-        "officialComparable": bool(ev.get("official_comparable", renderer == "native")),
+        "officialComparable": not runtime.get("fallback") and bool(ev.get("official_comparable", renderer == "native")),
         "successEver": bool(ev.get("success_ever")) if "success_ever" in ev else None,
         "lang": str(ev.get("lang") or ev.get("instruction") or ""),
         "steps": steps,

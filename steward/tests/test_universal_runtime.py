@@ -647,6 +647,7 @@ def test_metaworld_base_pivot_envelope_cap_pick_and_contact_stop_place(monkeypat
             target_sz = rcpt_place["plan"]["spot"][2]
             # Trigger physical stall 2.5 cm above target place Z to verify contact-stop release!
             port.contact_stall_lift = target_sz + 0.025
+            scene_objs[0]["center"] = (-0.08, -0.02, 0.085)
 
             job2 = call("POST", f"{api.url}/skill/run", {"receipt": rcpt_place["id"]})
             res2 = call("POST", f"{api.url}/skill/wait", {"job": job2["id"], "timeoutS": 30.0})
@@ -830,6 +831,7 @@ def test_calvin_stackable_pick_place_and_grid_arm_snapping(monkeypatch, tmp_path
 
             r_place = call("POST", f"{api.url}/ego/predict", {"skill": "place", "params": {"on": blue_id}})
             assert r_place["feasible"] is True and r_place["plan"]["into"] is False
+            scene_objs[0]["center"] = (0.18, 0.58, 0.10)
             j2 = call("POST", f"{api.url}/skill/run", {"receipt": r_place["id"]})
             res2 = call("POST", f"{api.url}/skill/wait", {"job": j2["id"], "timeoutS": 20.0})
             assert res2["state"] == "succeeded"
@@ -1039,6 +1041,7 @@ def test_hollow_bowl_rim_grasp_and_128px_sam3_upscale(monkeypatch, tmp_path):
             # Verify bowl center offset is compensated cleanly when placing onto plate
             r_place = call("POST", f"{api.url}/ego/predict", {"skill": "place", "params": {"on": plate_id}})
             assert r_place["feasible"] is True
+            scene_objs[0]["center"] = (0.62, -0.16, 0.040)
             j2 = call("POST", f"{api.url}/skill/run", {"receipt": r_place["id"]})
             res2 = call("POST", f"{api.url}/skill/wait", {"job": j2["id"], "timeoutS": 25.0})
             assert res2["state"] == "succeeded"
@@ -2204,7 +2207,10 @@ def test_robocasa_v34_keypad_tall_handles_and_shelf_place(monkeypatch, tmp_path)
             cmd_sh0 = len(port.commands)
             j_sh = call("POST", f"{api.url}/skill/run", {"receipt": r_sh_run["id"]})
             res_sh = call("POST", f"{api.url}/skill/wait", {"job": j_sh["id"], "timeoutS": 25.0})
-            assert res_sh["state"] == "succeeded"
+            # The camera shows the keypad, not the injected mug or shelf. Retraction alone cannot verify placement.
+            assert res_sh["state"] == "failed"
+            assert res_sh["postcondition"]["holding_after"] is False
+            assert res_sh["postcondition"]["requires_reobserve"] is True
             open_idx = next(i for i, c in enumerate(port.commands[cmd_sh0:]) if c.get("gripper") == "open")
             after_open = [c for c in port.commands[cmd_sh0 + open_idx + 1:] if "reach" in c and "lift" in c]
             assert after_open and after_open[0]["lift"] > r_sh_run["plan"]["spot"][2] + 0.03
@@ -2760,7 +2766,7 @@ def test_base_escape_from_overhang_object_spot_points_translation_and_linear_ope
     link = _BasePlaceLink()
     rt = UniversalEgoRuntime(link, body="steward-bot", out_dir=tmp_path / "r4")
     rt._refresh_perception = lambda **kw: {"t": link.t, "visible": [], "objects": []}
-    rt._safe_post_motion_reobserve = lambda **kw: link.t
+    rt._safe_post_motion_reobserve = lambda **kw: frozenset()
 
     # 1) Escaping from under a table overhang backs perpendicularly out first instead of cutting legs
     supports = [(0.81, 0.0, 0.56, 0.38, 0.0)]
@@ -2796,6 +2802,8 @@ def test_base_escape_from_overhang_object_spot_points_translation_and_linear_ope
     j_pl = rt.run(rcpt_pl["id"])
     res_pl = rt.wait(j_pl["id"], timeout=30.0)
     assert res_pl["state"] == "succeeded"
+    assert res_pl["postcondition"]["verified"] is False
+    assert res_pl["postcondition"]["requires_reobserve"] is True
     assert abs(float(rt.objects["e:cup"].points[:, 0].mean()) - float(rt.objects["e:cup"].center[0])) < 0.04
     gx_repick, gy_repick, _, _, _ = rt._select_grasp_pose(rt.objects["e:cup"])
     assert math.hypot(gx_repick - float(rt.objects["e:cup"].center[0]), gy_repick - float(rt.objects["e:cup"].center[1])) < 0.10
@@ -2819,7 +2827,7 @@ def test_base_escape_from_overhang_object_spot_points_translation_and_linear_ope
             drw_obj.center[1] = 0.78 + shift
             pts_o, _ = _box_points_grid((-0.55, float(drw_obj.center[1]), 0.68), (0.54, 0.04, 0.16), step=0.02)
             drw_obj.points = pts_o
-        return link.t
+        return frozenset({drw_obj.id})
     rt._safe_post_motion_reobserve = _sync_open
     link.probe_events.clear()
     rcpt_op = rt.predict("open", {"target": "e:drw"})
@@ -2867,7 +2875,7 @@ def test_base_escape_from_overhang_object_spot_points_translation_and_linear_ope
             drw_obj.center = np.array([-0.55, 0.78 + shift, 0.68])
             drw_obj.size = np.array([0.54, 0.04, 0.16])
             drw_obj.points, _ = _box_points_grid((-0.55, 0.78 + shift, 0.68), (0.54, 0.04, 0.16), step=0.02)
-        return link.t
+        return frozenset({drw_obj.id})
 
     rt._safe_post_motion_reobserve = _sync_refine
     link.probe_events.clear()
@@ -6414,6 +6422,10 @@ def test_round11_atomic_api_dynamic_camera_and_graceful_fallback(tmp_path):
     (True, "other_object", "failed", False),
     (True, "on_support", "succeeded", True),
     (False, "unchanged", "succeeded", False),
+    (False, "same_time_on", "succeeded", True),
+    (False, "same_time_far", "failed", False),
+    (False, "same_time_wrong_support", "failed", False),
+    (True, "same_time_on", "succeeded", True),
     (False, "off_support", "failed", False),
     (False, "on_support", "succeeded", True),
 ])
@@ -6467,23 +6479,23 @@ def test_place_distinguishes_release_from_visual_confirmation(tmp_path, partial,
             "gripper": dict(rt.gripper_state),
         }
 
-        def reobserve(**kwargs):
+        def refresh(**kwargs):
             if evidence == "missing":
-                return None
+                raise _SkillBudgetExceeded("post-release observation timed out")
             if evidence == "unchanged":
-                return rt.stamp
+                return {"t": rt.stamp, "visible": []}
             cup = rt.objects["e:cup"]
             if evidence == "other_object":
                 import copy
                 cup = copy.deepcopy(cup)
                 cup.id = "e:other"
                 rt.objects[cup.id] = cup
-            cup.last_seen = rt.stamp + 0.1
-            cup.on = "e:counter"
-            cup.center = np.array([0.60, 0.5 if evidence == "off_support" else 0.0, 0.95])
-            return cup.last_seen
+            cup.last_seen = rt.stamp if evidence.startswith("same_time") else rt.stamp + 0.1
+            cup.on = None if evidence == "same_time_wrong_support" else "e:counter"
+            cup.center = np.array([0.60, 0.5 if evidence in ("off_support", "same_time_far") else 0.0, 0.95])
+            return {"t": cup.last_seen, "visible": [{"id": cup.id}]}
 
-        rt._safe_post_motion_reobserve = reobserve
+        rt._refresh_perception = refresh
 
         job = _SkillJob(id="j_place_r11", skill="place", receipt="rcpt_r11")
         plan = {
@@ -6500,6 +6512,18 @@ def test_place_distinguishes_release_from_visual_confirmation(tmp_path, partial,
         assert job.postcondition.get("holding_after") is False
         assert job.postcondition.get("retract_partial", False) is partial
         assert ("retract_partial=True" in job.message) is partial
+        if evidence in ("same_time_far", "same_time_wrong_support"):
+            assert job.postcondition["on_target"] is False
+            assert "OFF_TARGET" in job.message
+        if evidence == "same_time_far":
+            assert job.postcondition["position_source"] == "observed"
+            assert job.postcondition["placed_pos"] == [0.60, 0.5, 0.95]
+            assert job.postcondition["off_target_m"] == 0.5
+        if evidence == "unchanged":
+            assert job.postcondition["position_source"] == "estimated"
+            assert "on_target" not in job.postcondition
+            assert job.postcondition["actual_on"] is None
+            assert "OFF_TARGET" not in job.message
     finally:
         port.stop()
 

@@ -64,6 +64,31 @@ def test_console_rejects_invalid_or_stale_selections(panel, bad):
     assert panel.status() == {"status": "idle"}
 
 
+@pytest.mark.parametrize(("mode", "requested", "expected"), [
+    ("agent", "auto", "auto"), ("agent", "t4", "t4"), ("smoke", "auto", "native"),
+])
+def test_console_passes_policy_instead_of_resolved_world_backend(panel, monkeypatch, mode, requested, expected):
+    from steward.render_policy import configure
+
+    catalog = panel.catalog() | {"requiresLinux": False}
+    monkeypatch.setattr(panel, "catalog", lambda: catalog)
+    monkeypatch.setenv("STEWARD_RENDER_REQUESTED", requested)
+    monkeypatch.setenv("STEWARD_BENCH_RENDERER", "t4")
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    def launch(args, **kwargs):
+        selected = args[args.index("--renderer") + 1]
+        assert selected == expected
+        env = {"NPU_DEVICE": "2"}
+        assert configure("libero", selected, env, panel.root) == ("native" if mode == "smoke" else "t4")
+        assert ("STEWARD_RENDER_FALLBACK" in env) == (expected == "auto")
+        raise OSError("stop before starting the simulator")
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    with pytest.raises(HttpError, match="stop before starting"):
+        panel.start(request(panel) | {"mode": mode})
+
+
 def test_console_dispatches_once_and_reports_results(panel, monkeypatch):
     catalog = panel.catalog() | {"requiresLinux": False}
     monkeypatch.setattr(panel, "catalog", lambda: catalog)

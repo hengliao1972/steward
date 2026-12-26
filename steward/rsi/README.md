@@ -191,7 +191,7 @@ The task texts ship inside the package, in `steward/rsi/src/steward_rsi/tasks/`.
 Without modifying `steward/dsh/` or changing the default `toy-assembly` behavior, `steward_rsi` also supports:
 
 - **Model-agnostic OpenAI-compatible controller (`[controller]`, `proxy`)**: set `[controller].provider = "openai_compat"` with `base_url` and `model` (local 4B/180B `sglang`/`vllm` on NPU/GPU or any OpenAI-compatible API). The Harness already speaks OpenAI Chat Completions through its `llm-pi-ai` provider (`api: openai-completions`), so no protocol translation is involved. For each episode `steward_rsi` starts a recording proxy (`openai_bridge.py`) in front of `base_url` and points the Harness at it: in `toy-assembly` rounds it writes a home-level `cordis.patch.yml` into the episode's Harness copy (requires `[run].isolate_harness = true`); benchmark jobs receive the same rows in the file named by `STEWARD_RSI_MODEL_PATCH`, plus `STEWARD_RSI_BRIDGE_URL`. The upstream key stays in the proxy; the Harness gets a placeholder. With `record_traces = true` the proxy writes `trace.jsonl` with one incremental row per call (only the messages added since the previous call, including thinking text and tool calls). Run it standalone via `python -m steward_rsi proxy --upstream http://127.0.0.1:8396/v1 --model local-4b --print-patch`.
-- **Generic multi-benchmark rounds (`[task].backend = "benchmark"`)**: schedule any `[[benchmark.jobs]]` list across GPU/NPU cards (`STEWARD_BENCH_RENDERER=native|npu_tex|tex_lit`), score official `eval.json` outputs into unified `score.json` / `funnel.md`, and feed directly into `review`.
+- **Generic multi-benchmark rounds (`[task].backend = "benchmark"`)**: schedule any `[[benchmark.jobs]]` list across GPU/NPU cards (`STEWARD_BENCH_RENDERER=auto|native|cpu|t2|t3|t4`), score official `eval.json` outputs into unified `score.json` / `funnel.md`, and feed directly into `review`.
 - **Verifier & paired A/B acceptance gate (`gate`)**:
   ```sh
   python -m steward_rsi gate --diff-base origin/main --diff-head HEAD \
@@ -203,14 +203,79 @@ Without modifying `steward/dsh/` or changing the default `toy-assembly` behavior
   python -m steward_rsi export-sft steward/rsi/runs/r1 --out steward/rsi/runs/sft_r1.jsonl
   ```
   Exports verified passing episodes (preserving multi-turn `reasoning_content` and `tool_calls`, excluding holdout seeds, deduplicated by digest) to OpenAI SFT JSONL.
-- **Optional World-ICL memory**. Set `enabled = true` under `[world_icl]` in the RSI configuration to use the built-in rules and workflow cards. Omitting the section or setting `enabled = false` leaves prompts, predictions and scoring unchanged and creates no episode memory.
-  RSI matches rules and up to two workflow cards to the task and robot. Optional `playbook_path` and `library_path` select read-only JSON files relative to the configuration. Missing or invalid files stop an enabled run. Each episode saves its selection in `wicl_guidance.json`.
-  The `openai_compat` bridge adds the selection to the system prompt and traces the supplied and cited IDs when recording is enabled. Without the bridge, Universal Ego supplies the selection through `ego_state`. In both cases, `ego_state` reports recent actions and can suggest changing an unsuccessful retry. Advice never blocks a skill or updates the library. Use `export-sft --strip-world-icl` to remove injected system blocks and their citation tags from exported samples.
-- **Learning from scored rounds**. In `[world_icl]`, set both `enabled = true` and `learn = true` to rehearse after `round` finishes its review. With only `enabled`, inference uses the original read-only inputs and ignores learned versions. Use `round --no-rehearse` to skip learning for one round. Dry runs and `round --no-review` also skip learning.
-  Run `python -m steward_rsi rehearse <round_dir>` to retry a scored round. RSI excludes `[gate].holdout_seeds` and invalid episodes before diagnosis. The advisor proposes and reviews rules from grouped failure counts. Local heuristics provide fallback rules and adjust workflow cards. With `--offline`, proposal generation skips the advisor. Replays still run the configured controller and can incur model and simulator costs.
-  Each attempt reruns up to six failed Dev episodes and six passing controls with the candidate memory. The defaults for `max_rehearsal_tries`, `max_rehearsal_episodes` and `max_rehearsal_anchors` are 2, 6 and 6. Each limit must be positive. Publishing requires comparable results for every selected episode, all controls still passing and at least one new pass with revised guidance. Global rules require two new passes when at least two failures were selected. Missing controls prevent publication.
-  Each run writes a report under `<round_dir>/wicl_rehearsal/`. Learned rules and cards share one revision in `<output_dir>/wicl/versions/`. Use a separate output directory per experiment. Learning reads the newest complete pair. To restore an earlier pair, run `python -m steward_rsi restore-world-icl N`. Revision 0 selects the configured inputs. Restoration creates a new revision and preserves prior versions.
+- **World-ICL memory**. RSI loads the bundled V0 cards by default. Set `enabled = false` under `[world_icl]` to disable retrieval, controller guidance and the advisory Ego ledger together. The default `inject_only` mode does not start rehearsal. Use `mode = "full"` for automatic rehearsal after review. The older `learn = true` setting still selects this mode when `mode` is omitted. Dry runs, `round --no-review` and `round --no-rehearse` skip automatic rehearsal.
 - **8-card Ascend NPU templates**: see [`SERVING_NPU.md`](SERVING_NPU.md) and `profiles/npu_8card_{4b,180b_quant,api}.toml`. `check` also probes `npu-smi info` on NPU hosts and flags any configured card reporting `Alarm`.
+
+## Steward performance baseline V0
+
+The [15 workflow cards](src/steward_rsi/data/world_icl_v2_unified.json) contain reusable action sequences, checks and recovery advice. For example, when placing an object in a drawer, check the opening, confirm the grasp and verify the release. Universal Ego records attempts in `shadow` mode and can warn about repeated failures without blocking an action. The benchmark adapter scores the episode.
+
+### Results on dataset v2.1
+
+The [v2.1 manifest](../src/steward/benchmark-splits.v2.1.json) changes only the LIBERO test set. It selects 150 LIBERO-PRO and 200 LIBERO-Plus tasks, each with `init=0`. All other tasks and splits match v2.
+
+V0 covers the five collections below, with 1,789 planned episodes across 930 tasks. Training accounts for 407 tasks and 601 episodes, validation for 102 tasks and 458 episodes, and testing for 421 tasks and 730 episodes. Use the episode counts in the table for each task. Reuse these tasks and counts for subsequent performance comparisons. Pending rows have no reported score and are excluded from scoring.
+
+| Benchmark | Split v2.1 | Tasks | Episodes per task | Planned episodes | Successes / episodes (success rate) |
+|---|---|---:|---:|---:|---:|
+| MetaWorld | Train | 36 | 2 | 72 | Pending |
+| MetaWorld | Validation | 9 | 5 | 45 | 16/45 (35.6%) |
+| MetaWorld | Test | 5 | 10 | 50 | 10/50 (20.0%) |
+| RoboTwin | Train | 32 | 2 | 64 | Pending |
+| RoboTwin | Validation | 8 | 5 | 40 | 22/40 (55.0%) |
+| RoboTwin | Test | 10 | 5 | 50 | 11/50 (22.0%) |
+| LIBERO | Train | 104 | 2 | 208 | Pending |
+| LIBERO | Validation | 26 | 3 | 78 | 21/78 (26.92%) |
+| LIBERO | Test | 350 | 1 | 350 | 106/350 (30.29%) |
+| RoboCasa | Train | 213 | 1 | 213 | Pending |
+| RoboCasa | Validation | 53 | 5 | 265 | Pending |
+| RoboCasa | Test | 50 | 5 | 250 | 13/250 (5.20%) |
+| Built-in Steward | Train | 22 | 2 | 44 | Pending |
+| Built-in Steward | Validation | 6 | 5 | 30 | Pending |
+| Built-in Steward | Test | 6 | 5 | 30 | Pending |
+| **Total** | — | **930** | — | **1,789** | — |
+
+### Reproduce the 18 validation cases from #96
+
+Revision `f574966895ca24dd1ff0c43309281e5f427a4639` passed **11/18 (61.1%)** on the [18 validation cases from #96](https://github.com/hengliao1972/steward/pull/96), one trial per task. RoboTwin and LIBERO each passed 4/6 and RoboCasa passed 3/6. See the [per-episode results](baseline-v0.csv). These 18 episodes are reported separately and excluded from the table above.
+
+From the repository root on Linux, use Python 3.11+, Steward, a built DSH with an Ego profile, a working SAM service and the installed v2 benchmarks. Set `STEWARD_BENCH_ROOT` to the benchmark root, `DEEPSEEK_API_KEY` in the environment and `DSH_HOME` if the template is outside `steward/var/dsh/robot-1`. Use a fresh output directory per run. Live commands incur model and simulator costs.
+
+```sh
+export PYTHONPATH="$PWD/steward/src:$PWD/steward/rsi/src${PYTHONPATH:+:$PYTHONPATH}"
+python -m steward_rsi.baseline --bench-root "$STEWARD_BENCH_ROOT" --renderer native --out runs/v0 --dry-run
+python -m steward_rsi.baseline --bench-root "$STEWARD_BENCH_ROOT" --renderer native --out runs/v0
+```
+
+The validation command checks the split and card library hashes, retrieves guidance from each port's instruction and writes `summary.json` after 18 scored episodes. It uses the native renderer, Universal Ego and DeepSeek Flash with medium controller effort, low vision effort, a 1,048,576-token controller context and a 32,768-token output cap. Startup waits allow 240 seconds each and the agent gets 1,800 seconds. Infrastructure errors stop the run. For a control run, prefix the validation command with `STEWARD_WORLD_ICL=0` and choose another output directory.
+
+For a renderer comparison, append `--renderer native`, `--renderer t2`, `--renderer t3` or `--renderer t4` and use a fresh output directory per run. These options load the adapters from the checkout with the catalog's interpreters and assets. The default `auto` prefers T4 on an assigned Ascend card and warns on CPU recovery. Use `--renderer cpu` to force software rendering. Set `renderer = "t3"` under `[task]` or a benchmark job to pin RSI. See [version history and measurements](../npu/validation/T4-GL8.md). Add `--benchmark robotwin`, `--benchmark libero` or `--benchmark robocasa` for six validation episodes. Training accepts `--renderer` and rejects `--benchmark`. A dry run prints the adapter mode and starts no worker. For T2–T4 execution set `NPU_DEVICE` to one physical card and configure the NPU worker, CANN and operator vendor as described in the [NPU guide](../npu/README.md).
+
+T2 uses unlit textured clay. On RoboTwin the comparison disables shadows and selects raster for Native, the pinned pre-fusion PyTorch shader and transport for T3, or fused Ascend C PBR for T4. For shallow checkouts, export `git cat-file blob 7fda47e98f670c5a66c9ac16325af780fb6c9462 > t3.py` from a full clone, then point `STEWARD_T3_SOURCE` at the file. The adapter verifies its digest. The existing `tex_lit` setting outside this comparison still allows automatic shader selection. On LIBERO and RoboCasa T3 uses the MuJoCo PyTorch sidecar on NPU (`LB_SIDE_PY`), and experimental T4 applies fused shading to T2 visibility. These live comparisons do not load USD.
+
+On Linux, `--renderer t4` starts a worker before the first MuJoCo episode. Sequential LIBERO and RoboCasa episodes share it while the card, interpreter, library paths and NPU settings match. Each episode has a private channel and its own output buffers. The controller closes the worker on exit. Separate invocations share only the disk cache. RoboTwin keeps its own renderer.
+
+MuJoCo T4 defaults to per-vertex Blinn–Phong lighting with Gouraud interpolation. The exporter applies MuJoCo mesh normals and subdivides box faces and planes before T2 rasterization. Fixed world lights and the camera headlight contribute ambient, diffuse and specular terms. Spotlights retain direction, cutoff, exponent and distance attenuation. The shader clamps vertex colors before interpolation and texture modulation. Set `STEWARD_MUJOCO_SHADING=ggx` to reproduce the earlier single-pass T4 experiment.
+
+Visible transparency and the first reflective plane or box each cost one extra color pass. The worker records `shading`, `feature_flags` and `color_passes`. Depth and geometry IDs always use the front pass. Benchmark ports return only RGB and depth. The Gouraud path approximates one transparent layer and one planar reflection, selects cube faces at triangle centroids and omits multisampling. See the [NPU guide](../npu/README.md) for shadow passes and their cost.
+
+For MuJoCo 2.x, send XML to a MuJoCo 3.x interpreter via `LB_SIDE_PY`. Direct scene pack export requires MuJoCo 3.x. Set `STEWARD_NPU_TEX_PYTHON` to the Ascend worker interpreter. Rebuild `SapienBatchPbrShade` with the matching sources (flags 32 for extended lights, 64 for texture modulation and 128 for Gouraud). T4 raises an error if the worker cannot confirm fused execution in the requested mode.
+
+For a render-only check run `steward/npu/benchmarks/robotwin_bench.py` once per mode with the same task, seed and camera, `--warmup 5 --steps 30 --action-steps 0 --save-snapshot reports/MODE --out reports/MODE/result.json` and the appropriate `--robotwin-root`, `--renderer` and single `--tasks` value. Replace `MODE` with each lowercase name. Run `python steward/npu/benchmarks/compare_renderers.py reports` to check paired states and pool RGB and depth errors over the first and last views. Observation times include the render update and camera readback. Task success requires a separate validation run.
+
+For a single-arm placement on a support, Universal Ego checks the released object in the camera observation taken after the motion, even if simulation time has not advanced. A confirmed placement has `verified=true`. If `requires_reobserve=true`, check the scene again before relying on the placement. The `position_source` field distinguishes an observed `placed_pos` from an estimate.
+
+### Continue training on the train split
+
+[The example](v0-train.toml) runs two LIBERO living-room tasks with two initial states each. Training and validation use the benchmark task map to choose the camera mount for each room. Adjust the device and backend for the host. Run, score and rehearse in order. Rehearsal compares candidate guidance against the original episodes and passing controls. It can publish accepted revisions under `steward/rsi/runs/v0-train/wicl/`. The bundled cards and model weights stay fixed. These commands continue from V0. The complete training history that produced the 15 cards is unavailable.
+
+```sh
+cfg=steward/rsi/v0-train.toml
+run=steward/rsi/runs/v0-train/train
+python -m steward_rsi --config "$cfg" run --name train
+python -m steward_rsi --config "$cfg" score "$run"
+python -m steward_rsi --config "$cfg" rehearse "$run"
+```
 
 ## Run one benchmark episode
 

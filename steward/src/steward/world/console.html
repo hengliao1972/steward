@@ -384,7 +384,7 @@
           <span class="sub">世界真实状态（WSim 渲染）</span>
           <select id="worldAppearance" aria-label="World State 材质" title="切换 World State 材质" hidden>
             <option value="flat">Flat · 平涂</option>
-            <option value="textured">Textured · 贴图</option>
+            <option value="textured" selected>Textured · 贴图</option>
           </select>
           <select id="worldObjectBounds" aria-label="包围盒物体" title="选择一个物体显示虚线包围盒" disabled>
             <option value="">包围盒 · 不显示</option>
@@ -2329,6 +2329,7 @@ function scenePicker() {
 
   function label(row) {
     if (world()) return row.index === undefined ? row.name : row.index + ' · ' + row.name;
+    if (row.taskName) return row.index + ' · LIBERO #' + row.liberoIndex + ' · ' + row.params.suite + ' · ' + row.taskName;
     return row.index + ' · ' + Object.entries(row.params).map(([k,v]) => k + '=' + v).join('  ');
   }
   function fill(select, prompt, items) {

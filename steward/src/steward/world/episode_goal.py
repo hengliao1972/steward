@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from functools import cached_property
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import mujoco
@@ -48,6 +49,10 @@ class _Sample:
                 pairs.add(frozenset((a, b)))
         return pairs
 
+    def engaged(self, robot: str) -> set[str]:
+        return {link for link, state in self.sim.robots[robot].grippers.items()
+                if state.attached is not None or state.handle is not None}
+
     def holding(self, entity: str, link: str | None = None) -> bool:
         return any(state.attached == entity for robot in self.sim.robots.values()
                    for gripper, state in robot.grippers.items() if link is None or link == gripper)
@@ -69,6 +74,9 @@ class EpisodeGoal:
         self.initial_poses = {entity.id: self.sim._entity_pose(entity.id) for entity in self.sim.template.entities}
         self._next_event = len(self.sim.events)
         self._next_stage = 0
+        self._stage_since: float | None = None
+        self._used_grippers: dict[str, set[str]] = {}
+        self._footprints: dict[str, float] = {}
         self._violations: dict[str, float] = {}
         self._settled_since: float | None = None
         self._terminal: dict[str, bool] = {}
@@ -81,7 +89,35 @@ class EpisodeGoal:
         initial = _Sample(self.sim, [])
         for check in self.protections + self.milestones + self.outcomes:
             for rule in check["all"]:
+                if rule["kind"] == "parked":
+                    self._used_grippers[rule["entity"]] = set()
+                if rule["kind"] in ("ordered-row", "size-stack"):
+                    for item in rule["items"]:
+                        if item not in self._footprints:
+                            width, depth, _ = self.sim.entity_obb(item).size
+                            self._footprints[item] = width * depth
                 self._matches(rule, initial)
+
+    def _ascending(self, items: list[str]) -> bool:
+        # Equal meshes can differ slightly after transformation into their local axes.
+        return all(self._footprints[a] <= 1.01 * self._footprints[b] for a, b in pairwise(items))
+
+    def _stacked(self, rule: dict, sample: _Sample) -> bool:
+        """Nested bowls have sloped contacts that can fall below the flat support normal threshold."""
+        base = rule["entity"]
+        positions = {item: sample.pose(item)["p"] for item in rule["items"]}
+        chain = sorted(positions, key=lambda item: positions[item][2])
+        if not self._supported(sample, chain[0], base, rule.get("link")) or not self._ascending(chain[::-1]):
+            return False
+        if any(sample.holding(item) for item in chain):
+            return False
+        for lower, upper in pairwise(chain):
+            a, b = positions[lower], positions[upper]
+            if b[2] <= a[2] + 0.001 or math.dist(a[:2], b[:2]) > rule["offsetM"]:
+                return False
+            if self._supported(sample, upper, base) or frozenset((lower, upper)) not in sample.contacts:
+                return False
+        return True
 
     def _matches(self, rule: dict, sample: _Sample) -> bool:
         entity = rule["entity"]
@@ -90,6 +126,10 @@ class EpisodeGoal:
                 current, start = sample.pose(entity), self.initial_poses[entity]
                 aligned = abs(sum(a * b for a, b in zip(current["q"], start["q"], strict=True)))
                 return math.dist(current["p"], start["p"]) <= rule["positionM"] and aligned >= math.cos(math.radians(5))
+            case "base-stopped":
+                joints = self.sim.build.names[entity].root_joints
+                vx, vy, turn = (float(self.sim.data.joint(joint).qvel[0]) for joint in joints)
+                return math.hypot(vx, vy) <= rule["speedMps"] and abs(turn) <= rule["turnRadPerSec"]
             case "region":
                 x, y, _ = sample.pose(entity)["p"]
                 xmin, xmax, ymin, ymax = rule["bounds"]
@@ -125,6 +165,32 @@ class EpisodeGoal:
                 return self._supported(sample, entity, rule["reference"])
             case "supported":
                 return not sample.holding(entity) and self._supported(sample, entity, rule["support"], rule.get("link"))
+            case "upright":
+                return quat_rotate(sample.pose(entity)["q"], [0.0, 0.0, 1.0])[2] >= math.cos(math.radians(20))
+            case "allowed-support":
+                return sample.holding(entity) or all(
+                    r.b["entity"] in rule["supports"] and r.b.get("link") != "drawer"
+                    for r in sample.relations if r.type == "supported-by" and r.a["entity"] == entity
+                )
+            case "ordered-row":
+                frame = pose_inverse(sample.pose(entity))
+                positions = {item: pose_compose(frame, sample.pose(item))["p"] for item in rule["items"]}
+                row = sorted(positions, key=lambda item: positions[item][0])
+                ys = [point[1] for point in positions.values()]
+                return (max(ys) - min(ys) <= rule["spreadM"]
+                        and all(positions[a][0] < positions[b][0] for a, b in pairwise(row))
+                        and (self._ascending(row) or self._ascending(row[::-1])))
+            case "size-stack":
+                return self._stacked(rule, sample)
+            case "grasp-limit":
+                return len(sample.engaged(entity)) <= rule["max"]
+            case "parked":
+                used = self._used_grippers[entity]
+                if not used or sample.engaged(entity):
+                    return False
+                joints = self.sim.build.names[entity].joints
+                return all(abs(self.sim._joint_q(joints[key]) - target) <= rule["toleranceRad"]
+                           for link in used for key, target in rule["arms"][link].items())
             case "within":
                 delta = pose_compose(pose_inverse(sample.pose(rule["container"])), sample.pose(entity))
                 return all(lo <= coordinate <= hi for coordinate, (lo, hi) in zip(delta["p"], rule["bounds"], strict=True))
@@ -184,12 +250,21 @@ class EpisodeGoal:
             return
         self._last_step = sim.step_count
         sample = _Sample(sim, events)
+        for robot, used in self._used_grippers.items():
+            used.update(sample.engaged(robot))
         for check in self.protections:
             if check.get("after", 0) <= self._next_stage < check.get("until", math.inf) and not self._passes(check, sample):
                 self._violations.setdefault(check["id"], sim.time)
         if self._next_stage < len(self.milestones):
-            if self._passes(self.milestones[self._next_stage], sample):
-                self._next_stage += 1
+            stage = self.milestones[self._next_stage]
+            if self._passes(stage, sample):
+                if self._stage_since is None:
+                    self._stage_since = sim.time
+                if sim.time - self._stage_since >= stage.get("settleS", 0):
+                    self._next_stage += 1
+                    self._stage_since = None
+            else:
+                self._stage_since = None
         self._terminal = {check["id"]: self._passes(check, sample) for check in self.outcomes}
         if all(self._terminal.values()) and self._next_stage == len(self.milestones) and not self._violations:
             if self._settled_since is None:

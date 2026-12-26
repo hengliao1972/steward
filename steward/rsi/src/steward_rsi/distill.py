@@ -121,7 +121,7 @@ def strip_world_icl_messages(
                         out = out[1:]
     explicit_ids = {str(x) for x in allowed_ids if x} if allowed_ids is not None else set()
     effective_ids = explicit_ids if explicit_ids else declared_ids
-    if stripped and effective_ids:
+    if effective_ids:
         for idx, msg in enumerate(out):
             if not isinstance(msg, dict) or msg.get("role") != "assistant":
                 continue
@@ -134,6 +134,15 @@ def strip_world_icl_messages(
                         new_msg = {**new_msg, field: cleaned}
             out[idx] = new_msg
     return out, stripped
+
+
+def strip_world_icl_from_messages(
+    messages: list[dict],
+    *,
+    allowed_ids: Iterable[str] | None = None,
+) -> list[dict]:
+    """Strip the injected World-ICL overlay (and citation tags) for standalone SFT distillation."""
+    return strip_world_icl_messages(messages, allowed_ids=allowed_ids)[0]
 
 
 def _read_trace(trace_path: Path) -> list[dict]:
@@ -210,11 +219,22 @@ def export_sft(round_dirs: list[Path], out_jsonl: Path, *,
             if not messages:
                 skipped["no_trace"] += 1
                 continue
+            world_icl_ver = next((r.get("world_icl_version") for r in trace_rows if r.get("world_icl_version") is not None), None)
+            trace_icl_ids: set[str] = set()
+            for r in trace_rows:
+                raw_ids = r.get("world_icl_ids")
+                if isinstance(raw_ids, list):
+                    trace_icl_ids.update(str(x) for x in raw_ids if isinstance(x, str) and x)
+            if not trace_icl_ids and (ep_dir / "episode.json").is_file():
+                try:
+                    ep_meta = json.loads((ep_dir / "episode.json").read_text(encoding="utf-8"))
+                    if isinstance(ep_meta, dict) and isinstance(ep_meta.get("worldIclIds"), list):
+                        trace_icl_ids.update(str(x) for x in ep_meta["worldIclIds"] if isinstance(x, str) and x)
+                except (OSError, ValueError):
+                    pass
             stripped = False
             if strip_world_icl:
-                ids = {item for row in trace_rows for item in (row.get("world_icl_ids") or [])
-                       if isinstance(item, str)}
-                messages, stripped = strip_world_icl_messages(messages, allowed_ids=ids or None)
+                messages, stripped = strip_world_icl_messages(messages, allowed_ids=trace_icl_ids or None)
                 if not messages:
                     skipped["no_trace"] += 1
                     continue
@@ -225,23 +245,26 @@ def export_sft(round_dirs: list[Path], out_jsonl: Path, *,
                 skipped["duplicate"] += 1
                 continue
             seen_hashes.add(digest)
+            meta: dict = {
+                "round": base_dir.name,
+                "run": run_name,
+                "benchmark": ep.get("benchmark", "toy_assembly"),
+                "task": ep.get("task", ep.get("kit", "default")),
+                "seed": seed,
+                "renderer": ep.get("renderer", "native"),
+                "steps": ep.get("steps"),
+                "model": trace_rows[-1].get("model"),
+                "turns": len(trace_rows),
+                "sha256": digest,
+            }
+            if world_icl_ver is not None:
+                meta["worldIclVersion"] = int(world_icl_ver)
+            if strip_world_icl:
+                meta["worldIclStripped"] = stripped
             sample: dict = {
                 "messages": messages,
-                "meta": {
-                    "round": base_dir.name,
-                    "run": run_name,
-                    "benchmark": ep.get("benchmark", "toy_assembly"),
-                    "task": ep.get("task", ep.get("kit", "default")),
-                    "seed": seed,
-                    "renderer": ep.get("renderer", "native"),
-                    "steps": ep.get("steps"),
-                    "model": trace_rows[-1].get("model"),
-                    "turns": len(trace_rows),
-                    "sha256": digest,
-                },
+                "meta": meta,
             }
-            if strip_world_icl:
-                sample["meta"]["worldIclStripped"] = stripped
             if tools:
                 sample["tools"] = tools
             samples.append(sample)

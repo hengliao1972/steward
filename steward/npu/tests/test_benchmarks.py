@@ -17,6 +17,7 @@ _BENCH_DIR = Path(__file__).resolve().parents[1] / "benchmarks"
 if str(_BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(_BENCH_DIR))
 
+import compare_renderers as four  # noqa: E402
 import compare_reports as cr  # noqa: E402
 import kunpeng_phys_bench as kp  # noqa: E402
 import robotwin_bench as rb  # noqa: E402
@@ -53,6 +54,41 @@ def _two_stage_barrier_worker(idx: int, job_kw: dict, bar, q) -> None:
 
 
 class TestBenchmarks(unittest.TestCase):
+    def test_four_renderers_reject_unpaired_states_and_incomplete_fusion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for mode, actual in four.MODES.items():
+                folder = root / mode / "cup" / actual
+                folder.mkdir(parents=True)
+                state = dict(depth_unit="m", source_depth_unit="mm" if mode == "native" else "m", init={}, final={})
+                (folder / "physics_state.json").write_text(json.dumps(state))
+                for frame in ("frame0", "frame_last"):
+                    np.save(folder / f"{frame}_cam_rgb.npy", np.zeros((1, 2, 3), np.uint8))
+                    np.save(folder / f"{frame}_cam_depth_m.npy", np.ones((1, 2), np.float32))
+                config = dict(warmup=1, steps=2, effective_action_steps=0, concurrency=1, effective_save_snapshot=mode)
+                runtime = dict(device="npu:0", ready=True, using_ascendc=mode == "t4", ascendc_captures=3, t3_blob="pinned")
+                result = dict(task="cup", seed=42, cameras={"cam": dict(width=2, height=1)}, runtime=runtime,
+                              renderer=actual, shadows_active=False, obs_ms=[10, 12])
+                report = dict(requested_renderer=mode, renderer=actual, hardware={"sapien_version": "3"},
+                              config=config, results=[result])
+                (root / mode / "result.json").write_text(json.dumps(report))
+            values = four.compare(root)
+            self.assertEqual(values["obs_ms"]["t4"]["p50"], 11)
+            self.assertEqual(values["t4_vs_t3"]["rgb_pixels_changed"], 0)
+            self.assertEqual(values["unique_t4_views"], 1)
+            path = root / "t4" / "result.json"
+            payload = json.loads(path.read_text())
+            payload["results"][0]["runtime"]["ascendc_captures"] = 2
+            path.write_text(json.dumps(payload))
+            with self.assertRaisesRegex(ValueError, "Ascend C"):
+                four.compare(root)
+            payload["results"][0]["runtime"]["ascendc_captures"] = 3
+            path.write_text(json.dumps(payload))
+            state["final"] = {"left_q": [1]}
+            (root / "t2/cup/npu_tex/physics_state.json").write_text(json.dumps(state))
+            with self.assertRaisesRegex(ValueError, "Unpaired"):
+                four.compare(root)
+
     def test_depth_normalization_and_parity_metrics(self) -> None:
         mm = np.array([[0.0, 500.0], [1000.0, 1500.0]], dtype=np.float32)
         np.testing.assert_allclose(rb._depth_to_meters(mm, renderer="native_raster"), [[0.0, 0.5], [1.0, 1.5]])

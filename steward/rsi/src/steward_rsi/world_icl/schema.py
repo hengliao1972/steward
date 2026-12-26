@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 import re
+import time
+from pathlib import Path
 from typing import Any
 
 WICL_METHOD = "wicl"
 PLAYBOOK_FORMAT = "steward-wicl-playbook-v1"
+MANIFEST_FORMAT = "steward-wicl-manifest-v1"
+REHEARSAL_FORMAT = "steward-wicl-rehearsal-v1"
 VALID_KINDS = ("rule", "trap", "recovery", "postcondition")
 VALID_STATUSES = ("probation", "active", "retired")
 SCOPE_GLOBAL = "GLOBAL"
@@ -23,6 +28,78 @@ def wicl_version_tag(version: int) -> str:
     """Format an integer revision number into a canonical WICL version tag (e.g. ``wicl-v2``)."""
     return f"wicl-v{int(version)}"
 
+
+def default_wicl_dir(output_dir: Path) -> Path:
+    """Default persistence directory for WICL artifacts under a run output root."""
+    return Path(output_dir) / "wicl"
+
+
+def default_playbook_path(output_dir: Path) -> Path:
+    """Default WICL playbook path under a run output root."""
+    return default_wicl_dir(output_dir) / "wicl_playbook.json"
+
+
+def default_library_path(output_dir: Path) -> Path:
+    """Default WICL workflow card library path under a run output root."""
+    return default_wicl_dir(output_dir) / "wicl_library.json"
+
+
+def read_wicl_manifest(manifest_path: Path) -> dict[str, Any] | None:
+    """Read ``wicl_manifest.json`` safely in one read, returning ``None`` if absent or invalid."""
+    mp = Path(manifest_path)
+    if not mp.is_file():
+        return None
+    try:
+        raw = json.loads(mp.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def update_wicl_manifest_sections(
+    manifest_path: Path,
+    sections: dict[str, dict[str, Any]],
+    *,
+    publication: dict[str, Any] | None = None,
+) -> Path:
+    """Atomically upsert multiple artifact sections in ``wicl_manifest.json`` in one replace."""
+    manifest = read_wicl_manifest(manifest_path) or {}
+    manifest["method"] = WICL_METHOD
+    manifest["format"] = MANIFEST_FORMAT
+    manifest["updatedAt"] = round(time.time(), 3)
+    for section, payload in sections.items():
+        manifest[section] = payload
+    if publication is not None:
+        manifest["publication"] = publication
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = manifest_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(manifest_path)
+    return manifest_path
+
+
+def update_wicl_manifest(manifest_path: Path, section: str, payload: dict[str, Any]) -> Path:
+    """Atomically upsert one artifact section (``playbook`` or ``library``) in ``wicl_manifest.json``.
+
+    If a paired ``publication`` record already references ``section``, keeps that section's snapshot
+    pointer synchronized so direct single-store saves remain coherent with manifest-first readers.
+    """
+    existing = read_wicl_manifest(manifest_path) or {}
+    pub = existing.get("publication")
+    new_pub: dict[str, Any] | None = None
+    if isinstance(pub, dict):
+        new_pub = dict(pub)
+        if section == "playbook" and payload.get("snapshot"):
+            new_pub["playbookVersion"] = payload.get("version")
+            new_pub["playbookSnapshot"] = payload.get("snapshot")
+            if payload.get("path"):
+                new_pub["playbookPath"] = str(Path(payload["path"]).resolve())
+        elif section == "library" and payload.get("snapshot"):
+            new_pub["libraryVersion"] = payload.get("version")
+            new_pub["librarySnapshot"] = payload.get("snapshot")
+            if payload.get("path"):
+                new_pub["libraryPath"] = str(Path(payload["path"]).resolve())
+    return update_wicl_manifest_sections(manifest_path, {section: payload}, publication=new_pub)
 
 # Capability-driven scope inference (strictly embodiment/skill families, never task/seed branching).
 _EMBODIMENT_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -101,7 +178,10 @@ def infer_scopes(
 
 def default_body_for_benchmark(benchmark: str) -> str:
     """Declarative default body profile of a built-in bench-driver adapter (``""`` if unknown)."""
-    from ..bench_driver import PORT_SPECS
+    try:
+        from ..bench_driver import PORT_SPECS
+    except ImportError:  # pragma: no cover - partial installs
+        return ""
     spec = PORT_SPECS.get(str(benchmark or "").strip())
     return spec.default_body if spec is not None else ""
 
@@ -119,7 +199,7 @@ def episode_scopes(
 
 
 def extract_citations(text: str, valid_ids: set[str] | None = None) -> list[str]:
-    """Extract ordered unique playbook entry IDs cited in assistant output."""
+    """Extract ordered unique playbook entry IDs cited in assistant output or reasoning."""
     if not text:
         return []
     found: list[str] = []
@@ -197,7 +277,7 @@ class PlaybookEntry:
 
 @dataclasses.dataclass
 class Playbook:
-    """Scoped operating rules and their version metadata."""
+    """Versioned hierarchical World-ICL playbook with typed entries and bounded runtime params."""
 
     version: int = 1
     format: str = PLAYBOOK_FORMAT
@@ -279,8 +359,13 @@ class Playbook:
         included_ids: list[str] = []
         lines: list[str] = [
             f"[WORLD-ICL OPERATING PLAYBOOK {self.version_tag}]",
-            "Optional prior experience (advisory only — prefer macro skills with arm omitted/'auto', "
-            "judge relevance from live ego_state/ego_query, check recent actions in ego_state before retrying and cite applied IDs briefly):",
+            (
+                "MANDATORY run_code WRAPPER: "
+                "await (async () => { const s = await tools.ego_state({}); console.log(s); return s; })() "
+                "— NEVER write top-level const/let or top-level return across turns."
+            ),
+            "Optional prior experience (advisory only — prefer macro skills with arm omitted (or 'L'/'R' for dual-arm), "
+            "judge relevance from live ego_state/ego_query, freely ignore or toggle via POST /ego/world_icl; cite applied IDs briefly):",
         ]
 
         # 1. Global scope under global_token_budget
@@ -323,6 +408,38 @@ class Playbook:
             return "", []
         lines.append("[/WORLD-ICL OPERATING PLAYBOOK]")
         return "\n".join(lines), included_ids
+
+    def render_markdown(self) -> str:
+        """Human-readable archival view of the entire playbook (including retired entries)."""
+        lines = [
+            f"# Steward WICL Playbook ({self.version_tag})",
+            "",
+            f"- Method: `{self.method}`",
+            f"- Format: `{self.format}`",
+            f"- Entries: `{len(self.entries)}` "
+            f"(active `{sum(1 for e in self.entries if e.status == 'active')}`, "
+            f"probation `{sum(1 for e in self.entries if e.status == 'probation')}`, "
+            f"retired `{sum(1 for e in self.entries if e.status == 'retired')}`)",
+            "",
+        ]
+        by_scope: dict[str, list[PlaybookEntry]] = {}
+        for entry in self.entries:
+            by_scope.setdefault(entry.scope, []).append(entry)
+        for scope in sorted(by_scope, key=lambda s: (0 if s == SCOPE_GLOBAL else 1, s)):
+            lines.append(f"## {scope}")
+            lines.append("")
+            for e in by_scope[scope]:
+                stats = f"status={e.status}, +{e.helpful}/-{e.harmful}, idle={e.uncited_rounds}"
+                lines.append(f"- **`{e.id}`** (`{e.kind}`, {stats})")
+                lines.append(f"  - WHEN: {e.when}")
+                lines.append(f"  - DO: {e.do}")
+                lines.append(f"  - CHECK: {e.check}")
+                if e.corrects:
+                    lines.append(f"  - OVERRIDES: `{e.corrects}`")
+                if e.evidence:
+                    lines.append(f"  - EVIDENCE: {', '.join(e.evidence[:4])}")
+            lines.append("")
+        return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:
         return {

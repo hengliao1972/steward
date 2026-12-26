@@ -1,0 +1,999 @@
+{
+  "id": "robodojo-arx-x5",
+  "display": "RoboDojo dual ARX X5",
+  "description": "Two fixed X5 arms, six revolute joints and a parallel gripper per arm.",
+  "generated": {
+    "package": {
+      "name": "RoboDojo",
+      "root": "."
+    },
+    "sources": [
+      {
+        "path": "Robots/x5/robot_config.yml",
+        "sha256": "9de4f63b84c0f730623c09af7a2d530d84973981397280b6e4b626b50ba6f1c9"
+      },
+      {
+        "path": "Robots/x5/X5A.urdf",
+        "sha256": "7aaa308a1a5b6a213d914db86ba09ddd6252f25cb498ac9a148bfa6c7166a423"
+      },
+      {
+        "path": "env_cfg/robot/dual_x5.yml",
+        "sha256": "58786b504343d094b2a37b3afacfd1835ea442ac941cd889c3b1c6b899241b60"
+      },
+      {
+        "path": "env_cfg/camera/camera_config.yml",
+        "sha256": "279bf3bf3f1135d879fbd030e51a7c6a0cf2c3bee2a32ec0e59791aff463fed3"
+      },
+      {
+        "path": "env_cfg/camera/template.py",
+        "sha256": "8640da515e0b33ea4a89cf619d6675e0c6bbd2c026cd6928322269e86c09e539"
+      },
+      {
+        "path": "Robots/x5/meshes/base_link.STL",
+        "sha256": "898dbe3af3a98857358ac5a3d74e085ec9c69946737e767dad139776761cbd92"
+      }
+    ]
+  },
+  "base": {
+    "footprint": [
+      0.6599999986588955,
+      0.059939585626125336
+    ],
+    "centre": [
+      0.0,
+      -0.45
+    ],
+    "pivot": [
+      0,
+      0
+    ],
+    "height": 0.06250000169873238,
+    "groundClearance": 0.7649999983012676,
+    "fixedRoot": true,
+    "fixedHeading": true,
+    "mobile": false
+  },
+  "links": [
+    {
+      "body": "footprint",
+      "parent": null,
+      "origin": {
+        "p": [
+          0,
+          0,
+          0
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [],
+      "boxes": []
+    },
+    {
+      "body": "L_base_link",
+      "parent": "footprint",
+      "origin": {
+        "p": [
+          -0.3,
+          -0.45,
+          0.765
+        ],
+        "q": [
+          0.707106781187,
+          0.0,
+          0.0,
+          0.707106781187
+        ]
+      },
+      "joints": [],
+      "boxes": []
+    },
+    {
+      "body": "L_link1",
+      "parent": "L_base_link",
+      "origin": {
+        "p": [
+          0.0,
+          0.0,
+          0.0605
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "L_joint1",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "L_link2",
+      "parent": "L_link1",
+      "origin": {
+        "p": [
+          0.02,
+          0.0,
+          0.04
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "L_joint2",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "L_link3",
+      "parent": "L_link2",
+      "origin": {
+        "p": [
+          -0.264,
+          0.0,
+          0.0
+        ],
+        "q": [
+          -3.673205e-06,
+          0.999999999993,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "L_joint3",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "L_link4",
+      "parent": "L_link3",
+      "origin": {
+        "p": [
+          0.245,
+          0.0,
+          -0.056
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "L_joint4",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "L_link5",
+      "parent": "L_link4",
+      "origin": {
+        "p": [
+          0.06775,
+          0.0005,
+          -0.0865
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "L_joint5",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "L_link6",
+      "parent": "L_link5",
+      "origin": {
+        "p": [
+          0.02895,
+          0.0,
+          0.0865
+        ],
+        "q": [
+          -3.673205e-06,
+          -0.999999999993,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "L_joint6",
+          "type": "revolute",
+          "axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "L_camera_base",
+      "parent": "L_link6",
+      "origin": {
+        "p": [
+          0.057,
+          0.0,
+          0.0
+        ],
+        "q": [
+          -3.673205e-06,
+          0.0,
+          0.0,
+          -0.999999999993
+        ]
+      },
+      "joints": [],
+      "boxes": []
+    },
+    {
+      "body": "L_camera",
+      "parent": "L_camera_base",
+      "origin": {
+        "p": [
+          -0.0275,
+          0.0,
+          0.05
+        ],
+        "q": [
+          0.0,
+          -0.173664993038,
+          0.0,
+          0.984804787861
+        ]
+      },
+      "joints": [],
+      "boxes": []
+    },
+    {
+      "body": "L_link7",
+      "parent": "L_link6",
+      "origin": {
+        "p": [
+          0.08657,
+          0.024896,
+          -0.0002436
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "L_joint7",
+          "type": "prismatic",
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "L_link8",
+      "parent": "L_link6",
+      "origin": {
+        "p": [
+          0.08657,
+          -0.0249,
+          -0.00024366
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "L_joint8",
+          "type": "prismatic",
+          "axis": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "R_base_link",
+      "parent": "footprint",
+      "origin": {
+        "p": [
+          0.3,
+          -0.45,
+          0.765
+        ],
+        "q": [
+          0.707106781187,
+          0.0,
+          0.0,
+          0.707106781187
+        ]
+      },
+      "joints": [],
+      "boxes": []
+    },
+    {
+      "body": "R_link1",
+      "parent": "R_base_link",
+      "origin": {
+        "p": [
+          0.0,
+          0.0,
+          0.0605
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "R_joint1",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "R_link2",
+      "parent": "R_link1",
+      "origin": {
+        "p": [
+          0.02,
+          0.0,
+          0.04
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "R_joint2",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "R_link3",
+      "parent": "R_link2",
+      "origin": {
+        "p": [
+          -0.264,
+          0.0,
+          0.0
+        ],
+        "q": [
+          -3.673205e-06,
+          0.999999999993,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "R_joint3",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "R_link4",
+      "parent": "R_link3",
+      "origin": {
+        "p": [
+          0.245,
+          0.0,
+          -0.056
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "R_joint4",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "R_link5",
+      "parent": "R_link4",
+      "origin": {
+        "p": [
+          0.06775,
+          0.0005,
+          -0.0865
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "R_joint5",
+          "type": "revolute",
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "R_link6",
+      "parent": "R_link5",
+      "origin": {
+        "p": [
+          0.02895,
+          0.0,
+          0.0865
+        ],
+        "q": [
+          -3.673205e-06,
+          -0.999999999993,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "R_joint6",
+          "type": "revolute",
+          "axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "R_camera_base",
+      "parent": "R_link6",
+      "origin": {
+        "p": [
+          0.057,
+          0.0,
+          0.0
+        ],
+        "q": [
+          -3.673205e-06,
+          0.0,
+          0.0,
+          -0.999999999993
+        ]
+      },
+      "joints": [],
+      "boxes": []
+    },
+    {
+      "body": "R_camera",
+      "parent": "R_camera_base",
+      "origin": {
+        "p": [
+          -0.0275,
+          0.0,
+          0.05
+        ],
+        "q": [
+          0.0,
+          -0.173664993038,
+          0.0,
+          0.984804787861
+        ]
+      },
+      "joints": [],
+      "boxes": []
+    },
+    {
+      "body": "R_link7",
+      "parent": "R_link6",
+      "origin": {
+        "p": [
+          0.08657,
+          0.024896,
+          -0.0002436
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "R_joint7",
+          "type": "prismatic",
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    },
+    {
+      "body": "R_link8",
+      "parent": "R_link6",
+      "origin": {
+        "p": [
+          0.08657,
+          -0.0249,
+          -0.00024366
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "joints": [
+        {
+          "name": "R_joint8",
+          "type": "prismatic",
+          "axis": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "anchor": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "boxes": []
+    }
+  ],
+  "arms": [
+    {
+      "id": "arm",
+      "model": "arx_x5",
+      "mounts": {
+        "L": {
+          "link": "L_base_link",
+          "p": [
+            -0.3,
+            -0.45,
+            0.765
+          ],
+          "rpy": [
+            0.0,
+            0.0,
+            1.5707963267948966
+          ]
+        },
+        "R": {
+          "link": "R_base_link",
+          "p": [
+            0.3,
+            -0.45,
+            0.765
+          ],
+          "rpy": [
+            0.0,
+            0.0,
+            1.5707963267948966
+          ]
+        }
+      },
+      "chains": {
+        "L": [
+          "L_joint1",
+          "L_joint2",
+          "L_joint3",
+          "L_joint4",
+          "L_joint5",
+          "L_joint6"
+        ],
+        "R": [
+          "R_joint1",
+          "R_joint2",
+          "R_joint3",
+          "R_joint4",
+          "R_joint5",
+          "R_joint6"
+        ]
+      },
+      "limits": {
+        "L_joint1": [
+          -10.0,
+          10.0
+        ],
+        "L_joint2": [
+          -10.0,
+          10.0
+        ],
+        "L_joint3": [
+          -10.0,
+          10.0
+        ],
+        "L_joint4": [
+          -10.0,
+          10.0
+        ],
+        "L_joint5": [
+          -10.0,
+          10.0
+        ],
+        "L_joint6": [
+          -3.14,
+          3.14
+        ],
+        "L_joint7": [
+          0.0,
+          0.044
+        ],
+        "L_joint8": [
+          0.0,
+          0.044
+        ],
+        "R_joint1": [
+          -10.0,
+          10.0
+        ],
+        "R_joint2": [
+          -10.0,
+          10.0
+        ],
+        "R_joint3": [
+          -10.0,
+          10.0
+        ],
+        "R_joint4": [
+          -10.0,
+          10.0
+        ],
+        "R_joint5": [
+          -10.0,
+          10.0
+        ],
+        "R_joint6": [
+          -3.14,
+          3.14
+        ],
+        "R_joint7": [
+          0.0,
+          0.044
+        ],
+        "R_joint8": [
+          0.0,
+          0.044
+        ]
+      },
+      "home": {
+        "L_joint1": 0.0,
+        "L_joint2": 0.0,
+        "L_joint3": 0.0,
+        "L_joint4": 0.0,
+        "L_joint5": 0.0,
+        "L_joint6": 0.0,
+        "L_joint7": 0.044,
+        "L_joint8": 0.044,
+        "R_joint1": 0.0,
+        "R_joint2": 0.0,
+        "R_joint3": 0.0,
+        "R_joint4": 0.0,
+        "R_joint5": 0.0,
+        "R_joint6": 0.0,
+        "R_joint7": 0.044,
+        "R_joint8": 0.044
+      },
+      "flange": {
+        "grasp_bias_m": 0.145,
+        "approach_in_link": [
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    }
+  ],
+  "cameras": [
+    {
+      "id": "cam_head",
+      "body": "footprint",
+      "mount": {
+        "p": [
+          0.0,
+          -0.41,
+          1.308
+        ],
+        "q": [
+          0.612372435696,
+          -0.353553390593,
+          0.353553390593,
+          0.612372435696
+        ]
+      },
+      "width": 640,
+      "height": 480,
+      "fovy": 79.5852133046994,
+      "rateHz": 25
+    },
+    {
+      "id": "cam_left_wrist",
+      "body": "L_camera",
+      "mount": {
+        "p": [
+          0,
+          0,
+          0.001
+        ],
+        "q": [
+          0.996194698092,
+          -0.0,
+          0.087155742748,
+          -0.0
+        ]
+      },
+      "width": 640,
+      "height": 480,
+      "fovy": 62.303502760151574,
+      "rateHz": 25
+    },
+    {
+      "id": "cam_right_wrist",
+      "body": "R_camera",
+      "mount": {
+        "p": [
+          0,
+          0,
+          0.001
+        ],
+        "q": [
+          0.996194698092,
+          -0.0,
+          0.087155742748,
+          -0.0
+        ]
+      },
+      "width": 640,
+      "height": 480,
+      "fovy": 62.303502760151574,
+      "rateHz": 25
+    }
+  ],
+  "gripper": {
+    "openingM": 0.088,
+    "scale": [
+      -0.01,
+      0.044
+    ],
+    "arms": {
+      "L": {
+        "flange": "L_link6",
+        "fingers": [
+          "L_joint7",
+          "L_joint8"
+        ]
+      },
+      "R": {
+        "flange": "R_link6",
+        "fingers": [
+          "R_joint7",
+          "R_joint8"
+        ]
+      }
+    }
+  },
+  "kinematics": {
+    "tcp": {
+      "tcp_L": {
+        "link": "L_link6",
+        "p": [
+          0.145,
+          0,
+          0
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "tcp_R": {
+        "link": "R_link6",
+        "p": [
+          0.145,
+          0,
+          0
+        ],
+        "q": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    }
+  }
+}

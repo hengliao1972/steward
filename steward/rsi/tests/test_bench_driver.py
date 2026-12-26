@@ -50,12 +50,57 @@ class EpisodeDriverTest(unittest.TestCase):
         self.assertIn("robotwin-aloha-agilex", plan["egoCmd"])
         self.assertEqual(plan["egoUrl"], "http://127.0.0.1:20972")
 
+    def test_robodojo_cpu_selection_requires_fresh_matching_layout(self):
+        selector = dict(task="stack_blocks", layout="1", seed="0", renderer="mujoco-cpu", layout_sha256="a"*64)
+        cfg = self.config(bench="robodojo", task="stack_blocks", seed=0, baseline_params=selector)
+        report = dict(selector, layout=1, seed=0, steps=0, done=False, development_success=False, official=False)
+        driver._validate_selection(cfg, report)
+        for change in (dict(layout=2), dict(layout_sha256="b"*64), dict(steps=1), dict(official=True), dict(done=True)):
+            with self.assertRaises(ValueError):
+                driver._validate_selection(cfg, report | change)
+
     def test_libero_suite_selects_body_and_task_id(self):
         plan = driver.dry_run_plan(self.config(bench="libero", task="libero_object:2"))
         self.assertEqual(plan["portEnv"]["STEWARD_BODY"], "libero-mounted-panda-floor")
         self.assertEqual(plan["portCmd"][-2:], ["--task-id", "2"])
         self.assertIn("libero_object", plan["portCmd"])
         self.assertIn("libero-mounted-panda-floor", plan["egoCmd"])
+
+    def test_robocasa_split_override_replaces_default_and_vlabench_track(self):
+        default_plan = driver.dry_run_plan(self.config(bench="robocasa", task="PnPCounterToCab"))
+        self.assertEqual(default_plan["portCmd"].count("--split"), 1)
+        idx = default_plan["portCmd"].index("--split")
+        self.assertEqual(default_plan["portCmd"][idx + 1], "target")
+
+        for bench in ("robocasa", "robocasa_gr1"):
+            for extra in (["--split", "pretrain"], ["--split=pretrain"]):
+                with self.subTest(bench=bench, extra=extra):
+                    plan = driver.dry_run_plan(self.config(bench=bench, task="PnPCounterToCab", extra_port_args=extra))
+                    split_tokens = [a for a in plan["portCmd"] if a == "--split" or a.startswith("--split=")]
+                    self.assertEqual(len(split_tokens), 1)
+                    self.assertNotIn("target", plan["portCmd"])
+                    self.assertTrue("pretrain" in plan["portCmd"] or "--split=pretrain" in plan["portCmd"])
+
+        vla_plan = driver.dry_run_plan(
+            self.config(bench="vlabench", task="select_poker", extra_port_args=["--track", "track_2_cross_category"])
+        )
+        self.assertIn("--track", vla_plan["portCmd"])
+        self.assertIn("track_2_cross_category", vla_plan["portCmd"])
+
+    def test_resolve_vlm_env_handles_placeholders_and_base_url(self):
+        env = {
+            "STEWARD_VLM_API_KEY": "EMPTY",
+            "DEEPSEEK_API_KEY": "sk-real-key",
+            "STEWARD_RSI_CONTROLLER_BASE_URL": "https://example.com/v1",
+        }
+        driver.resolve_vlm_env(env)
+        self.assertEqual(env["STEWARD_VLM_API_KEY"], "sk-real-key")
+        self.assertEqual(env["STEWARD_VLM_BASE_URL"], "https://example.com/v1")
+
+        env_empty = {"STEWARD_VLM_API_KEY": "EMPTY", "OPENAI_API_KEY": "none"}
+        driver.resolve_vlm_env(env_empty)
+        self.assertNotIn("STEWARD_VLM_API_KEY", env_empty)
+        self.assertNotIn("STEWARD_VLM_BASE_URL", env_empty)
 
     def test_steward_batch_report_and_three_ports(self):
         plan = driver.dry_run_plan(self.config(bench="steward_bot", task="screw-board"))
@@ -141,6 +186,7 @@ class EpisodeDriverTest(unittest.TestCase):
         template.mkdir()
         (template / "sessions").mkdir()
         cfg = self.config(dsh_template=template, dsh_bin="dsh", instruction="place the cup")
+        cfg.t4_fd = 21
         groups = [Mock() for _ in range(3)]
         order = []
         for name, group in zip(("port", "ego", "dsh"), groups):
@@ -162,6 +208,11 @@ class EpisodeDriverTest(unittest.TestCase):
             self.assertEqual(driver._run_port_episode(cfg), 0)
         self.assertEqual(order, ["dsh", "ego", "port"])
         self.assertEqual([c.args[2]["action"] for c in http.call_args_list], ["acquire", "release"])
+        port = groups[0].spawn.call_args.kwargs
+        self.assertEqual(port["pass_fds"], (21,))
+        self.assertEqual(port["env"]["STEWARD_T4_FD"], "21")
+        for group in groups[1:]:
+            self.assertNotIn("STEWARD_T4_FD", group.spawn.call_args.kwargs["env"])
         child = groups[2].spawn.call_args.kwargs["env"]
         self.assertNotIn("STEWARD_VLM_API_KEY", child)
         self.assertNotIn("DEEPSEEK_API_KEY", child)

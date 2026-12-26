@@ -24,6 +24,7 @@ The port adds no motion, camera, gain, retry or clamp. ADAPTER_AUDIT.md (staging
 Rendering (``STEWARD_BENCH_RENDERER``):
   native (default)  the env's own MuJoCo renderer (``MUJOCO_GL=egl`` on GPU hosts, ``MUJOCO_GL=osmesa`` on CPU-only
                     and NPU hosts).
+  t4                T2 visibility with experimental Ascend C deferred PBR.
   npu_tex           the official cameras rendered by ``steward_npu.renderer_tex`` on an Ascend NPU (optional,
                     already part of this repository); robosuite's offscreen renderer is not created (see
                     RENDERER_INTERFACE.md). Not comparable with official RoboCasa numbers.
@@ -38,7 +39,7 @@ Environment (defaults in brackets):
   STEWARD_PROFILE_DIR [auto]              directory holding <id>.yaml; auto = the first
                                           ``steward/embodiments/generated`` or ``embodiments/generated``
                                           found walking up from this file
-  STEWARD_BENCH_RENDERER [native]         native | npu_tex | tex_lit | torch_render | module:factory
+  STEWARD_BENCH_RENDERER [auto]           auto | native | cpu | t2 | t3 | t4 | npu_tex | tex_lit | torch_render | module:factory
   STEWARD_EVAL_FD [unset]                 file descriptor of the evaluator pipe; unset = <out>/eval.json
   --replay DIR                            rebuild a recorded episode from DIR/{ep_meta.json,model.xml,state0.npy}, as
                                           RoboCasa's playback_dataset.reset_to does
@@ -56,7 +57,6 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
-import mujoco
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +64,12 @@ _ROBOT_PORTS = os.path.join(os.path.dirname(HERE), "robot_ports")
 if os.path.isdir(_ROBOT_PORTS) and _ROBOT_PORTS not in sys.path:
     sys.path.insert(0, _ROBOT_PORTS)
 import renderer_factory as rf  # noqa: E402
+
+if __name__ == "__main__":
+    rf.configure_port("robocasa")
+
+import mujoco  # noqa: E402
+
 SPLITS = ("pretrain", "target")  # RoboCasa's evaluation splits (docs/benchmarking/benchmarking_overview.md)
 
 
@@ -458,6 +464,32 @@ class RoboCasaPort:
         self.grip_steps = GRIP_SETTLE_STEPS
         self.grip_steps_side = {s: GRIP_SETTLE_STEPS for s in self.arm_sides}
         self.grip_prev_side = {s: 0.0 for s in self.arm_sides}
+        # Precompute robot & end-effector geom sets for pure-physics wrist F/T & finger tactile telemetry
+        self.robot_geoms: set[int] = set()
+        self.ee_geoms: set[int] = set()
+        self.left_finger_geoms: set[int] = set()
+        self.right_finger_geoms: set[int] = set()
+        for gid in range(int(m.ngeom)):
+            gname = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, gid) or ""
+            bid = int(m.geom_bodyid[gid])
+            bchain = []
+            cur = bid
+            while cur > 0:
+                bname = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, cur) or ""
+                bchain.append(bname)
+                cur = int(m.body_parentid[cur])
+            if gname.startswith(("robot0_", "gripper0_", "mobilebase0_")) or any(
+                bn.startswith(("robot0_", "gripper0_", "mobilebase0_")) for bn in bchain
+            ):
+                self.robot_geoms.add(gid)
+            if any("gripper0_right_" in bn or bn.endswith("_right_hand") or bn == "robot0_right_hand" for bn in bchain):
+                self.ee_geoms.add(gid)
+            if any("leftfinger" in bn or "left_finger" in bn for bn in bchain):
+                self.left_finger_geoms.add(gid)
+                self.ee_geoms.add(gid)
+            if any("rightfinger" in bn or "right_finger" in bn for bn in bchain):
+                self.right_finger_geoms.add(gid)
+                self.ee_geoms.add(gid)
         if self.is_gr1:
             self._fk_d = mujoco.MjData(m)
             self.arm_joint_names = {s: list(self.arm_ctrls[s].joint_names) for s in self.arm_sides}
@@ -691,6 +723,69 @@ class RoboCasaPort:
             "cameras": list(self.cameras),
         }
 
+    def _episode_done(self) -> bool:
+        steps = int(getattr(self, "steps", 0))
+        horizon = getattr(self, "horizon_steps", None)
+        sim_steps = int(getattr(self, "sim_steps", 0))
+        if getattr(self, "success_step", None) is not None:
+            return True
+        if horizon is not None and (steps >= int(horizon) or sim_steps >= int(horizon) * IDLE_HORIZON_FACTOR):
+            return True
+        return False
+
+    def step_metadata(self) -> dict:
+        steps = int(getattr(self, "steps", 0))
+        horizon = getattr(self, "horizon_steps", None)
+        horizon_int = int(horizon) if horizon is not None else None
+        remaining = max(0, horizon_int - steps) if horizon_int is not None else None
+        return {
+            "steps": steps,
+            "horizon_steps": horizon_int,
+            "remaining_steps": remaining,
+            "done": self._episode_done(),
+        }
+
+    def ee_contact(self) -> dict:
+        """Pure-physics wrist external force vector (O_F_ext_hat_K equivalent) & dual-finger tactile flags.
+
+        Aggregates contacts between EE/finger geoms and non-robot environment geoms only.
+        Never exposes object names, body IDs, or task/scoring state.
+        """
+        net = np.zeros(3, dtype=np.float64)
+        grip_force = 0.0
+        left_hit = False
+        right_hit = False
+        wrench = np.zeros(6, dtype=np.float64)
+        for i in range(int(self.d.ncon)):
+            c = self.d.contact[i]
+            g1, g2 = int(c.geom1), int(c.geom2)
+            if g1 in self.ee_geoms and g2 not in self.robot_geoms:
+                ee_g, sign = g1, -1.0  # mj_contactForce is force BY g1 ON g2 -> force ON g1 is -f
+            elif g2 in self.ee_geoms and g1 not in self.robot_geoms:
+                ee_g, sign = g2, 1.0   # force ON g2 is +f
+            else:
+                continue
+            mujoco.mj_contactForce(self.m, self.d, i, wrench)
+            f_world = sign * (c.frame.reshape(3, 3).T @ wrench[:3])
+            net += f_world
+            fn = float(np.linalg.norm(wrench[:3]))
+            if ee_g in self.left_finger_geoms and fn > 0.05:
+                left_hit = True
+                grip_force += fn
+            if ee_g in self.right_finger_geoms and fn > 0.05:
+                right_hit = True
+                grip_force += fn
+        net_n = float(np.linalg.norm(net))
+        return {
+            "net_force_n": round(net_n, 3),
+            "net_force_xyz": [round(float(v), 3) for v in net],
+            "grip_force_n": round(grip_force, 3),
+            "in_contact": bool(net_n >= 0.5 or left_hit or right_hit),
+            "left_finger_contact": left_hit,
+            "right_finger_contact": right_hit,
+            "finger_contact_both": bool(left_hit and right_hit),
+        }
+
     def proprioception(self) -> dict:
         if not self.is_gr1:
             g = self.gripper()
@@ -702,7 +797,8 @@ class RoboCasaPort:
                     "tcpAtTarget": self.arm_goal is not None and bool(np.linalg.norm(p - self.arm_goal[0]) <= ARM_AT_TARGET_M)
                     and bool(np.linalg.norm(_rotvec(self.arm_goal[1] @ R.T)) <= ARM_AT_TARGET_RAD),
                     "stamp": float(self.d.time), "episode": self.episode, "joints": self.joints(),
-                    "grippers": {"gripper": g}, "gripper": g}
+                    "grippers": {"gripper": g}, "gripper": g, "ee_contact": self.ee_contact(),
+                    **self.step_metadata()}
         g_left = self._gr1_gripper_entry("left")
         g_right = self._gr1_gripper_entry("right")
         grippers = {"left": g_left, "right": g_right}
@@ -733,6 +829,7 @@ class RoboCasaPort:
             "tcp_left": left_tcp,
             "tcp_right": right_tcp,
             "odometry": {"x": x, "y": y, "yaw": yaw, "sigma": {"pos": 0.0, "yaw": 0.0}},
+            **self.step_metadata(),
         }
 
     def camera_fovy(self, cam: str) -> float:
@@ -762,6 +859,7 @@ class RoboCasaPort:
         frame["cameras"] = [{"id": c, "intrinsics": {"width": w, "height": h, "fovy": self.camera_fovy(c)}}
                             for c, (w, h) in self.cameras.items()]
         frame["imaging"], frame["masks"] = "rgbd", False
+        frame.update(self.step_metadata())
         return frame
 
     def telemetry(self, body) -> None:
@@ -773,8 +871,7 @@ class RoboCasaPort:
         if cam not in self.cameras:
             raise KeyError(f"no camera {cam!r}; official cameras: {list(self.cameras)}")
         if self.renderer is not None:
-            w, h = self.cameras[cam]
-            rgb, metres = self.renderer.render(cam, w, h)
+            rgb, metres = rf.render_step_camera(self, cam)
             return np.ascontiguousarray(rgb, dtype=np.uint8), np.asarray(metres, dtype=np.float64)
         from robosuite import macros
         from robosuite.utils.camera_utils import get_real_depth_map
@@ -829,13 +926,53 @@ class RoboCasaPort:
             return True
         raise Unsupported(f"{key}: expected 'open' or 'close', got {val!r}")
 
+    def _normalize_hold_scope(self, val, key: str) -> str:
+        if val is True or val == "all":
+            return "all"
+        if val in ("arm", "base", "torso", "head"):
+            return str(val)
+        raise Unsupported(f"{key}: expected True, 'all', 'arm', 'base', 'torso', or 'head', got {val!r}")
+
+    def _hold_current_pose(self, scope: str = "all") -> None:
+        """Clear active arm/base/torso/head targets so subsequent steps hold the current pose cleanly."""
+        if scope in ("all", "base"):
+            self.base_goal = None
+        if scope in ("all", "arm"):
+            if self.is_gr1:
+                self.arm_goals = {s: None for s in self.arm_sides}
+            else:
+                self.arm_goal = None
+                self.arm_cmd = {}
+        if self.is_gr1 and scope in ("all", "torso") and getattr(self, "torso_joints", None):
+            self.torso_goal = np.array(
+                [float(self.d.qpos[self.jnt_qadr[n]]) for n in self.torso_joints], dtype=float
+            )
+        if self.is_gr1 and scope in ("all", "head") and getattr(self, "head_joints", None):
+            self.head_goal = np.array(
+                [float(self.d.qpos[self.jnt_qadr[n]]) for n in self.head_joints], dtype=float
+            )
+
     def _gr1_command(self, cmd: dict) -> dict:
         if not isinstance(cmd, dict):
             raise Unsupported("command body must be a JSON object")
-        allowed = {"tcp_left", "tcp_right", "joints", "base", "gripper", "gripper_left", "gripper_right"}
+        if set(cmd) == {"tcpHold"}:
+            self._hold_current_pose("arm")
+            return {"ok": True, "t": float(self.d.time), "gripper_steps_consumed": 0, **self.step_metadata()}
+        if "hold" in cmd or "cancel" in cmd:
+            extra = sorted(set(cmd) - {"hold", "cancel"})
+            if extra:
+                raise Unsupported(f"cannot combine hold/cancel with {extra}")
+            key = "hold" if "hold" in cmd else "cancel"
+            scope = self._normalize_hold_scope(cmd[key], key)
+            self._hold_current_pose(scope)
+            return {"ok": True, "t": float(self.d.time), "held": scope, "gripper_steps_consumed": 0, **self.step_metadata()}
+        allowed = {"tcp_left", "tcp_right", "joints", "base", "gripper", "gripper_left", "gripper_right", "keep_arm"}
         unknown = sorted(set(cmd) - allowed)
         if unknown:
             raise Unsupported(f"not translatable to RoboCasa GR1 action: {unknown}")
+        if "keep_arm" in cmd and not isinstance(cmd["keep_arm"], bool):
+            raise Unsupported("keep_arm must be a boolean")
+        keep_arm = bool(cmd.get("keep_arm", False))
 
         if "joints" in cmd:
             jdict = cmd["joints"]
@@ -927,8 +1064,8 @@ class RoboCasaPort:
                 self.arm_goals = {s: None for s in self.arm_sides}
                 if pitch_idx is not None:
                     self.torso_goal[pitch_idx] = 0.0
-        elif "tcp_left" in cmd or "tcp_right" in cmd:
-            # Pure arm command: clear any residual base_goal so HYBRID_MOBILE_BASE switches to arm mode (base_mode=-1.0)
+        elif "tcp_left" in cmd or "tcp_right" in cmd or "joints" in cmd:
+            # Pure arm/joint command: clear any residual base_goal so HYBRID_MOBILE_BASE switches to arm mode (base_mode=-1.0)
             self.base_goal = None
 
         grip_updates: dict[str, bool] = {}
@@ -954,45 +1091,92 @@ class RoboCasaPort:
                 grip_updates[side] = self._parse_grip_val(val, key)
 
         changed_sides = [s for s, closed in grip_updates.items() if closed != self.closed_sides[s]]
+        if grip_updates and not ({"base", "tcp_left", "tcp_right", "joints"} & set(cmd)):
+            # Pure gripper command: do not continue driving unfinished prior arm/base targets during settle steps,
+            # unless keep_arm=True explicitly preserves the active arm goals.
+            self._hold_current_pose("base" if keep_arm else "all")
         for s, closed in grip_updates.items():
             self.closed_sides[s] = closed
+        gripper_steps_consumed = 0
         if changed_sides:
             for s in changed_sides:
                 self.grip_steps_side[s] = 0
                 self.grip_prev_side[s] = self._finger_sum(s)
+            has_steps = hasattr(self, "steps")
+            steps_before = int(self.steps) if has_steps else 0
+            settle_iters = 0
             for _ in range(GRIP_SETTLE_STEPS):
                 self.wait_until(None, self.dt, 600.0)
+                settle_iters += 1
                 if all(self._gr1_finger_settled(s) for s in changed_sides):
                     break
-        return {"ok": True, "t": float(self.d.time)}
+            gripper_steps_consumed = max(0, int(self.steps) - steps_before) if has_steps else settle_iters
+        return {"ok": True, "t": float(self.d.time), "gripper_steps_consumed": gripper_steps_consumed,
+                **self.step_metadata()}
 
     def command(self, cmd: dict) -> dict:
         if self.is_gr1:
             return self._gr1_command(cmd)
+        if not isinstance(cmd, dict):
+            raise Unsupported("command body must be a JSON object")
         if set(cmd) == {"tcpHold"}:
-            self.arm_goal = None
-            return {"ok": True, "t": float(self.d.time)}
-        if set(cmd) == {"tcp"}:
-            step = cmd["tcp"]
-            if step["action"] != "move_tcp" or step["frame"] != "base":
-                raise Unsupported("Expected absolute move_tcp in base frame")
-            p, q = np.asarray(step["position"], float), np.asarray(step["orientation"], float)
-            if p.shape != (3,) or q.shape != (4,) or not np.isfinite(p).all() or not abs(np.linalg.norm(q)-1) <= 1e-5:
-                raise Unsupported("Invalid TCP position or unit quaternion")
-            rot = np.empty(9)
-            mujoco.mju_quat2Mat(rot, q)
-            p0, R0 = self._tcp_base_frame()
-            self.arm_cmd = {}
-            self.arm_goal = (p0 + R0 @ p, R0 @ rot.reshape(3, 3))
-            return {"ok": True, "t": float(self.d.time)}
-        unknown = sorted(set(cmd) - {*PLANAR, "joints", "base", "gripper"})
+            self._hold_current_pose("arm")
+            return {"ok": True, "t": float(self.d.time), "gripper_steps_consumed": 0, **self.step_metadata()}
+        if "hold" in cmd or "cancel" in cmd:
+            extra = sorted(set(cmd) - {"hold", "cancel"})
+            if extra:
+                raise Unsupported(f"cannot combine hold/cancel with {extra}")
+            key = "hold" if "hold" in cmd else "cancel"
+            scope = self._normalize_hold_scope(cmd[key], key)
+            self._hold_current_pose(scope)
+            return {"ok": True, "t": float(self.d.time), "held": scope, "gripper_steps_consumed": 0,
+                    **self.step_metadata()}
+        unknown = sorted(set(cmd) - {*PLANAR, "joints", "base", "gripper", "tcp", "keep_arm"})
         joints = dict(cmd.get("joints") or {})
         unknown += sorted(set(joints) - set(PLANAR))
         if unknown:
             raise Unsupported(f"not translatable to RoboCasa's official action: {sorted(set(unknown))}")
+        if "keep_arm" in cmd and not isinstance(cmd["keep_arm"], bool):
+            raise Unsupported("keep_arm must be a boolean")
+        keep_arm = bool(cmd.get("keep_arm", False))
         planar = {k: float(cmd[k]) for k in PLANAR if k in cmd}
         planar.update({k: float(v) for k, v in joints.items()})
-        if planar:
+        has_tcp = "tcp" in cmd
+        if has_tcp and (planar or bool(joints)):
+            raise Unsupported("cannot combine 'tcp' with planar/joints arm targets")
+        tcp_goal = None
+        if has_tcp:
+            step = cmd["tcp"]
+            if not isinstance(step, dict) or step.get("action") != "move_tcp" or step.get("frame") != "base":
+                raise Unsupported("Expected absolute move_tcp in base frame")
+            if "position" not in step or "orientation" not in step:
+                raise Unsupported("Invalid TCP position or unit quaternion")
+            try:
+                p = np.asarray(step["position"], float)
+                q = np.asarray(step["orientation"], float)
+            except (TypeError, ValueError) as exc:
+                raise Unsupported(f"Invalid TCP position or unit quaternion: {exc}") from exc
+            if (p.shape != (3,) or q.shape != (4,) or not np.isfinite(p).all() or not np.isfinite(q).all()
+                    or not abs(np.linalg.norm(q) - 1.0) <= 1e-5):
+                raise Unsupported("Invalid TCP position or unit quaternion")
+            rot = np.empty(9)
+            mujoco.mju_quat2Mat(rot, q)
+            p0, R0 = self._tcp_base_frame()
+            tcp_goal = (p0 + R0 @ p, R0 @ rot.reshape(3, 3))
+        has_arm = bool(planar) or has_tcp
+        has_base = "base" in cmd
+        # Prevent stale target carryover across actions (e.g. pure base move, pure arm move,
+        # or pure gripper close/open running up to GRIP_SETTLE_STEPS internal settle steps),
+        # unless a pure-gripper command explicitly requests keep_arm=True to preserve contact.
+        preserve_arm = keep_arm and ("gripper" in cmd) and not has_arm and not has_base
+        if not has_arm and not preserve_arm:
+            self._hold_current_pose("arm")
+        if not has_base:
+            self._hold_current_pose("base")
+        if has_tcp:
+            self.arm_cmd = {}
+            self.arm_goal = tcp_goal
+        elif planar:
             # the tool stays level (pitch 0) until Steward commands a pitch
             v = {**self.virtual_joints(), "wrist_pitch": 0.0, **(self.arm_cmd if self.arm_goal is not None else {}),
                  **planar}
@@ -1002,8 +1186,9 @@ class RoboCasaPort:
             p[2] = self.floor_z + v["lift"]
             self.arm_goal = (p, R0 @ _rot_z(v["wrist_yaw"]) @ _rot_y(-v["wrist_pitch"]) @ _rot_x(v["wrist_roll"])
                              @ self.tool_down)
-        if "base" in cmd:
+        if has_base:
             self.base_goal = tuple(float(x) for x in cmd["base"])
+        gripper_steps_consumed = 0
         if "gripper" in cmd:
             grip = cmd["gripper"]
             closed = (next(iter(grip.values())) if isinstance(grip, dict) else grip) == "close"
@@ -1013,11 +1198,20 @@ class RoboCasaPort:
                 # Steward reads `holding` one clock tick after a gripper command; the command returns when the fingers
                 # have stopped (at most GRIP_SETTLE_STEPS official steps, all counted against the episode)
                 self.grip_steps = 0
+                has_steps = hasattr(self, "steps")
+                steps_before = int(self.steps) if has_steps else 0
+                settle_iters = 0
                 for _ in range(GRIP_SETTLE_STEPS):
-                    self.wait_until(None, self.dt, 600.0)
+                    try:
+                        self.wait_until(None, self.dt, 600.0)
+                    except EpisodeOver:
+                        break
+                    settle_iters += 1
                     if self.grip_steps >= 3 and abs(self._gap() - self.gap_prev) < FINGER_SETTLE_M:
                         break
-        return {"ok": True, "t": float(self.d.time)}
+                gripper_steps_consumed = max(0, int(self.steps) - steps_before) if has_steps else settle_iters
+        return {"ok": True, "t": float(self.d.time), "gripper_steps_consumed": gripper_steps_consumed,
+                **self.step_metadata()}
 
     def _base_action(self) -> np.ndarray:
         if self.base_goal is None:
@@ -1158,7 +1352,8 @@ class RoboCasaPort:
             "sim_t": round(float(self.d.time), 3), "success_now": self.success_now,
             "success": self.success_step is not None, "success_step": self.success_step,
             "n_frames": self.n_frames, "telemetry_frames": self.telemetry_frames, "body": self.body,
-            "renderer": renderer_choice(),
+            "renderer": rf.effective_renderer(self),
+            "renderer_runtime": getattr(self.renderer, "info", None),
             "official_comparable": renderer_choice() == "native" and STEP_COUNT == "all"})
 
     def _frame(self) -> None:
@@ -1174,8 +1369,9 @@ class RoboCasaPort:
 def serve(backend, host: str, port: int, banner: str = "") -> None:
     def wait(q, b):
         b = b or {}
-        return {"t": backend.wait_until(float(b["until"]) if "until" in b else None, float(b.get("seconds", 0.0)),
-                                        float(b.get("timeoutS", 5.0)))}
+        t = backend.wait_until(float(b["until"]) if "until" in b else None, float(b.get("seconds", 0.0)),
+                               float(b.get("timeoutS", 5.0)))
+        return {"t": t, **backend.step_metadata()}
 
     def telemetry(q, b):
         backend.telemetry(b)

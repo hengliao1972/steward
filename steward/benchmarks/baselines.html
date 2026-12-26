@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>具身主流模型测试集精度总表（精确对齐版 / 论文官方原版）</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 12px 16px 18px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #ffffff;
+    color: #111827;
+    font-size: 12.5px;
+    line-height: 1.32;
+  }
+  .wrap { max-width: 1340px; margin: 0 auto; }
+  h1 { margin: 0 0 3px; font-size: 17px; font-weight: 700; }
+  .subtitle { margin: 0 0 8px; color: #4b5563; font-size: 12px; }
+
+  .mode-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #e5e7eb;
+  }
+  .mode-btn {
+    border: 1px solid #d1d5db;
+    background: #f9fafb;
+    color: #374151;
+    padding: 4px 12px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mode-btn.active {
+    background: #1d4ed8;
+    color: #fff;
+    border-color: #1d4ed8;
+  }
+  .mode-desc { font-size: 12.5px; color: #4b5563; margin-left: 6px; }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .toolbar button {
+    border: 1px solid #d1d5db;
+    background: #fff;
+    color: #374151;
+    padding: 4px 11px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .toolbar button.active {
+    background: #111827;
+    color: #fff;
+    border-color: #111827;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  thead th {
+    background: #f9fafb;
+    color: #111827;
+    font-weight: 600;
+    font-size: 12.5px;
+    text-align: center;
+    padding: 6px 8px;
+    border-bottom: 1px solid #d1d5db;
+    border-right: 1px solid #f3f4f6;
+    white-space: nowrap;
+  }
+  thead th:first-child, tbody td:first-child { text-align: left; padding-left: 14px; }
+  thead th:nth-child(2), thead th:nth-child(3),
+  tbody td:nth-child(2), tbody td:nth-child(3) { text-align: left; }
+
+  tbody td {
+    padding: 5px 8px;
+    border-bottom: 1px solid #f3f4f6;
+    border-right: 1px solid #f9fafb;
+    text-align: center;
+    white-space: nowrap;
+  }
+  tbody tr:hover td { background: #f9fafb; }
+  tbody tr.ours-s td { background: #f0fdf4; }
+  tbody tr.ours-t td { background: #f0f9ff; }
+  tbody tr.group-sep td {
+    background: #f3f4f6;
+    color: #374151;
+    font-weight: 700;
+    font-size: 12px;
+    text-align: left;
+    padding: 4px 10px;
+  }
+
+  .tag {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .t-agent { background: #dcfce7; color: #166534; }
+  .t-vla   { background: #dbeafe; color: #1e40af; }
+  .t-wam   { background: #ede9fe; color: #5b21b6; }
+  .t-il    { background: #f3f4f6; color: #374151; }
+
+  .s-uni  { background: #ecfdf5; color: #047857; }
+  .s-sft  { background: #fef3c7; color: #92400e; }
+  .s-task { background: #fee2e2; color: #991b1b; }
+
+  .val { font-weight: 600; color: #111827; }
+  .na  { color: #b91c1c; font-size: 12px; }
+  .dash { color: #d1d5db; }
+  .todo { color: #6b7280; font-size: 12px; }
+  .sub { display: block; font-size: 11px; color: #6b7280; font-weight: 400; }
+
+  .mode-official .v-aligned { display: none; }
+  .mode-aligned  .v-official { display: none; }
+  .os-yes  { color: #059669; font-weight: 700; font-size: 11.5px; }
+  .os-part { color: #d97706; font-weight: 600; font-size: 11px; }
+  .os-no   { color: #9ca3af; font-weight: 600; font-size: 11.5px; }
+  .compact-on tr.extra-row { display: none !important; }
+  .oss-only tr.closed-src, .oss-only tr.part-src { display: none !important; }
+  .oss-btn.active { background: #059669 !important; color: #fff !important; border-color: #059669 !important; }
+  .fold-btn { margin-left: auto; border: 1px solid #cbd5e1 !important; background: #f8fafc !important; color: #1e293b !important; font-weight: 600; }
+  .fold-btn.expanded { background: #eff6ff !important; border-color: #93c5fd !important; color: #1d4ed8 !important; }
+
+
+  .footnotes {
+    margin-top: 14px;
+    font-size: 12px;
+    color: #4b5563;
+    line-height: 1.7;
+  }
+  .footnotes a { color: #2563eb; text-decoration: none; }
+  .footnotes a:hover { text-decoration: underline; }
+</style>
+</head>
+<body class="mode-official compact-on">
+<div class="wrap">
+  <h1>主流具身模型测试集精度总表</h1>
+  <p class="subtitle">一键切换两个严格口径：<b>① 咱们测试集精确对齐版</b>（按 <code>benchmark-splits.v2 / v2.1</code> 逐题/逐组精确重算，含 TinyAstral 本地 <code>episodes.csv</code> 实算）｜<b>② 论文官方原版总分</b>（各论文/榜单在各自官方测试集自报的总分）。</p>
+
+  <div class="mode-bar">
+    <button class="mode-btn active" id="btnOfficial">① 论文官方原版总分（默认）</button>
+    <button class="mode-btn" id="btnAligned">② 咱们测试集精确对齐版</button>
+    <span class="mode-desc" id="modeDesc">当前显示：各论文 / 官方榜单在各自官方测试集上自报的原版总分</span>
+  </div>
+
+  <div class="toolbar">
+    <button class="active" data-f="all">全部模型</button>
+    <button data-f="agent">仅看 Agentic</button>
+    <button data-f="vla">仅看 VLA</button>
+    <button data-f="wam">仅看 WAM</button>
+    <button data-f="il">仅看 单任务 IL</button>
+    <button class="oss-btn" id="btnOss">✓ 仅看开源可重测</button>
+    <button class="fold-btn" id="btnFold">+ 展开闭源 / 小众 / 较低分模型</button>
+  </div>
+
+  <div class="table-wrap">
+    <table id="mainTable">
+      <thead>
+        <tr>
+          <th>模型 / 系统</th>
+          <th>类型</th>
+          <th>训练方式</th>
+          <th>开源</th>
+          <th>RoboCasa365<span class="sub v-aligned">50 题 (100%同题)</span><span class="sub v-official">官方自报口径</span></th>
+          <th>RoboTwin 2.0<span class="sub v-aligned">10 种对齐 Hard (Easy)</span><span class="sub v-official">50 种全集 Hard (Easy)</span></th>
+          <th>LIBERO-PRO<span class="sub v-aligned">150 题 (15组对齐)</span><span class="sub v-official">论文原版总均</span></th>
+          <th>LIBERO-Plus<span class="sub v-aligned">全集10030参考(v2.1抽200)</span><span class="sub v-official">10,030 全集</span></th>
+          <th>SimplerEnv<span class="sub v-aligned">540 题 (coke+near)</span><span class="sub v-official">Google VM 3-Task</span></th>
+          <th>VLABench<span class="sub v-aligned">2,460 题</span><span class="sub v-official">官方报告</span></th>
+          <th>CALVIN<span class="sub v-aligned">27单步(链首步参考)</span><span class="sub v-official">ABC→D Task1</span></th>
+          <th>ALOHA-sim<span class="sub v-aligned">20题(同任务参考)</span><span class="sub v-official">2 题脚本/人类</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="group-sep"><td colspan="12">一、零样本 / 自演化框架 Agentic（0 目标库专家演示微调，1 套系统跨多库）</td></tr>
+
+        <tr class="ours-s" data-p="agent">
+          <td><b>Steward</b></td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本通用 (1套测10+库)</span></td>
+          <td class="os-yes">✓ 自研</td>
+          <td class="dash"></td><td class="dash"></td><td class="dash"></td><td class="dash"></td>
+          <td class="dash"></td><td class="dash"></td><td class="dash"></td><td class="dash"></td>
+        </tr>
+
+        <tr class="ours-t" data-p="agent">
+          <td><b>TinyAstral-4B</b>（论文正式版）</td>
+          <td><span class="tag t-agent">Agentic (4B蒸馏)</span></td>
+          <td><span class="tag s-uni">框架通用 · 0专家演示</span></td>
+          <td class="os-yes">✓ 开源(非商)</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">59.0%</span><span class="sub">59/100同任务(非未见)</span></span>
+            <span class="v-official"><span class="val">62.8%</span><span class="sub">50种500局Hard</span></span>
+          </td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">测MotorMind 300局</span></span>
+            <span class="v-official"><span class="val">78.3%</span><span class="sub">300局严格S</span></span>
+          </td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">85.6%</span><span class="sub">462/540终态(ever 93.3%)</span></span>
+            <span class="v-official"><span class="val">66.6%</span><span class="sub">VM全套(WidowX 88.5%)</span></span>
+          </td>
+          <td>
+            <span class="v-aligned"><span class="val">41.2%</span><span class="sub">前500局参考(ep0-9)</span></span>
+            <span class="v-official"><span class="val">41.2%</span><span class="sub">零样本500局</span></span>
+          </td>
+          <td class="dash">–</td>
+          <td class="dash">–</td>
+        </tr>
+
+        <tr class="ours-t extra-row" data-p="agent">
+          <td><b>TinyAstral Teacher</b> (Qwen3.8-Flash-Next)</td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本通用 · 0微调</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">58.0%</span><span class="sub">58/100同任务Hard</span></span>
+            <span class="v-official"><span class="val">63.6%</span><span class="sub">50种500局Hard</span></span>
+          </td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">测MotorMind 300局</span></span>
+            <span class="v-official"><span class="val">80.0%</span><span class="sub">300局严格S</span></span>
+          </td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">85.6%</span><span class="sub">462/540终态(ever 91.3%)</span></span>
+            <span class="v-official"><span class="val">69.2%</span><span class="sub">VM全套(WidowX 92.7%)</span></span>
+          </td>
+          <td>
+            <span class="v-aligned"><span class="val">46.2%</span><span class="sub">前500局参考(ep0-9)</span></span>
+            <span class="v-official"><span class="val">46.2%</span><span class="sub">零样本500局</span></span>
+          </td>
+          <td class="dash">–</td>
+          <td class="dash">–</td>
+        </tr>
+
+        <tr class="closed-src extra-row" data-p="agent">
+          <td>RoboDawn (GPT-6 Astra)</td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本通用 (0-shot)</span></td>
+          <td class="os-no">✕ 闭源LLM</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">无10题逐题表</span></span>
+            <span class="v-official"><span class="val">53.2%</span><span class="sub">50题Hard (1-shot 73.6%)</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="closed-src extra-row" data-p="agent">
+          <td>WorldSketch</td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本通用 (2套草图后端)</span></td>
+          <td class="os-no">✕ 闭源LLM</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">仅测30题子集</span></span>
+            <span class="v-official"><span class="val">91.0%</span><span class="sub">第三方复现30题子集</span></span>
+          </td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">不含libero_10</span></span>
+            <span class="v-official"><span class="val">97.3%</span><span class="sub">3组×Pos/Task 150局</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="extra-row part-src" data-p="agent">
+          <td>CaP-X / CaP-Agent0</td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本通用</span></td>
+          <td class="os-part">△ 框开</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">仅测30题子集</span></span>
+            <span class="v-official"><span class="val">33.0%</span><span class="sub">第三方复现30题子集</span></span>
+          </td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">仅测30题子集</span></span>
+            <span class="v-official"><span class="val">18.2%</span><span class="sub">3组×Pos/Task子集</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="part-src" data-p="agent">
+          <td>PyRUA-Lean (GPT-6 Astra / 4B)</td>
+          <td><span class="tag t-agent">Agentic+VLA</span></td>
+          <td><span class="tag s-sft">框架通用 · 调微调VLA</span></td>
+          <td class="os-part">△ 4B开源</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">无10题逐题表</span></span>
+            <span class="v-official"><span class="val">69.2% / 52.4%</span><span class="sub">50题Hard(Astra/4B)</span></span>
+          </td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">协议不同</span></span>
+            <span class="v-official"><span class="val">53.0% / 17.7%</span><span class="sub">TA复现(4B仅终态)</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="closed-src extra-row" data-p="agent">
+          <td>HarnessVLA (GPT-5.5 / Claude Code)</td>
+          <td><span class="tag t-agent">Agentic+VLA</span></td>
+          <td><span class="tag s-sft">框架通用 · 调微调VLA</span></td>
+          <td class="os-no">✕ 闭源LLM</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">无10题逐题表</span></span>
+            <span class="v-official"><span class="val">62.4% / 58.4%</span><span class="sub">50题Hard(含1条示例)</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="closed-src extra-row" data-p="agent">
+          <td>Robo-Harness K1 (Gemini)</td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本通用</span></td>
+          <td class="os-no">✕ 闭源LLM</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">非同10题子集</span></span>
+            <span class="v-official"><span class="val">28.0%</span><span class="sub">10题子集(Easy 32%)</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="agent">
+          <td>SenseNova-RoboRSI-27B</td>
+          <td><span class="tag t-agent">Agentic (RSI)</span></td>
+          <td><span class="tag s-uni">开源框架RSI · 0专家演示</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">协议不同</span></span>
+            <span class="v-official"><span class="val">70.3%</span><span class="sub">TA复现300局</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="extra-row part-src" data-p="agent">
+          <td>MotorMind (GPT-6 Sol / Qwen3.8)</td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本通用</span></td>
+          <td class="os-part">△ 框开</td>
+          <td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">协议不同</span></span>
+            <span class="v-official"><span class="val">83.3% / 53.8%</span><span class="sub">Sol基础 / Qwen扰动</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="closed-src extra-row" data-p="agent">
+          <td>ASPIRE (Claude Opus 4.6)</td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本搜索</span></td>
+          <td class="os-no">✕ 闭源LLM</td>
+          <td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">8套件均值</span></span>
+            <span class="v-official"><span class="val">61.4%</span><span class="sub">8套件均(含成功验证)</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="part-src" data-p="agent">
+          <td>Guava (GPT-5.4 / Guava-4B)</td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本 / 蒸馏4B</span></td>
+          <td class="os-part">△ 4B开源</td>
+          <td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">CaP-X子集协议</span></span>
+            <span class="v-official"><span class="val">45/44% · 41/41%</span><span class="sub">GPT5.4 · 4B (Pos/Task)</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="extra-row part-src" data-p="agent">
+          <td>SoFar (GPT-4o)</td>
+          <td><span class="tag t-agent">Agentic</span></td>
+          <td><span class="tag s-uni">零样本 6-DoF 规划</span></td>
+          <td class="os-part">△ 框开</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">含抽屉任务</span></span>
+            <span class="v-official"><span class="val">74.9%</span><span class="sub">VM全套(WidowX 58.3%)</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="agent">
+          <td>SHAPER</td>
+          <td><span class="tag t-agent">Agentic (RSI)</span></td>
+          <td><span class="tag s-sft">框架演化 + 单库执行器</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">自有划分</span></span>
+            <span class="v-official"><span class="val">34.5%</span><span class="sub">VLABench自有划分</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="extra-row part-src" data-p="agent">
+          <td>ReKep / MOKA</td>
+          <td><span class="tag t-agent">Agentic (VLM)</span></td>
+          <td><span class="tag s-uni">零样本关键点/标记</span></td>
+          <td class="os-part">△ 框开+闭源VLM</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">第三方复现30题6%</span></span>
+            <span class="v-official"><span class="val">6.0%</span><span class="sub">第三方复现30题</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">仅测WidowX</span></span>
+            <span class="v-official"><span class="val">33.3%</span><span class="sub">WidowX(第三方复现)</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+        <tr data-p="agent">
+          <td>Embodied-R1</td>
+          <td><span class="tag t-agent">Agentic (VLM)</span></td>
+          <td><span class="tag s-uni">开源多模态具身模型</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">仅测WidowX</span></span>
+            <span class="v-official"><span class="val">56.2%</span><span class="sub">WidowX零样本</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="group-sep"><td colspan="12">二、VLA 模型（底座通用，但每个 benchmark 必须单独 SFT 一个专用权重）</td></tr>
+
+        <tr data-p="vla">
+          <td>π0 (Pi0)</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">各库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="val">15.0%<span class="sub">未见16题 0.7%</span></td>
+          <td>
+            <span class="v-aligned"><span class="val">17.0%</span><span class="sub">Easy 43.0%</span></span>
+            <span class="v-official"><span class="val">16.3%</span><span class="sub">Easy 46.4%</span></span>
+          </td>
+          <td>
+            <span class="v-aligned"><span class="val">48.3%</span><span class="sub">Pos/Task 0%</span></span>
+            <span class="v-official"><span class="val">44.0%</span><span class="sub">原版92.3%</span></span>
+          </td>
+          <td class="val">53.6%</td>
+          <td>
+            <span class="v-aligned"><span class="val">84.6%</span></span>
+            <span class="v-official"><span class="val">70.1%</span></span>
+          </td>
+          <td class="val">~29.4%<span class="sub">榜单均</span></td>
+          <td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="vla">
+          <td>π0.5 (Pi0.5)</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">各库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="val">16.9%<span class="sub">未见16题 1.2%</span></td>
+          <td>
+            <span class="v-aligned"><span class="val">32.7%</span><span class="sub">Easy 62.2%</span></span>
+            <span class="v-official"><span class="val">46.0%</span><span class="sub">Easy 70.7%</span></span>
+          </td>
+          <td>
+            <span class="v-aligned"><span class="val">55.5%</span><span class="sub">Task 0.8%</span></span>
+            <span class="v-official"><span class="val">53.0%</span><span class="sub">原版96.5%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="extra-row" data-p="vla">
+          <td>π0-Fast</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">各库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td>
+          <td class="dash">–</td><td class="dash">–</td>
+          <td class="val">61.6%</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="extra-row" data-p="vla">
+          <td>OpenVLA (7B)</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">各库/各suite 单独 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td class="val">15.6%</td>
+          <td>
+            <span class="v-aligned"><span class="val">29.6%</span><span class="sub">OXE</span></span>
+            <span class="v-official"><span class="val">27.7%</span><span class="sub">OXE</span></span>
+          </td>
+          <td class="val">11.7%<span class="sub">Track1</span></td>
+          <td class="val">91.3%</td>
+          <td class="dash">–</td>
+        </tr>
+
+        <tr data-p="vla">
+          <td>OpenVLA-OFT</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">分 suite 单独 SFT (×4)</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">50.7%</span><span class="sub">Pos/Task 0%</span></span>
+            <span class="v-official"><span class="val">52.0%</span><span class="sub">原版97.0%</span></span>
+          </td>
+          <td class="val">69.6%</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="vla">
+          <td>GR00T N1.5 / N1.6 / N1.7</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">各库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="val">20.0% / 21.9%<span class="sub">未见 4.4% / 1.7%</span></td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">N1.7无分表</span></span>
+            <span class="v-official"><span class="val">20.7%</span><span class="sub">N1.7 50题Hard</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="vla">
+          <td>RLDX-1</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">单库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源(非商)</td>
+          <td class="val">32.1–36.0%<span class="sub">视RC版本 · 未见~8.5%</span></td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="vla">
+          <td>RDT</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">双臂单任务 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">10.7%</span><span class="sub">Easy 29.9%</span></span>
+            <span class="v-official"><span class="val">13.7%</span><span class="sub">Easy 34.5%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td class="val">15.4%<span class="sub">Track1</span></td>
+          <td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="extra-row" data-p="vla">
+          <td>X-VLA</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">各库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">6.5%</span><span class="sub">Easy 58.7%</span></span>
+            <span class="v-official"><span class="val">21.0%</span><span class="sub">Easy 68.0%</span></span>
+          </td>
+          <td>
+            <span class="v-aligned"><span class="val">48.9%</span></span>
+            <span class="v-official"><span class="val">46.0%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td>
+          <td class="val">~51.0%<span class="sub">榜单均</span></td>
+          <td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="vla">
+          <td>SpatialVLA</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">OXE / 单库 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">82.4%</span><span class="sub">OXE 75.9%</span></span>
+            <span class="v-official"><span class="val">75.1%</span><span class="sub">OXE 71.9%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="extra-row" data-p="vla">
+          <td>RT-1-X / RT-1 / Octo</td>
+          <td><span class="tag t-vla">VLA</span></td>
+          <td><span class="tag s-sft">OXE / 单库 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">45.6% / 11.3%</span></span>
+            <span class="v-official"><span class="val">53.4% / 16.8%</span></span>
+          </td>
+          <td class="val">1.3%<span class="sub">Octo Track1</span></td>
+          <td class="val">53.3%<span class="sub">RT-1</span></td>
+          <td class="val">1.5%<span class="sub">RT-1</span></td>
+        </tr>
+
+        <tr class="group-sep"><td colspan="12">三、WAM 世界动作模型（视频预训练 + 目标库单独 SFT）</td></tr>
+
+        <tr data-p="wam">
+          <td>Awomo-0.5I (0.6待核)</td>
+          <td><span class="tag t-wam">WAM</span></td>
+          <td><span class="tag s-sft">各库单独 SFT</span></td>
+          <td class="os-yes">✓ 0.5开源(非商)</td>
+          <td class="val">64.4%<span class="sub">0.5I · 未见45.2%</span></td>
+          <td>
+            <span class="v-aligned"><span class="val">87.0%</span><span class="sub">0.6 · Easy 89.7%</span></span>
+            <span class="v-official"><span class="val">84.8%</span><span class="sub">0.6 · Easy 88.2%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="extra-row" data-p="wam">
+          <td>Awomo-0.5V</td>
+          <td><span class="tag t-wam">WAM</span></td>
+          <td><span class="tag s-sft">单库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源(非商)</td>
+          <td class="val">62.5%<span class="sub">未见39.4%</span></td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="wam">
+          <td>UniWAM</td>
+          <td><span class="tag t-wam">WAM</span></td>
+          <td><span class="tag s-sft">单库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源(Apache)</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">60.7%</span><span class="sub">Easy 65.8%</span></span>
+            <span class="v-official"><span class="val">67.6%</span><span class="sub">Easy 75.1%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+        <tr class="closed-src extra-row" data-p="wam">
+          <td>CloudRobo-WM</td>
+          <td><span class="tag t-wam">WAM</span></td>
+          <td><span class="tag s-sft">单库单独 SFT</span></td>
+          <td class="os-part">△ 硬件限权</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">76.4%</span><span class="sub">Easy 94.4%</span></span>
+            <span class="v-official"><span class="val">82.7%</span><span class="sub">Easy 95.3%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="wam">
+          <td>UniVLA</td>
+          <td><span class="tag t-wam">WAM</span></td>
+          <td><span class="tag s-sft">各库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td><td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">仅报Pos/Task</span></span>
+            <span class="v-official"><span class="val">4组Pos 5% / Task 0%</span><span class="sub">原版83.3%</span></span>
+          </td>
+          <td class="val">42.9%</td>
+          <td class="dash">–</td><td class="dash">–</td>
+          <td class="val">95.5%</td>
+          <td class="dash">–</td>
+        </tr>
+
+        <tr data-p="wam">
+          <td>WorldVLA</td>
+          <td><span class="tag t-wam">WAM</span></td>
+          <td><span class="tag s-sft">单库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td class="val">25.0%</td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="wam">
+          <td>Cosmos-Policy</td>
+          <td><span class="tag t-wam">WAM</span></td>
+          <td><span class="tag s-sft">各库单独 SFT</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td>
+            <span class="v-aligned"><span class="na">无法对齐</span><span class="sub">仅测旧版24题</span></span>
+            <span class="v-official"><span class="val">67.1%</span><span class="sub">24-Atomic 50demos</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr class="group-sep"><td colspan="12">四、单任务从头训 IL（一道题单独训一个权重）</td></tr>
+
+        <tr data-p="il">
+          <td>DP (Diffusion Policy)</td>
+          <td><span class="tag t-il">IL</span></td>
+          <td><span class="tag s-task">单任务从头训</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="val">6.1%<span class="sub">未见1.3%</span></td>
+          <td>
+            <span class="v-aligned"><span class="val">0.0%</span><span class="sub">Easy 21.9%</span></span>
+            <span class="v-official"><span class="val">0.6%</span><span class="sub">Easy 28.0%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+
+        <tr data-p="il">
+          <td>ACT</td>
+          <td><span class="tag t-il">IL</span></td>
+          <td><span class="tag s-task">单任务从头训</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">0.4%</span><span class="sub">Easy 25.8%</span></span>
+            <span class="v-official"><span class="val">1.7%</span><span class="sub">Easy 29.7%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+          <td class="val">59.0%<span class="sub">人类35.0%</span></td>
+        </tr>
+
+        <tr data-p="il">
+          <td>DP3 (3D)</td>
+          <td><span class="tag t-il">3D IL</span></td>
+          <td><span class="tag s-task">单任务从头训</span></td>
+          <td class="os-yes">✓ 开源</td>
+          <td class="dash">–</td>
+          <td>
+            <span class="v-aligned"><span class="val">2.3%</span><span class="sub">Easy 50.8%</span></span>
+            <span class="v-official"><span class="val">5.0%</span><span class="sub">Easy 55.2%</span></span>
+          </td>
+          <td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td><td class="dash">–</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="footnotes">
+    1. <b>TinyAstral 精确对齐出处</b>：直接从本地冻结文件 <code>~/research/TinyAstral/Paper/results_freeze_1021/.../episodes.csv</code> 逐局实算：TinyAstral-4B 在咱们 RoboTwin 10 种测试任务 Hard 上 <b>59/100 = 59.0%</b>（50 种全集 62.8%），在咱们 SimplerEnv 540 题（300 抓可乐 + 240 移近）上终态官方指标 <b>462/540 = 85.6%</b>（ever 93.3%，严格 S 84.4%）；TinyAstral Teacher（Qwen3.8-Flash-Next）为 <b>58.0%</b> / <b>85.6%</b>（注：4B 学生在 RoboTwin 50 题上训练过，故 59.0% 为同任务对齐而非未见任务；LIBERO 78.3%/80.0% 含超时重跑，原始 CSV 为 75.7%/71.3%）。<br>
+    2. <b>查看完整逐题热力表与原始 arXiv / 榜单链接</b>：<a href="./BASELINES.md">查看 Markdown 文档与原始 arXiv 出处 →</a>
+  </div>
+</div>
+
+<script>
+  const btnAligned = document.getElementById('btnAligned');
+  const btnOfficial = document.getElementById('btnOfficial');
+  const modeDesc = document.getElementById('modeDesc');
+
+  btnAligned.addEventListener('click', () => {
+    document.body.classList.add('mode-aligned');
+    document.body.classList.remove('mode-official');
+    btnAligned.classList.add('active');
+    btnOfficial.classList.remove('active');
+    modeDesc.textContent = '当前显示：严格对齐咱们 test 划分的精度（无法逐题对齐的直接标「无法对齐」）';
+  });
+  btnOfficial.addEventListener('click', () => {
+    document.body.classList.add('mode-official');
+    document.body.classList.remove('mode-aligned');
+    btnOfficial.classList.add('active');
+    btnAligned.classList.remove('active');
+    modeDesc.textContent = '当前显示：各论文 / 官方榜单在各自官方测试集上自报的原版总分';
+  });
+
+  const btnOss = document.getElementById('btnOss');
+  btnOss.addEventListener('click', () => {
+    const on = document.body.classList.toggle('oss-only');
+    btnOss.classList.toggle('active', on);
+  });
+
+  const btnFold = document.getElementById('btnFold');
+  const extraCount = document.querySelectorAll('tr.extra-row').length;
+  btnFold.textContent = `+ 展开闭源 / 小众 / 较低分模型 (${extraCount})`;
+  btnFold.addEventListener('click', () => {
+    const isCompact = document.body.classList.toggle('compact-on');
+    btnFold.classList.toggle('expanded', !isCompact);
+    btnFold.textContent = isCompact
+      ? `+ 展开闭源 / 小众 / 较低分模型 (${extraCount})`
+      : `− 收起闭源 / 小众 / 较低分模型 (${extraCount})`;
+  });
+
+  const btns = document.querySelectorAll('.toolbar button[data-f]');
+  btns.forEach(b => {
+    b.addEventListener('click', () => {
+      btns.forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      const f = b.dataset.f;
+      document.querySelectorAll('#mainTable tbody tr').forEach(tr => {
+        if (tr.classList.contains('group-sep')) {
+          tr.style.display = (f === 'all') ? '' : 'none';
+        } else {
+          tr.style.display = (f === 'all' || tr.dataset.p === f) ? '' : 'none';
+        }
+      });
+    });
+  });
+</script>
+</body>
+</html>

@@ -16,7 +16,13 @@ CONTROLLER_PROVIDERS = ("deepseek_env", "openai_compat")
 BACKENDS = ("gpu", "npu")
 TASK_BACKENDS = ("toy_assembly", "benchmark")
 TASKS = ("car", "airplane")
-RENDERERS = ("native", "npu_tex", "tex_lit", "torch_render")
+RENDERERS = ("auto", "cpu", "t2", "t3", "t4", "native", "npu_tex", "tex_lit", "torch_render")
+BUNDLED_LIBRARY = Path(__file__).with_name("data") / "world_icl_v2_unified.json"
+WORLD_ICL_MODES = ("inject_only", "rehearse", "full")
+WORLD_ICL_ACTIVATIONS = ("on_demand", "auto", "always", "off")
+WORLD_ICL_STAGES = ("a", "b")
+WORLD_ICL_ANCHOR_MODES = ("zero_demo", "s1_replay", "auto")
+WORLD_ICL_ANCHOR_POLICIES = ("stratified", "all_passing")
 
 PROVIDER_DEFAULTS = {
     "claude": {"model": "claude-opus-5-5", "base_url": "https://api.anthropic.com",
@@ -100,7 +106,7 @@ class BenchmarkJobConfig:
     task: str
     seeds: list[int]
     command: str
-    renderer: str = "native"
+    renderer: str = "auto"
     env: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
@@ -130,8 +136,49 @@ class TaskConfig:
     kit_body: str
     phase: str
     backend: str = "toy_assembly"
-    renderer: str = "native"
+    renderer: str = "auto"
     jobs: list[BenchmarkJobConfig] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class WorldIclConfig:
+    enabled: bool = True
+    mode: str = "inject_only"  # "inject_only" | "rehearse" | "full"
+    stage: str = "b"  # "a" (Playbook-only) | "b" (Playbook + Semantic Workflow Library Cards)
+    anchor_mode: str = "zero_demo"  # "zero_demo" | "s1_replay"
+    playbook_path: Path | None = None
+    library_path: Path | None = BUNDLED_LIBRARY
+    max_rehearsal_tries: int = 2
+    max_rehearsal_episodes: int = 8
+    max_rehearsal_anchors: int = 6
+    anchor_policy: str = "stratified"  # "stratified" | "all_passing"
+    global_token_budget: int = 1200
+    scoped_token_budget: int = 700
+    library_top_k: int = 2
+    library_token_budget: int = 750
+    library_min_match_score: float = 1.50
+    compact_card_only: bool = True
+    card_only_rehearsal: bool = False
+    min_rehearsal_flips: int = 0  # 0 = auto (1 for skill/card-scoped edits, 2 for GLOBAL playbook edits)
+    strict_lint: bool = True
+    bootstrap_foundation: bool = False
+    ego_ledger: bool = True
+    scopes: list[str] = dataclasses.field(default_factory=list)
+    ego_ledger_mode: str = "shadow"  # "shadow" (record and warn, never veto) | "block" | "off"
+    activation: str = "always"  # "on_demand" | "auto" | "always" | "off"
+    mandatory_anchor_benchmarks: tuple[str, ...] = ()
+
+    def ledger_env(self, active: bool) -> str:
+        """``STEWARD_WORLD_ICL`` value for an episode: ``"0"`` unless World-ICL is active for it."""
+        if not active or self.activation == "off" or not self.ego_ledger or self.ego_ledger_mode == "off":
+            return "0"
+        return "shadow" if self.ego_ledger_mode == "shadow" else "1"
+
+    def activation_env(self, active: bool) -> str:
+        """``STEWARD_WORLD_ICL_ACTIVATION`` value for an episode: ``"off"`` when inactive."""
+        if not active or self.activation == "off":
+            return "off"
+        return self.activation
 
 
 @dataclasses.dataclass
@@ -143,19 +190,6 @@ class RunConfig:
     isolate_harness: bool
     robot_harness_template: Path
     pause_on_perception_fault: bool
-
-
-@dataclasses.dataclass(frozen=True)
-class WorldIclConfig:
-    """Inference reads the base files. Learning publishes separate, verified revisions."""
-
-    enabled: bool = False
-    playbook_path: Path | None = None
-    library_path: Path | None = None
-    learn: bool = False
-    max_rehearsal_tries: int = 2
-    max_rehearsal_episodes: int = 6
-    max_rehearsal_anchors: int = 6
 
 
 @dataclasses.dataclass
@@ -279,7 +313,7 @@ def parse(data: dict, path: Path) -> Config:
     name = _get(t, "name", str, "airplane" if task_backend == "toy_assembly" else "benchmark", "[task]")
     if task_backend == "toy_assembly" and name not in TASKS:
         raise ConfigError(f"[task].name must be car or airplane; got {name!r}")
-    renderer = _get(t, "renderer", str, "native", "[task]")
+    renderer = _get(t, "renderer", str, "auto", "[task]")
     if renderer not in RENDERERS and ":" not in renderer:
         raise ConfigError(f"[task].renderer must be one of {', '.join(RENDERERS)} or module:factory; got {renderer!r}")
     default_task_file = str(Path(__file__).resolve().parent / "tasks" / f"{name}.md")
@@ -309,6 +343,8 @@ def parse(data: dict, path: Path) -> Config:
             if not j_seeds or not all(isinstance(s, int) and not isinstance(s, bool) for s in j_seeds):
                 raise ConfigError(f"{where}.seeds must be a non-empty list of integers")
             j_renderer = _get(item, "renderer", str, renderer, where)
+            if j_renderer not in RENDERERS and ":" not in j_renderer:
+                raise ConfigError(f"{where}.renderer is invalid: {j_renderer!r}")
             j_env = _get(item, "env", dict, {}, where)
             if not all(isinstance(k, str) and isinstance(v, str) for k, v in j_env.items()):
                 raise ConfigError(f"{where}.env values must be strings")
@@ -371,26 +407,102 @@ def parse(data: dict, path: Path) -> Config:
                     else repo_root / "steward" / "var" / "dsh" / "robot-1",
                     pause_on_perception_fault=_get(r, "pause_on_perception_fault", bool, False, "[run]"))
 
+    w = _section(data, "world_icl")
+    w_enabled = _get(w, "enabled", bool, True, "[world_icl]")
+    learn = _get(w, "learn", bool, False, "[world_icl]")
+    w_mode = _get(w, "mode", str, "full" if learn else "inject_only", "[world_icl]")
+    if w_mode not in WORLD_ICL_MODES:
+        raise ConfigError(f"[world_icl].mode must be one of {', '.join(WORLD_ICL_MODES)}; got {w_mode!r}")
+    w_act = _get(w, "activation", str, "always", "[world_icl]").strip().lower()
+    if w_act not in WORLD_ICL_ACTIVATIONS:
+        raise ConfigError(
+            f"[world_icl].activation must be one of {', '.join(WORLD_ICL_ACTIVATIONS)}; got {w_act!r}"
+        )
+    w_stage = _get(w, "stage", str, "b", "[world_icl]").strip().lower()
+    if w_stage not in WORLD_ICL_STAGES:
+        raise ConfigError(f"[world_icl].stage must be one of {', '.join(WORLD_ICL_STAGES)}; got {w_stage!r}")
+    w_anchor = _get(w, "anchor_mode", str, "zero_demo", "[world_icl]").strip().lower()
+    if w_anchor not in WORLD_ICL_ANCHOR_MODES:
+        raise ConfigError(
+            f"[world_icl].anchor_mode must be one of {', '.join(WORLD_ICL_ANCHOR_MODES)}; got {w_anchor!r}"
+        )
+    w_tries = _get(w, "max_rehearsal_tries", int, 2, "[world_icl]")
+    if w_tries < 1:
+        raise ConfigError("[world_icl].max_rehearsal_tries must be >= 1")
+    w_max_eps = _get(w, "max_rehearsal_episodes", int, 8, "[world_icl]")
+    if w_max_eps < 1:
+        raise ConfigError("[world_icl].max_rehearsal_episodes must be >= 1")
+    w_max_anchors = _get(w, "max_rehearsal_anchors", int, 6, "[world_icl]")
+    if w_max_anchors < 1:
+        raise ConfigError("[world_icl].max_rehearsal_anchors must be >= 1")
+    w_anchor_policy = _get(w, "anchor_policy", str, "stratified", "[world_icl]").strip().lower()
+    if w_anchor_policy not in WORLD_ICL_ANCHOR_POLICIES:
+        raise ConfigError(
+            f"[world_icl].anchor_policy must be one of {', '.join(WORLD_ICL_ANCHOR_POLICIES)}; got {w_anchor_policy!r}"
+        )
+    w_g_budget = _get(w, "global_token_budget", int, 1200, "[world_icl]")
+    w_s_budget = _get(w, "scoped_token_budget", int, 700, "[world_icl]")
+    w_l_budget = _get(w, "library_token_budget", int, 750, "[world_icl]")
+    if w_g_budget < 100 or w_s_budget < 100 or w_l_budget < 100:
+        raise ConfigError("[world_icl] token budgets must be >= 100")
+    w_top_k = _get(w, "library_top_k", int, 2, "[world_icl]")
+    if w_top_k < 1:
+        raise ConfigError("[world_icl].library_top_k must be >= 1")
+    w_min_match = float(_get(w, "library_min_match_score", float, 1.50, "[world_icl]"))
+    if w_min_match < 0.0:
+        raise ConfigError("[world_icl].library_min_match_score must be >= 0.0")
+    w_compact_card_only = _get(w, "compact_card_only", bool, True, "[world_icl]")
+    w_card_only_reh = _get(w, "card_only_rehearsal", bool, False, "[world_icl]")
+    w_min_flips = _get(w, "min_rehearsal_flips", int, 0, "[world_icl]")
+    if w_min_flips < 0:
+        raise ConfigError("[world_icl].min_rehearsal_flips must be >= 0")
+    w_scopes = _get(w, "scopes", list, [], "[world_icl]")
+    if not all(isinstance(s, str) for s in w_scopes):
+        raise ConfigError("[world_icl].scopes must be a list of strings")
+    w_mandatory_anchors = _get(w, "mandatory_anchor_benchmarks", list, [], "[world_icl]")
+    if not all(isinstance(b, str) and b.strip() for b in w_mandatory_anchors):
+        raise ConfigError("[world_icl].mandatory_anchor_benchmarks must be a list of non-empty strings")
+    w_ledger_raw = w.get("ego_ledger", "shadow")
+    if isinstance(w_ledger_raw, bool):
+        w_ledger_mode = "block" if w_ledger_raw else "off"
+    elif isinstance(w_ledger_raw, str) and w_ledger_raw.strip().lower() in ("block", "shadow", "off"):
+        w_ledger_mode = w_ledger_raw.strip().lower()
+    else:
+        raise ConfigError('[world_icl].ego_ledger must be true, false, "block", "shadow" or "off"')
+    w_pb_raw = _get(w, "playbook_path", str, "", "[world_icl]")
+    w_lib_raw = _get(w, "library_path", str, "", "[world_icl]")
+    bundled = w_enabled and w_stage == "b" and not (w_lib_raw or w_pb_raw or w.get("bootstrap_foundation"))
+    world_icl = WorldIclConfig(
+        enabled=w_enabled,
+        mode=w_mode,
+        stage=w_stage,
+        anchor_mode=w_anchor,
+        playbook_path=_path(base, w_pb_raw) if w_pb_raw else None,
+        library_path=_path(base, w_lib_raw) if w_lib_raw else (BUNDLED_LIBRARY if bundled else None),
+        max_rehearsal_tries=w_tries,
+        max_rehearsal_episodes=w_max_eps,
+        max_rehearsal_anchors=w_max_anchors,
+        anchor_policy=w_anchor_policy,
+        global_token_budget=w_g_budget,
+        scoped_token_budget=w_s_budget,
+        library_top_k=w_top_k,
+        library_token_budget=w_l_budget,
+        library_min_match_score=w_min_match,
+        compact_card_only=w_compact_card_only,
+        card_only_rehearsal=w_card_only_reh,
+        min_rehearsal_flips=w_min_flips,
+        strict_lint=_get(w, "strict_lint", bool, True, "[world_icl]"),
+        bootstrap_foundation=_get(w, "bootstrap_foundation", bool, not bundled, "[world_icl]"),
+        ego_ledger=w_ledger_mode != "off",
+        ego_ledger_mode=w_ledger_mode,
+        activation=w_act,
+        scopes=w_scopes,
+        mandatory_anchor_benchmarks=tuple(b.strip() for b in w_mandatory_anchors),
+    )
+
     if controller.provider == "openai_compat" and task.backend != "benchmark" and not run.isolate_harness:
         raise ConfigError('[controller].provider = "openai_compat" writes the model into each episode\'s '
                           'Harness copy and needs [run].isolate_harness = true')
-    memory = _section(data, "world_icl")
-    world_icl = WorldIclConfig()
-    if _get(memory, "enabled", bool, False, "[world_icl]"):
-        learn = _get(memory, "learn", bool, False, "[world_icl]")
-        limits = {}
-        if learn:
-            for field in ("max_rehearsal_tries", "max_rehearsal_episodes", "max_rehearsal_anchors"):
-                value = _get(memory, field, int, getattr(world_icl, field), "[world_icl]")
-                if value < 1:
-                    raise ConfigError(f"[world_icl].{field} must be positive")
-                limits[field] = value
-        world_icl = WorldIclConfig(
-            learn=learn, **limits,
-            enabled=True,
-            playbook_path=_path(base, _get(memory, "playbook_path", str, "", "[world_icl]")),
-            library_path=_path(base, _get(memory, "library_path", str, "", "[world_icl]")),
-        )
     return Config(path=path, advisor=provider_config(data, provider), machine=machine, task=task, run=run,
                   repo_root=repo_root, output_dir=output_dir, language=language,
                   controller=controller, gate=gate, world_icl=world_icl)

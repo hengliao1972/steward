@@ -25,6 +25,7 @@ API = (
     "on_plan sees execution={} and returns {} to allow or {'reject':reason} to veto. "
     "on_motion sees execution with stage, base_motion='fixed' or 'possible', waypoint, command, elapsed_physics_steps. "
     "Return {'action':'continue'|'pause'|'request_agent','reason':str}. Reasons/notes <=240 characters. "
+    "Minimal valid returns: on_estimate->{} or {'note':'ok'}; on_plan->{} or {'reject':'why'}; on_motion->{'action':'continue','reason':'ok'}. "
     "A pause or request_agent interrupts the sequence for a new prediction. Hooks cannot issue commands. "
     "Test uses current sensors and a synthetic no-op waypoint with execution.preview on the motion sample. "
     "Test never moves the robot. Install, update and rollback reset memory. Check status for the revision."
@@ -42,13 +43,26 @@ def _validate(phase, out):
         text = out["reject"]
         if not isinstance(text, str) or not text.strip():
             raise ValueError("planner veto requires a reason")
-    elif phase == "on_plan" and out == {"action": "continue"}:
+    elif phase == "on_plan" and set(out) == {"note"}:
+        text = out["note"]
+        if not isinstance(text, str) or len(text) > 240:
+            raise ValueError("expected a note or reason of at most 240 characters")
+        return {}
+    elif phase == "on_plan" and set(out) <= {"action", "reason"} and out.get("action") == "continue":
+        text = out.get("reason", "")
+        if not isinstance(text, str) or len(text) > 240:
+            raise ValueError("expected a note or reason of at most 240 characters")
         return {}
     elif phase == "on_motion" and set(out) <= {"action", "reason"} and out.get("action") in (
             "continue", "pause", "request_agent"):
         text = out.get("reason", "")
     else:
-        raise ValueError(f"unsupported {phase} proposal, inspect the hook API")
+        raise ValueError(
+            f"unsupported {phase} proposal keys={sorted(out.keys())}; "
+            "expected on_estimate: {} or {'note': str}; "
+            "on_plan: {} or {'reject': str}; "
+            "on_motion: {'action': 'continue'|'pause'|'request_agent', 'reason': str}"
+        )
     if not isinstance(text, str) or len(text) > 240:
         raise ValueError("expected a note or reason of at most 240 characters")
     return out

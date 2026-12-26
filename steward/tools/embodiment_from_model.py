@@ -208,7 +208,9 @@ def radian_angles(xml: str) -> str:
     return ET.tostring(root, encoding="unicode")
 
 
-LIBERO_ARENAS = {"table": ("libero_goal", 0), "floor": ("libero_object", 0)}  # a benchmark task built in each arena
+# Reference scenes for the fixed external camera in each LIBERO arena.
+LIBERO_ARENAS = {"table": ("libero_goal", 0), "floor": ("libero_object", 0),
+                 "living-room": ("libero_10", 0), "study": ("libero_10", 5)}
 LIBERO_IMAGE = {"width": 128, "height": 128,
                 "sizeSource": "LIBERO libero/configs/data/default.yaml img_h/img_w (evaluate.py camera_heights/widths)"}
 
@@ -216,7 +218,7 @@ LIBERO_IMAGE = {"width": 128, "height": 128,
 def libero_world_cameras(xml: str, arena: str) -> tuple[str, list[dict]]:
     """``xml`` with LIBERO's world camera ``agentview`` added to the robot's root body at its pose relative to that
     root in ``arena`` (the root never moves, so a world-fixed camera is fixed to it), read from a benchmark task
-    LIBERO builds in that arena; LIBERO's table and floor arenas place it differently. And the source record."""
+    LIBERO builds in that arena. The source record identifies the reference task."""
     import xml.etree.ElementTree as ET
 
     import mujoco as mj
@@ -794,6 +796,8 @@ def load_molmospaces_franka() -> RobotSpec:
 
 LOADERS = {"robocasa-panda-omron": load_robocasa_panda_omron, "libero-mounted-panda": load_libero_mounted_panda,
            "libero-mounted-panda-floor": lambda: load_libero_mounted_panda("floor"),
+           "libero-mounted-panda-living-room": lambda: load_libero_mounted_panda("living-room"),
+           "libero-mounted-panda-study": lambda: load_libero_mounted_panda("study"),
            "metaworld-sawyer": load_metaworld_sawyer, "vlabench-franka": load_vlabench_franka,
            "calvin-panda": load_calvin_panda, "maniskill2-panda": load_maniskill2_panda,
            "molmospaces-franka": load_molmospaces_franka}

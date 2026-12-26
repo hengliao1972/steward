@@ -285,6 +285,22 @@ export abstract class EgoService extends Service {
   }
 
   /**
+   * @returns whether the connected runtime advertised point segmentation at registration.
+   */
+  supportsPointSegmentation(): boolean {
+    return false
+  }
+
+  /**
+   * Locate a visible target in one current RGB-D view without commanding motion.
+   * @param target - short English noun phrase.
+   * @param camera - sensor id, or undefined for the runtime's default camera.
+   * @param signal - caller cancellation.
+   * @returns review status, image evidence and available 3D measurements.
+   */
+  abstract locate(target: string, camera?: string, signal?: AbortSignal): Promise<JsonObject>
+
+  /**
    * Pin this client to the running body before a task can predict or execute motion.
    * @param signal - caller cancellation.
    * @returns the instance identity, available sensors, joint limits and motion capabilities.

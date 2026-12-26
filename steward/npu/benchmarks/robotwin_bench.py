@@ -5,6 +5,9 @@ Runs identically on NVIDIA GPU (Vulkan Raster / Ray Tracing) and Ascend NPU
 latency breakdown, multi-process throughput scaling, and deterministic visual +
 physics parity snapshots.
 
+For paired runs use native (raster), t2, t3 (pre-fusion) or t4 (strict Ascend C).
+These four modes disable shadows. The legacy tex_lit mode still auto-selects its shader.
+
 Usage:
     python steward/npu/benchmarks/robotwin_bench.py \\
         --robotwin-root /path/to/RoboTwin \\
@@ -68,7 +71,7 @@ def _configure_sapien_shader(renderer: str, cpu_shadows: bool = True) -> str:
 
     if renderer == "native_rt":
         return "native_rt"
-    if renderer in ("native_raster", "npu_tex", "tex_lit"):
+    if renderer in ("native_raster", "npu_tex", "tex_lit", "t3_pre93", "t4"):
         if not getattr(sapien.render, "_bench_shader_patched", False):
             sapien.render.set_camera_shader_dir("default")
             if hasattr(sapien.render, "set_viewer_shader_dir"):
@@ -241,9 +244,9 @@ def run_single_task(
             cam_backend = rtp.OfficialCameras(env, list(cameras))
             # Warm one capture inside init timing to include shader compilation
             _ = cam_backend.capture()
-        elif renderer in ("npu_tex", "tex_lit"):
+        elif renderer in ("npu_tex", "tex_lit", "t3_pre93", "t4"):
             cam_backend = rtp.Sapien3Cameras(env, list(cameras), task_name, f"s{seed}", str(run_work), mode=renderer)
-            if renderer == "tex_lit":
+            if renderer in ("tex_lit", "t4"):
                 cam_backend._r.shadows = cpu_shadows
         else:
             raise ValueError(f"Unsupported renderer: {renderer}")
@@ -404,7 +407,7 @@ def run_single_task(
 
         runtime_info = cam_backend.info.get("runtime") if isinstance(cam_backend.info, dict) else None
         runtime_dict = runtime_info if isinstance(runtime_info, dict) else {}
-        using_ascendc = runtime_dict.get("using_ascendc") if renderer in ("npu_tex", "tex_lit") else False
+        using_ascendc = runtime_dict.get("using_ascendc") if renderer in ("npu_tex", "tex_lit", "t3_pre93", "t4") else False
         shadows_requested = bool(cpu_shadows)
         if renderer == "native_rt":
             shadows_active = True
@@ -551,7 +554,7 @@ def summarize_concurrency(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Cross-machine RoboTwin 2.0 simulation & rendering benchmark")
     parser.add_argument("--robotwin-root", required=True, help="Path to RoboTwin 2.0 checkout")
-    parser.add_argument("--renderer", required=True, choices=["native_rt", "native_raster", "npu_tex", "tex_lit"])
+    parser.add_argument("--renderer", required=True, choices=["native", "t2", "t3", "t4", "native_rt", "native_raster", "npu_tex", "tex_lit"])
     parser.add_argument("--tasks", nargs="+", default=["place_empty_cup", "handover_block", "blocks_ranking_rgb"])
     parser.add_argument("--seed", type=int, default=100000)
     parser.add_argument("--task-config", default="demo_clean")
@@ -570,6 +573,10 @@ def main() -> None:
     parser.add_argument("--workdir", default=None)
     parser.add_argument("--out", required=True, help="Output JSON report path")
     args = parser.parse_args()
+    requested = args.renderer
+    args.renderer = {"native": "native_raster", "t2": "npu_tex", "t3": "t3_pre93"}.get(requested, requested)
+    if requested in ("native", "t2", "t3", "t4"):
+        args.no_shadows = True
 
     # Resolve user paths BEFORE any chdir(robotwin_root)
     out_p = Path(args.out).resolve()
@@ -659,6 +666,7 @@ def main() -> None:
 
     payload = {
         "benchmark": "robotwin_2.0",
+        "requested_renderer": requested,
         "renderer": args.renderer,
         "hardware": hw,
         "config": {

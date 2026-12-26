@@ -15,7 +15,7 @@ Robot routes (same as the RoboCasa / SimplerEnv ports):
   /clock/wait  whole official env.step calls (20 Hz); HTTP 409 after max_steps or the first success
 
 Rendering (``STEWARD_BENCH_RENDERER``): native (the env's own MuJoCo renderer; ``MUJOCO_GL=egl`` on GPU hosts,
-``osmesa`` on CPU/NPU hosts) | npu_tex (T2) | tex_lit (T3 PyTorch lit) | torch_render | module.path:factory_fn
+``osmesa`` on CPU/NPU hosts) | npu_tex (T2) | tex_lit (T3 PyTorch lit) | t4 (Ascend C PBR) | torch_render | module.path:factory_fn
 (non-native modes are not official-comparable).
 
 Usage: python libero_port.py --suite libero_spatial --task-id 0 --init 0 --port 20991 --out RUN
@@ -209,8 +209,7 @@ class LiberoPort:
         if cam not in self.cameras:
             raise KeyError(f"no camera {cam!r}; official cameras: {list(self.cameras)}")
         if self.renderer is not None:
-            w, h = self.cameras[cam]
-            rgb, metres = self.renderer.render(cam, w, h)
+            rgb, metres = rf.render_step_camera(self, cam)
             return np.ascontiguousarray(rgb, dtype=np.uint8), np.asarray(metres, dtype=np.float64)
         from robosuite import macros
 
@@ -335,7 +334,8 @@ class LiberoPort:
                "lang": self.instruction, "horizon_steps": self.max_steps, "control_freq": self.env.env.control_freq,
                "steps": self.steps, "sim_t": round(float(self.d.time), 3), "success_now": self.success_now,
                "success": self.success_step is not None, "success_step": self.success_step, "n_frames": self.n_frames,
-               "telemetry_frames": self.telemetry_frames, "body": BODY, "renderer": renderer_choice(),
+               "telemetry_frames": self.telemetry_frames, "body": BODY, "renderer": rf.effective_renderer(self),
+               "renderer_runtime": getattr(self.renderer, "info", None),
                "official_comparable": renderer_choice() == "native", "goal": self._goal_detail()}
         tmp = os.path.join(self.out, "eval.json.tmp")
         with open(tmp, "w") as f:
@@ -439,4 +439,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from renderer_factory import configure_port
+
+    configure_port("libero")
     main()

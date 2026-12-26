@@ -284,7 +284,8 @@ def test_universal_ego_vlm_grounding_end_to_end_and_manual_annotate_preserved(mo
         sam.stop()
 
 
-def test_furniture_avoidance_and_pick_place_postconditions(monkeypatch, tmp_path):
+@pytest.mark.parametrize("bowl_on_plate", [True, False])
+def test_furniture_avoidance_and_pick_place_postconditions(monkeypatch, tmp_path, bowl_on_plate):
     monkeypatch.setenv("STEWARD_EGO_ENGINE", "universal")
     monkeypatch.delenv("STEWARD_VLM_BASE_URL", raising=False)
 
@@ -351,14 +352,19 @@ def test_furniture_avoidance_and_pick_place_postconditions(monkeypatch, tmp_path
 
             # Place A3 postcondition
             r_pl = call("POST", f"{api.url}/ego/predict", {"skill": "place", "params": {"on": plate_id}})
+            # The mock gripper reports holding without moving geometry. Supply the scene seen after release.
+            if bowl_on_plate:
+                scene_objs[1]["center"] = (1.28, -0.22, 0.81)
             j_pl = call("POST", f"{api.url}/skill/run", {"receipt": r_pl["id"]})
             res_pl = call("POST", f"{api.url}/skill/wait", {"job": j_pl["id"], "timeoutS": 25.0})
-            assert res_pl["state"] == "succeeded"
+            assert res_pl["state"] == ("succeeded" if bowl_on_plate else "failed")
             post_pl = res_pl["postcondition"]
+            assert post_pl["verified"] is bowl_on_plate
+            assert post_pl.get("requires_reobserve", False) is not bowl_on_plate
+            assert post_pl["actual_on"] == (plate_id if bowl_on_plate else None)
             assert post_pl["holding_after"] is False
             assert isinstance(post_pl["placed_pos"], list)
             assert post_pl["off_target_m"] is not None
-            assert "actual_on" in post_pl
         finally:
             api.stop()
             runtime.stop()
@@ -1877,6 +1883,7 @@ def test_wrist_camera_vlm_fallback_and_observe_budget_deadline(monkeypatch, tmp_
 
     monkeypatch.setenv("STEWARD_EGO_ENGINE", "universal")
     monkeypatch.setenv("STEWARD_VLM_BASE_URL", "http://127.0.0.1:9999/v1")
+    monkeypatch.delenv("STEWARD_LIVE_OBSERVE_BUDGET_S", raising=False)
     monkeypatch.setenv("STEWARD_VLM_TIMEOUT_S", "12.0")
     port = _MockRobotPort("maniskill3-fetch", [("fetch_head", 256, 256, 60.0), ("fetch_hand", 256, 256, 60.0)], [])
     sam = _MockSam3Server(port.current_masks_for_rgb)
@@ -2127,3 +2134,65 @@ def test_round9_vlm_max_boxes_8_crop_cap_4_and_fast_timeout_fallback(monkeypatch
     assert res.attempts == 2
     assert res.annotations["e:1"].label == "mug"
     assert res.annotations["e:2"].label == "bowl"
+
+
+def test_vlm_sse_streaming_budget_and_503_retry(monkeypatch):
+    monkeypatch.setenv("STEWARD_VLM_BASE_URL", "http://127.0.0.1:9999/v1")
+    monkeypatch.setenv("STEWARD_VLM_TIMEOUT_S", "25")
+    monkeypatch.setenv("STEWARD_VLM_BUDGET_S", "45")
+    monkeypatch.setenv("STEWARD_VLM_STREAM", "1")
+    cfg = VlmConfig.from_env()
+    assert cfg.timeout_s == 25.0
+    assert cfg.budget_s == 45.0
+    assert cfg.stream is True
+
+    requests_seen: list[dict] = []
+
+    class _SseHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(n).decode("utf-8"))
+            requests_seen.append(body)
+            if len(requests_seen) == 1:
+                self.send_response(503)
+                self.send_header("Retry-After", "0.2")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            chunks = [
+                'data: {"choices":[{"delta":{"content":"{\\"boxes\\":{\\"1\\":{\\"label\\":\\"ceramic mug\\","}}]}\n\n',
+                'data: {"choices":[{"delta":{"content":"\\"color\\":\\"white\\",\\"note\\":\\"handle right\\"}},\\"_missing_prompts\\":[]}"}}],"usage":{"prompt_tokens":900}}\n\n',
+                "data: [DONE]\n\n",
+            ]
+            raw = "".join(chunks).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    httpd = HTTPServer(("127.0.0.1", 0), _SseHandler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        live_cfg = VlmConfig(
+            base_url=f"http://127.0.0.1:{httpd.server_address[1]}/v1",
+            timeout_s=12.0,
+            budget_s=20.0,
+            stream=True,
+        )
+        rgb = np.full((128, 128, 3), 180, dtype=np.uint8)
+        boxes = [SomBox(1, "e:1", (20, 20, 60, 60), "mug", "white", (0.08, 0.08, 0.10))]
+        res = VlmGrounder().ground(rgb, boxes, ["mug"], cfg=live_cfg)
+        assert res.error is None
+        assert len(requests_seen) == 2
+        assert requests_seen[0]["stream"] is True
+        assert res.annotations["e:1"].label == "ceramic mug"
+        assert res.annotations["e:1"].color == "white"
+        assert res.prompt_tokens == 900
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

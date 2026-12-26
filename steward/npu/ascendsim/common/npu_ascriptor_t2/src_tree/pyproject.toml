@@ -17,6 +17,7 @@ where = ["src"]
 exclude = ["proxy2real_render.custom_op.*"]
 
 [tool.setuptools.package-data]
+"proxy2real_render.ascrip_kernels.stage03_clip_project" = ["viewport.inc", "base_vec.h"]
 "proxy2real_render.custom_op" = ["project/**/*"]
 
 [tool.setuptools.exclude-package-data]

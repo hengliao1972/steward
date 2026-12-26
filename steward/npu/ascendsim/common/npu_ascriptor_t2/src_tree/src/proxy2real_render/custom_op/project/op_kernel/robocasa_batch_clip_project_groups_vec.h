@@ -85,8 +85,11 @@ __aicore__ inline void robocasa_batch_clip_project_groups_vec(GM_ADDR chunks_, G
     PipeBarrier<PIPE_ALL>();  // #76
     for (int32_t group = idiv_1; ((workers) > 0 ? group < group_count : group > group_count); group += workers) {  // #961
         const int32_t base = group * 2048;  // #77
-        const int32_t end = Min((group + 1) * 16, n_chunks);  // #78 #79 #80
-        const int32_t mul_11 = group * 16;  // #83
+        const bool gl8 = (exempt_views & 256) != 0;
+        const int32_t chunks_per_group = gl8 && (exempt_views & 512) ? 3 : 16;
+        int32_t coverage_status = gl8 ? 1 : 0;
+        const int32_t end = Min((group + 1) * chunks_per_group, n_chunks);  // #78 #79 #80
+        const int32_t mul_11 = group * chunks_per_group;  // #83
         int32_t emitted_5_state = 0;  // #828
         int32_t used_6_state = 0;  // #829
         for (int32_t item = mul_11; item < end; item += 1) {  // #957
@@ -489,6 +492,156 @@ __aicore__ inline void robocasa_batch_clip_project_groups_vec(GM_ADDR chunks_, G
                 SetMaskNorm();  // #484
                 ResetMask();  // #484
                 PipeBarrier<PIPE_V>();  // #485
+                const Tensor<float, Position::UB> slope((uint64_t)(16384));
+                if (gl8) {
+                    SetMaskCount(); SetVectorMask(256);
+                    vsub(slope[0].ptr(), projected[256].ptr(), projected[0].ptr(), (uint8_t)(4), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(256);
+                    vsub(slope[256].ptr(), projected[512].ptr(), projected[0].ptr(), (uint8_t)(4), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vdiv(slope[512].ptr(), ones.ptr(), projected[768].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vdiv(slope[640].ptr(), ones.ptr(), projected[896].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vdiv(slope[768].ptr(), ones.ptr(), projected[1024].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vsub(slope[640].ptr(), slope[640].ptr(), slope[512].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vsub(slope[768].ptr(), slope[768].ptr(), slope[512].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[896].ptr(), slope[0].ptr(), slope[384].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[1280].ptr(), slope[256].ptr(), slope[128].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vsub(slope[896].ptr(), slope[896].ptr(), slope[1280].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[1024].ptr(), slope[896].ptr(), slope[896].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmaxs(slope[1024].ptr(), slope[1024].ptr(), (float)(1e-12f), (uint8_t)(2), 1, 1, 8, 8, false, false);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vdiv(slope[896].ptr(), slope[896].ptr(), slope[1024].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[1024].ptr(), slope[640].ptr(), slope[384].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[1280].ptr(), slope[768].ptr(), slope[128].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vsub(slope[1024].ptr(), slope[1024].ptr(), slope[1280].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[1152].ptr(), slope[0].ptr(), slope[768].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[1280].ptr(), slope[256].ptr(), slope[640].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vsub(slope[1152].ptr(), slope[1152].ptr(), slope[1280].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[1024].ptr(), slope[1024].ptr(), slope[896].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[1152].ptr(), slope[1152].ptr(), slope[896].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(768);
+                    vadds(slope[1408].ptr(), projected[0].ptr(), (float)(49152.0), (uint8_t)(12), 1, 1, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(768);
+                    vadds(slope[1408].ptr(), slope[1408].ptr(), (float)(-49152.0), (uint8_t)(12), 1, 1, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(768);
+                    vsub(slope[0].ptr(), slope[1408].ptr(), projected[0].ptr(), (uint8_t)(12), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[768].ptr(), slope[0].ptr(), slope[1024].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[896].ptr(), slope[128].ptr(), slope[1152].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vadd(slope[768].ptr(), slope[768].ptr(), slope[896].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[768].ptr(), slope[768].ptr(), projected[768].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmaxs(slope[768].ptr(), slope[768].ptr(), (float)(-0.05), (uint8_t)(2), 1, 1, 8, 8, false, false);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmins(slope[768].ptr(), slope[768].ptr(), (float)(0.05), (uint8_t)(2), 1, 1, 8, 8, false, false);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vadds(slope[768].ptr(), slope[768].ptr(), (float)(1.0), (uint8_t)(2), 1, 1, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vdiv(projected[768].ptr(), projected[768].ptr(), slope[768].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[768].ptr(), slope[256].ptr(), slope[1024].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[896].ptr(), slope[384].ptr(), slope[1152].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vadd(slope[768].ptr(), slope[768].ptr(), slope[896].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[768].ptr(), slope[768].ptr(), projected[896].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmaxs(slope[768].ptr(), slope[768].ptr(), (float)(-0.05), (uint8_t)(2), 1, 1, 8, 8, false, false);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmins(slope[768].ptr(), slope[768].ptr(), (float)(0.05), (uint8_t)(2), 1, 1, 8, 8, false, false);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vadds(slope[768].ptr(), slope[768].ptr(), (float)(1.0), (uint8_t)(2), 1, 1, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vdiv(projected[896].ptr(), projected[896].ptr(), slope[768].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[768].ptr(), slope[512].ptr(), slope[1024].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[896].ptr(), slope[640].ptr(), slope[1152].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vadd(slope[768].ptr(), slope[768].ptr(), slope[896].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmul(slope[768].ptr(), slope[768].ptr(), projected[1024].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmaxs(slope[768].ptr(), slope[768].ptr(), (float)(-0.05), (uint8_t)(2), 1, 1, 8, 8, false, false);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vmins(slope[768].ptr(), slope[768].ptr(), (float)(0.05), (uint8_t)(2), 1, 1, 8, 8, false, false);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vadds(slope[768].ptr(), slope[768].ptr(), (float)(1.0), (uint8_t)(2), 1, 1, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(128);
+                    vdiv(projected[1024].ptr(), projected[1024].ptr(), slope[768].ptr(), (uint8_t)(2), 1, 1, 1, 8, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                    SetMaskCount(); SetVectorMask(768);
+                    vadds(projected[0].ptr(), slope[1408].ptr(), (float)(0.0), (uint8_t)(12), 1, 1, 8, 8);
+                    SetMaskNorm(); ResetMask(); PipeBarrier<PIPE_V>();
+                }
                 const Tensor<float, Position::UB> view_19 = work;  // #486
                 const Tensor<float, Position::UB> view_20 = work[128];  // #487
                 const Tensor<float, Position::UB> view_21 = work[256];  // #488
@@ -642,67 +795,137 @@ __aicore__ inline void robocasa_batch_clip_project_groups_vec(GM_ADDR chunks_, G
                         live_2_state = live;  // #930
                     }
                     const bool live_2 = (bool)(live_2_state);  // #931
-                    if (live_2) {  // #700
-                        const float value = projected.load(candidate);  // #615
-                        stage_f.store(used_carry_1, (float)(value));  // #617
-                        const float value_1 = projected.load(128 + candidate);  // #619 #620
-                        stage_f.store(64 + used_carry_1, (float)(value_1));  // #622 #623
-                        const float value_2 = projected.load(256 + candidate);  // #625 #626
-                        stage_f.store(128 + used_carry_1, (float)(value_2));  // #628 #629
-                        const float value_3 = projected.load(384 + candidate);  // #631 #632
-                        stage_f.store(192 + used_carry_1, (float)(value_3));  // #634 #635
-                        const float value_4 = projected.load(512 + candidate);  // #637 #638
-                        stage_f.store(256 + used_carry_1, (float)(value_4));  // #640 #641
-                        const float value_5 = projected.load(640 + candidate);  // #643 #644
-                        stage_f.store(320 + used_carry_1, (float)(value_5));  // #646 #647
-                        const float value_6 = projected.load(768 + candidate);  // #649 #650
-                        stage_f.store(384 + used_carry_1, (float)(value_6));  // #652 #653
-                        const float value_7 = projected.load(896 + candidate);  // #655 #656
-                        stage_f.store(448 + used_carry_1, (float)(value_7));  // #658 #659
-                        const float value_8 = projected.load(1024 + candidate);  // #661 #662
-                        stage_f.store(512 + used_carry_1, (float)(value_8));  // #664 #665
-                        const float value_9 = projected.load(1152 + candidate);  // #667 #668
-                        stage_f.store(576 + used_carry_1, (float)(value_9));  // #670 #671
-                        const float value_10 = projected.load(1280 + candidate);  // #673 #674
-                        stage_f.store(640 + used_carry_1, (float)(value_10));  // #676 #677
+                    if (!live_2) continue;
+                    const Tensor<float, Position::UB> poly((uint64_t)(28672));
+                    const bool clip_needed = gl8 && (ua < 0 || ub < 0 || ud < 0 || va < 0 || vb < 0 || vd < 0 ||
+                                                     ua > width || ub > width || ud > width ||
+                                                     va > height || vb > height || vd > height);
+                    int size = 3;
+                    if (clip_needed) {
+                        const float gx = slope.load(1024 + candidate), gy = slope.load(1152 + candidate);
+                        for (int j = 0; j < 3; ++j) {
+                            const int z = candidate + 256 * j;
+                            const float dx = slope.load(z), dy = slope.load(z + 128);
+                            poly.store(3 * j, projected.load(z) - dx);
+                            poly.store(3 * j + 1, projected.load(z + 128) - dy);
+                            const float rho = 1.f / projected.load(768 + candidate + 128 * j);
+                            const float correction = gx * dx + gy * dy;
+                            poly.store(3 * j + 2, max(rho * .94f, min(rho - correction, rho * 1.06f)));
+                        }
+                        // Ping-pong two arrays of (x, y, 1/z). Each half-plane adds at most one vertex.
+                        for (int side = 0; side < 4 && size >= 3; ++side) {
+                            const int read = (side & 1) * 32, dst = 32 - read;
+                            const int axis = side / 2;
+                            const float edge = (side & 1) ? (axis == 0 ? float(width) : float(height)) : 0.f;
+                            int n = 0;
+                            for (int j = 0; j < size; ++j) {
+                                const int i = read + 3 * j, k = read + 3 * (j + 1 == size ? 0 : j + 1);
+                                const float p = poly.load(i + axis), q = poly.load(k + axis);
+                                const bool pin = (side & 1) ? p <= edge : p >= edge;
+                                const bool qin = (side & 1) ? q <= edge : q >= edge;
+                                if (pin) {
+                                    for (int h = 0; h < 3; ++h) poly.store(dst + 3 * n + h, poly.load(i + h));
+                                    ++n;
+                                }
+                                if (pin != qin && p != edge && q != edge) {
+                                    const int from = pin ? i : k, to = pin ? k : i;
+                                    const float t = (edge - poly.load(from + axis)) / (poly.load(to + axis) - poly.load(from + axis));
+                                    for (int h = 0; h < 3; ++h) {
+                                        const float v = poly.load(from + h);
+                                        poly.store(dst + 3 * n + h, h == axis ? edge : v + t * (poly.load(to + h) - v));
+                                    }
+                                    ++n;
+                                }
+                            }
+                            size = n;
+                        }
+                        if (size < 3) continue;
+                        for (int j = 0; j < size; ++j) {
+                            const float px = poly.load(3 * j), py = poly.load(3 * j + 1);
+                            const float qx = float(int(px * 256.f + .5f)) / 256.f;
+                            const float qy = float(int(py * 256.f + .5f)) / 256.f;
+                            const float rho = poly.load(3 * j + 2);
+                            const float qz = rho + gx * (qx - px) + gy * (qy - py);
+                            poly.store(3 * j + 2, max(rho * .95f, min(qz, rho * 1.05f)));
+                            poly.store(3 * j, qx);
+                            poly.store(3 * j + 1, qy);
+                        }
+                    }
+                    for (int fan = 1; fan < size - 1; ++fan) {
+                        const int32_t used_carry_1 = used_4_state, emitted_carry_1 = emitted_3_state;
+                        if (emitted_carry_1 + used_carry_1 >= 2048) {
+                            // The host discards this pass and retries with at most three chunks per group.
+                            coverage_status = -1;
+                            break;
+                        }
+                        if (!clip_needed) {  // #700
+                            const float value = projected.load(candidate);  // #615
+                            stage_f.store(used_carry_1, (float)(value));  // #617
+                            const float value_1 = projected.load(128 + candidate);  // #619 #620
+                            stage_f.store(64 + used_carry_1, (float)(value_1));  // #622 #623
+                            const float value_2 = projected.load(256 + candidate);  // #625 #626
+                            stage_f.store(128 + used_carry_1, (float)(value_2));  // #628 #629
+                            const float value_3 = projected.load(384 + candidate);  // #631 #632
+                            stage_f.store(192 + used_carry_1, (float)(value_3));  // #634 #635
+                            const float value_4 = projected.load(512 + candidate);  // #637 #638
+                            stage_f.store(256 + used_carry_1, (float)(value_4));  // #640 #641
+                            const float value_5 = projected.load(640 + candidate);  // #643 #644
+                            stage_f.store(320 + used_carry_1, (float)(value_5));  // #646 #647
+                            const float value_6 = projected.load(768 + candidate);  // #649 #650
+                            stage_f.store(384 + used_carry_1, (float)(value_6));  // #652 #653
+                            const float value_7 = projected.load(896 + candidate);  // #655 #656
+                            stage_f.store(448 + used_carry_1, (float)(value_7));  // #658 #659
+                            const float value_8 = projected.load(1024 + candidate);  // #661 #662
+                            stage_f.store(512 + used_carry_1, (float)(value_8));  // #664 #665
+                            const float value_9 = projected.load(1152 + candidate);  // #667 #668
+                            stage_f.store(576 + used_carry_1, (float)(value_9));  // #670 #671
+                            const float value_10 = projected.load(1280 + candidate);  // #673 #674
+                            stage_f.store(640 + used_carry_1, (float)(value_10));  // #676 #677
+                        } else {
+                            const float x0 = poly.load(0), y0 = poly.load(1);
+                            const float x1 = poly.load(3 * fan), y1 = poly.load(3 * fan + 1);
+                            const float x2 = poly.load(3 * fan + 3), y2 = poly.load(3 * fan + 4);
+                            const float det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+                            if (det * area_1 <= 0.f) continue;
+                            for (int j = 0; j < 3; ++j) {
+                                const int idx = j == 0 ? 0 : 3 * (fan + j - 1);
+                                stage_f.store(128 * j + used_carry_1, poly.load(idx));
+                                stage_f.store(128 * j + 64 + used_carry_1, poly.load(idx + 1));
+                                stage_f.store(384 + 64 * j + used_carry_1, 1.f / poly.load(idx + 2));
+                            }
+                            stage_f.store(576 + used_carry_1, det);
+                            stage_f.store(640 + used_carry_1, 1.f / det);
+                        }
                         stage_i.store(used_carry_1, (int32_t)(add_64));  // #683
                         stage_i.store(64 + used_carry_1, (int32_t)(0));  // #685 #687
                         stage_i.store(128 + used_carry_1, (int32_t)(xmin));  // #689 #690
                         stage_i.store(192 + used_carry_1, (int32_t)(ymin));  // #692 #693
                         stage_i.store(256 + used_carry_1, (int32_t)((xmax - xmin) + 1));  // #695 #678 #679 #696
                         stage_i.store(320 + used_carry_1, (int32_t)((ymax - ymin) + 1));  // #698 #680 #681 #699
+                        const int32_t used_1 = used_carry_1 + 1;  // #705
+                        const bool cmp_18 = used_1 == 64;  // #706
+                        int32_t emitted_2_state = 0;  // #936
+                        int32_t used_3_state = 0;  // #937
+                        if (cmp_18) {  // #722
+                            const int32_t add_98 = base + emitted_carry_1;  // #707
+                            PipeBarrier<PIPE_ALL>();  // #708
+                            const GMTensor<float> view_33 = scratch_f[((view * (11 * scratch_capacity)) + add_98)];  // #711
+                            const int32_t sub_18 = (scratch_capacity * 4) - 256;  // #966 #967
+                            ub_to_gm_pad(view_33, stage_f, 11, 256, 0, sub_18);  // #712
+                            const GMTensor<int32_t> view_34 = scratch_i[((view * (6 * scratch_capacity)) + add_98)];  // #715
+                            ub_to_gm_pad(view_34, stage_i, 6, 256, 0, sub_18);  // #716
+                            PipeBarrier<PIPE_ALL>();  // #717
+                            emitted_2_state = emitted_carry_1 + 64;  // #718 #938
+                            used_3_state = 0;  // #939
+                        } else {
+                            emitted_2_state = emitted_carry_1;  // #940
+                            used_3_state = used_1;  // #941
+                        }
+                        const int32_t emitted_2 = (int32_t)(emitted_2_state);  // #942
+                        const int32_t used_3 = (int32_t)(used_3_state);  // #943
+                        emitted_3_state = emitted_2;  // #944
+                        used_4_state = used_3;  // #945
                     }
-                    int32_t choice_6_state = 0;  // #932
-                    if (live_2) {  // #703
-                        choice_6_state = 1;  // #933
-                    } else {
-                        choice_6_state = 0;  // #934
-                    }
-                    const int32_t choice_6 = (int32_t)(choice_6_state);  // #935
-                    const int32_t live_3 = (int32_t)(choice_6);  // #704
-                    const int32_t used_1 = used_carry_1 + live_3;  // #705
-                    const bool cmp_18 = used_1 == 64;  // #706
-                    int32_t emitted_2_state = 0;  // #936
-                    int32_t used_3_state = 0;  // #937
-                    if (cmp_18) {  // #722
-                        const int32_t add_98 = base + emitted_carry_1;  // #707
-                        PipeBarrier<PIPE_ALL>();  // #708
-                        const GMTensor<float> view_33 = scratch_f[((view * (11 * scratch_capacity)) + add_98)];  // #711
-                        const int32_t sub_18 = (scratch_capacity * 4) - 256;  // #966 #967
-                        ub_to_gm_pad(view_33, stage_f, 11, 256, 0, sub_18);  // #712
-                        const GMTensor<int32_t> view_34 = scratch_i[((view * (6 * scratch_capacity)) + add_98)];  // #715
-                        ub_to_gm_pad(view_34, stage_i, 6, 256, 0, sub_18);  // #716
-                        PipeBarrier<PIPE_ALL>();  // #717
-                        emitted_2_state = emitted_carry_1 + 64;  // #718 #938
-                        used_3_state = 0;  // #939
-                    } else {
-                        emitted_2_state = emitted_carry_1;  // #940
-                        used_3_state = used_1;  // #941
-                    }
-                    const int32_t emitted_2 = (int32_t)(emitted_2_state);  // #942
-                    const int32_t used_3 = (int32_t)(used_3_state);  // #943
-                    emitted_3_state = emitted_2;  // #944
-                    used_4_state = used_3;  // #945
                 }
                 const int32_t emitted_3 = (int32_t)(emitted_3_state);  // #947
                 const int32_t used_4 = (int32_t)(used_4_state);  // #948
@@ -766,6 +989,7 @@ __aicore__ inline void robocasa_batch_clip_project_groups_vec(GM_ADDR chunks_, G
             ub_to_gm_pad(view_37, view_38, 6, mul_61, div_3, sub_24);  // #813
             PipeBarrier<PIPE_ALL>();  // #814
         }
+        total.store(1, coverage_status);
         total.store(0, (int32_t)(emitted_5 + used_6));  // #816 #818
         PipeBarrier<PIPE_ALL>();  // #819
         const GMTensor<int32_t> view_39 = counts[((view * (group_count * 8)) + (group * 8))];  // #822

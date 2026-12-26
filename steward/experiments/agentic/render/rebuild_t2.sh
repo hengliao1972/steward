@@ -18,12 +18,9 @@ export TORCH_DEVICE_BACKEND_AUTOLOAD=0 PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_TH
 umask 077
 mkdir -p "$out"
 cd "$out"
-cp -a "$src/ascendsim/common/npu_ascriptor_t2/src_tree/src/proxy2real_render/custom_op" source
-if [ "$soc" = ascend910_93 ]; then
-    sed -i 's/ascend910b/ascend910_93/g' source/project/{CMakePresets.json,ascriptor_export.json} source/project/op_host/*.cpp
-fi
-sed -i 's/-j$(nproc)/-j8/g' source/project/build.sh
-"$py" source/build.py --cann-path "$cann" --output "$out/build"
+export PYTHONPATH="$src/ascendsim/common/npu_ascriptor_t2/src_tree/src:${PYTHONPATH:-}"
+export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-8}
+"$py" -m proxy2real_render.custom_op.build --cann-path "$cann" --compute-unit "$soc" --output "$out/build"
 v=$out/build/custom_op/vendors/customize
 test -f "$v/op_api/lib/libcust_opapi.so"
 test -d "$v/op_impl/ai_core/tbe/kernel/$soc"

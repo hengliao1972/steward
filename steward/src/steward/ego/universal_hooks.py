@@ -87,10 +87,14 @@ class _Binding:
     def _require(self):
         if self.busy():
             raise ValueError("A native motion is in progress, wait before replanning")
-        if not self.ready() or not self.hooks.active:
+        if not self.ready():
+            raise ValueError("First run a successful sam=true Python cell")
+        if getattr(self.rt, "require_plugin", True) and not self.hooks.active:
             raise ValueError("First run a successful sam=true Python cell and install all three callbacks")
 
     def _check_plan(self, skill, params, plan):
+        if not self.hooks.active and not getattr(self.rt, "require_plugin", True):
+            return
         self.local.skill = skill
         try:
             out = self.hooks.event("on_plan", dict(params, plan=plan))
@@ -223,8 +227,12 @@ class _Binding:
             elapsed_physics_steps=max(0, int(rt._episode_step_count) - ctx.initial))
         try:
             if not self.hooks.active:
-                raise RuntimeError("plugin inactive")
-            verdict = self.hooks.event("on_motion", ctx.params, execution)
+                if not getattr(rt, "require_plugin", True):
+                    verdict = {"action": "continue"}
+                else:
+                    raise RuntimeError("plugin inactive")
+            else:
+                verdict = self.hooks.event("on_motion", ctx.params, execution)
         except Exception as exc:
             verdict = {"action": "request_agent", "reason": str(exc)[:800]}
         if verdict.get("action", "continue") != "continue":

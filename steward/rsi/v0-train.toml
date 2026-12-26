@@ -1,0 +1,50 @@
+# Continue World-ICL rehearsal on two LIBERO v2 train tasks, with two initial states each.
+[paths]
+repo_root = "../.."
+output_dir = "runs/v0-train"
+
+[advisor]
+provider = "deepseek"
+
+[deepseek]
+model = "deepseek-flash"
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+effort = "medium"
+
+[controller]
+provider = "openai_compat"
+model = "deepseek-flash"
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+reasoning_effort = "medium"
+
+[machine]
+backend = "npu"
+devices = [0]
+episodes_per_device = 1
+python = "python"
+wall_minutes = 45
+env = { STEWARD_VLM_REASONING_EFFORT = "low", STEWARD_VLM_RESCAN_REASONING_EFFORT = "low" }
+
+[world_icl]
+enabled = true
+mode = "rehearse"
+
+[task]
+backend = "benchmark"
+name = "libero-train"
+
+[[benchmark.jobs]]
+benchmark = "libero"
+task = "libero_10/0"
+env = { STEWARD_RSI_INSTRUCTION = "put both the alphabet soup and the tomato sauce in the basket" }
+seeds = [0, 1]
+command = '"{python}" -m steward_rsi.baseline --bench-root "$STEWARD_BENCH_ROOT" --train-index 0 --init {seed} --port {port} --out "{out}"'
+
+[[benchmark.jobs]]
+benchmark = "libero"
+task = "libero_10/1"
+env = { STEWARD_RSI_INSTRUCTION = "put both the cream cheese box and the butter in the basket" }
+seeds = [0, 1]
+command = '"{python}" -m steward_rsi.baseline --bench-root "$STEWARD_BENCH_ROOT" --train-index 1 --init {seed} --port {port} --out "{out}"'

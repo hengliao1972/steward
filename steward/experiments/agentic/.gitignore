@@ -1,11 +1,21 @@
-# Each deployment owns its credentials, builds, and runtime data.
+# Each deployment owns its credentials, builds, runtime data and queues.
 agentic.local.sh
 .env*
 /profile/
 /runs/
 /venvs/
 /preflight/
+/active/
+/queue/
+/done/
+/state/
+/revisions/*
+!/revisions/base/
+!/revisions/base/guidance.txt
 /sam/[0-9]*/
+/live.html
+/DRAIN
+/revision
 *.lock
 *.log
 *.err
@@ -18,3 +28,4 @@ __pycache__/
 /render/vendor/
 /render/cache/
 /render/build/
+baseline-reuse/

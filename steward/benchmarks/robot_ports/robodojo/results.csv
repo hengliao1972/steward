@@ -1,0 +1,11 @@
+index,attempt,task,seed,layout,valid,dev_success,end_reason,steps,limit,wall_s,commands,online_calls,tool_errors,vision_timeouts,broken_pipes,guidance_id,wrist_limit_mentions,final_drop_gt_10cm,max_rise_mm_by_block,tower_steps,left_home,right_home,layout_sha256
+0,1,stack_blocks,0,1,True,False,agent_done,471,550,780.8,393,54,2,4,0,wicl-30277e417ec7,17,0,"[117.5, 10.4, 59.5]",0,False,False,83b141561eab458a0d174099bb3d45defe507ac157e6ad48654ae1c7b7f9b192
+1,1,stack_blocks_by_language,0,1,True,False,horizon_done,400,400,1824.3,328,98,3,7,0,wicl-30277e417ec7,6,2,"[303.7, 18.5, 106.2]",0,False,False,4e2f5c146100ae45fa197e282225ed51425cf6adb19c4f84d2ef7c640435e579
+2,1,stack_blocks,0,2,True,False,timeout,271,550,1873.3,181,129,4,15,0,wicl-30277e417ec7,5,0,"[16.2, 124.2, 59.3]",0,True,True,c74021eacbf706e117aa0df5cc28988a592fd0b2bfea1ddfbafc5f4ddf55f8bf
+3,1,stack_blocks_by_language,0,2,True,False,timeout,309,400,1857.9,238,74,3,6,30,wicl-30277e417ec7,0,1,"[0.0, 18.3, 298.2]",0,False,False,9abbf28e212cb2b60e4f0a7436f69e009a4a6614d132c30e0ba8a798cc09b95f
+4,1,stack_blocks,0,3,True,False,agent_done,139,550,1035.1,109,65,2,6,0,wicl-30277e417ec7,6,0,"[44.9, 0.0, 151.8]",0,False,False,037e7c5a46af2580a1a4f425e616f0f59f967e1de70cbfbf1a814f2290ce1ed6
+5,1,stack_blocks_by_language,0,3,True,False,agent_done,57,400,808.9,40,48,2,5,0,wicl-30277e417ec7,0,1,"[4.5, 110.3, 90.7]",0,False,True,a716b8d712c590fb6e03cfb305be337d92882ef32a2d51f16a1a62f872cb33ca
+6,1,stack_blocks,0,4,True,False,timeout,224,550,1859.1,159,111,6,6,0,wicl-30277e417ec7,7,0,"[276.0, 0.0, 216.0]",0,False,False,95baeb6bb33eacd489ec3360c40c25295f6be020d1eb7eafd0bb152d649532e9
+7,1,stack_blocks_by_language,0,4,True,False,horizon_done,400,400,993.8,297,71,3,1,1,wicl-30277e417ec7,13,0,"[142.1, 10.1, 11.5]",0,False,False,1538bbfab41fd0d626b61c667e9e2ed88c45068d7eda158c35b2d080628d936d
+8,1,stack_blocks,0,5,True,False,timeout,255,550,1872.4,213,49,2,11,0,wicl-30277e417ec7,1,1,"[13.2, 267.9, 14.5]",0,False,False,a754b1f7f317eaed3e044d0241391d698bd38b2878f8132e3266f923ea19e852
+9,1,stack_blocks_by_language,0,5,True,False,timeout,372,400,1872.3,217,82,5,25,0,wicl-30277e417ec7,6,1,"[92.4, 317.5, 34.1]",0,False,False,8ebe4e516f31ed5d2364f85387a9b52ddb68717f12376f645cd1ed0fa7235fac

@@ -12,7 +12,8 @@ Protocol on stdin/stdout, one pickled dict of plain Python values per message
   -> ``{"ok": True, "timing": ..., "calibration": dict, "gs_cover": float}``
 
 The caller writes mesh RGB (uint8 HxWx3 at byte 0) and mesh depth (float32 HxW at byte
-``H*W*3``) into the shared-memory block ``shm``. The worker composites 3DGS onto RGB in place.
+``H*W*3``) into the shared-memory block ``shm``. Mesh depth includes 3DGS-bound props
+and is the camera depth; the worker composites 3DGS onto RGB in place and leaves depth unchanged.
 """
 
 from __future__ import annotations

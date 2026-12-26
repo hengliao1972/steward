@@ -1,12 +1,12 @@
 # NPU 渲染与本机 SAM 3
 
-以下命令从 `steward/experiments/agentic` 执行，适用于独立 Linux 实验副本。Bridge 与 Universal Lite 共用端口。物理模拟在各基准自己的 Python 环境里运行，T2 渲染工作进程和 SAM 3 各自只看见分配的物理卡。T2 使用简化材质，画面与 CPU 参考渲染可能不同。
+以下命令从 `steward/experiments/agentic` 执行，适用于独立 Linux 实验副本。Bridge 与 Universal Lite 共用端口。物理模拟在各基准自己的 Python 环境里运行，渲染工作进程和 SAM 3 各自只看见分配的物理卡。`port96.py` 默认使用 `auto`，分配卡后优先 T4。使用 `--renderer t2` 或设置 `STEWARD_BENCH_RENDERER=t2` 可复查旧版简化材质。
 
 ## 准备
 
 1. 按 [DSH 工具安装说明](TOOLS.md) 编译并注册工具。执行一次 `bash prepare_profile.sh`。它只在新建的 `profile/` 内生成模板，启用原生工具，关闭文件、命令、网页及额外代理等能力。启动器每局再创建独立的 DSH 配置。
 2. 在允许使用 Docker 的运行主机执行 `docker build -t steward-perception-python:1 ../../docker/perception-python`。准备基准适配器与素材、三个虚拟环境、CANN、与设备匹配的 PyTorch 和 torch_npu、SAM 3 源码与权重。LIBERO 需要额外的 MuJoCo 3+ 相机进程。
-3. 使用已有的 T2 编译产物，或在匹配的构建机运行下面的脚本。输出目录须为新目录，目标芯片可选 `ascend910b` 或 `ascend910_93`。构建依赖包括 CMake、C++ 编译器、decorator、attrs、protobuf、psutil 与 NumPy。将输出目录下的 `build/custom_op/vendors/customize` 作为 `STEWARD_NPU_TEX_VENDOR`。跨机部署可解压生成的芯片压缩包并指向解压后的 `customize`。
+3. 使用与当前源码匹配、包含 GL8 和融合着色的算子，或在匹配的构建机运行下面的脚本。输出目录须为新目录，目标芯片可选 `ascend910b` 或 `ascend910_93`。构建依赖包括 CMake、C++ 编译器、decorator、attrs、protobuf、psutil 与 NumPy。将输出目录下的 `build/custom_op/vendors/customize` 作为 `STEWARD_NPU_TEX_VENDOR`。跨机部署可解压生成的芯片压缩包并指向解压后的 `customize`。
 
 ```bash
 bash render/rebuild_t2.sh ../../npu "$BUILD_PYTHON" "$NEW_BUILD_DIR" ascend910b
@@ -45,6 +45,6 @@ bash sam/serve.sh status 0
 bash sam/serve.sh stop 0
 ```
 
-第一项核对 PR #96 的 18 个验证选择器。
+第一项核对 PR #96 的 18 个 v2 验证选择器。v2.1 更新了 LIBERO 测试集，验证任务及初态仍按 v2 选择。
 
-`probe` 对 SAM 3 仓库自带的卡车图执行真实分割，将结果和掩码存入 `sam/<卡号>/`。传感器检查使用全新标签，读取首路 RGB-D 并核对 `preflight/<标签>/npu_frames.jsonl` 的设备归属。渲染审计按批记录，`batch` 是视角数，`npu:0` 是进程内设备号，`card` 才是物理号。以上检查不启动模型任务。要继续手动运行 Agent，请保持 SAM 运行，完成后再停止。
+`probe` 对 SAM 3 仓库自带的卡车图执行真实分割，将结果和掩码存入 `sam/<卡号>/`。传感器检查使用全新标签，读取首路 RGB-D 并核对 `preflight/<标签>/npu_frames.jsonl` 的设备归属。T4 审计要求实际执行 `SapienBatchPbrShade`，只计算几何的批次不计入 T4。发生 CPU 回退时写入 `renderer-failure.txt`，纯 NPU 实验拒绝该局。`port96.py` 单独预检 `native`、`cpu`、`t3` 时只检查传感器响应。`trial.py` 仅接受可审计的 T2、T4。渲染审计按批记录，`batch` 是视角数，`npu:0` 是进程内设备号，`card` 才是物理号。以上检查不启动模型任务。要继续手动运行 Agent，请保持 SAM 运行，完成后再停止。

@@ -2,11 +2,7 @@
 
 English | [中文](README.zh.md)
 
-This is an additive Python extension for the toy assembly profile, tested against
-commit `07147e7764f5dce30838a9f3632d497f8067aeb8`. It does not modify the original
-Steward/GPU source, assembly policy, skills, task or success thresholds. Importing
-`steward_npu` does not enable a backend. This directory contains source, focused
-tests and small validation summaries; model weights are not included.
+This package provides optional Ascend rendering and perception backends. Benchmark launchers select T4 on supported ports with an assigned NPU. Importing `steward_npu` alone does not enable rendering. See the validation directory for the earlier toy assembly measurements. Model weights are distributed separately.
 
 ## Components
 
@@ -30,7 +26,7 @@ torch_npu installation supplied for your machine; this package does not install 
 upgrade those system components. SAM 3 and a locally provisioned `sam3.pt` checkpoint
 are additional requirements for the perception service. No checkpoint is bundled.
 Use the pinned official SAM commit and four-file compatibility patch described in
-[`dependencies/README.md`](dependencies/README.md); an arbitrary unmodified SAM
+`dependencies/README.md`; an arbitrary unmodified SAM
 installation is not equivalent to the tested environment.
 The measured SAM installation identifies itself as version 0.1.0; see validation
 notes for the exact scope of this environment-based test.
@@ -136,6 +132,10 @@ The successful episode first reached four screws after about 81.7 minutes and en
 after 131.1 minutes; maximum lateral error was 16.55 mm. A 32-episode study is in
 progress.
 
+## T4 selection and evaluation
+
+Supported benchmark and RSI launchers prefer T4 with an assigned Ascend card. MuJoCo uses Gouraud shading and GL8 coverage by default. When viewport rounding brings a pixel into a triangle, Gouraud shading normalizes the interpolation weights to keep texture samples on the edge. Rebuild the operators, including `SapienBatchPbrShade`, before use. Set `STEWARD_MUJOCO_COVERAGE=legacy` for the previous projection. See [version history, recovery and measurements](validation/T4-GL8.md).
+
 ## T2 texture renderer (`npu_tex`)
 
 `renderer_tex/` is a second, independent rendering backend. It draws live MuJoCo scenes with the AscendSim Ascriptor T2 renderer (Ascend C operators): unlit textured clay, i.e. the material colour or texture texel multiplied by a fixed directional clay factor, with no lights, shadows or specular. Depth (metres, MuJoCo convention) and segmentation (`objid`, `objtype` per pixel) follow `mujoco.Renderer`. It is not limited to the toy profile and draws boxes, cylinders, spheres, capsules, planes and meshes, including mesh UV textures and cube textures (2D texgen textures are exported but have not been compared with native images yet). Back faces are culled as in MuJoCo; `STEWARD_NPU_TEX_CULL=0` draws both sides. `mjGEOM_SDF` geoms, height fields, skyboxes and site textures are not drawn.
@@ -149,6 +149,8 @@ cd steward/npu/ascendsim/common/npu_ascriptor_t2
 ASCEND_TOOLKIT_HOME=/path/to/cann ASCENDSIM_NPU_PYTHON=/path/to/python ./compile.sh
 ```
 
+The default build targets 910B. For A3, set `ASCENDSIM_COMPUTE_UNIT=ascend910_93` and `ASCENDSIM_BUILD_DIR="$PWD/build-a3"` when running `./compile.sh`. Use a fresh output directory and set `STEWARD_NPU_TEX_VENDOR` to `$PWD/build-a3/custom_op/vendors/customize` before starting the worker.
+
 `ASCEND_TOOLKIT_HOME` defaults to `/usr/local/Ascend/cann-8.5.2`. `ASCENDSIM_NPU_PYTHON` is the interpreter with torch_npu; instead of it, `ASCENDSIM_CONDA` can name a conda root whose `ta_sam3` environment is used. The package is written to `common/npu_ascriptor_t2/build/custom_op/vendors/customize`, which is the default of `STEWARD_NPU_TEX_VENDOR`; set that variable only for a package built elsewhere.
 
 ```sh
@@ -159,6 +161,18 @@ python -m steward_npu.renderer_tex <steward.cli arguments>
 ```
 
 On the first frame of a model the simulation process exports the compiled `MjModel` (geometry, per-triangle materials, textures) into `STEWARD_NPU_TEX_CACHE` (default: a per-user directory under the system temporary directory), keyed by a hash of the model arrays, the visible geom/site groups, the MuJoCo version and the exporter source. Edits to per-geom colour, group, size or placement trigger a new export. Each frame sends only the world poses of the exported bodies and the camera (taken from the `mjv_updateScene` frustum, so free cameras and per-sensor near planes work). One resident worker process per simulation process owns the card and keeps every uploaded scene; RGB, depth and segmentation of a frame are computed in one pass and returned through shared memory. `STEWARD_NPU_TEX_PYTHON` (or `STEWARD_NPU_PYTHON`) selects the worker interpreter, which needs NumPy, PyTorch, torch_npu and this package. Tests: `tests/test_renderer_tex.py` (CPU only); hardware comparison: `tests/compare_renderer_tex.py`.
+
+MuJoCo T4 uses Gouraud shading by default. It resolves 2D textures and cube faces through the exported image table and selects one cube face per triangle at its centroid. It supports uniform and textured skyboxes and fixed lights on bodies welded to the world. The worker samples nonuniform skyboxes on the host for uncovered pixels only. Bilinear filtering clamps to each cube face, so seams and antialiasing can differ from OpenGL. T4 reconstructs the background depth with the MuJoCo 3.3 perspective projection coefficients. Use the segmentation type of -1 to identify a miss. The returned value can differ from the nominal far plane. Each shadow-casting lamp uses a depth map of at most 4096 × 4096 pixels and an extra lighting pass per color layer. Views with identical body poses reuse the maps. Motion invalidates them. The hard depth test and additive 8-bit passes can differ from native shadow edges and highlights. Opaque mesh depth ties favor later geometry.
+
+T4 Gouraud uses the model's `vis.quality.numslices` for visible cylinder geometry and matching material triangles. For active site groups, T4 Gouraud rasterizes sites with negative alpha in a separate geometry-only Ascend batch. These sites can win the depth and segmentation tests even though they contribute no RGB in MuJoCo 3.3.1. The main pass still determines sky, shadow and reflection visibility. Zero-alpha sites stay hidden. The worker reports `depth_site_pass` in `last_timing["worker"]`. Match the simulation and worker versions when reusing a resident process.
+
+The deferred PBR shader allocates one aligned four-channel texture atlas and writes each mip level directly into it. Texture conversion still needs temporary storage for the current image. Both the process memory limit and the HBM budget apply.
+
+The offline project check (`ascendsim/common/npu_ascriptor_t2/src_tree/src/proxy2real_render/ascrip_kernels/README.md`) regenerates the GL8 projection from the pinned Ascriptor header. The CANN build (`ascendsim/common/npu_ascriptor_t2/src_tree/src/proxy2real_render/custom_op/README.md`) verifies all 22 operators including the native PBR shader and records the device object hashes in `build_record.json`.
+
+T4 Gouraud defaults to `STEWARD_MUJOCO_COVERAGE=gl8` with viewport clipping and 1/256-pixel vertex rounding. Rebuild the Ascend C vendor before use. Set `STEWARD_MUJOCO_COVERAGE=legacy` for the old projection. See [renderer selection and paired results](validation/T4-GL8.md). GL8 also uses the model's axial cylinder subdivisions for negative-alpha sites. It has a separate scene cache key. Both main and site passes require a device acknowledgement. An older worker or vendor fails the request. The worker reports `coverage` and a cumulative `projection_retries` count for the resident scene. GL8 limits viewport sides to 16384. Exact pixel-center ties can still differ from OpenGL because the shared triangle coverage test includes both sides of a shared edge.
+
+For MuJoCo T4, standalone worker startup overlaps CPU export. The [RSI comparison](../rsi/README.md) also reuses the worker across sequential tasks. T4 keeps one device scene, releases it before loading a different export and uses `STEWARD_NPU_TEX_CACHE` for disk reuse. It skips offline preview colors, texture statistics and the redundant T2 color atlas. In `TexNpuRenderer.last_timing`, `load_wait_s` measures the wait after export. On scene loads, `worker_load` reports `worker_pid`, `resident_hit` and the original `worker_import_s`. Import time can overlap export or an earlier episode.
 
 The worker limits its card memory to `STEWARD_NPU_TEX_MEMORY_FRACTION` of the card (default 0.4). The batch allocation check uses that quota for MuJoCo scenes, including large RoboCasa kitchens. Other T2 callers default to 7680 MiB. A positive integer `STEWARD_NPU_HBM_BUDGET_MB` sets the budget in MiB, capped by the worker quota for MuJoCo. The renderer reuses buffers for compatible camera batches on its creating NPU stream. Call `close()` to release them when disposing of a renderer. Geoms are drawn by the caller's `MjvOption.geomgroup`, as in `mujoco.Renderer`: collision geoms in group 0 are drawn unless the caller hides that group, as robosuite does. Worker messages carry only plain Python values (pixels go through shared memory), so the simulation and worker interpreters may use different NumPy versions, e.g. NumPy 2 for RoboCasa and NumPy 1.26 for the worker. `install()` (used by `python -m steward_npu.renderer_tex`) starts the worker when `NPU_DEVICE` is set and waits until its torch_npu/CANN import is done, so the import does not delay the first frame (a mission thread waits at most 10 s for a frame); `STEWARD_NPU_TEX_EAGER=0` defers the start to the first render. A forked child process starts its own worker.
 

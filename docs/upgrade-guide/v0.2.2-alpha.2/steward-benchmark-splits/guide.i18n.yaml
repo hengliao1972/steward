@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-alpha.2/steward-benchmark-splits/guide.md
 /:
-  en: d11a3a47d4bf3d27
-  zh: ef42773d805ea7c1
-/steward-benchmark-indices-change-in-v2:
-  en: 6f1b57a3c73c39e3
-  zh: c01c4374e307607e
-/steward-benchmark-indices-change-in-v2/change:
-  en: da5ce537e7fd7678
-  zh: eb3a9b42b92bfa3d
-/steward-benchmark-indices-change-in-v2/migration:
-  en: 19c9c19be40c02e3
-  zh: d6865302ce887882
+  en: 52ba944d8f66c8ae
+  zh: 1cd52b70ca006030
+/steward-benchmark-indices-change-in-v2-1:
+  en: 6caabb41bf8fbca2
+  zh: da04b788f7fab8a5
+/steward-benchmark-indices-change-in-v2-1/change:
+  en: 2b34865fa6e86174
+  zh: e411bc23c63333fd
+/steward-benchmark-indices-change-in-v2-1/migration:
+  en: c4598a9aed2218d5
+  zh: 19712cb0d4172c19

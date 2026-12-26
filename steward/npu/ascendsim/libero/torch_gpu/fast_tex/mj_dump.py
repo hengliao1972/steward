@@ -65,7 +65,7 @@ def _capsule(r, h, nu=16, nv=6):
     return v, f
 
 
-def geom_mesh(m, g, plane_half=6.0):
+def geom_mesh(m, g, plane_half=6.0, *, cylinder_slices=20):
     """-> (V, F) in GEOM-local coordinates, or None"""
     t = int(m.geom_type[g]); s = m.geom_size[g]
     if t == G.mjGEOM_MESH:
@@ -80,7 +80,7 @@ def geom_mesh(m, g, plane_half=6.0):
     if t == G.mjGEOM_ELLIPSOID:
         return _sphere(*s)
     if t == G.mjGEOM_CYLINDER:
-        return _cyl(s[0], s[1])
+        return _cyl(s[0], s[1], cylinder_slices)
     if t == G.mjGEOM_CAPSULE:
         return _capsule(s[0], s[1])
     if t == G.mjGEOM_PLANE:

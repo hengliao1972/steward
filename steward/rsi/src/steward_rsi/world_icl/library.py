@@ -1,4 +1,10 @@
-"""Versioned workflow cards, semantic matching and bounded prompt rendering."""
+"""Stage B Semantic Workflow Library Cards and bounded relative geometric params.
+
+Provides task-name-free semantic retrieval (``retrieve_cards`` over general action verbs,
+object roles, and embodiment capability tags), diminishing step-size parameter updates
+``alpha_k = max(0.2, 10 / (9 + k))`` with trust-radius clamping, and static prefix-cache-friendly
+context rendering for ``OpenAIBridgeServer``.
+"""
 
 from __future__ import annotations
 
@@ -7,13 +13,17 @@ import dataclasses
 import hashlib
 import json
 import re
+import time
+from pathlib import Path
 from typing import Any
 
 from .schema import (
     VALID_STATUSES,
     WICL_METHOD,
     approx_tokens,
+    read_wicl_manifest,
     scope_tokens,
+    update_wicl_manifest,
     wicl_version_tag,
     word_bag,
 )
@@ -55,37 +65,69 @@ CARD_ID_RE = re.compile(r"^(?:wicl|mem)-[0-9a-f]{12}$")
 # Strictly general action verb, object-role & relation-operator vocabularies (zero benchmark/task IDs).
 _VERB_SYNONYMS: dict[str, tuple[str, ...]] = {
     "pick": (
-        "pick", "picking", "pnp", "grasp", "grab", "lift", "take", "retrieve",
-        "retrieval", "swap", "select", "put", "place", "set", "move",
+        "pick", "picking", "pnp", "grasp", "grasping", "grab", "grabbing", "lift", "lifting",
+        "take", "taking", "retrieve", "retrieving", "retrieval", "swap", "swapping", "select", "selecting",
+        "put", "putting", "place", "placing", "set", "setting", "move", "moving",
+        "bring", "bringing", "fetch", "fetching", "carry", "carrying", "transfer", "transferring",
+        "load", "loading", "unload", "unloading", "store", "storing",
+        "rinse", "rinsing", "wash", "washing", "drain", "draining",
+        "cap", "capping", "uncap", "uncapping", "cover", "covering", "uncover", "uncovering",
+        "clear", "clearing", "gather", "gathering", "collect", "collecting",
+        "pack", "packing", "unpack", "unpacking", "portion", "portioning", "separate", "separating",
+        "organize", "organizing", "arrange", "arranging", "sort", "sorting",
+        "rank", "ranking", "order", "ordering", "group", "grouping",
     ),
-    "place": ("place", "pnp", "put", "set", "move", "drop", "stack", "insert", "insertion", "seat", "swap"),
-    "open": ("open", "pull", "slide_open", "unlatch"),
-    "close": ("close", "shut", "push_shut"),
+    "place": (
+        "place", "placing", "pnp", "put", "putting", "set", "setting", "move", "moving",
+        "drop", "dropping", "stack", "stacking", "swap", "swapping",
+        "bring", "bringing", "fetch", "fetching", "carry", "carrying", "transfer", "transferring",
+        "load", "loading", "unload", "unloading", "store", "storing",
+        "rinse", "rinsing", "wash", "washing", "drain", "draining",
+        "cap", "capping", "uncap", "uncapping", "cover", "covering", "uncover", "uncovering",
+        "clear", "clearing", "gather", "gathering", "collect", "collecting",
+        "pack", "packing", "unpack", "unpacking", "portion", "portioning", "separate", "separating",
+        "organize", "organizing", "arrange", "arranging", "sort", "sorting",
+        "rank", "ranking", "order", "ordering", "group", "grouping",
+    ),
+    "open": ("open", "opening", "pull", "pulling", "slide_open"),
+    "close": ("close", "closing", "shut", "shutting", "push_shut"),
     "press": (
-        "press", "turn_on", "turn_off", "switch_on", "switch_off",
+        "press", "pressing", "turn_on", "turn_off", "switch_on", "switch_off",
         "flip_on", "flip_off", "toggle_on", "toggle_off",
-        "power_on", "power_off", "toggle", "activate", "deactivate", "switch", "light",
+        "power_on", "power_off", "toggle", "toggling", "activate", "activating",
+        "deactivate", "deactivating", "switch", "light", "click", "clicking", "tap", "tapping",
+        "lock", "locking", "unlock", "unlocking", "latch", "latching", "unlatch", "unlatching",
+        "twist", "twisting", "rotate", "rotating", "flip", "flipping", "power",
+        "heat", "heating", "warm", "warming", "reheat", "reheating",
+        "boil", "boiling", "cool", "cooling", "chill", "chilling",
     ),
-    "push": ("push", "pushing", "slide", "sliding", "shove", "nudge"),
-    "handover": ("transfer", "handover", "hand", "pass"),
-    "mate": ("insert", "insertion", "mate", "align", "assemble", "fasten", "screw"),
-    "navigate": ("navigate", "approach", "dock"),
-    "wipe": ("wipe", "clean", "sweep"),
-    "pour": ("pour", "dump", "empty"),
+    "push": ("push", "pushing", "slide", "sliding", "shove", "shoving", "nudge", "nudging"),
+    "handover": ("handover", "hand_over", "pass_to"),
+    "mate": (
+        "insert", "inserting", "insertion", "fit", "fitting", "seat", "seating",
+        "slot", "slotting", "plug", "plugging", "peg", "pegging", "hang", "hanging",
+        "mount", "mounting", "mate", "mating", "align", "aligning",
+        "assemble", "assembling", "fasten", "fastening", "screw", "screwing",
+    ),
+    "navigate": ("navigate", "navigating", "approach", "approaching", "dock", "docking"),
+    "wipe": ("wipe", "wiping", "clean", "cleaning", "sweep", "sweeping"),
+    "pour": ("pour", "pouring", "dump", "dumping", "empty", "emptying"),
 }
 
 _ROLE_SYNONYMS: dict[str, tuple[str, ...]] = {
     "graspable": (
         "cube", "block", "object", "part", "item", "payload", "sample", "tool", "cylinder",
         "vessel", "cup", "mug", "bowl", "apple", "can", "bottle", "pot", "jar", "carton", "book",
+        "utensil", "cloth", "sponge", "towel", "food", "fruit", "snack", "pan", "dish",
     ),
     "container": (
         "bin", "basket", "box", "container", "tray", "rack", "crate", "vessel", "enclosure",
-        "receptacle", "organizer",
+        "receptacle", "organizer", "sink", "holder", "tub", "bucket", "case", "slot", "hole", "socket",
     ),
     "support_surface": (
         "table", "surface", "platform", "stand", "shelf", "plate", "mat", "board",
-        "stove", "counter", "desk", "coaster",
+        "stove", "counter", "countertop", "worktop", "workspace", "desk", "coaster",
+        "sink", "ledge", "zone", "pad", "base",
     ),
     "articulated_enclosure": (
         "enclosure", "compartment", "cabinet", "cab", "cupboard", "housing",
@@ -93,13 +135,72 @@ _ROLE_SYNONYMS: dict[str, tuple[str, ...]] = {
     ),
     "hinged_panel": ("door", "hinge", "panel", "lid", "flap", "cover", "gate"),
     "sliding_part": ("drawer", "slider", "slide", "carriage", "rail", "latch"),
-    "control_actuator": ("button", "switch", "toggle", "lever", "handle", "knob", "dial", "pad", "panel", "actuator", "valve", "control", "led"),
-    "fastener": ("screw", "bolt", "peg", "pin", "hole", "socket"),
+    "control_actuator": (
+        "button", "switch", "toggle", "lever", "handle", "knob", "dial", "pad", "panel",
+        "actuator", "valve", "control", "led", "faucet", "tap", "burner", "timer",
+        "lock", "latch", "crank", "key", "pedal",
+        "appliance", "machine", "device",
+    ),
+    "fastener": (
+        "screw", "bolt", "peg", "pin", "hole", "slot", "socket", "hook",
+        "stand", "rack", "ring", "post", "rod", "plug",
+    ),
 }
+
+_DETERMINER_OR_PREP = frozenset({
+    "the", "a", "an", "this", "that", "these", "those", "its", "my", "your",
+    "each", "every", "any", "some", "which", "what", "one", "two", "three",
+    "another", "other", "same", "next", "first", "second", "last",
+    "in", "of", "on", "at", "with", "for", "by", "from", "into", "onto", "as",
+    "left", "right", "top", "bottom", "middle", "upper", "lower", "front", "back", "rear",
+    "red", "blue", "green", "yellow", "black", "white", "orange", "purple", "pink", "brown", "gray", "grey", "silver",
+    "small", "large", "big", "tall", "short", "wide", "narrow", "metal", "wooden", "plastic", "glass", "open", "closed",
+})
+_CONTEXT_DEPENDENT_VERBS = frozenset({
+    "slot", "peg", "plug", "lock", "latch", "cap", "cover", "order", "rank",
+    "pack", "store", "switch", "tap", "light", "slide", "stack", "mount",
+    "group", "clear", "power", "heat", "warm", "cool", "hand", "pass", "fit",
+    "seat", "set", "drop", "drain", "wash", "rinse", "empty", "clean",
+})
+_MULTI_OBJECT_VERBS = frozenset({
+    "clear", "clearing", "gather", "gathering", "collect", "collecting",
+    "pack", "packing", "unpack", "unpacking", "portion", "portioning",
+    "separate", "separating", "organize", "organizing", "arrange", "arranging",
+    "sort", "sorting", "rank", "ranking", "order", "ordering", "group", "grouping",
+})
+_THERMAL_ACTUATION_VERBS = frozenset({
+    "heat", "heating", "warm", "warming", "reheat", "reheating",
+    "boil", "boiling", "cool", "cooling", "chill", "chilling",
+})
+_BIMANUAL_TRANSFER_RE = re.compile(
+    r"\bfrom\s+(?:(?:the|your|its)\s+)?(?:one|left|right|first)\s+(?:hand|arm|gripper)\b|"
+    r"\bto\s+(?:(?:the|your|its)\s+)?(?:other|opposite|left|right|second)\s+(?:hand|arm|gripper)\b"
+)
+_HANDOVER_VERB_PHRASE_RE = re.compile(
+    r"\b(?:hand|pass)\s+(?:(?:the|a|an|this|that|your|its)\s+)?(?:[a-z0-9]+\s+){0,3}"
+    r"to\s+(?:(?:the|your|its)\s+)?(?:other|opposite|left|right|second)\s+(?:hand|arm|gripper)\b"
+)
+_PLURAL_MULTI_CUE_RE = re.compile(
+    r"\b(?:two|three|four|five|all|several|multiple|items|objects|blocks|cubes|cups|bowls|plates|bottles|cans|books|tools|parts)\b"
+)
 
 _PUSH_ACTUATOR_RE = re.compile(
     r"\bpush(?:ing)?\s+(?:down\s+)?(?:the\s+|a\s+|an\s+)?(?:[a-z]+\s+){0,2}"
-    r"(?:button|switch|toggle|knob|lever|pad|panel|actuator|dial|key|pedal)\b"
+    r"(?:button|switch|toggle|knob|lever|pad|panel|actuator|dial|key|pedal|lock|latch)\b"
+)
+_ACTUATION_PHRASE_RE = re.compile(
+    r"\b(?:raise|lower|set|adjust|heat|warm|reheat|boil|cool|chill|preheat|start|stop|click|tap|power)\s+"
+    r"(?:the\s+|a\s+|an\s+)?(?:[a-z]+\s+){0,2}"
+    r"(?:heat|temperature|temp|timer|burner|knob|dial|level|faucet|tap|water|power|"
+    r"machine|device|unit|appliance|switch|button|lever|panel|valve|cycle|flow)\b"
+)
+_OBSERVE_ONLY_VERBS = frozenset({
+    "inspect", "look", "examine", "check", "observe", "view", "scan",
+    "find", "locate", "count", "describe", "identify",
+})
+_NEGATED_CLAUSE_RE = re.compile(
+    r"\b(?:do\s+not|don\s+t|never|avoid|without)\s+"
+    r"([a-z]+(?:\s+(?:on|off|up|down|shut|open|in|out|the|a|an))?(?:\s+[a-z]+)?)\b"
 )
 _PUSH_SHUT_OR_SLIDE_OPEN_RE = re.compile(r"\b(?:push\s+shut|slide\s+open)\b")
 _INTENT_STOPWORDS = frozenset({
@@ -116,7 +217,7 @@ _INSIDE_CONTEXT_RE = re.compile(
     r"uppermost\s+|lowermost\s+|topmost\s+|bottommost\s+|left\s+|right\s+|back\s+|front\s+|rear\s+|"
     r"wooden\s+|white\s+|black\s+|open\s+|closed\s+){0,4}"
     r"(?:drawer|drawers|cabinet|cabinets|microwave|oven|basket|bin|box|bowl|pot|tray|container|"
-    r"compartment|section|enclosure|fridge|refrigerator|rack|cupboard|locker|organizer)\b"
+    r"compartment|section|enclosure|fridge|refrigerator|rack|cupboard|locker|organizer|sink|hole|slot|socket)\b"
 )
 _ON_TOP_CONTEXT_RE = re.compile(
     r"\bon\s+top\s+of\b|\bon_top_of\b|\bonto\b|"
@@ -144,13 +245,15 @@ _COMPARTMENT_REGION_RE = re.compile(
     r"side\s+of\s+(?:the\s+)?(?:box|tray|bin|basket|container|drawer|organizer))\b"
 )
 _MULTI_OBJ_CONJ_RE = re.compile(
-    r"\b(?:put|place|pick\s+up|move|set|stack)\s+"
-    r"(?:the\s+|a\s+|an\s+)?(?:[a-z]+\s+){1,4}"
-    r"and\s+(?:the|a|an)\s+(?:[a-z]+\s+){1,4}"
-    r"(?:in|into|inside|on|onto)\b|"
+    r"\b(?:put|place|pick\s+up|move|set|stack|take)\s+"
+    r"(?:the\s+|a\s+|an\s+)?(?:(?!(?:and|in|into|inside|on|onto|from|to)\b)[a-z]+\s+){1,4}"
+    r"and\s+(?!(?:put|place|pick|move|set|stack|take|drop|close|open|turn|press|push|pull|then)\b)"
+    r"(?:(?:the|a|an)\s+)?(?:(?!(?:in|into|inside|on|onto|from|to)\b)[a-z]+\s+){1,4}"
+    r"(?:in|into|inside|on|onto|from)\b|"
     r"\b(?:in|into|inside|on|onto)\s+"
-    r"(?:the\s+|a\s+|an\s+)?(?:[a-z]+\s+){1,6}"
-    r"and\s+(?:the|a|an)\s+(?:[a-z]+\s+){1,4}"
+    r"(?:the\s+|a\s+|an\s+)?(?:(?!(?:and|in|into|inside|on|onto)\b)[a-z]+\s+){1,6}"
+    r"and\s+(?!(?:put|place|pick|move|set|stack|take|drop|close|open|turn|press|push|pull|then)\b)"
+    r"(?:(?:the|a|an)\s+)?(?:(?!(?:in|into|inside|on|onto)\b)[a-z]+\s+){1,4}"
     r"(?:in|into|inside|on|onto)\b"
 )
 
@@ -180,7 +283,7 @@ def operator_workflow_lessons(ops: set[str] | list[str] | tuple[str, ...]) -> li
     has_close = bool(op_set & {"close_enclosure", "close_after"})
     if has_open and "inside" in op_set and has_close:
         lessons.append(
-            "Order: open FIRST (verify opened)->pick->place(into=True) INSIDE cavity (never roof/top)->close"
+            "Order: open FIRST (verify opened)->pick->place(on=<cavity_id>) INSIDE cavity (never roof/top)->close"
         )
     if op_set & {"multi_object", "put_both"}:
         lessons.append(
@@ -197,7 +300,7 @@ def operator_workflow_lessons(ops: set[str] | list[str] | tuple[str, ...]) -> li
             )
     if "compartment_region" in op_set:
         lessons.append(
-            'Pass alignTo="back"|"front"|"left"|"right" with into=True for target half, not center divider'
+            "Place with surface-relative offset on the container interior section, avoiding center dividers or roofs"
         )
     return lessons
 
@@ -247,6 +350,18 @@ def classify_operator_family(
     return "general"
 
 
+def _has_verb_token(toks: list[str], word: str) -> bool:
+    """Return True if ``word`` appears in ``toks`` as a plausible verb (avoiding noun/modifier uses)."""
+    if word not in _CONTEXT_DEPENDENT_VERBS:
+        return word in toks
+    for idx, tok in enumerate(toks):
+        if tok != word:
+            continue
+        if idx == 0 or toks[idx - 1] not in _DETERMINER_OR_PREP:
+            return True
+    return False
+
+
 def extract_relation_operators(text: str) -> set[str]:
     """Extract a closed set of general spatial/procedural relation operators from text."""
     toks = scope_tokens(text or "")
@@ -269,7 +384,14 @@ def extract_relation_operators(text: str) -> set[str]:
         ops.add("beside")
 
     has_manip = bool(
-        words & {"pick", "put", "place", "take", "retrieve", "grasp", "grab", "set", "move", "insert", "stack"}
+        words & {
+            "pick", "put", "place", "take", "retrieve", "grasp", "grab", "set", "move",
+            "insert", "stack", "bring", "fetch", "carry", "transfer", "load", "unload",
+            "store", "rinse", "wash", "drain", "cap", "uncap", "cover", "uncover",
+            "clear", "gather", "collect", "pack", "unpack", "portion", "separate",
+            "organize", "arrange", "sort", "rank", "order", "align", "group",
+            "hang", "mount", "fit", "seat", "slot", "plug", "peg",
+        }
     )
     low_no_between = low.replace("in between", "between")
     if _INSIDE_CONTEXT_RE.search(low_no_between) or (
@@ -308,6 +430,8 @@ def extract_relation_operators(text: str) -> set[str]:
         or "toggle on" in low
         or "power on" in low
         or "activate" in words
+        or any(_has_verb_token(toks, v) for v in _THERMAL_ACTUATION_VERBS)
+        or bool(re.search(r"\bstart\s+(?:the\s+|a\s+|an\s+)?(?:[a-z]+\s+){0,2}(?:heat|timer|burner|water|power|machine|device|unit|appliance|cycle|flow)\b", low))
     ):
         ops.add("turn_on")
     if (
@@ -317,6 +441,7 @@ def extract_relation_operators(text: str) -> set[str]:
         or "toggle off" in low
         or "power off" in low
         or "deactivate" in words
+        or bool(re.search(r"\bstop\s+(?:the\s+|a\s+|an\s+)?(?:[a-z]+\s+){0,2}(?:heat|timer|burner|water|power|machine|device|unit|appliance|cycle|flow)\b", low))
     ):
         ops.add("turn_off")
     if words & {"stack", "stacking", "stacked"}:
@@ -327,7 +452,10 @@ def extract_relation_operators(text: str) -> set[str]:
     has_two_place_clauses = len(re.findall(r"\b(?:put|place|move|set)\b", low)) >= 2
     has_two_pick_clauses = len(re.findall(r"\b(?:pick|grasp|grab)\b", low)) >= 2
     has_conj_two_objs = ("between" not in words) and bool(_MULTI_OBJ_CONJ_RE.search(low))
-    if "put_both" in ops or has_two_place_clauses or has_two_pick_clauses or has_conj_two_objs:
+    has_multi_obj_verb = any(_has_verb_token(toks, v) for v in _MULTI_OBJECT_VERBS) or (
+        bool(words & {"align", "aligning"}) and bool(_PLURAL_MULTI_CUE_RE.search(low))
+    )
+    if "put_both" in ops or has_two_place_clauses or has_two_pick_clauses or has_conj_two_objs or has_multi_obj_verb:
         ops.add("multi_object")
 
     low_no_on_top = re.sub(r"\bon\s+top\s+of\b", "", low)
@@ -372,28 +500,117 @@ def extract_semantic_tokens(text: str) -> tuple[set[str], set[str], set[str]]:
     # Split camelCase / PascalCase / acronyms / delimiters into plain lowercase words.
     toks = scope_tokens(text or "")
     words = set(toks)
+    words_stem = words | {
+        w[:-1] for w in words
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss")
+    }
     low = " ".join(toks)
     verbs: set[str] = set()
     roles: set[str] = set()
     push_actuator_hit = bool(_PUSH_ACTUATOR_RE.search(low))
-    if push_actuator_hit:
+    if push_actuator_hit or _ACTUATION_PHRASE_RE.search(low):
         verbs.add("press")
     low_for_push = _PUSH_SHUT_OR_SLIDE_OPEN_RE.sub("", _PUSH_ACTUATOR_RE.sub("", low))
-    words_for_push = set(low_for_push.split())
+    toks_for_push = low_for_push.split()
     for canon, syns in _VERB_SYNONYMS.items():
         if canon == "push":
-            if any((s.replace("_", " ") in low_for_push if "_" in s else s in words_for_push) for s in syns):
+            if any((s.replace("_", " ") in low_for_push if "_" in s else _has_verb_token(toks_for_push, s)) for s in syns):
                 verbs.add(canon)
         else:
-            if any((s.replace("_", " ") in low if "_" in s else s in words) for s in syns):
+            if any((s.replace("_", " ") in low if "_" in s else _has_verb_token(toks, s)) for s in syns):
                 verbs.add(canon)
+    if (
+        (bool(words & {"transfer", "transferring"}) and _BIMANUAL_TRANSFER_RE.search(low))
+        or (
+            any(_has_verb_token(toks, v) for v in ("hand", "pass"))
+            and bool(_HANDOVER_VERB_PHRASE_RE.search(low))
+        )
+    ):
+        verbs.add("handover")
+    if bool(words & {"align", "aligning"}) and _PLURAL_MULTI_CUE_RE.search(low):
+        verbs.update({"pick", "place"})
     for canon, syns in _ROLE_SYNONYMS.items():
-        if any((s.replace("_", " ") in low if "_" in s else s in words) for s in syns):
+        if any((s.replace("_", " ") in low if "_" in s else s in words_stem) for s in syns):
             roles.add(canon)
-    if verbs & {"pick", "place", "push", "handover"}:
+    if verbs & {"pick", "place", "push", "handover", "mate"}:
         roles.add("graspable")
+    if "press" in verbs:
+        roles.add("control_actuator")
     operators = extract_relation_operators(text or "")
     return verbs, roles, operators
+
+
+def _extract_negated_actions(instruction: str) -> tuple[set[str], set[str], str]:
+    """Detect explicitly negated actions (``do not/don't/never/avoid/without <verb>``).
+
+    Returns ``(negated_verbs, negated_ops, positive_text)`` where ``positive_text`` has the
+    negated action spans removed so downstream retrieval does not trigger on prohibited verbs.
+    """
+    toks = scope_tokens(instruction or "")
+    if not toks:
+        return set(), set(), ""
+    low = " ".join(toks)
+    neg_verbs: set[str] = set()
+    neg_ops: set[str] = set()
+    for m in _NEGATED_CLAUSE_RE.finditer(low):
+        phrase = m.group(1)
+        pv, _, po = extract_semantic_tokens(phrase)
+        neg_verbs.update(pv)
+        neg_ops.update(po)
+        # Handle participle verb stems (e.g. "without closing", "avoid opening", "never pressing")
+        first_w = phrase.split()[0] if phrase.split() else ""
+        if first_w.startswith("clos"):
+            neg_verbs.add("close")
+            neg_ops.update({"close_enclosure", "close_after"})
+        elif first_w.startswith("open"):
+            neg_verbs.add("open")
+            neg_ops.update({"open_enclosure", "open_first"})
+        elif first_w.startswith((
+            "press", "activat", "click", "tap", "start", "switch", "toggl",
+            "lock", "unlock", "latch", "unlatch", "twist", "rotat", "flip",
+            "heat", "warm", "reheat", "boil", "cool", "chill",
+        )):
+            neg_verbs.add("press")
+        elif first_w.startswith(("insert", "mate", "fit", "seat", "slot", "plug", "peg", "hang", "mount")):
+            neg_verbs.add("mate")
+        elif first_w.startswith(("push", "slid", "nudg")):
+            neg_verbs.add("push")
+        elif first_w.startswith(("pick", "grasp", "grab", "lift")):
+            neg_verbs.add("pick")
+        elif first_w.startswith(("plac", "put", "drop", "stack")):
+            neg_verbs.add("place")
+    if not neg_verbs and not neg_ops:
+        return set(), set(), instruction or ""
+    pos_low = _NEGATED_CLAUSE_RE.sub(" ", low)
+    return neg_verbs, neg_ops, pos_low
+
+
+def _is_observation_only_intent(instruction: str) -> bool:
+    """Return True when a non-empty instruction requests observation/inspection with zero manipulation verbs."""
+    toks = scope_tokens(instruction or "")
+    if not toks:
+        return False
+    verbs, _, _ = extract_semantic_tokens(instruction)
+    if verbs:
+        return False
+    return bool(set(toks) & _OBSERVE_ONLY_VERBS)
+
+
+def _embodiment_prior_line(embodiments: set[str]) -> str:
+    """Return a concise 1-line body coordination prior derived strictly from EMBODIMENT:* scopes."""
+    if not embodiments:
+        return ""
+    if "humanoid" in embodiments:
+        return "Body(humanoid): partition L/R arms; navigate to clear stance if unreachable; verify via ego_state()."
+    if "mobile" in embodiments and "bimanual" in embodiments:
+        return "Body(mobile,bimanual): partition L/R arms ('L'/'R' or omitted); navigate if blocked; poll skill_status({job})."
+    if "mobile" in embodiments:
+        return "Body(mobile): ego_explore() only if missing; auto-dock or navigate if blocked; never body_stop on wait timeout."
+    if "bimanual" in embodiments:
+        return "Body(bimanual): arm 'L'/'R' or omitted; partition L/R; stage on tabletop support (on/offset) if out of reach (no ego_explore)."
+    if "tabletop" in embodiments:
+        return "Body(tabletop): fixed base (never navigate); call ego_candidates()/ego_query() if targets missing."
+    return ""
 
 
 def embodiment_tags_from_scopes(scopes: list[str] | tuple[str, ...] | set[str]) -> set[str]:
@@ -497,22 +714,19 @@ class RelativeParam:
 
 
 def default_relative_params() -> dict[str, RelativeParam]:
-    """Bounded, embodiment-relative geometric defaults (zero world coordinates)."""
+    """Bounded, embodiment-relative geometric defaults consumed by the Ego runtime (zero world coordinates)."""
     return {
         "approach_clearance_m": RelativeParam("approach_clearance_m", 0.08, 0.03, 0.20, 0.03),
         "grasp_height_frac": RelativeParam("grasp_height_frac", 0.50, 0.15, 0.95, 0.10),
         "post_grasp_lift_m": RelativeParam("post_grasp_lift_m", 0.12, 0.04, 0.25, 0.04),
         "release_height_margin_m": RelativeParam("release_height_margin_m", 0.02, 0.005, 0.08, 0.015),
-        "post_place_retract_m": RelativeParam("post_place_retract_m", 0.20, 0.10, 0.35, 0.04),
-        "axial_seating_step_m": RelativeParam("axial_seating_step_m", 0.015, 0.005, 0.04, 0.008),
-        "standoff_distance_m": RelativeParam("standoff_distance_m", 0.45, 0.25, 0.75, 0.08),
         "articulation_step_m": RelativeParam("articulation_step_m", 0.08, 0.02, 0.20, 0.03),
     }
 
 
 def _pick_relative_params(*names: str) -> dict[str, RelativeParam]:
     defaults = default_relative_params()
-    return {name: defaults[name] for name in names if name in defaults}
+    return {name: copy.deepcopy(defaults[name]) for name in names if name in defaults}
 
 
 @dataclasses.dataclass
@@ -587,26 +801,36 @@ class WorkflowCard:
             lines.append(f"  relative_params: {p_str}")
         return "\n".join(lines)
 
-    def render_compact_block(self, *, max_tokens: int = 320) -> str:
-        """Fit optional lessons around the required actions and checks."""
+    def render_compact_block(
+        self,
+        *,
+        max_tokens: int = 320,
+        include_rules: bool = False,
+        include_params: bool = False,
+    ) -> str:
+        """Compact high-SNR card serialization (<=320 tokens) for deployment.
+
+        Omits duplicated per-card hygiene rules (emitted once by ``render_context``) and dead
+        LLM-facing numeric ``params:`` floats (kept in JSON/``wicl_guidance.json`` for Ego).
+        """
         ops_part = f" ops={','.join(self.operators)}" if self.operators else ""
-        lines = [
-            f"### [{self.card_id}] ({'/'.join(self.action_verbs)}){ops_part}",
-            (
+        lines = [f"### [{self.card_id}] ({'/'.join(self.action_verbs)}){ops_part}"]
+        if include_rules:
+            lines.append(
                 "  rules: Wrap run_code in { ... } (never top-level const/let/return). "
                 "NEVER write pixel/PNG/ASCII/cv2/PIL decoders. "
-                "If peer labels are generic/uncertain, call ego_capture_cameras() "
-                "and inspect the attached view next turn before picking."
-            ),
-        ]
+                "If peer labels are generic/uncertain, disambiguate via sizeM/position "
+                "or call ego_inspect({entity: targetId}) before picking."
+            )
         single_arm = self.embodiment_tags == ["tabletop"]
         for idx, st in enumerate(self.stages, start=1):
             goal_s = st.goal.strip().rstrip(".")
             post_s = st.postcondition.strip().rstrip(".")
-            arm_part = "" if single_arm else f"[{st.arm_policy}]"
+            show_arm = (not single_arm) and (st.arm_policy in ("empty_gripper", "opposite_free_arm", "dual_coordinated"))
+            arm_part = f"[{st.arm_policy}]" if show_arm else ""
             lines.append(f"  {idx}. {st.action_family}{arm_part}: {goal_s} -> {post_s}")
         params_line = ""
-        if self.params:
+        if include_params and self.params:
             p_str = ", ".join(f"{k}={v.value:.3f}" for k, v in sorted(self.params.items()))
             params_line = f"  params: {p_str}"
         lesson_items = [s.strip().rstrip(".") for s in self.lessons[:4] if s.strip()]
@@ -669,9 +893,11 @@ class WorkflowCard:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "WorkflowCard":
         raw_params = data.get("params") or {}
-        if not isinstance(raw_params, dict) or not all(isinstance(v, dict) for v in raw_params.values()):
-            raise ValueError("workflow card params must map names to relative parameters")
-        params = {key: RelativeParam.from_dict(key, value) for key, value in raw_params.items()}
+        params = {
+            str(k): RelativeParam.from_dict(str(k), v)
+            for k, v in raw_params.items()
+            if isinstance(v, dict)
+        }
         return cls(
             card_id=str(data["card_id"]).strip(),
             action_verbs=[str(v).strip().lower() for v in (data.get("action_verbs") or []) if str(v).strip()],
@@ -690,6 +916,11 @@ class WorkflowCard:
             source=str(data.get("source", "zero_demo")).strip(),
             foundation=bool(data.get("foundation", False)),
         )
+
+
+def render_compact_block(card: WorkflowCard, *, max_tokens: int = 320) -> str:
+    """Module-level helper rendering a compact <=320-token deployment block for ``card``."""
+    return card.render_compact_block(max_tokens=max_tokens)
 
 
 def card_signature(card: "WorkflowCard") -> str:
@@ -761,7 +992,7 @@ def merge_card_revision(
 
 @dataclasses.dataclass
 class WorkflowLibrary:
-    """A versioned collection of workflow cards for inference."""
+    """Versioned Stage B library of general semantic :class:`WorkflowCard` items."""
 
     version: int = 1
     format: str = LIBRARY_FORMAT
@@ -819,9 +1050,15 @@ class WorkflowLibrary:
         receive no card; complex articulated/container/mobile/bimanual/relational intents receive
         at most 1; compound multi-action intents may receive up to 2.
         """
-        raw_verbs, raw_roles, raw_ops = extract_semantic_tokens(instruction)
-        q_verbs, q_roles, q_emb, _ = WorkflowLibrary._semantic_query_context(instruction, scopes)
-        toks = scope_tokens(instruction or "")
+        if _is_observation_only_intent(instruction):
+            return False, 0
+        neg_verbs, neg_ops, pos_text = _extract_negated_actions(instruction)
+        eff_text = pos_text if (neg_verbs or neg_ops) else instruction
+        raw_verbs, raw_roles, raw_ops = extract_semantic_tokens(eff_text)
+        if (neg_verbs or neg_ops) and not raw_verbs and not raw_ops:
+            return False, 0
+        q_verbs, q_roles, q_emb, _ = WorkflowLibrary._semantic_query_context(eff_text, scopes)
+        toks = scope_tokens(eff_text or "")
         tok_set = set(toks)
         has_compound_connector = bool(
             len(toks) >= 5
@@ -849,7 +1086,7 @@ class WorkflowLibrary:
                     "button",
                 }
             )
-            or bool(q_verbs & {"open", "close", "handover", "mate"})
+            or bool(q_verbs & {"open", "close", "press", "handover", "mate", "push", "wipe", "pour"})
             or ("SKILL:articulated" in scopes)
             or bool(q_emb & {"mobile", "bimanual", "humanoid"})
         )
@@ -869,9 +1106,19 @@ class WorkflowLibrary:
     ) -> list[tuple[float, WorkflowCard]]:
         if top_k <= 0:
             return []
-        q_verbs, q_roles, q_emb, q_ops = self._semantic_query_context(instruction, scopes)
+        if _is_observation_only_intent(instruction):
+            return []
+        neg_verbs, neg_ops, pos_text = _extract_negated_actions(instruction)
+        eff_text = pos_text if (neg_verbs or neg_ops) else instruction
+        if neg_verbs or neg_ops:
+            pos_v, pos_r, pos_o = extract_semantic_tokens(eff_text)
+            if not pos_v and not pos_o:
+                return []
+            q_verbs, q_roles, q_emb, q_ops = pos_v, pos_r, embodiment_tags_from_scopes(scopes), pos_o
+        else:
+            q_verbs, q_roles, q_emb, q_ops = self._semantic_query_context(eff_text, scopes)
         q_cf = compound_operator_features(q_ops)
-        q_intent = set(extract_intent_terms(instruction))
+        q_intent = set(extract_intent_terms(eff_text))
 
         scored: list[tuple[float, str, WorkflowCard]] = []
         prereq_scored: list[tuple[float, str, WorkflowCard]] = []
@@ -881,11 +1128,19 @@ class WorkflowLibrary:
             if exclude_sources and card.source in exclude_sources:
                 continue
             c_verbs = set(card.action_verbs)
+            c_ops = set(card.operators)
+            if neg_verbs and (
+                (card.action_verbs and card.action_verbs[0] in neg_verbs)
+                or (bool(c_verbs & neg_verbs) and not (q_verbs - neg_verbs))
+                or (bool(neg_verbs & {"close", "open", "press"}) and bool(c_verbs & neg_verbs))
+            ):
+                continue
+            if neg_ops and (c_ops & neg_ops) and not (q_ops & neg_ops):
+                continue
             v_inter = len(q_verbs & c_verbs)
             v_ov = v_inter / float(max(1, len(c_verbs)))
             v_q_rec = (v_inter / float(len(q_verbs))) if q_verbs else 0.0
             r_ov = len(q_roles & set(card.object_roles)) / float(max(1, len(card.object_roles)))
-            c_ops = set(card.operators)
             op_inter = len(q_ops & c_ops) if (q_ops and c_ops) else 0
             if v_ov == 0 and r_ov == 0 and op_inter == 0:
                 continue
@@ -894,6 +1149,9 @@ class WorkflowLibrary:
                 continue
             if q_verbs == {"push"} and "push" not in c_verbs and "press" in c_verbs:
                 # Sliding/pushing an object across a support surface is never control-actuator pressing.
+                continue
+            if card.action_verbs and card.action_verbs[0] == "handover" and "handover" not in q_verbs:
+                # Dedicated cross-arm handover workflows only apply when handover/transfer is requested.
                 continue
             unwanted_actuation = (
                 bool(c_ops & {"turn_on", "turn_off"})
@@ -924,6 +1182,19 @@ class WorkflowLibrary:
                     continue
             e_set = set(card.embodiment_tags)
             e_ov = (len(q_emb & e_set) / float(len(e_set))) if (q_emb and e_set) else (0.5 if not e_set else 0.0)
+            specialized_q = {t for t in q_emb if t != "tabletop"}
+            emb_spec_bonus = 0.0
+            if specialized_q and e_set:
+                spec_hits = specialized_q & e_set
+                if spec_hits:
+                    emb_spec_bonus = 1.75 * (len(spec_hits) / float(len(specialized_q)))
+                else:
+                    # Strong guardrail: cards lacking the episode's specialized embodiment tag
+                    # (tabletop-only or mismatched specialized body) cannot hijack specialized episodes.
+                    emb_spec_bonus = -3.50
+            elif q_emb == {"tabletop"} and e_set and "tabletop" not in e_set:
+                # Prevent body-exclusive mobile/bimanual/humanoid cards from leaking into pure tabletop episodes.
+                emb_spec_bonus = -3.50
             if is_enclosure_prereq:
                 verb_score = 0.0
             elif q_verbs:
@@ -982,7 +1253,7 @@ class WorkflowLibrary:
                 else:
                     intent_bonus = -2.0
 
-            score = verb_score + 1.5 * r_ov + 1.0 * e_ov + op_score + compound_bonus + intent_bonus
+            score = verb_score + 1.5 * r_ov + 1.0 * e_ov + emb_spec_bonus + op_score + compound_bonus + intent_bonus
             if score <= 0.0:
                 continue
             status_bonus = 0.25 if card.status == "active" else 0.0
@@ -1028,6 +1299,40 @@ class WorkflowLibrary:
             )
         ]
 
+    def select_eligible_cards(
+        self,
+        instruction: str,
+        scopes: list[str] | tuple[str, ...] | set[str] = (),
+        *,
+        top_k: int = 2,
+        exclude_sources: tuple[str, ...] | list[str] | set[str] = (),
+        selective: bool = True,
+        compact_only: bool = False,
+        min_match_score: float = 1.50,
+    ) -> list[WorkflowCard]:
+        """Select cards passing both semantic retrieval and injection eligibility gating."""
+        eff_top_k = min(1, int(top_k)) if compact_only else int(top_k)
+        if eff_top_k <= 0:
+            return []
+        scored_cards = self._retrieve_scored_cards(
+            instruction, scopes, top_k=eff_top_k, exclude_sources=exclude_sources
+        )
+        if not scored_cards:
+            return []
+        if selective:
+            eligible, cap_k = self.injection_eligibility(
+                instruction,
+                scopes,
+                top_score=scored_cards[0][0],
+                min_match_score=min_match_score,
+            )
+            if not eligible:
+                return []
+            scored_cards = [
+                (sc, c) for sc, c in scored_cards[: min(eff_top_k, cap_k)] if sc >= float(min_match_score)
+            ]
+        return [card for _, card in scored_cards]
+
     def render_context(
         self,
         instruction: str,
@@ -1043,45 +1348,46 @@ class WorkflowLibrary:
     ) -> tuple[str, list[str]]:
         """Render eligible retrieved cards into a static prefix-cache-friendly block.
 
-        When ``compact_only=True``, emits a crisp deployment block (<=350 tokens) without verbose
+        When ``compact_only=True``, emits a crisp deployment block (<=280 tokens) without verbose
         advisory disclaimers so reasoning models spend budget on live perception and geometry.
         """
-        eff_top_k = 1 if compact_only else top_k
-        eff_budget = min(int(token_budget), 350) if compact_only else int(token_budget)
-        scored_cards = self._retrieve_scored_cards(
-            instruction, scopes, top_k=eff_top_k, exclude_sources=exclude_sources
-        )
-        if not scored_cards:
+        eff_top_k = min(1, int(top_k)) if compact_only else int(top_k)
+        if eff_top_k <= 0:
             return "", []
-        if selective:
-            eligible, cap_k = self.injection_eligibility(
-                instruction,
-                scopes,
-                top_score=scored_cards[0][0],
-                min_match_score=min_match_score,
-            )
-            if not eligible:
-                return "", []
-            scored_cards = [
-                (sc, c) for sc, c in scored_cards[: min(eff_top_k, cap_k)] if sc >= float(min_match_score)
-            ]
-            if not scored_cards:
-                return "", []
+        eff_budget = min(int(token_budget), 280) if compact_only else int(token_budget)
+        selected_cards = self.select_eligible_cards(
+            instruction,
+            scopes,
+            top_k=eff_top_k,
+            exclude_sources=exclude_sources,
+            selective=selective,
+            compact_only=compact_only,
+            min_match_score=min_match_score,
+        )
+        if not selected_cards:
+            return "", []
+        advisory_header = (
+            "Optional prior (verify against live ego_state & tool schemas; ignore if live scene differs). "
+            "Wrap run_code in {...}; use only ego_*/skill_* (no shell/fs/image decoders). "
+            "Skills: pick/place/open/close/wipe/pour/navigate/assemble_onto; default skill_run wait & skill_status({job})."
+        )
+        body_prior = _embodiment_prior_line(embodiment_tags_from_scopes(scopes))
         if compact_only:
-            lines = [f"[WORLD-ICL WORKFLOW LIBRARY {self.version_tag}]"]
+            lines = [f"[WORLD-ICL WORKFLOW LIBRARY {self.version_tag}]", advisory_header]
         else:
             lines = [
                 f"[WORLD-ICL WORKFLOW LIBRARY {self.version_tag}]",
-                (
-                    "Optional prior workflow patterns (advisory only — verify against live ego_state/ego_query, "
-                    "freely ignore whenever unnecessary, cite [wicl-...] when applied):"
-                ),
+                advisory_header + " Cite [wicl-...] when applied.",
             ]
-        used = 0
+        if body_prior:
+            lines.append(body_prior)
+        header_tokens = approx_tokens("\n".join(lines) + "\n[/WORLD-ICL WORKFLOW LIBRARY]")
+        used = header_tokens
         included: list[str] = []
-        for _, card in scored_cards:
+        for card in selected_cards:
+            rem_budget = max(80, eff_budget - used)
             blk = (
-                card.render_compact_block(max_tokens=min(eff_budget, 320))
+                card.render_compact_block(max_tokens=min(rem_budget, 260))
                 if (compact or compact_only)
                 else card.render_block()
             )
@@ -1095,6 +1401,34 @@ class WorkflowLibrary:
             return "", []
         lines.append("[/WORLD-ICL WORKFLOW LIBRARY]")
         return "\n".join(lines), included
+
+    def render_markdown(self) -> str:
+        """Human-readable archival view of the WICL workflow card library."""
+        lines = [
+            f"# Steward WICL Workflow Library ({self.version_tag})",
+            "",
+            f"- Method: `{self.method}`",
+            f"- Format: `{self.format}`",
+            f"- Cards: `{len(self.cards)}` "
+            f"(active `{sum(1 for c in self.cards if c.status == 'active')}`, "
+            f"probation `{sum(1 for c in self.cards if c.status == 'probation')}`, "
+            f"retired `{sum(1 for c in self.cards if c.status == 'retired')}`)",
+            "",
+        ]
+        for c in self.cards:
+            ops = ", ".join(c.operators) if c.operators else "none"
+            lines.append(
+                f"## `{c.card_id}` (`{'/'.join(c.action_verbs)}` | ops={ops} | status={c.status} | source={c.source})"
+            )
+            lines.append("")
+            for idx, st in enumerate(c.stages, 1):
+                lines.append(f"{idx}. **{st.action_family}**: {st.goal} -> _{st.postcondition}_")
+            if c.lessons:
+                lines.append("")
+                for lesson in c.lessons:
+                    lines.append(f"- {lesson}")
+            lines.append("")
+        return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1115,6 +1449,62 @@ class WorkflowLibrary:
             cards=[WorkflowCard.from_dict(c) for c in (data.get("cards") or [])],
             history=list(data.get("history") or []),
         )
+
+
+def update_card_lifecycle(
+    library: WorkflowLibrary,
+    outcomes: list[Any],
+    *,
+    min_retire_counts: int = 3,
+    max_idle_rounds: int = 4,
+    min_idle_rounds_if_harmful: int = 2,
+) -> dict[str, list[str]]:
+    """Update paired citation counters for :class:`WorkflowCard` items.
+
+    Models rarely cite card IDs literally, so an uncited card is retired only after
+    ``max_idle_rounds`` (default 4) rounds, or after ``min_idle_rounds_if_harmful`` rounds when it
+    has been net harmful (``harmful > helpful``).
+    """
+    cited_any: set[str] = set()
+    helpful_delta: dict[str, int] = {}
+    harmful_delta: dict[str, int] = {}
+
+    for out in outcomes:
+        cited = set(out.cited_ids)
+        cited_any.update(cited)
+        gained = (not out.baseline_pass) and out.candidate_pass
+        lost = out.baseline_pass and (not out.candidate_pass)
+        for cid in cited:
+            if gained:
+                helpful_delta[cid] = helpful_delta.get(cid, 0) + 1
+            elif lost:
+                harmful_delta[cid] = harmful_delta.get(cid, 0) + 1
+
+    promoted: list[str] = []
+    retired: list[str] = []
+    for card in library.cards:
+        if card.status == "retired":
+            continue
+        card.helpful += helpful_delta.get(card.card_id, 0)
+        card.harmful += harmful_delta.get(card.card_id, 0)
+        if card.card_id in cited_any:
+            card.uncited_rounds = 0
+        else:
+            card.uncited_rounds += 1
+        total = card.helpful + card.harmful
+        if card.harmful > card.helpful and total >= min_retire_counts:
+            card.status = "retired"
+            retired.append(card.card_id)
+        elif not card.foundation and card.source != "foundation" and (
+            card.uncited_rounds >= max_idle_rounds
+            or (card.uncited_rounds >= min_idle_rounds_if_harmful and card.harmful > card.helpful)
+        ):
+            card.status = "retired"
+            retired.append(card.card_id)
+        elif card.status == "probation" and card.helpful > card.harmful and card.helpful >= 1:
+            card.status = "active"
+            promoted.append(card.card_id)
+    return {"promoted": promoted, "retired": retired}
 
 
 def _foundation_card(
@@ -1138,7 +1528,7 @@ def _foundation_card(
 
 
 def build_foundation_library() -> WorkflowLibrary:
-    """Return the built-in, task-independent workflow cards."""
+    """Return the verified 6-card macro-first Stage B zero-demo foundation workflow library."""
     cards = [
         # 1. Open container / tabletop precision place
         _foundation_card(
@@ -1153,25 +1543,25 @@ def build_foundation_library() -> WorkflowLibrary:
                     "Target object and destination container or support are localized",
                 ),
                 WorkflowStage(
-                    "Run macro pick and wait via skill_wait until terminal; leave arm omitted or 'auto' so the runtime routes to the destination-container arm automatically",
+                    "Run macro pick and wait until terminal; omit arm (or pass 'L'/'R' for dual-arm) so the runtime routes cleanly",
                     "closer_free_arm",
                     "pick",
                     "Terminal macro pick receipt confirms holding without body_stop interruption",
                 ),
                 WorkflowStage(
-                    "Run macro place onto destination and wait via skill_wait until terminal (runtime handles interior release and clearance)",
+                    "Run macro place onto destination and wait until terminal (runtime handles interior release and clearance)",
                     "active_holding_arm",
                     "place",
                     "Macro place reaches terminal succeeded without roll-out failure",
                 ),
                 WorkflowStage(
-                    "NEVER finish or send a final reply while currentSkill.state is running; skill_wait until succeeded/failed. Finish only after succeeded and placement checks pass; recover after failed or roll-out",
+                    "NEVER finish or send a final reply while currentSkill.state is running; wait until succeeded/failed. Finish only after succeeded and placement checks pass; recover after failed or roll-out",
                     "any_free_arm",
                     "verify",
                     "Object rests on or inside destination after terminal succeeded",
                 ),
             ],
-            param_names=("approach_clearance_m", "post_grasp_lift_m", "release_height_margin_m", "post_place_retract_m"),
+            param_names=("approach_clearance_m", "grasp_height_frac", "post_grasp_lift_m", "release_height_margin_m"),
         ),
         # 2. Articulated enclosure, lever & button control workflow
         _foundation_card(
@@ -1186,7 +1576,7 @@ def build_foundation_library() -> WorkflowLibrary:
                     "Target control actuator or articulated enclosure (not a loose flat slab) is localized",
                 ),
                 WorkflowStage(
-                    "Use open/close on the attached enclosure front or main hinged/sliding part. For levers open activates and close deactivates. For visible buttons/pads use pick or close on that control element, never its enclosure body. Use skill_wait",
+                    "Use open/close on the attached enclosure front or main hinged/sliding part. For levers open activates and close deactivates. For visible buttons/pads use pick or close on that control element, never its enclosure body",
                     "empty_gripper",
                     "open",
                     "Observe the requested gap, flush edge or control response. Retry once only if visibly unchanged and aim corrected",
@@ -1198,13 +1588,13 @@ def build_foundation_library() -> WorkflowLibrary:
                     "Macro transfer into or out of enclosure reaches terminal succeeded",
                 ),
                 WorkflowStage(
-                    "NEVER finish or send a final reply while currentSkill.state is running; skill_wait until succeeded/failed. Resolve partial_warning or unverified actuation before finishing; on failed, recover",
+                    "NEVER finish or send a final reply while currentSkill.state is running; wait until succeeded/failed. Resolve partial_warning or unverified actuation before finishing; on failed, recover",
                     "any_free_arm",
                     "verify",
                     "Every requested actuation or enclosure state is observed; contact or displacement alone is insufficient",
                 ),
             ],
-            param_names=("articulation_step_m", "standoff_distance_m", "post_place_retract_m"),
+            param_names=("approach_clearance_m", "articulation_step_m"),
         ),
         # 3. Unsegmented visual marker transfer
         _foundation_card(
@@ -1213,7 +1603,7 @@ def build_foundation_library() -> WorkflowLibrary:
             embodiment_tags=["tabletop"],
             stages=[
                 WorkflowStage(
-                    "Grasp target object first using macro pick with arm omitted or 'auto', waiting via skill_wait until terminal",
+                    "Grasp target object first using macro pick (arm omitted), waiting until terminal",
                     "closer_free_arm",
                     "pick",
                     "holding is true in ego_state after terminal macro pick",
@@ -1237,7 +1627,7 @@ def build_foundation_library() -> WorkflowLibrary:
                     "Payload settles at resolved destination cleanly",
                 ),
             ],
-            param_names=("approach_clearance_m", "post_grasp_lift_m", "release_height_margin_m", "post_place_retract_m"),
+            param_names=("approach_clearance_m", "grasp_height_frac", "post_grasp_lift_m", "release_height_margin_m"),
         ),
         # 4. Bimanual handover
         _foundation_card(
@@ -1246,13 +1636,13 @@ def build_foundation_library() -> WorkflowLibrary:
             embodiment_tags=["bimanual"],
             stages=[
                 WorkflowStage(
-                    "Grasp target object using macro pick (arm omitted or 'auto') and wait via skill_wait until terminal without calling body_stop",
+                    "Grasp target object using macro pick (arm omitted or 'L'/'R') and wait until terminal without calling body_stop",
                     "closer_free_arm",
                     "pick",
                     "Source arm reports holding true after terminal macro pick",
                 ),
                 WorkflowStage(
-                    "Transfer payload by calling macro pick on the held entity with the opposite free receiving arm, waiting via skill_wait until terminal",
+                    "Transfer payload by calling macro pick on the held entity with the non-holding arm ('L' or 'R'), waiting until terminal",
                     "opposite_free_arm",
                     "handover",
                     "Macro pick transfer succeeds with receiving arm holding confirmed",
@@ -1270,7 +1660,7 @@ def build_foundation_library() -> WorkflowLibrary:
                     "Receiving-arm possession is confirmed before release; every requested final support relation is observed",
                 ),
             ],
-            param_names=("approach_clearance_m", "post_grasp_lift_m", "post_place_retract_m"),
+            param_names=("approach_clearance_m", "grasp_height_frac", "post_grasp_lift_m", "release_height_margin_m"),
         ),
         # 5. Bimanual coaxial mate & insertion
         _foundation_card(
@@ -1279,13 +1669,13 @@ def build_foundation_library() -> WorkflowLibrary:
             embodiment_tags=["bimanual"],
             stages=[
                 WorkflowStage(
-                    "Acquire complementary parts using macro pick calls with unobstructed arms, waiting via skill_wait until terminal",
+                    "Acquire complementary parts using macro pick calls with unobstructed arms, waiting until terminal",
                     "dual_coordinated",
                     "pick",
                     "Both required mating parts are held securely prior to assembly",
                 ),
                 WorkflowStage(
-                    "Run macro assemble_onto (or macro place onto held socket) and wait via skill_wait until terminal",
+                    "Run macro assemble_onto (or macro place onto held socket) and wait until terminal",
                     "dual_coordinated",
                     "mate",
                     "Both arms retain their payloads; observed axial engagement, rather than TCP proximity, confirms seating",
@@ -1303,7 +1693,7 @@ def build_foundation_library() -> WorkflowLibrary:
                     "Coaxial assembly remains seated with live holding or socket retention",
                 ),
             ],
-            param_names=("approach_clearance_m", "axial_seating_step_m", "release_height_margin_m"),
+            param_names=("approach_clearance_m", "grasp_height_frac", "post_grasp_lift_m", "release_height_margin_m"),
         ),
         # 6. Mobile standoff docking & manipulation
         _foundation_card(
@@ -1318,13 +1708,13 @@ def build_foundation_library() -> WorkflowLibrary:
                     "Target object and destination surface are localized in ego_state",
                 ),
                 WorkflowStage(
-                    "Use macro navigate (or let macro pick/place auto-dock) to reach standoff_distance_m and wait until terminal",
+                    "Use macro navigate (or let macro pick/place auto-dock) to reach a clear stance and wait until terminal",
                     "any_free_arm",
                     "navigate",
                     "Base reaches workable standoff for macro manipulation",
                 ),
                 WorkflowStage(
-                    "Run macro pick with arm omitted or 'auto' and wait via skill_wait until terminal without calling body_stop",
+                    "Run macro pick (arm omitted) and wait until terminal without calling body_stop",
                     "closer_free_arm",
                     "pick",
                     "Terminal macro pick succeeds with holding true",
@@ -1336,7 +1726,7 @@ def build_foundation_library() -> WorkflowLibrary:
                     "Macro place completes cleanly with runtime retract clearance",
                 ),
             ],
-            param_names=("standoff_distance_m", "approach_clearance_m", "post_grasp_lift_m", "post_place_retract_m"),
+            param_names=("approach_clearance_m", "grasp_height_frac", "post_grasp_lift_m", "release_height_margin_m"),
         ),
     ]
     return WorkflowLibrary(
@@ -1352,3 +1742,111 @@ def build_foundation_library() -> WorkflowLibrary:
             "cards": len(cards),
         }],
     )
+
+
+class WorkflowLibraryStore:
+    """Disk-backed versioned store for Stage B :class:`WorkflowLibrary`."""
+
+    def __init__(self, path: Path, *, bootstrap_foundation: bool = True):
+        self.path = Path(path)
+        self.bootstrap_foundation = bootstrap_foundation
+
+    @property
+    def markdown_path(self) -> Path:
+        return self.path.with_suffix(".md")
+
+    @property
+    def manifest_path(self) -> Path:
+        return self.path.parent / "wicl_manifest.json"
+
+    def snapshot_path(self, version: int) -> Path:
+        return self.path.parent / "snapshots" / f"{self.path.stem}_v{int(version)}.json"
+
+    def _manifest_snapshot_path(self) -> Path | None:
+        manifest = read_wicl_manifest(self.manifest_path)
+        if not manifest:
+            return None
+        target_res = self.path.resolve()
+        pub = manifest.get("publication")
+        if isinstance(pub, dict):
+            pub_path = pub.get("libraryPath")
+            pub_seed = pub.get("seedLibraryPath")
+            pub_snap = pub.get("librarySnapshot")
+            if pub_snap and (
+                (pub_path and Path(pub_path).resolve() == target_res)
+                or (pub_seed and Path(pub_seed).resolve() == target_res)
+            ):
+                sp = Path(pub_snap)
+                if sp.is_file():
+                    return sp
+        sec = manifest.get("library")
+        if isinstance(sec, dict):
+            sec_path = sec.get("path")
+            sec_snap = sec.get("snapshot")
+            if sec_path and sec_snap and Path(sec_path).resolve() == target_res:
+                sp = Path(sec_snap)
+                if sp.is_file():
+                    return sp
+        return None
+
+    def load(self) -> WorkflowLibrary:
+        snap = self._manifest_snapshot_path()
+        if snap is not None:
+            return WorkflowLibrary.from_dict(json.loads(snap.read_text(encoding="utf-8")))
+        if self.path.is_file():
+            return WorkflowLibrary.from_dict(json.loads(self.path.read_text(encoding="utf-8")))
+        if self.bootstrap_foundation:
+            lib = build_foundation_library()
+            self.save(lib)
+            return lib
+        return WorkflowLibrary(version=1)
+
+    def save(self, library: WorkflowLibrary) -> Path:
+        from ..config import BUNDLED_LIBRARY, ConfigError
+
+        if self.path.resolve() == BUNDLED_LIBRARY.resolve():
+            raise ConfigError("The bundled V0 library is read-only. Set --library to a writable copy.")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(library.to_dict(), indent=2, ensure_ascii=False) + "\n"
+        # Write immutable snapshot first, then convenience files, then switch manifest pointer last.
+        snap = self.snapshot_path(library.version)
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        snap_tmp = snap.with_suffix(".json.tmp")
+        snap_tmp.write_text(serialized, encoding="utf-8")
+        snap_tmp.replace(snap)
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(serialized, encoding="utf-8")
+        tmp.replace(self.path)
+        self.markdown_path.write_text(library.render_markdown(), encoding="utf-8")
+        update_wicl_manifest(
+            self.manifest_path,
+            "library",
+            {
+                "version": library.version,
+                "versionTag": library.version_tag,
+                "format": library.format,
+                "path": str(self.path),
+                "markdown": str(self.markdown_path),
+                "snapshot": str(snap),
+                "cards": len(library.cards),
+                "active": sum(1 for c in library.cards if c.status == "active"),
+                "probation": sum(1 for c in library.cards if c.status == "probation"),
+                "retired": sum(1 for c in library.cards if c.status == "retired"),
+            },
+        )
+        return self.path
+
+    def commit(self, base: WorkflowLibrary, candidate: WorkflowLibrary, summary: dict[str, Any]) -> WorkflowLibrary:
+        merged = candidate.clone()
+        merged.version = int(base.version) + 1
+        merged.history.append({
+            "ts": round(time.time(), 3),
+            "method": WICL_METHOD,
+            "from_version": int(base.version),
+            "to_version": merged.version,
+            "from_version_tag": wicl_version_tag(base.version),
+            "to_version_tag": merged.version_tag,
+            **summary,
+        })
+        self.save(merged)
+        return merged

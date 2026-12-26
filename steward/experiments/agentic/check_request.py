@@ -48,7 +48,8 @@ def capture(engine, legacy):
         try:
             with patch.dict(os.environ, STEWARD_EGO_ENGINE=engine, STEWARD_LITE_LEGACY_SKILLS=legacy,
                             DEEPSEEK_API_KEY="offline", DEEPSEEK_BASE_URL=f"http://127.0.0.1:{port}"):
-                actor, reader, _ = trial.launch_agent(Path(tmp), port, "offline", trial.policy())
+                guidance, version = trial.policy()
+                actor, reader, _ = trial.launch_agent(Path(tmp), port, "offline", guidance, version)
             try:
                 return requests.get(timeout=45)
             finally:

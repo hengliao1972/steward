@@ -14,8 +14,8 @@ constexpr uint64_t OFF_SMALL_MIP    = 0;                                // 65536
 constexpr uint64_t OFF_SHADOW_TILE  = OFF_SMALL_MIP + 65536;            // 16384 B (64 * 64 floats)
 constexpr uint64_t OFF_ENT_CACHE    = OFF_SHADOW_TILE + 16384;          // 24576 B (256 * 24 floats)
 constexpr uint64_t OFF_MIP_META     = OFF_ENT_CACHE + 24576;            // 16384 B (512 * 4 int64)
-constexpr uint64_t OFF_LIGHTS       = OFF_MIP_META + 16384;             //   512 B (16 * 8 float)
-constexpr uint64_t OFF_AMBIENT      = OFF_LIGHTS + 512;                 //    32 B (8 float)
+constexpr uint64_t OFF_LIGHTS       = OFF_MIP_META + 16384;             //   1536 B (16 * 24 float)
+constexpr uint64_t OFF_AMBIENT      = OFF_LIGHTS + 1536;                 //    32 B (8 float)
 constexpr uint64_t OFF_CAM          = OFF_AMBIENT + 32;                 //    32 B (8 float)
 constexpr uint64_t OFF_TWC          = OFF_CAM + 32;                     //    64 B (16 float)
 constexpr uint64_t OFF_LVP          = OFF_TWC + 64;                     //    64 B (16 float)
@@ -24,11 +24,11 @@ constexpr uint64_t OFF_EVEN_U32     = OFF_INTERLEAVE + 768;             //   256
 constexpr uint64_t OFF_ZEROS        = OFF_EVEN_U32 + 256;               //   256 B (64 float)
 constexpr uint64_t OFF_ONES         = OFF_ZEROS + 256;                  //   256 B (64 float)
 constexpr uint64_t OFF_THIRDS       = OFF_ONES + 256;                   //   256 B (64 float)
-constexpr uint64_t OFF_GROUP_A_END  = OFF_THIRDS + 256;                 // 125376 B
+constexpr uint64_t OFF_GROUP_A_END  = OFF_THIRDS + 256;                 // 126400 B
 
 // Group B: Aliased Stage 1 (triangle/entity staging) / Stage 2 (2D texture & shadow patch)
-constexpr uint64_t OFF_ALIAS        = OFF_GROUP_A_END;                  // 125376
-constexpr uint64_t OFF_ALIAS_BYTES  = 24576;                            // 24 KB (1536 texels x 4 floats)
+constexpr uint64_t OFF_ALIAS        = OFF_GROUP_A_END;                  // 126400
+constexpr uint64_t OFF_ALIAS_BYTES  = 23552;                            // 1472 texels x 4 floats
 // Stage 0 view init
 constexpr uint64_t OFF_POSE_INIT    = OFF_ALIAS;                        // 2048 B (32 * 16 float)
 // Stage 1 unique triangle tables
@@ -38,8 +38,8 @@ constexpr uint64_t OFF_VTRI_U       = OFF_ALIAS + 8192;                 // 6144 
 constexpr uint64_t OFF_TE_U         = OFF_ALIAS + 14336;                // 2048 B (64 * 8 int32)
 constexpr uint64_t OFF_POSE_STAGE   = OFF_ALIAS + 16384;                // 4096 B (64 * 16 float)
 // Stage 2 texture / shadow fallback patch
-constexpr uint64_t OFF_TEX_PATCH    = OFF_ALIAS;                        // 24576 B
-constexpr uint64_t TEX_PATCH_MAX_TEXELS = 1536;                         // 1536 * 16 B = 24576 B
+constexpr uint64_t OFF_TEX_PATCH    = OFF_ALIAS;                        // 23552 B
+constexpr uint64_t TEX_PATCH_MAX_TEXELS = OFF_ALIAS_BYTES / 16;
 
 // Group C: Per-tile persistent/working buffers
 constexpr uint64_t OFF_TILE         = OFF_ALIAS + OFF_ALIAS_BYTES;      // 149952
@@ -346,7 +346,7 @@ __aicore__ inline void compute_ent_xform(
     out24[12] = r00; out24[13] = r01; out24[14] = r02;
     out24[15] = r10; out24[16] = r11; out24[17] = r12;
     out24[18] = r20; out24[19] = r21; out24[20] = r22;
-    out24[21] = 0.0f; out24[22] = 0.0f; out24[23] = 0.0f;
+    out24[21] = tx; out24[22] = ty; out24[23] = tz;
 }
 
 // ============================================================================================
@@ -682,7 +682,7 @@ __aicore__ inline void sample_bilinear_64(
             continue;
         }
 
-        // Check Tier 2 eligibility: coherent 2D bounding box fitting in ub_tex_patch (<= 1536 texels = 24 KB)
+        // Check Tier 2 eligibility: coherent 2D bounding box fitting in ub_tex_patch
         // Only if no prior Tier 3 bursts are already pending in ub_tex_patch!
         bool can_tier2 = (t3_burst_slot == 0);
         int32_t min_x = tw, max_x = -1, min_y = th, max_y = -1;
@@ -879,6 +879,195 @@ __aicore__ inline void sample_bilinear_64(
     PipeBarrier<PIPE_V>();
 }
 
+// Return distance and squared distance in scratch vectors 0 and 1.
+__aicore__ inline void point_direction_64(int row, uint64_t xwx, uint64_t ldx)
+{
+    const auto lights_ub = ub_f(OFF_LIGHTS);
+    const float lpx = lights_ub.load(row + 4), lpy = lights_ub.load(row + 5), lpz = lights_ub.load(row + 6);
+    const uint64_t xwy = xwx + VEC_B, xwz = xwy + VEC_B, ldy = ldx + VEC_B, ldz = ldy + VEC_B;
+    constexpr uint64_t s0 = OFF_SCRATCH, s1 = s0 + VEC_B;
+    v_muls_64(ldx, xwx, -1.0f); v_muls_64(ldy, xwy, -1.0f); v_muls_64(ldz, xwz, -1.0f);
+    PipeBarrier<PIPE_V>();
+    v_adds_64(ldx, ldx, lpx); v_adds_64(ldy, ldy, lpy); v_adds_64(ldz, ldz, lpz);
+    PipeBarrier<PIPE_V>();
+    v_dot3_64(s0, ldx, ldy, ldz, ldx, ldy, ldz);
+    PipeBarrier<PIPE_V>();
+    v_sqrt_64(s0, s0);
+    PipeBarrier<PIPE_V>();
+    v_maxs_64(s0, s0, 1e-4f);  // dd
+    PipeBarrier<PIPE_V>();
+    v_div_64(ldx, ldx, s0);
+    v_div_64(ldy, ldy, s0);
+    v_div_64(ldz, ldz, s0);
+    v_mul_64(s1, s0, s0);
+    PipeBarrier<PIPE_V>();
+}
+
+__aicore__ inline void mujoco_falloff_64(int row, uint64_t ldx, uint64_t att)
+{
+    const auto lights_ub = ub_f(OFF_LIGHTS);
+    const uint64_t ldy = ldx + VEC_B, ldz = ldy + VEC_B;
+    constexpr uint64_t s0 = OFF_SCRATCH, s1 = s0 + VEC_B, s2 = s1 + VEC_B, s3 = s2 + VEC_B;
+    // att = 1 / (constant + linear * d + quadratic * d^2)
+    v_muls_64(s1, s1, lights_ub.load(row + 14));
+    v_muls_64(s2, s0, lights_ub.load(row + 13));
+    PipeBarrier<PIPE_V>();
+    v_add_64(s1, s1, s2);
+    PipeBarrier<PIPE_V>();
+    v_adds_64(s1, s1, lights_ub.load(row + 12));
+    PipeBarrier<PIPE_V>();
+    v_maxs_64(s1, s1, 1e-12f);
+    PipeBarrier<PIPE_V>();
+    v_div_64(att, OFF_ONES, s1);
+    const float cutoff = lights_ub.load(row + 11);
+    if (cutoff >= 0.0f) {
+        // ld points toward the light. Its cone points away.
+        v_muls_64(s0, ldx, -lights_ub.load(row + 8));
+        v_muls_64(s1, ldy, -lights_ub.load(row + 9));
+        v_muls_64(s2, ldz, -lights_ub.load(row + 10));
+        PipeBarrier<PIPE_V>();
+        v_add_64(s0, s0, s1);
+        PipeBarrier<PIPE_V>();
+        v_add_64(s0, s0, s2);
+        PipeBarrier<PIPE_V>();
+        v_dup_64(s3, cutoff);
+        PipeBarrier<PIPE_V>();
+        vcmpv_le((__ubuf__ uint8_t*)ub_m(MSK_TMP0).ptr(), ub_f(s3).ptr(), ub_f(s0).ptr(),
+                 (uint8_t)1, (uint16_t)0, (uint16_t)1, (uint16_t)1, (uint16_t)0, (uint16_t)0, (uint16_t)0);
+        const float exponent = lights_ub.load(row + 7);
+        if (exponent > 0.0f) {
+            v_clamp_64(s1, s0, 1e-30f, 1.0f);
+            PipeBarrier<PIPE_V>();
+            v_ln_64(s1, s1);
+            PipeBarrier<PIPE_V>();
+            v_muls_64(s1, s1, exponent);
+            PipeBarrier<PIPE_V>();
+            v_exp_64(s1, s1);
+            PipeBarrier<PIPE_V>();
+            v_mul_64(att, att, s1);
+            PipeBarrier<PIPE_V>();
+            vcmpvs_gt((__ubuf__ uint8_t*)ub_m(MSK_TMP1).ptr(), ub_f(s0).ptr(), 0.0f,
+                      (uint8_t)1, (uint16_t)0, (uint16_t)1, (uint16_t)0, (uint16_t)0);
+            v_sel_64(att, MSK_TMP1, att, OFF_ZEROS);
+        }
+        PipeBarrier<PIPE_V>();
+        v_sel_64(att, MSK_TMP0, att, OFF_ZEROS);
+    }
+    PipeBarrier<PIPE_V>();
+}
+
+// Stage 1 reuses the 24 geometry vectors after exporting UV gradients to pixel space.
+// Shade each distinct triangle in a 64-pixel tile once, then gather back to pixel order.
+__aicore__ inline void mujoco_gouraud_64(uint64_t ent, const float eye[3], int32_t count)
+{
+    constexpr uint64_t x = OFF_U_WORK, n = x + 3 * VEC_B, view = n + 3 * VEC_B;
+    constexpr uint64_t ld = view + 3 * VEC_B, half_dir = ld + 3 * VEC_B;
+    constexpr uint64_t base = half_dir + 3 * VEC_B, lit = base + 3 * VEC_B;
+    constexpr uint64_t shin = lit + 3 * VEC_B, spec = shin + VEC_B, att = spec + VEC_B;
+    constexpr uint64_t s = OFF_SCRATCH, p = s + 4 * VEC_B, cn = p + 3 * VEC_B;
+    constexpr uint64_t ndl = cn + 3 * VEC_B, highlight = ndl + VEC_B;
+    const auto lights = ub_f(OFF_LIGHTS);
+
+    v_gather_64(shin, OFF_U_SEQ96, OFF_MATF_U + 18 * 4);
+    v_gather_64(spec, OFF_U_SEQ96, OFF_MATF_U + 20 * 4);
+    for (int j = 0; j < 3; ++j) {
+        v_gather_64(base + j * VEC_B, OFF_U_SEQ96, OFF_MATF_U + j * 4);
+        v_dup_64(OFF_NW + j * VEC_B, 0.0f);
+    }
+    PipeBarrier<PIPE_V>();
+    v_muls_64(shin, shin, 128.0f);
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            v_gather_64(p + j * VEC_B, OFF_U_SEQ96, OFF_VTRI_U + i * 32 + j * 4);
+            v_gather_64(cn + j * VEC_B, OFF_U_SEQ96, OFF_MATF_U + (9 + i * 3 + j) * 4);
+            v_gather_64(lit + j * VEC_B, OFF_U_SEQ96, OFF_MATF_U + (21 + j) * 4);
+        }
+        PipeBarrier<PIPE_V>();
+        for (int j = 0; j < 3; ++j) {
+            const uint64_t b = j * VEC_B;
+            for (int k = 0; k < 3; ++k)
+                v_gather_64(s + k * VEC_B, OFF_U_SEQ_ENT, ent + (12 + j * 3 + k) * 4);
+            v_gather_64(s + 3 * VEC_B, OFF_U_SEQ_ENT, ent + (21 + j) * 4);
+            v_axpy_64(lit + b, base + b, ub_f(OFF_AMBIENT).load(j));
+            PipeBarrier<PIPE_V>();
+            v_dot3_64(x + b, p, p + VEC_B, p + 2 * VEC_B, s, s + VEC_B, s + 2 * VEC_B);
+            v_dot3_64(n + b, cn, cn + VEC_B, cn + 2 * VEC_B, s, s + VEC_B, s + 2 * VEC_B);
+            PipeBarrier<PIPE_V>();
+            v_add_64(x + b, x + b, s + 3 * VEC_B);
+            v_dup_64(view + b, eye[j]);
+            PipeBarrier<PIPE_V>();
+            v_sub_64(view + b, view + b, x + b);
+        }
+        PipeBarrier<PIPE_V>();
+        v_norm3_64(n, n + VEC_B, n + 2 * VEC_B, s);
+        PipeBarrier<PIPE_V>();
+        v_norm3_64(view, view + VEC_B, view + 2 * VEC_B, s);
+        PipeBarrier<PIPE_V>();
+        for (int li = 0; li < count; ++li) {
+            const int row = li * 24;
+            if (lights.load(row + 3) == 0.0f) {
+                for (int j = 0; j < 3; ++j) v_dup_64(ld + j * VEC_B, lights.load(row + 4 + j));
+                v_dup_64(att, 1.0f);
+            } else {
+                point_direction_64(row, x, ld);
+                mujoco_falloff_64(row, ld, att);
+            }
+            PipeBarrier<PIPE_V>();
+            for (int j = 0; j < 3; ++j)
+                v_add_64(half_dir + j * VEC_B, ld + j * VEC_B, view + j * VEC_B);
+            PipeBarrier<PIPE_V>();
+            v_norm3_64(half_dir, half_dir + VEC_B, half_dir + 2 * VEC_B, s);
+            v_dot3_64(ndl, n, n + VEC_B, n + 2 * VEC_B, ld, ld + VEC_B, ld + 2 * VEC_B);
+            PipeBarrier<PIPE_V>();
+            v_dot3_64(highlight, n, n + VEC_B, n + 2 * VEC_B, half_dir, half_dir + VEC_B, half_dir + 2 * VEC_B);
+            v_maxs_64(ndl, ndl, 0.0f);
+            PipeBarrier<PIPE_V>();
+            vcmpvs_gt((__ubuf__ uint8_t*)ub_m(MSK_TMP0).ptr(), ub_f(ndl).ptr(), 0.0f,
+                      (uint8_t)1, (uint16_t)0, (uint16_t)1, (uint16_t)0, (uint16_t)0);
+            v_clamp_64(highlight, highlight, 1e-30f, 1.0f);
+            PipeBarrier<PIPE_V>();
+            v_ln_64(highlight, highlight);
+            PipeBarrier<PIPE_V>();
+            v_mul_64(highlight, highlight, shin);
+            PipeBarrier<PIPE_V>();
+            v_exp_64(highlight, highlight);
+            PipeBarrier<PIPE_V>();
+            v_sel_64(highlight, MSK_TMP0, highlight, OFF_ZEROS);
+            PipeBarrier<PIPE_V>();
+            v_mul_64(highlight, highlight, spec);
+            PipeBarrier<PIPE_V>();
+            for (int j = 0; j < 3; ++j) {
+                const uint64_t b = j * VEC_B;
+                v_muls_64(s, ndl, lights.load(row + j));
+                v_muls_64(s + VEC_B, highlight, lights.load(row + 20 + j));
+                PipeBarrier<PIPE_V>();
+                v_adds_64(s, s, lights.load(row + 16 + j));
+                PipeBarrier<PIPE_V>();
+                v_mla_64(s + VEC_B, s, base + b);
+                PipeBarrier<PIPE_V>();
+                v_mla_64(lit + b, s + VEC_B, att);
+                PipeBarrier<PIPE_V>();
+            }
+        }
+        for (int j = 0; j < 3; ++j) {
+            const uint64_t b = j * VEC_B;
+            v_clamp_64(lit + b, lit + b, 0.0f, 1.0f);
+            PipeBarrier<PIPE_V>();
+            v_gather_64(s, OFF_U_OFF4, lit + b);
+            PipeBarrier<PIPE_V>();
+            v_mla_64(OFF_NW + b, s, OFF_C + i * VEC_B);
+            PipeBarrier<PIPE_V>();
+        }
+    }
+    v_add_64(s, OFF_C, OFF_C + VEC_B);
+    PipeBarrier<PIPE_V>();
+    v_add_64(s, s, OFF_C + 2 * VEC_B);
+    PipeBarrier<PIPE_V>();
+    for (int j = 0; j < 3; ++j)
+        v_div_64(OFF_NW + j * VEC_B, OFF_NW + j * VEC_B, s);
+    PipeBarrier<PIPE_V>();
+}
+
 }  // namespace sapien_pbr
 
 // ============================================================================================
@@ -956,8 +1145,10 @@ __aicore__ inline void sapien_batch_pbr_shade_vec(
         gm_to_ub_pad(Tensor<int64_t, Position::UB>(OFF_MIP_META), mip_meta, 1, total_mips * 32, 0, 0);
     }
     const int32_t n_lights = (num_lights > 16) ? 16 : ((num_lights < 0) ? 0 : num_lights);
+    // Flag 32 adds the MuJoCo cone, distance coefficients and local ambient.
+    const int32_t light_stride = (feature_flags & 32) ? 24 : 8;
     if (n_lights > 0) {
-        gm_to_ub_pad(ub_f(OFF_LIGHTS), lights, 1, n_lights * 32, 0, 0);
+        gm_to_ub_pad(ub_f(OFF_LIGHTS), lights, 1, n_lights * light_stride * 4, 0, 0);
     }
     gm_to_ub_pad(ub_f(OFF_AMBIENT), ambient, 1, 16, 0, 0);
 
@@ -972,13 +1163,13 @@ __aicore__ inline void sapien_batch_pbr_shade_vec(
     const float amb_b = ub_f(OFF_AMBIENT).load(2);
     float s_lp_x = 0.0f, s_lp_y = 0.0f, s_lp_z = 0.0f;
     if (shadows_active) {
-        const float skind = ub_f(OFF_LIGHTS).load(shadow_light_idx * 8 + 3);
+        const float skind = ub_f(OFF_LIGHTS).load(shadow_light_idx * light_stride + 3);
         if (skind != 0.0f) {
             shadows_active = false;
         } else {
-            s_lp_x = ub_f(OFF_LIGHTS).load(shadow_light_idx * 8 + 4);
-            s_lp_y = ub_f(OFF_LIGHTS).load(shadow_light_idx * 8 + 5);
-            s_lp_z = ub_f(OFF_LIGHTS).load(shadow_light_idx * 8 + 6);
+            s_lp_x = ub_f(OFF_LIGHTS).load(shadow_light_idx * light_stride + 4);
+            s_lp_y = ub_f(OFF_LIGHTS).load(shadow_light_idx * light_stride + 5);
+            s_lp_z = ub_f(OFF_LIGHTS).load(shadow_light_idx * light_stride + 6);
         }
     }
 
@@ -1347,7 +1538,7 @@ __aicore__ inline void sapien_batch_pbr_shade_vec(
             PipeBarrier<PIPE_V>();
             v_sub_64(utmp2, utmp0, utmp1);  // den
             PipeBarrier<PIPE_V>();
-            v_safe_rcp_64(u_inv_den, utmp2, utmp0, MSK_TMP0, 1e-12f);  // MSK_TMP0 = good_u!
+            v_safe_rcp_64(u_inv_den, utmp2, utmp0, MSK_TMP0, (feature_flags & 128) ? 1e-30f : 1e-12f);  // MSK_TMP0 = good_u!
             PipeBarrier<PIPE_V>();
 
             // Unpack u_good_mask to pixel ub_good_mask!
@@ -1441,6 +1632,17 @@ __aicore__ inline void sapien_batch_pbr_shade_vec(
             v_clamp_64(c1, c1, 0.0f, 1.0f);
             v_clamp_64(c2, c2, 0.0f, 1.0f);
             PipeBarrier<PIPE_V>();
+            // GL8 can cover a pixel just outside the unsnapped shading triangle.
+            // Keep the weights on its edge so constant UVs stay constant.
+            if ((feature_flags & 128) != 0) {
+                v_add_64(utmp0, c1, c2);
+                PipeBarrier<PIPE_V>();
+                v_maxs_64(utmp0, utmp0, 1.0f);
+                PipeBarrier<PIPE_V>();
+                v_div_64(c1, c1, utmp0);
+                v_div_64(c2, c2, utmp0);
+                PipeBarrier<PIPE_V>();
+            }
             v_sub_64(c0, OFF_ONES, c1);
             PipeBarrier<PIPE_V>();
             v_sub_64(c0, c0, c2);
@@ -1485,7 +1687,10 @@ __aicore__ inline void sapien_batch_pbr_shade_vec(
             // --------------------------------------------------------------------------------
             // Stage 1c: Vertex normals -> world space (cn_w0..2 -> nw), plus tangent/bitangent
             // --------------------------------------------------------------------------------
-            {
+            const bool gouraud = (feature_flags & 128) != 0;
+            if (gouraud) {
+                mujoco_gouraud_64(ent_base_addr, cam_p, n_lights);
+            } else {
                 const uint64_t r0 = ur0, r1 = ur1, r2 = ur2;
                 const uint64_t lnx = uv0x, lny = uv0y, lnz = uv0z;
                 const uint64_t w0x = uv1x, w0y = uv1y, w0z = uv1z;
@@ -1667,6 +1872,12 @@ __aicore__ inline void sapien_batch_pbr_shade_vec(
             }
 
             // --------------------------------------------------------------------------------
+            // Barycentrics are dead. Reuse their three vectors for GL_MODULATE texels.
+            const bool modulate = (feature_flags & 64) != 0;
+            if (modulate) {
+                v_copy_64(c0, OFF_ONES); v_copy_64(c1, OFF_ONES); v_copy_64(c2, OFF_ONES);
+                PipeBarrier<PIPE_V>();
+            }
             // Stage 2: Texture Sampling (per-channel skipped when disabled in tile)
             // --------------------------------------------------------------------------------
             if (any_tb) {
@@ -1898,10 +2109,15 @@ __aicore__ inline void sapien_batch_pbr_shade_vec(
                         v_mla_64(c0_b, c1_b, OFF_FRAC_F);
                         PipeBarrier<PIPE_V>();
                     }
-                    // Select sampled albedo on tb_bits vs base in OFF_ALB
-                    v_sel_64(OFF_ALB + 0 * VEC_B, MSK_TB, c0_r, OFF_ALB + 0 * VEC_B);
-                    v_sel_64(OFF_ALB + 1 * VEC_B, MSK_TB, c0_g, OFF_ALB + 1 * VEC_B);
-                    v_sel_64(OFF_ALB + 2 * VEC_B, MSK_TB, c0_b, OFF_ALB + 2 * VEC_B);
+                    if (modulate) {
+                        v_sel_64(c0, MSK_TB, c0_r, OFF_ONES);
+                        v_sel_64(c1, MSK_TB, c0_g, OFF_ONES);
+                        v_sel_64(c2, MSK_TB, c0_b, OFF_ONES);
+                    } else {
+                        v_sel_64(OFF_ALB + 0 * VEC_B, MSK_TB, c0_r, OFF_ALB + 0 * VEC_B);
+                        v_sel_64(OFF_ALB + 1 * VEC_B, MSK_TB, c0_g, OFF_ALB + 1 * VEC_B);
+                        v_sel_64(OFF_ALB + 2 * VEC_B, MSK_TB, c0_b, OFF_ALB + 2 * VEC_B);
+                    }
                     PipeBarrier<PIPE_V>();
                 }
             }
@@ -2022,413 +2238,418 @@ __aicore__ inline void sapien_batch_pbr_shade_vec(
             // --------------------------------------------------------------------------------
             // Stage 3: World position Xw, View dir Vd, Normal flip, 3x3 PCF Shadow, GGX PBR
             // --------------------------------------------------------------------------------
-            const uint64_t xwx = OFF_XW + 0 * VEC_B, xwy = OFF_XW + 1 * VEC_B, xwz = OFF_XW + 2 * VEC_B;
-            const uint64_t vdx = OFF_VD + 0 * VEC_B, vdy = OFF_VD + 1 * VEC_B, vdz = OFF_VD + 2 * VEC_B;
-            const uint64_t nwx = OFF_NW + 0 * VEC_B, nwy = OFF_NW + 1 * VEC_B, nwz = OFF_NW + 2 * VEC_B;
-            const uint64_t s0  = OFF_SCRATCH + 0 * VEC_B, s1 = OFF_SCRATCH + 1 * VEC_B, s2 = OFF_SCRATCH + 2 * VEC_B;
-            const uint64_t s3  = OFF_SCRATCH + 3 * VEC_B, s4 = OFF_SCRATCH + 4 * VEC_B, s5 = OFF_SCRATCH + 5 * VEC_B;
-
-            // Xw = Pc @ Rwc^T + cam_p  (row r of Rwc: Rwc[r][0]*Pc_x + Rwc[r][1]*Pc_y + Rwc[r][2]*Pc_z + cam_p[r])
-            v_dup_64(xwx, cam_p[0]); v_dup_64(xwy, cam_p[1]); v_dup_64(xwz, cam_p[2]);
-            PipeBarrier<PIPE_V>();
-            v_axpy_64(xwx, pc_x, Rwc[0][0]); v_axpy_64(xwy, pc_x, Rwc[1][0]); v_axpy_64(xwz, pc_x, Rwc[2][0]);
-            PipeBarrier<PIPE_V>();
-            v_axpy_64(xwx, pc_y, Rwc[0][1]); v_axpy_64(xwy, pc_y, Rwc[1][1]); v_axpy_64(xwz, pc_y, Rwc[2][1]);
-            PipeBarrier<PIPE_V>();
-            v_axpy_64(xwx, pc_z, Rwc[0][2]); v_axpy_64(xwy, pc_z, Rwc[1][2]); v_axpy_64(xwz, pc_z, Rwc[2][2]);
-            PipeBarrier<PIPE_V>();
-
-            // Vd = normalize(cam_p - Xw)
-            v_muls_64(vdx, xwx, -1.0f); v_muls_64(vdy, xwy, -1.0f); v_muls_64(vdz, xwz, -1.0f);
-            PipeBarrier<PIPE_V>();
-            v_adds_64(vdx, vdx, cam_p[0]); v_adds_64(vdy, vdy, cam_p[1]); v_adds_64(vdz, vdz, cam_p[2]);
-            PipeBarrier<PIPE_V>();
-            v_norm3_64(vdx, vdy, vdz, s0);
-            PipeBarrier<PIPE_V>();
-
-            // Two-sided normal flip: if dot(nw, Vd) < 0 -> nw = -nw
-            v_dot3_64(s0, nwx, nwy, nwz, vdx, vdy, vdz);
-            PipeBarrier<PIPE_V>();
-            vcmpvs_lt((__ubuf__ uint8_t*)ub_m(MSK_TMP0).ptr(), ub_f(s0).ptr(), 0.0f,
-                      (uint8_t)1, (uint16_t)0, (uint16_t)1, (uint16_t)0, (uint16_t)0);
-            v_muls_64(s1, nwx, -1.0f); v_muls_64(s2, nwy, -1.0f); v_muls_64(s3, nwz, -1.0f);
-            v_sel_64(nwx, MSK_TMP0, s1, nwx);
-            v_sel_64(nwy, MSK_TMP0, s2, nwy);
-            v_sel_64(nwz, MSK_TMP0, s3, nwz);
-            PipeBarrier<PIPE_V>();
-
-            // --------------------------------------------------------------------------------
-            // Slope-scaled 3x3 PCF Shadow Evaluation
-            // --------------------------------------------------------------------------------
-            const uint64_t sh_vis = OFF_BRDF + 4 * VEC_B;
-            if (shadows_active) {
-                const auto lvp = ub_f(OFF_LVP);
-                const uint64_t clip_x = s0, clip_y = s1, clip_z = s2, clip_w = s3;
-                v_dup_64(clip_x, lvp.load(3));
-                v_dup_64(clip_y, lvp.load(7));
-                v_dup_64(clip_z, lvp.load(11));
-                v_dup_64(clip_w, lvp.load(15));
-                PipeBarrier<PIPE_V>();
-
-                v_axpy_64(clip_x, xwx, lvp.load(0)); v_axpy_64(clip_y, xwx, lvp.load(4));
-                v_axpy_64(clip_z, xwx, lvp.load(8)); v_axpy_64(clip_w, xwx, lvp.load(12));
-                PipeBarrier<PIPE_V>();
-                v_axpy_64(clip_x, xwy, lvp.load(1)); v_axpy_64(clip_y, xwy, lvp.load(5));
-                v_axpy_64(clip_z, xwy, lvp.load(9)); v_axpy_64(clip_w, xwy, lvp.load(13));
-                PipeBarrier<PIPE_V>();
-                v_axpy_64(clip_x, xwz, lvp.load(2)); v_axpy_64(clip_y, xwz, lvp.load(6));
-                v_axpy_64(clip_z, xwz, lvp.load(10)); v_axpy_64(clip_w, xwz, lvp.load(14));
-                PipeBarrier<PIPE_V>();
-
-                vcmpvs_gt((__ubuf__ uint8_t*)ub_m(MSK_TMP0).ptr(), ub_f(clip_w).ptr(), 1e-4f,
-                          (uint8_t)1, (uint16_t)0, (uint16_t)1, (uint16_t)0, (uint16_t)0);
-                v_sel_64(s4, MSK_TMP0, clip_w, OFF_ONES);
-                PipeBarrier<PIPE_V>();
-                v_div_64(s5, OFF_ONES, s4);  // inv_w
-                PipeBarrier<PIPE_V>();
-                v_mul_64(clip_x, clip_x, s5);  // sx_f
-                v_mul_64(clip_y, clip_y, s5);  // sy_f
-                PipeBarrier<PIPE_V>();
-                v_clamp_64(clip_x, clip_x, -1e6f, 1e6f);
-                v_clamp_64(clip_y, clip_y, -1e6f, 1e6f);
-                PipeBarrier<PIPE_V>();
-                ResetMask();
-                vconv_f322s32f(ub_i(s4).ptr(), ub_f(clip_x).ptr(), (uint8_t)1, 1, 1, 8, 8);
-                vconv_f322s32f(ub_i(s5).ptr(), ub_f(clip_y).ptr(), (uint8_t)1, 1, 1, 8, 8);
-                PipeBarrier<PIPE_ALL>();
-
-                const uint64_t w_ok_bits = ub_m(MSK_TMP0).load(0) & hit_bits;
-                const auto ix_ub = ub_i(s4), iy_ub = ub_i(s5);
-                uint64_t in_b_bits = 0ULL;
-                int32_t ix_a[64], iy_a[64];
-                int32_t min_sx = shadow_size, max_sx = -1, min_sy = shadow_size, max_sy = -1;
-                for (int32_t i = 0; i < valid; ++i) {
-                    const int32_t ix = ix_ub.load(i), iy = iy_ub.load(i);
-                    ix_a[i] = ix; iy_a[i] = iy;
-                    if (((w_ok_bits >> i) & 1ULL) && ix >= 1 && ix < shadow_size - 1 && iy >= 1 && iy < shadow_size - 1) {
-                        in_b_bits |= (1ULL << i);
-                        if (ix - 1 < min_sx) min_sx = ix - 1;
-                        if (ix + 1 > max_sx) max_sx = ix + 1;
-                        if (iy - 1 < min_sy) min_sy = iy - 1;
-                        if (iy + 1 > max_sy) max_sy = iy + 1;
-                    }
-                }
-
-                if (in_b_bits == 0ULL) {
-                    v_copy_64(sh_vis, OFF_ONES);
-                } else {
-                    set_mask_u64(MSK_SH, in_b_bits);
-                    // Slope-scaled bias: eff_bias = shadow_bias * (1 + 2.5 * (1 - clamp(dot(nw, s_lp), 0, 1)))
-                    v_muls_64(s0, nwx, s_lp_x);
-                    PipeBarrier<PIPE_V>();
-                    v_axpy_64(s0, nwy, s_lp_y);
-                    PipeBarrier<PIPE_V>();
-                    v_axpy_64(s0, nwz, s_lp_z);
-                    PipeBarrier<PIPE_V>();
-                    v_clamp_64(s0, s0, 0.0f, 1.0f);  // nol_s
-                    PipeBarrier<PIPE_V>();
-                    v_muls_64(s0, s0, -2.5f * shadow_bias);
-                    PipeBarrier<PIPE_V>();
-                    v_adds_64(s0, s0, 3.5f * shadow_bias);  // eff_bias
-                    PipeBarrier<PIPE_V>();
-                    const uint64_t z_cmp = s0;
-                    v_sub_64(z_cmp, clip_z, s0);
-                    PipeBarrier<PIPE_V>();
-
-                    const int32_t span_x = max_sx - min_sx + 1;
-                    const int32_t span_y = max_sy - min_sy + 1;
-                    const auto sh_off_ub = ub_u(OFF_TEX_OFF);
-                    uint64_t pcf_base_addr = OFF_SHADOW_TILE;
-                    int32_t pcf_pitch = 64;
-
-                    if (span_x <= 64 && span_y <= 64) {
-                        const bool sh_hit = (sh_w > 0) && (min_sx >= sh_x0) && (max_sx < sh_x0 + sh_w) &&
-                                            (min_sy >= sh_y0) && (max_sy < sh_y0 + sh_h);
-                        if (!sh_hit) {
-                            const int32_t load_w = (shadow_size < 64) ? shadow_size : 64;
-                            const int32_t load_h = (shadow_size < 64) ? shadow_size : 64;
-                            int32_t nx0 = ((min_sx + max_sx) >> 1) - (load_w >> 1);
-                            int32_t ny0 = ((min_sy + max_sy) >> 1) - (load_h >> 1);
-                            if (nx0 > min_sx) nx0 = min_sx;
-                            if (ny0 > min_sy) ny0 = min_sy;
-                            if (nx0 + load_w <= max_sx) nx0 = max_sx - load_w + 1;
-                            if (ny0 + load_h <= max_sy) ny0 = max_sy - load_h + 1;
-                            if (nx0 < 0) nx0 = 0;
-                            if (ny0 < 0) ny0 = 0;
-                            if (nx0 + load_w > shadow_size) nx0 = shadow_size - load_w;
-                            if (ny0 + load_h > shadow_size) ny0 = shadow_size - load_h;
-                            sh_x0 = nx0; sh_y0 = ny0; sh_w = load_w; sh_h = load_h;
-                            sh_pitch = (sh_w + 7) & ~7;
-                            gm_to_ub_pad(ub_f(OFF_SHADOW_TILE),
-                                         shadow_map[(int64_t)sh_y0 * (int64_t)shadow_size + (int64_t)sh_x0],
-                                         sh_h, sh_w * 4, (shadow_size - sh_w) * 4, 0);
-                        }
-                        pcf_pitch = sh_pitch;
-                        for (int32_t i = 0; i < valid; ++i) {
-                            if ((in_b_bits >> i) & 1ULL) {
-                                sh_off_ub.store(i, (uint32_t)(((iy_a[i] - 1 - sh_y0) * sh_pitch + (ix_a[i] - 1 - sh_x0)) * 4));
-                            } else {
-                                sh_off_ub.store(i, 0u);
-                            }
-                        }
-                        for (int32_t i = valid; i < 64; ++i) sh_off_ub.store(i, 0u);
-                        PipeBarrier<PIPE_ALL>();
-                    } else {
-                        // Sparse fallback: burst-load 3x3 patches into OFF_TEX_PATCH (3 rows x 8 floats = 96B per lane)
-                        pcf_base_addr = OFF_TEX_PATCH;
-                        pcf_pitch = 8;
-                        const auto sp = ub_f(OFF_TEX_PATCH);
-                        for (int32_t i = 0; i < valid; ++i) {
-                            if ((in_b_bits >> i) & 1ULL) {
-                                const int64_t sm_off = (int64_t)(iy_a[i] - 1) * (int64_t)shadow_size + (int64_t)(ix_a[i] - 1);
-                                gm_to_ub_pad(sp[i * 24], shadow_map[sm_off], 3, 12, (shadow_size - 3) * 4, 0);
-                                sh_off_ub.store(i, (uint32_t)(i * 96));
-                            } else {
-                                sh_off_ub.store(i, 0u);
-                            }
-                        }
-                        for (int32_t i = valid; i < 64; ++i) sh_off_ub.store(i, 0u);
-                        PipeBarrier<PIPE_ALL>();
-                    }
-
-                    // Vectorized 9-tap PCF sum
-                    const uint64_t lit_sum = s1, t_sm = s2, t_hit = s3;
-                    v_dup_64(lit_sum, 0.0f);
-                    PipeBarrier<PIPE_V>();
-                    for (int32_t dy = 0; dy < 3; ++dy) {
-                        for (int32_t dx = 0; dx < 3; ++dx) {
-                            const uint64_t tap_b = pcf_base_addr + (uint64_t)((dy * pcf_pitch + dx) * 4);
-                            v_gather_64(t_sm, OFF_TEX_OFF, tap_b);
-                            PipeBarrier<PIPE_V>();
-                            vcmpv_le((__ubuf__ uint8_t*)ub_m(MSK_TMP0).ptr(), ub_f(z_cmp).ptr(), ub_f(t_sm).ptr(),
-                                     (uint8_t)1, (uint16_t)0, (uint16_t)1, (uint16_t)1, (uint16_t)0, (uint16_t)0, (uint16_t)0);
-                            v_sel_64(t_hit, MSK_TMP0, OFF_ONES, OFF_ZEROS);
-                            PipeBarrier<PIPE_V>();
-                            v_add_64(lit_sum, lit_sum, t_hit);
-                            PipeBarrier<PIPE_V>();
-                        }
-                    }
-                    v_muls_64(lit_sum, lit_sum, 1.0f / 9.0f);
-                    v_sel_64(sh_vis, MSK_SH, lit_sum, OFF_ONES);
-                    PipeBarrier<PIPE_V>();
-                    // 1.0 - shadow_strength * (1.0 - vis) = (1 - shadow_strength) + shadow_strength * vis
-                    v_muls_64(sh_vis, sh_vis, shadow_strength);
-                    PipeBarrier<PIPE_V>();
-                    v_adds_64(sh_vis, sh_vis, 1.0f - shadow_strength);
-                    PipeBarrier<PIPE_V>();
-                }
-            } else {
-                v_copy_64(sh_vis, OFF_ONES);
-            }
-
-            // --------------------------------------------------------------------------------
-            // PBR Material Terms & GGX Direct Lighting Loop
-            // --------------------------------------------------------------------------------
             const uint64_t out_r = OFF_OUT_RGB + 0 * VEC_B, out_g = OFF_OUT_RGB + 1 * VEC_B, out_b = OFF_OUT_RGB + 2 * VEC_B;
-            const uint64_t f0_r  = OFF_F0 + 0 * VEC_B,      f0_g  = OFF_F0 + 1 * VEC_B,      f0_b  = OFF_F0 + 2 * VEC_B;
-            const uint64_t da_r  = OFF_DA + 0 * VEC_B,      da_g  = OFF_DA + 1 * VEC_B,      da_b  = OFF_DA + 2 * VEC_B;
-            const uint64_t nov   = OFF_BRDF + 0 * VEC_B,    a2    = OFF_BRDF + 1 * VEC_B;
-            const uint64_t k_b   = OFF_BRDF + 2 * VEC_B,    vterm = OFF_BRDF + 3 * VEC_B;
+            if (gouraud) {
+                v_copy_64(out_r, OFF_NW);
+                v_copy_64(out_g, OFF_NW + VEC_B);
+                v_copy_64(out_b, OFF_NW + 2 * VEC_B);
+                PipeBarrier<PIPE_V>();
+            } else {
+                const uint64_t xwx = OFF_XW + 0 * VEC_B, xwy = OFF_XW + 1 * VEC_B, xwz = OFF_XW + 2 * VEC_B;
+                const uint64_t vdx = OFF_VD + 0 * VEC_B, vdy = OFF_VD + 1 * VEC_B, vdz = OFF_VD + 2 * VEC_B;
+                const uint64_t nwx = OFF_NW + 0 * VEC_B, nwy = OFF_NW + 1 * VEC_B, nwz = OFF_NW + 2 * VEC_B;
+                const uint64_t s0  = OFF_SCRATCH + 0 * VEC_B, s1 = OFF_SCRATCH + 1 * VEC_B, s2 = OFF_SCRATCH + 2 * VEC_B;
+                const uint64_t s3  = OFF_SCRATCH + 3 * VEC_B, s4 = OFF_SCRATCH + 4 * VEC_B, s5 = OFF_SCRATCH + 5 * VEC_B;
 
-            // out = emis + ambient * alb
-            v_copy_64(out_r, OFF_EMIS + 0 * VEC_B);
-            v_copy_64(out_g, OFF_EMIS + 1 * VEC_B);
-            v_copy_64(out_b, OFF_EMIS + 2 * VEC_B);
-            PipeBarrier<PIPE_V>();
-            v_axpy_64(out_r, OFF_ALB + 0 * VEC_B, amb_r);
-            v_axpy_64(out_g, OFF_ALB + 1 * VEC_B, amb_g);
-            v_axpy_64(out_b, OFF_ALB + 2 * VEC_B, amb_b);
+                // Xw = Pc @ Rwc^T + cam_p  (row r of Rwc: Rwc[r][0]*Pc_x + Rwc[r][1]*Pc_y + Rwc[r][2]*Pc_z + cam_p[r])
+                v_dup_64(xwx, cam_p[0]); v_dup_64(xwy, cam_p[1]); v_dup_64(xwz, cam_p[2]);
+                PipeBarrier<PIPE_V>();
+                v_axpy_64(xwx, pc_x, Rwc[0][0]); v_axpy_64(xwy, pc_x, Rwc[1][0]); v_axpy_64(xwz, pc_x, Rwc[2][0]);
+                PipeBarrier<PIPE_V>();
+                v_axpy_64(xwx, pc_y, Rwc[0][1]); v_axpy_64(xwy, pc_y, Rwc[1][1]); v_axpy_64(xwz, pc_y, Rwc[2][1]);
+                PipeBarrier<PIPE_V>();
+                v_axpy_64(xwx, pc_z, Rwc[0][2]); v_axpy_64(xwy, pc_z, Rwc[1][2]); v_axpy_64(xwz, pc_z, Rwc[2][2]);
+                PipeBarrier<PIPE_V>();
 
-            // one_m_metal = 1.0 - metal (in s0)
-            v_sub_64(s0, OFF_ONES, OFF_METAL);
-            PipeBarrier<PIPE_V>();
-            // dA = alb * (1 - metal)
-            v_mul_64(da_r, OFF_ALB + 0 * VEC_B, s0);
-            v_mul_64(da_g, OFF_ALB + 1 * VEC_B, s0);
-            v_mul_64(da_b, OFF_ALB + 2 * VEC_B, s0);
-            // F0 = 0.08 * spec * (1 - metal) + alb * metal
-            v_mul_64(s1, OFF_SPEC, s0);
-            PipeBarrier<PIPE_V>();
-            v_muls_64(s1, s1, 0.08f);
-            PipeBarrier<PIPE_V>();
-            v_copy_64(f0_r, s1); v_copy_64(f0_g, s1); v_copy_64(f0_b, s1);
-            PipeBarrier<PIPE_V>();
-            v_mla_64(f0_r, OFF_ALB + 0 * VEC_B, OFF_METAL);
-            v_mla_64(f0_g, OFF_ALB + 1 * VEC_B, OFF_METAL);
-            v_mla_64(f0_b, OFF_ALB + 2 * VEC_B, OFF_METAL);
+                // Vd = normalize(cam_p - Xw)
+                v_muls_64(vdx, xwx, -1.0f); v_muls_64(vdy, xwy, -1.0f); v_muls_64(vdz, xwz, -1.0f);
+                PipeBarrier<PIPE_V>();
+                v_adds_64(vdx, vdx, cam_p[0]); v_adds_64(vdy, vdy, cam_p[1]); v_adds_64(vdz, vdz, cam_p[2]);
+                PipeBarrier<PIPE_V>();
+                v_norm3_64(vdx, vdy, vdz, s0);
+                PipeBarrier<PIPE_V>();
 
-            // NoV, a_, a2, k, v_term
-            v_dot3_64(nov, nwx, nwy, nwz, vdx, vdy, vdz);
-            v_mul_64(s2, OFF_ROUGH, OFF_ROUGH);  // a_
-            PipeBarrier<PIPE_V>();
-            v_clamp_64(nov, nov, 1e-6f, 1.0f);
-            v_mul_64(a2, s2, s2);                // a2
-            // k = (a_ + 2 * rough + 1) / 8
-            v_muls_64(s3, OFF_ROUGH, 2.0f);
-            PipeBarrier<PIPE_V>();
-            v_add_64(s2, s2, s3);
-            PipeBarrier<PIPE_V>();
-            v_adds_64(s2, s2, 1.0f);
-            PipeBarrier<PIPE_V>();
-            v_muls_64(k_b, s2, 0.125f);
-            PipeBarrier<PIPE_V>();
-            // v_term = NoV * (1 - k) + k
-            v_sub_64(s0, OFF_ONES, k_b);
-            PipeBarrier<PIPE_V>();
-            v_mul_64(vterm, nov, s0);
-            PipeBarrier<PIPE_V>();
-            v_add_64(vterm, vterm, k_b);
-            PipeBarrier<PIPE_V>();
+                // Two-sided normal flip: if dot(nw, Vd) < 0 -> nw = -nw
+                v_dot3_64(s0, nwx, nwy, nwz, vdx, vdy, vdz);
+                PipeBarrier<PIPE_V>();
+                vcmpvs_lt((__ubuf__ uint8_t*)ub_m(MSK_TMP0).ptr(), ub_f(s0).ptr(), 0.0f,
+                          (uint8_t)1, (uint16_t)0, (uint16_t)1, (uint16_t)0, (uint16_t)0);
+                v_muls_64(s1, nwx, -1.0f); v_muls_64(s2, nwy, -1.0f); v_muls_64(s3, nwz, -1.0f);
+                v_sel_64(nwx, MSK_TMP0, s1, nwx);
+                v_sel_64(nwy, MSK_TMP0, s2, nwy);
+                v_sel_64(nwz, MSK_TMP0, s3, nwz);
+                PipeBarrier<PIPE_V>();
 
-            constexpr float INV_PI  = 0.3183098861837907f;
-            constexpr float FOUR_PI = 12.566370614359172f;
-            constexpr float LN2     = 0.6931471805599453f;
-            const auto lights_ub = ub_f(OFF_LIGHTS);
-
-            const uint64_t ldx = OFF_TEX_WORK + 0 * VEC_B, ldy = OFF_TEX_WORK + 1 * VEC_B, ldz = OFF_TEX_WORK + 2 * VEC_B;
-            const uint64_t hhx = OFF_TEX_WORK + 3 * VEC_B, hhy = OFF_TEX_WORK + 4 * VEC_B, hhz = OFF_TEX_WORK + 5 * VEC_B;
-            const uint64_t nol = OFF_TEX_WORK + 6 * VEC_B, noh = OFF_TEX_WORK + 7 * VEC_B, voh = OFF_TEX_WORK + 8 * VEC_B;
-            const uint64_t att = OFF_TEX_WORK + 9 * VEC_B, fr_k = OFF_TEX_WORK + 10 * VEC_B, nom = OFF_TEX_WORK + 11 * VEC_B;
-
-            for (int32_t li = 0; li < n_lights; ++li) {
-                const float ex   = lights_ub.load(li * 8 + 0);
-                const float ey   = lights_ub.load(li * 8 + 1);
-                const float ez   = lights_ub.load(li * 8 + 2);
-                const float kind = lights_ub.load(li * 8 + 3);
-                const float lpx  = lights_ub.load(li * 8 + 4);
-                const float lpy  = lights_ub.load(li * 8 + 5);
-                const float lpz  = lights_ub.load(li * 8 + 6);
-
-                if (kind == 0.0f) {
-                    v_dup_64(ldx, lpx); v_dup_64(ldy, lpy); v_dup_64(ldz, lpz);
-                } else {
-                    v_muls_64(ldx, xwx, -1.0f); v_muls_64(ldy, xwy, -1.0f); v_muls_64(ldz, xwz, -1.0f);
+                // --------------------------------------------------------------------------------
+                // Slope-scaled 3x3 PCF Shadow Evaluation
+                // --------------------------------------------------------------------------------
+                const uint64_t sh_vis = OFF_BRDF + 4 * VEC_B;
+                if (shadows_active) {
+                    const auto lvp = ub_f(OFF_LVP);
+                    const uint64_t clip_x = s0, clip_y = s1, clip_z = s2, clip_w = s3;
+                    v_dup_64(clip_x, lvp.load(3));
+                    v_dup_64(clip_y, lvp.load(7));
+                    v_dup_64(clip_z, lvp.load(11));
+                    v_dup_64(clip_w, lvp.load(15));
                     PipeBarrier<PIPE_V>();
-                    v_adds_64(ldx, ldx, lpx); v_adds_64(ldy, ldy, lpy); v_adds_64(ldz, ldz, lpz);
-                    PipeBarrier<PIPE_V>();
-                    v_dot3_64(s0, ldx, ldy, ldz, ldx, ldy, ldz);
-                    PipeBarrier<PIPE_V>();
-                    v_sqrt_64(s0, s0);
-                    PipeBarrier<PIPE_V>();
-                    v_maxs_64(s0, s0, 1e-4f);  // dd
-                    PipeBarrier<PIPE_V>();
-                    v_div_64(ldx, ldx, s0);
-                    v_div_64(ldy, ldy, s0);
-                    v_div_64(ldz, ldz, s0);
-                    v_mul_64(s1, s0, s0);
-                    PipeBarrier<PIPE_V>();
-                    v_div_64(att, OFF_ONES, s1);
-                }
-                PipeBarrier<PIPE_V>();
 
-                // Hh = normalize(ld + Vd)
-                v_add_64(hhx, ldx, vdx); v_add_64(hhy, ldy, vdy); v_add_64(hhz, ldz, vdz);
-                PipeBarrier<PIPE_V>();
-                v_norm3_64(hhx, hhy, hhz, s0);
-                PipeBarrier<PIPE_V>();
+                    v_axpy_64(clip_x, xwx, lvp.load(0)); v_axpy_64(clip_y, xwx, lvp.load(4));
+                    v_axpy_64(clip_z, xwx, lvp.load(8)); v_axpy_64(clip_w, xwx, lvp.load(12));
+                    PipeBarrier<PIPE_V>();
+                    v_axpy_64(clip_x, xwy, lvp.load(1)); v_axpy_64(clip_y, xwy, lvp.load(5));
+                    v_axpy_64(clip_z, xwy, lvp.load(9)); v_axpy_64(clip_w, xwy, lvp.load(13));
+                    PipeBarrier<PIPE_V>();
+                    v_axpy_64(clip_x, xwz, lvp.load(2)); v_axpy_64(clip_y, xwz, lvp.load(6));
+                    v_axpy_64(clip_z, xwz, lvp.load(10)); v_axpy_64(clip_w, xwz, lvp.load(14));
+                    PipeBarrier<PIPE_V>();
 
-                // NoL, NoH, VoH
-                v_dot3_64(nol, nwx, nwy, nwz, ldx, ldy, ldz);
-                v_dot3_64(noh, nwx, nwy, nwz, hhx, hhy, hhz);
-                v_dot3_64(voh, vdx, vdy, vdz, hhx, hhy, hhz);
-                PipeBarrier<PIPE_V>();
-                v_clamp_64(nol, nol, 0.0f, 1.0f);
-                v_clamp_64(noh, noh, 1e-6f, 1.0f);
-                v_clamp_64(voh, voh, 1e-6f, 1.0f);
-                PipeBarrier<PIPE_V>();
+                    vcmpvs_gt((__ubuf__ uint8_t*)ub_m(MSK_TMP0).ptr(), ub_f(clip_w).ptr(), 1e-4f,
+                              (uint8_t)1, (uint16_t)0, (uint16_t)1, (uint16_t)0, (uint16_t)0);
+                    v_sel_64(s4, MSK_TMP0, clip_w, OFF_ONES);
+                    PipeBarrier<PIPE_V>();
+                    v_div_64(s5, OFF_ONES, s4);  // inv_w
+                    PipeBarrier<PIPE_V>();
+                    v_mul_64(clip_x, clip_x, s5);  // sx_f
+                    v_mul_64(clip_y, clip_y, s5);  // sy_f
+                    PipeBarrier<PIPE_V>();
+                    v_clamp_64(clip_x, clip_x, -1e6f, 1e6f);
+                    v_clamp_64(clip_y, clip_y, -1e6f, 1e6f);
+                    PipeBarrier<PIPE_V>();
+                    ResetMask();
+                    vconv_f322s32f(ub_i(s4).ptr(), ub_f(clip_x).ptr(), (uint8_t)1, 1, 1, 8, 8);
+                    vconv_f322s32f(ub_i(s5).ptr(), ub_f(clip_y).ptr(), (uint8_t)1, 1, 1, 8, 8);
+                    PipeBarrier<PIPE_ALL>();
 
-                // fr_k = exp(((-5.55473 * VoH - 6.98316) * VoH) * ln2)
-                v_muls_64(s0, voh, -5.55473f);
-                PipeBarrier<PIPE_V>();
-                v_adds_64(s0, s0, -6.98316f);
-                PipeBarrier<PIPE_V>();
-                v_mul_64(s0, s0, voh);
-                PipeBarrier<PIPE_V>();
-                v_muls_64(s0, s0, LN2);
-                PipeBarrier<PIPE_V>();
-                v_exp_64(fr_k, s0);
+                    const uint64_t w_ok_bits = ub_m(MSK_TMP0).load(0) & hit_bits;
+                    const auto ix_ub = ub_i(s4), iy_ub = ub_i(s5);
+                    uint64_t in_b_bits = 0ULL;
+                    int32_t ix_a[64], iy_a[64];
+                    int32_t min_sx = shadow_size, max_sx = -1, min_sy = shadow_size, max_sy = -1;
+                    for (int32_t i = 0; i < valid; ++i) {
+                        const int32_t ix = ix_ub.load(i), iy = iy_ub.load(i);
+                        ix_a[i] = ix; iy_a[i] = iy;
+                        if (((w_ok_bits >> i) & 1ULL) && ix >= 1 && ix < shadow_size - 1 && iy >= 1 && iy < shadow_size - 1) {
+                            in_b_bits |= (1ULL << i);
+                            if (ix - 1 < min_sx) min_sx = ix - 1;
+                            if (ix + 1 > max_sx) max_sx = ix + 1;
+                            if (iy - 1 < min_sy) min_sy = iy - 1;
+                            if (iy + 1 > max_sy) max_sy = iy + 1;
+                        }
+                    }
 
-                // n0 = NoH * NoH * (a2 - 1) + 1
-                v_mul_64(s1, noh, noh);
-                v_adds_64(s2, a2, -1.0f);
-                PipeBarrier<PIPE_V>();
-                v_mul_64(s1, s1, s2);
-                PipeBarrier<PIPE_V>();
-                v_adds_64(s1, s1, 1.0f);  // n0
-                PipeBarrier<PIPE_V>();
-                v_mul_64(s1, s1, s1);     // n0^2
-                // l_term = NoL * (1 - k) + k
-                v_sub_64(s3, OFF_ONES, k_b);
-                PipeBarrier<PIPE_V>();
-                v_mul_64(s3, nol, s3);
-                PipeBarrier<PIPE_V>();
-                v_add_64(s3, s3, k_b);
-                PipeBarrier<PIPE_V>();
-                // nom = clamp(four_pi * n0^2 * v_term * l_term, 1e-6, four_pi)
-                v_mul_64(nom, s1, vterm);
-                PipeBarrier<PIPE_V>();
-                v_mul_64(nom, nom, s3);
-                PipeBarrier<PIPE_V>();
-                v_muls_64(nom, nom, FOUR_PI);
-                PipeBarrier<PIPE_V>();
-                v_clamp_64(nom, nom, 1e-6f, FOUR_PI);
-                PipeBarrier<PIPE_V>();
-
-                // spc_w = (a2 / nom) * NoL [* att], dif_w = NoL * inv_pi [* att]
-                v_div_64(s4, a2, nom);
-                v_muls_64(s5, nol, INV_PI);
-                PipeBarrier<PIPE_V>();
-                v_mul_64(s4, s4, nol);
-                if (kind == 0.0f) {
-                    if (shadows_active && li == shadow_light_idx) {
+                    if (in_b_bits == 0ULL) {
+                        v_copy_64(sh_vis, OFF_ONES);
+                    } else {
+                        set_mask_u64(MSK_SH, in_b_bits);
+                        // Slope-scaled bias: eff_bias = shadow_bias * (1 + 2.5 * (1 - clamp(dot(nw, s_lp), 0, 1)))
+                        v_muls_64(s0, nwx, s_lp_x);
                         PipeBarrier<PIPE_V>();
-                        v_mul_64(s4, s4, sh_vis);
-                        v_mul_64(s5, s5, sh_vis);
+                        v_axpy_64(s0, nwy, s_lp_y);
+                        PipeBarrier<PIPE_V>();
+                        v_axpy_64(s0, nwz, s_lp_z);
+                        PipeBarrier<PIPE_V>();
+                        v_clamp_64(s0, s0, 0.0f, 1.0f);  // nol_s
+                        PipeBarrier<PIPE_V>();
+                        v_muls_64(s0, s0, -2.5f * shadow_bias);
+                        PipeBarrier<PIPE_V>();
+                        v_adds_64(s0, s0, 3.5f * shadow_bias);  // eff_bias
+                        PipeBarrier<PIPE_V>();
+                        const uint64_t z_cmp = s0;
+                        v_sub_64(z_cmp, clip_z, s0);
+                        PipeBarrier<PIPE_V>();
+
+                        const int32_t span_x = max_sx - min_sx + 1;
+                        const int32_t span_y = max_sy - min_sy + 1;
+                        const auto sh_off_ub = ub_u(OFF_TEX_OFF);
+                        uint64_t pcf_base_addr = OFF_SHADOW_TILE;
+                        int32_t pcf_pitch = 64;
+
+                        if (span_x <= 64 && span_y <= 64) {
+                            const bool sh_hit = (sh_w > 0) && (min_sx >= sh_x0) && (max_sx < sh_x0 + sh_w) &&
+                                                (min_sy >= sh_y0) && (max_sy < sh_y0 + sh_h);
+                            if (!sh_hit) {
+                                const int32_t load_w = (shadow_size < 64) ? shadow_size : 64;
+                                const int32_t load_h = (shadow_size < 64) ? shadow_size : 64;
+                                int32_t nx0 = ((min_sx + max_sx) >> 1) - (load_w >> 1);
+                                int32_t ny0 = ((min_sy + max_sy) >> 1) - (load_h >> 1);
+                                if (nx0 > min_sx) nx0 = min_sx;
+                                if (ny0 > min_sy) ny0 = min_sy;
+                                if (nx0 + load_w <= max_sx) nx0 = max_sx - load_w + 1;
+                                if (ny0 + load_h <= max_sy) ny0 = max_sy - load_h + 1;
+                                if (nx0 < 0) nx0 = 0;
+                                if (ny0 < 0) ny0 = 0;
+                                if (nx0 + load_w > shadow_size) nx0 = shadow_size - load_w;
+                                if (ny0 + load_h > shadow_size) ny0 = shadow_size - load_h;
+                                sh_x0 = nx0; sh_y0 = ny0; sh_w = load_w; sh_h = load_h;
+                                sh_pitch = (sh_w + 7) & ~7;
+                                gm_to_ub_pad(ub_f(OFF_SHADOW_TILE),
+                                             shadow_map[(int64_t)sh_y0 * (int64_t)shadow_size + (int64_t)sh_x0],
+                                             sh_h, sh_w * 4, (shadow_size - sh_w) * 4, 0);
+                            }
+                            pcf_pitch = sh_pitch;
+                            for (int32_t i = 0; i < valid; ++i) {
+                                if ((in_b_bits >> i) & 1ULL) {
+                                    sh_off_ub.store(i, (uint32_t)(((iy_a[i] - 1 - sh_y0) * sh_pitch + (ix_a[i] - 1 - sh_x0)) * 4));
+                                } else {
+                                    sh_off_ub.store(i, 0u);
+                                }
+                            }
+                            for (int32_t i = valid; i < 64; ++i) sh_off_ub.store(i, 0u);
+                            PipeBarrier<PIPE_ALL>();
+                        } else {
+                            // Sparse fallback: burst-load 3x3 patches into OFF_TEX_PATCH (3 rows x 8 floats = 96B per lane)
+                            pcf_base_addr = OFF_TEX_PATCH;
+                            pcf_pitch = 8;
+                            const auto sp = ub_f(OFF_TEX_PATCH);
+                            for (int32_t i = 0; i < valid; ++i) {
+                                if ((in_b_bits >> i) & 1ULL) {
+                                    const int64_t sm_off = (int64_t)(iy_a[i] - 1) * (int64_t)shadow_size + (int64_t)(ix_a[i] - 1);
+                                    gm_to_ub_pad(sp[i * 24], shadow_map[sm_off], 3, 12, (shadow_size - 3) * 4, 0);
+                                    sh_off_ub.store(i, (uint32_t)(i * 96));
+                                } else {
+                                    sh_off_ub.store(i, 0u);
+                                }
+                            }
+                            for (int32_t i = valid; i < 64; ++i) sh_off_ub.store(i, 0u);
+                            PipeBarrier<PIPE_ALL>();
+                        }
+
+                        // Vectorized 9-tap PCF sum
+                        const uint64_t lit_sum = s1, t_sm = s2, t_hit = s3;
+                        v_dup_64(lit_sum, 0.0f);
+                        PipeBarrier<PIPE_V>();
+                        for (int32_t dy = 0; dy < 3; ++dy) {
+                            for (int32_t dx = 0; dx < 3; ++dx) {
+                                const uint64_t tap_b = pcf_base_addr + (uint64_t)((dy * pcf_pitch + dx) * 4);
+                                v_gather_64(t_sm, OFF_TEX_OFF, tap_b);
+                                PipeBarrier<PIPE_V>();
+                                vcmpv_le((__ubuf__ uint8_t*)ub_m(MSK_TMP0).ptr(), ub_f(z_cmp).ptr(), ub_f(t_sm).ptr(),
+                                         (uint8_t)1, (uint16_t)0, (uint16_t)1, (uint16_t)1, (uint16_t)0, (uint16_t)0, (uint16_t)0);
+                                v_sel_64(t_hit, MSK_TMP0, OFF_ONES, OFF_ZEROS);
+                                PipeBarrier<PIPE_V>();
+                                v_add_64(lit_sum, lit_sum, t_hit);
+                                PipeBarrier<PIPE_V>();
+                            }
+                        }
+                        v_muls_64(lit_sum, lit_sum, 1.0f / 9.0f);
+                        v_sel_64(sh_vis, MSK_SH, lit_sum, OFF_ONES);
+                        PipeBarrier<PIPE_V>();
+                        // 1.0 - shadow_strength * (1.0 - vis) = (1 - shadow_strength) + shadow_strength * vis
+                        v_muls_64(sh_vis, sh_vis, shadow_strength);
+                        PipeBarrier<PIPE_V>();
+                        v_adds_64(sh_vis, sh_vis, 1.0f - shadow_strength);
+                        PipeBarrier<PIPE_V>();
                     }
                 } else {
-                    PipeBarrier<PIPE_V>();
-                    v_mul_64(s4, s4, att);
-                    v_mul_64(s5, s5, att);
+                    v_copy_64(sh_vis, OFF_ONES);
                 }
+
+                // --------------------------------------------------------------------------------
+                // PBR Material Terms & GGX Direct Lighting Loop
+                // --------------------------------------------------------------------------------
+                const uint64_t f0_r  = OFF_F0 + 0 * VEC_B,      f0_g  = OFF_F0 + 1 * VEC_B,      f0_b  = OFF_F0 + 2 * VEC_B;
+                const uint64_t da_r  = OFF_DA + 0 * VEC_B,      da_g  = OFF_DA + 1 * VEC_B,      da_b  = OFF_DA + 2 * VEC_B;
+                const uint64_t nov   = OFF_BRDF + 0 * VEC_B,    a2    = OFF_BRDF + 1 * VEC_B;
+                const uint64_t k_b   = OFF_BRDF + 2 * VEC_B,    vterm = OFF_BRDF + 3 * VEC_B;
+
+                // out = emis + ambient * alb
+                v_copy_64(out_r, OFF_EMIS + 0 * VEC_B);
+                v_copy_64(out_g, OFF_EMIS + 1 * VEC_B);
+                v_copy_64(out_b, OFF_EMIS + 2 * VEC_B);
+                PipeBarrier<PIPE_V>();
+                v_axpy_64(out_r, OFF_ALB + 0 * VEC_B, amb_r);
+                v_axpy_64(out_g, OFF_ALB + 1 * VEC_B, amb_g);
+                v_axpy_64(out_b, OFF_ALB + 2 * VEC_B, amb_b);
+
+                // one_m_metal = 1.0 - metal (in s0)
+                v_sub_64(s0, OFF_ONES, OFF_METAL);
+                PipeBarrier<PIPE_V>();
+                // dA = alb * (1 - metal)
+                v_mul_64(da_r, OFF_ALB + 0 * VEC_B, s0);
+                v_mul_64(da_g, OFF_ALB + 1 * VEC_B, s0);
+                v_mul_64(da_b, OFF_ALB + 2 * VEC_B, s0);
+                // F0 = 0.08 * spec * (1 - metal) + alb * metal
+                v_mul_64(s1, OFF_SPEC, s0);
+                PipeBarrier<PIPE_V>();
+                v_muls_64(s1, s1, 0.08f);
+                PipeBarrier<PIPE_V>();
+                v_copy_64(f0_r, s1); v_copy_64(f0_g, s1); v_copy_64(f0_b, s1);
+                PipeBarrier<PIPE_V>();
+                v_mla_64(f0_r, OFF_ALB + 0 * VEC_B, OFF_METAL);
+                v_mla_64(f0_g, OFF_ALB + 1 * VEC_B, OFF_METAL);
+                v_mla_64(f0_b, OFF_ALB + 2 * VEC_B, OFF_METAL);
+
+                // NoV, a_, a2, k, v_term
+                v_dot3_64(nov, nwx, nwy, nwz, vdx, vdy, vdz);
+                v_mul_64(s2, OFF_ROUGH, OFF_ROUGH);  // a_
+                PipeBarrier<PIPE_V>();
+                v_clamp_64(nov, nov, 1e-6f, 1.0f);
+                v_mul_64(a2, s2, s2);                // a2
+                // k = (a_ + 2 * rough + 1) / 8
+                v_muls_64(s3, OFF_ROUGH, 2.0f);
+                PipeBarrier<PIPE_V>();
+                v_add_64(s2, s2, s3);
+                PipeBarrier<PIPE_V>();
+                v_adds_64(s2, s2, 1.0f);
+                PipeBarrier<PIPE_V>();
+                v_muls_64(k_b, s2, 0.125f);
+                PipeBarrier<PIPE_V>();
+                // v_term = NoV * (1 - k) + k
+                v_sub_64(s0, OFF_ONES, k_b);
+                PipeBarrier<PIPE_V>();
+                v_mul_64(vterm, nov, s0);
+                PipeBarrier<PIPE_V>();
+                v_add_64(vterm, vterm, k_b);
                 PipeBarrier<PIPE_V>();
 
-                // Fr_c = F0_c + (1 - F0_c) * fr_k; out_c += (dA_c * dif_w + Fr_c * spc_w) * E_c
-                // R
-                v_sub_64(s0, OFF_ONES, f0_r);
-                v_muls_64(s1, s5, ex);
-                PipeBarrier<PIPE_V>();
-                v_mla_64(out_r, da_r, s1);
-                v_mul_64(s0, s0, fr_k);
-                v_muls_64(s2, s4, ex);
-                PipeBarrier<PIPE_V>();
-                v_add_64(s0, f0_r, s0);
-                PipeBarrier<PIPE_V>();
-                v_mla_64(out_r, s0, s2);
+                constexpr float INV_PI  = 0.3183098861837907f;
+                constexpr float FOUR_PI = 12.566370614359172f;
+                constexpr float LN2     = 0.6931471805599453f;
+                const auto lights_ub = ub_f(OFF_LIGHTS);
 
-                // G
-                v_sub_64(s0, OFF_ONES, f0_g);
-                v_muls_64(s1, s5, ey);
-                PipeBarrier<PIPE_V>();
-                v_mla_64(out_g, da_g, s1);
-                v_mul_64(s0, s0, fr_k);
-                v_muls_64(s2, s4, ey);
-                PipeBarrier<PIPE_V>();
-                v_add_64(s0, f0_g, s0);
-                PipeBarrier<PIPE_V>();
-                v_mla_64(out_g, s0, s2);
+                const uint64_t ldx = OFF_TEX_WORK + 0 * VEC_B, ldy = OFF_TEX_WORK + 1 * VEC_B, ldz = OFF_TEX_WORK + 2 * VEC_B;
+                const uint64_t hhx = OFF_TEX_WORK + 3 * VEC_B, hhy = OFF_TEX_WORK + 4 * VEC_B, hhz = OFF_TEX_WORK + 5 * VEC_B;
+                const uint64_t nol = OFF_TEX_WORK + 6 * VEC_B, noh = OFF_TEX_WORK + 7 * VEC_B, voh = OFF_TEX_WORK + 8 * VEC_B;
+                const uint64_t att = OFF_TEX_WORK + 9 * VEC_B, fr_k = OFF_TEX_WORK + 10 * VEC_B, nom = OFF_TEX_WORK + 11 * VEC_B;
 
-                // B
-                v_sub_64(s0, OFF_ONES, f0_b);
-                v_muls_64(s1, s5, ez);
-                PipeBarrier<PIPE_V>();
-                v_mla_64(out_b, da_b, s1);
-                v_mul_64(s0, s0, fr_k);
-                v_muls_64(s2, s4, ez);
-                PipeBarrier<PIPE_V>();
-                v_add_64(s0, f0_b, s0);
-                PipeBarrier<PIPE_V>();
-                v_mla_64(out_b, s0, s2);
-                PipeBarrier<PIPE_V>();
+                for (int32_t li = 0; li < n_lights; ++li) {
+                    const int32_t row = li * light_stride;
+                    const float ex   = lights_ub.load(row + 0);
+                    const float ey   = lights_ub.load(row + 1);
+                    const float ez   = lights_ub.load(row + 2);
+                    const float kind = lights_ub.load(row + 3);
+                    const float lpx  = lights_ub.load(row + 4);
+                    const float lpy  = lights_ub.load(row + 5);
+                    const float lpz  = lights_ub.load(row + 6);
+
+                    if (kind == 0.0f) {
+                        v_dup_64(ldx, lpx); v_dup_64(ldy, lpy); v_dup_64(ldz, lpz);
+                    } else {
+                        point_direction_64(row, xwx, ldx);
+                        if (light_stride == 24 && kind == 2.0f) {
+                            mujoco_falloff_64(row, ldx, att);
+                            v_muls_64(s0, att, lights_ub.load(row + 16));
+                            v_muls_64(s1, att, lights_ub.load(row + 17));
+                            v_muls_64(s2, att, lights_ub.load(row + 18));
+                            PipeBarrier<PIPE_V>();
+                            v_mla_64(out_r, OFF_ALB + 0 * VEC_B, s0);
+                            v_mla_64(out_g, OFF_ALB + 1 * VEC_B, s1);
+                            v_mla_64(out_b, OFF_ALB + 2 * VEC_B, s2);
+                        } else {
+                            v_div_64(att, OFF_ONES, s1);
+                        }
+                    }
+                    PipeBarrier<PIPE_V>();
+
+                    // Hh = normalize(ld + Vd)
+                    v_add_64(hhx, ldx, vdx); v_add_64(hhy, ldy, vdy); v_add_64(hhz, ldz, vdz);
+                    PipeBarrier<PIPE_V>();
+                    v_norm3_64(hhx, hhy, hhz, s0);
+                    PipeBarrier<PIPE_V>();
+
+                    // NoL, NoH, VoH
+                    v_dot3_64(nol, nwx, nwy, nwz, ldx, ldy, ldz);
+                    v_dot3_64(noh, nwx, nwy, nwz, hhx, hhy, hhz);
+                    v_dot3_64(voh, vdx, vdy, vdz, hhx, hhy, hhz);
+                    PipeBarrier<PIPE_V>();
+                    v_clamp_64(nol, nol, 0.0f, 1.0f);
+                    v_clamp_64(noh, noh, 1e-6f, 1.0f);
+                    v_clamp_64(voh, voh, 1e-6f, 1.0f);
+                    PipeBarrier<PIPE_V>();
+
+                    // fr_k = exp(((-5.55473 * VoH - 6.98316) * VoH) * ln2)
+                    v_muls_64(s0, voh, -5.55473f);
+                    PipeBarrier<PIPE_V>();
+                    v_adds_64(s0, s0, -6.98316f);
+                    PipeBarrier<PIPE_V>();
+                    v_mul_64(s0, s0, voh);
+                    PipeBarrier<PIPE_V>();
+                    v_muls_64(s0, s0, LN2);
+                    PipeBarrier<PIPE_V>();
+                    v_exp_64(fr_k, s0);
+
+                    // n0 = NoH * NoH * (a2 - 1) + 1
+                    v_mul_64(s1, noh, noh);
+                    v_adds_64(s2, a2, -1.0f);
+                    PipeBarrier<PIPE_V>();
+                    v_mul_64(s1, s1, s2);
+                    PipeBarrier<PIPE_V>();
+                    v_adds_64(s1, s1, 1.0f);  // n0
+                    PipeBarrier<PIPE_V>();
+                    v_mul_64(s1, s1, s1);     // n0^2
+                    // l_term = NoL * (1 - k) + k
+                    v_sub_64(s3, OFF_ONES, k_b);
+                    PipeBarrier<PIPE_V>();
+                    v_mul_64(s3, nol, s3);
+                    PipeBarrier<PIPE_V>();
+                    v_add_64(s3, s3, k_b);
+                    PipeBarrier<PIPE_V>();
+                    // nom = clamp(four_pi * n0^2 * v_term * l_term, 1e-6, four_pi)
+                    v_mul_64(nom, s1, vterm);
+                    PipeBarrier<PIPE_V>();
+                    v_mul_64(nom, nom, s3);
+                    PipeBarrier<PIPE_V>();
+                    v_muls_64(nom, nom, FOUR_PI);
+                    PipeBarrier<PIPE_V>();
+                    v_clamp_64(nom, nom, 1e-6f, FOUR_PI);
+                    PipeBarrier<PIPE_V>();
+
+                    // spc_w = (a2 / nom) * NoL [* att], dif_w = NoL * inv_pi [* att]
+                    v_div_64(s4, a2, nom);
+                    v_muls_64(s5, nol, INV_PI);
+                    PipeBarrier<PIPE_V>();
+                    v_mul_64(s4, s4, nol);
+                    if (kind == 0.0f) {
+                        if (shadows_active && li == shadow_light_idx) {
+                            PipeBarrier<PIPE_V>();
+                            v_mul_64(s4, s4, sh_vis);
+                            v_mul_64(s5, s5, sh_vis);
+                        }
+                    } else {
+                        PipeBarrier<PIPE_V>();
+                        v_mul_64(s4, s4, att);
+                        v_mul_64(s5, s5, att);
+                    }
+                    PipeBarrier<PIPE_V>();
+
+                    // Fr_c = F0_c + (1 - F0_c) * fr_k; out_c += (dA_c * dif_w + Fr_c * spc_w) * E_c
+                    // R
+                    v_sub_64(s0, OFF_ONES, f0_r);
+                    v_muls_64(s1, s5, ex);
+                    PipeBarrier<PIPE_V>();
+                    v_mla_64(out_r, da_r, s1);
+                    v_mul_64(s0, s0, fr_k);
+                    v_muls_64(s2, s4, ex);
+                    PipeBarrier<PIPE_V>();
+                    v_add_64(s0, f0_r, s0);
+                    PipeBarrier<PIPE_V>();
+                    v_mla_64(out_r, s0, s2);
+
+                    // G
+                    v_sub_64(s0, OFF_ONES, f0_g);
+                    v_muls_64(s1, s5, ey);
+                    PipeBarrier<PIPE_V>();
+                    v_mla_64(out_g, da_g, s1);
+                    v_mul_64(s0, s0, fr_k);
+                    v_muls_64(s2, s4, ey);
+                    PipeBarrier<PIPE_V>();
+                    v_add_64(s0, f0_g, s0);
+                    PipeBarrier<PIPE_V>();
+                    v_mla_64(out_g, s0, s2);
+
+                    // B
+                    v_sub_64(s0, OFF_ONES, f0_b);
+                    v_muls_64(s1, s5, ez);
+                    PipeBarrier<PIPE_V>();
+                    v_mla_64(out_b, da_b, s1);
+                    v_mul_64(s0, s0, fr_k);
+                    v_muls_64(s2, s4, ez);
+                    PipeBarrier<PIPE_V>();
+                    v_add_64(s0, f0_b, s0);
+                    PipeBarrier<PIPE_V>();
+                    v_mla_64(out_b, s0, s2);
+                    PipeBarrier<PIPE_V>();
+                }
             }
 
             // --------------------------------------------------------------------------------
@@ -2446,12 +2667,17 @@ __aicore__ inline void sapien_batch_pbr_shade_vec(
             PipeBarrier<PIPE_V>();
             vmins(ub_f(out_r).ptr(), ub_f(out_r).ptr(), 1.0f, (uint8_t)3, 1, 1, 8, 8, false, false);
             PipeBarrier<PIPE_V>();
-            vln(ub_f(out_r).ptr(), ub_f(out_r).ptr(), (uint8_t)3, 1, 1, 8, 8);
-            PipeBarrier<PIPE_V>();
-            vmuls(ub_f(out_r).ptr(), ub_f(out_r).ptr(), 0.45454545454545453f, (uint8_t)3, 1, 1, 8, 8);
-            PipeBarrier<PIPE_V>();
-            vexp(ub_f(out_r).ptr(), ub_f(out_r).ptr(), (uint8_t)3, 1, 1, 8, 8);
-            PipeBarrier<PIPE_V>();
+            if (modulate) {
+                vmul(ub_f(out_r).ptr(), ub_f(out_r).ptr(), ub_f(OFF_C).ptr(), (uint8_t)3, 1, 1, 1, 8, 8, 8);
+                PipeBarrier<PIPE_V>();
+            } else {
+                vln(ub_f(out_r).ptr(), ub_f(out_r).ptr(), (uint8_t)3, 1, 1, 8, 8);
+                PipeBarrier<PIPE_V>();
+                vmuls(ub_f(out_r).ptr(), ub_f(out_r).ptr(), 0.45454545454545453f, (uint8_t)3, 1, 1, 8, 8);
+                PipeBarrier<PIPE_V>();
+                vexp(ub_f(out_r).ptr(), ub_f(out_r).ptr(), (uint8_t)3, 1, 1, 8, 8);
+                PipeBarrier<PIPE_V>();
+            }
             vmuls(ub_f(out_r).ptr(), ub_f(out_r).ptr(), 255.0f, (uint8_t)3, 1, 1, 8, 8);
             PipeBarrier<PIPE_V>();
             SetMaskNorm();

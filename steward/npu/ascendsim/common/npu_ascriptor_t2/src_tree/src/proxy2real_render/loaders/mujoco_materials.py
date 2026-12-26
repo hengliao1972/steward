@@ -149,10 +149,13 @@ def prepare_geometry(data, episode, device, entity_field):
                 cc=centers.contiguous(), cr=radii.contiguous()), float(data["near"])
 
 
-def prepare_scene(episode, device):
+def prepare_scene(episode, device, *, geometry_only=False):
     with np.load(episode.geometry) as data:
         geometry, near = prepare_geometry(data, episode, device, "ent_cls")
     vertices, faces = geometry["V"], geometry["Fg"]
+    if geometry_only and episode.benchmark == "steward":
+        # Deferred MuJoCo shading owns the atlas. Steward visibility exempts no faces.
+        return dict(**geometry, ex=torch.zeros(len(faces), dtype=torch.int8, device=device)), near
     with np.load(episode.scene) as data:
         if episode.texture_store is None:
             images, slots = _embedded_textures(data, device)

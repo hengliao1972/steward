@@ -45,8 +45,20 @@
   en: 8478cd785ca38aed
   zh: 1170914764b86aad
 /steward-rsi-self-improvement-rounds-for-the-toy-assembly-task/universal-rsi-extensions-model-agnostic-controller-multi-benchmark-verifier-gate-sft-export:
-  en: 806ac4798d8d9d67
-  zh: b6bd8633e9418c76
+  en: 5614d004b732bd49
+  zh: 0b93c41f86926043
+/steward-rsi-self-improvement-rounds-for-the-toy-assembly-task/steward-performance-baseline-v0:
+  en: f5b82da8efffd3cf
+  zh: f5d85d631141ce99
+/steward-rsi-self-improvement-rounds-for-the-toy-assembly-task/steward-performance-baseline-v0/results-on-dataset-v2-1:
+  en: 89f0791e9c697fc0
+  zh: facdb9c0198369d4
+/steward-rsi-self-improvement-rounds-for-the-toy-assembly-task/steward-performance-baseline-v0/reproduce-the-18-validation-cases-from-96:
+  en: 6ee3f0af53f2b23e
+  zh: daa6bce3dc67d373
+/steward-rsi-self-improvement-rounds-for-the-toy-assembly-task/steward-performance-baseline-v0/continue-training-on-the-train-split:
+  en: 85e4bc6a04ba1c71
+  zh: 29b3c3ce91f88559
 /steward-rsi-self-improvement-rounds-for-the-toy-assembly-task/run-one-benchmark-episode:
   en: 241bd27b080d2ec3
   zh: 2cc44a7d30a7580c

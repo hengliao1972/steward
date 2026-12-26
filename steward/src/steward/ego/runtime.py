@@ -69,7 +69,7 @@ from steward.ego.segmenter import DepthClusters, Segmenter, SegmenterError
 from steward.ego.segmentation_preview import SegmentationPreview
 from steward.ego.skills import MotionConfig, SkillExecutor, SkillFailed
 from steward.math3d import matrix_from_quat, pose_compose, pose_inverse, quat_rotate, wrap_angle, yaw_from_quat
-from steward.net import HttpError, call
+from steward.net import HttpError, call, robot_command_timeout_s
 from steward.scene.schema import SceneState
 from steward.viewloop import ViewLoop
 
@@ -414,10 +414,11 @@ class RobotLink:
         return call("GET", f"{self.url}/sensors/rgbd/snapshot?camera={camera}", timeout=60.0)
 
     def command(self, cmd: dict) -> None:
+        cmd_timeout = robot_command_timeout_s()
         if _assembly_enabled():
-            self._motion_call("POST", "/command", cmd)
+            self._motion_call("POST", "/command", cmd, timeout=cmd_timeout)
         else:
-            call("POST", f"{self.url}/command", cmd)
+            call("POST", f"{self.url}/command", cmd, timeout=cmd_timeout)
 
     def telemetry(self, scene: dict) -> None:
         call("POST", f"{self.url}/telemetry", scene)
@@ -1509,6 +1510,10 @@ class EgoRuntime:
             cam = self.estimator.camera_pose(rgbd["header"]["odometry"], rgbd["camera"])
         up_cam = matrix_from_quat(cam["q"]).T @ np.array([0.0, 0.0, 1.0])
         depth = self._depth_without_body(rgbd)
+        if self.fixed_base:
+            import inspect
+            if "fixed_base" in inspect.signature(self.segmenter.clusters).parameters:
+                return depth, up_cam, self.segmenter.clusters(depth, rgbd["fovy"], up_cam, fixed_base=True)
         return depth, up_cam, self.segmenter.clusters(depth, rgbd["fovy"], up_cam)
 
     def _segment(self, pairs: list[tuple[dict, dict]]) -> bool:

@@ -1,7 +1,6 @@
 """Export the batched AscendC rendering project."""
 
 import argparse
-import hashlib
 import json
 from importlib.metadata import distribution
 from pathlib import Path
@@ -14,6 +13,7 @@ from ascriptor.runtime.opexec import aclnn_entry
 from ascriptor.runtime.project import generate_project
 
 from .layout import BATCH_MAX_VIEWS
+from .project import COMPILE_OPTION, COMPILER, finalize_dsl_export
 from .stage01_vertex_transform.dsl import robocasa_batch_transform_vertices, robo_twin_batch_transform_vertices
 from .stage02_chunk_cull.dsl import (
     robocasa_batch_compact_visible_chunks,
@@ -45,8 +45,6 @@ from .stage09_texture_sample.calvin import calvin_batch_shade
 from .stage09_texture_sample.robotwin import robo_twin_batch_shade
 from .stage09_texture_sample.sapien import sapien_batch_shade
 
-
-_COMPILE_OPTION = "-ffp-contract=off"
 
 _KERNELS = (
     (robocasa_batch_transform_vertices, 40),
@@ -106,7 +104,7 @@ def _configure_project(project):
     cmake = project / "op_kernel/CMakeLists.txt"
     cmake.write_text(cmake.read_text().replace(
         "add_kernels_compile()",
-        f"add_ops_compile_options(ALL OPTIONS {_COMPILE_OPTION})\nadd_kernels_compile()",
+        f"add_ops_compile_options(ALL OPTIONS {COMPILE_OPTION})\nadd_kernels_compile()",
     ))
     config = project / "cmake/config.cmake"
     config.write_text(config.read_text().replace(
@@ -117,29 +115,27 @@ def _configure_project(project):
     ))
 
 
-def _record_export(project, revision, device, compute_unit):
+def _check_compiler(revision):
     compiler = distribution("ascriptor")
-    source = Path(__file__).resolve().parent
-    inputs = [Path(__file__).resolve(), source / "batch_dsl.py", source / "layout.py", *source.glob("stage*/dsl.py")]
-    inputs.extend(source / "stage09_texture_sample" / f"{name}.py" for name in ("sapien", "robotwin", "calvin"))
-    metadata = {
-        "ascriptor": {"version": compiler.version, "revision": revision},
-        "device": device,
-        "compute_unit": compute_unit,
-        "compile_options": [_COMPILE_OPTION],
-        "source_sha256": {
-            path.relative_to(source).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(inputs)
-        },
-    }
-    (project / "ascriptor_export.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    if revision != COMPILER["revision"] or compiler.version != COMPILER["version"]:
+        raise ValueError(f"Expected Ascriptor {COMPILER}, got {compiler.version} at {revision}")
+    origin = json.loads(compiler.read_text("direct_url.json") or "{}")
+    commit = origin.get("vcs_info", {}).get("commit_id")
+    if commit and not commit.startswith(revision):
+        raise ValueError("Installed Ascriptor commit differs from the requested revision")
+    return compiler
+
+
+def _copy_license(project, compiler):
     for file in compiler.files or ():
         if file.parts[-2:] == ("licenses", "LICENSE"):
             copy2(compiler.locate_file(file), project / "LICENSE.ascriptor")
-            break
+            return
+    raise ValueError("Ascriptor license missing from installed distribution")
 
 
 def export_project(output, ascriptor_revision):
+    compiler = _check_compiler(ascriptor_revision)
     output = output.resolve()
     if output.exists():
         raise ValueError(f"Choose a new AscendC project path: {output}")
@@ -151,6 +147,8 @@ def export_project(output, ascriptor_revision):
         manifests.mkdir()
         device = "b3"
         compute_unit = load_device(device).compile_unit
+        if compute_unit != "ascend910b":
+            raise ValueError("Expected the 910B Ascriptor target")
         for kernel, blocks in _KERNELS:
             artifacts = compile_kernel(kernel, "cce", blocks=blocks, entry=aclnn_entry(kernel.name))
             if artifacts.metadata["device"] != device:
@@ -168,7 +166,8 @@ def export_project(output, ascriptor_revision):
         for cache in combined.rglob("__pycache__"):
             rmtree(cache)
         _configure_project(combined)
-        _record_export(combined, ascriptor_revision, device, compute_unit)
+        _copy_license(combined, compiler)
+        finalize_dsl_export(combined)
         combined.rename(output)
     return output
 

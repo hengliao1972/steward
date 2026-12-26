@@ -1,9 +1,12 @@
 """Universal perception with explicit motion and opt-in native skills."""
+import ast
 import copy
 import json
 import os
+from pathlib import Path
 import numpy as np
 from steward.ego.universal_plus import UniversalPlusRuntime
+from steward.ego.point_location import LOCATE
 from steward.ego.universal_runtime import _SkillAborted
 from steward.ego.lite_motion import LiteMotion
 from steward.ego.lite_port_motion import Rig, GUIDES, COMMON, xyzq
@@ -36,7 +39,7 @@ class _MeasuredBody:
         self.id.setdefault('joints', list(self.rig.arm['limits']))
 
     def body(self,s):
-        state = {k:s[k] for k in ('stamp','joints','grippers','odometry') if k in s}
+        state = {k:s[k] for k in ('stamp','joints','grippers','odometry','ee_contact') if k in s}
         for key in self.rig.tips:
             field={'tcp_L':'tcp_left','tcp_R':'tcp_right','tcp':'tcp'}[key]
             state[field] = xyzq(self.rig.tip(key, s['joints'], s['odometry']))
@@ -48,6 +51,7 @@ class _MeasuredBody:
 
 class UniversalLiteRuntime(UniversalPlusRuntime):
     engine_name = 'universal_lite'
+    require_plugin = False
 
     def __init__(self, *args, **kwargs):
         self.legacy_skills = os.getenv('STEWARD_LITE_LEGACY_SKILLS') == '1'
@@ -56,6 +60,8 @@ class UniversalLiteRuntime(UniversalPlusRuntime):
             # Plus captures these bound methods when installing its plugin guards.
             self.predict = self.run = self.explore = self.observe = _disabled
         super().__init__(*args, **kwargs)
+        if not self.legacy_skills and self.locator:
+            self.allowed_ego_routes = _LITE_ROUTES | {LOCATE}
         self.robot = _MeasuredBody(self)
         self.lite = LiteMotion(self)
         self.programs = {}
@@ -105,7 +111,34 @@ class UniversalLiteRuntime(UniversalPlusRuntime):
             if isinstance(reuse, str):
                 self.programs.pop(reuse, None)
             self._cell_seq += 1
-            reply = self._original_cell(body)
+            body_to_run = body
+            src = body.get('source') if isinstance(body, dict) else None
+            if isinstance(src, str):
+                try:
+                    tree = ast.parse(src)
+                except (SyntaxError, ValueError):
+                    tree = None
+                if tree is not None:
+                    defined = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+                    refs = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+                    if ({'depth_to_odom', 'mask_points_3d', 'summarize_cameras', 'render_multiview_grid', 'reachability_precheck', 'orient_tcp', 'check_placement_3d'} & refs) - defined:
+                        helper = Path(__file__).resolve().parents[3] / 'experiments/agentic/hooks/geometry_helpers.py'
+                        if helper.is_file():
+                            lib = helper.read_text(encoding='utf8')
+                            # Insert library immediately after any leading module docstring / __future__ imports
+                            insert_after = 0
+                            for node in tree.body:
+                                if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str) and insert_after == 0:
+                                    insert_after = getattr(node, 'end_lineno', node.lineno)
+                                elif isinstance(node, ast.ImportFrom) and node.module == '__future__':
+                                    insert_after = getattr(node, 'end_lineno', node.lineno)
+                                else:
+                                    break
+                            lib_lines = [l for l in lib.splitlines() if not l.strip().startswith('from __future__ import ')]
+                            src_lines = src.splitlines()
+                            merged = src_lines[:insert_after] + lib_lines + src_lines[insert_after:]
+                            body_to_run = dict(body, source='\n'.join(merged) + '\n')
+            reply = self._original_cell(body_to_run)
             if 'recent_programs' in reply:
                 for pid in list(self.programs):
                     if pid not in self.cells.python.programs:
@@ -184,7 +217,11 @@ class UniversalLiteRuntime(UniversalPlusRuntime):
             return s
         policy = (' Native manipulation cannot drive. Navigate explicitly. Native pick stops after a miss. '
                   if self.legacy_skills else ' Use move_arms or atomic commands only. ')
-        s.update(motionAPI=GUIDES[self.robot.group]+COMMON+policy+
+        guide = GUIDES[self.robot.group]
+        if getattr(self, 'core_rules', None) is not None:
+            guide = guide.replace('1..100 default 8 at 20 Hz',
+                                  '1..100 at 20 Hz, default chosen by the planner, see predicted ticks')
+        s.update(motionAPI=guide+COMMON+policy+
                  'Use ego_run_python for fresh pose checks. Skill completion never verifies task success.',
                  measuredBody=self.robot.state(), engine=self.engine_name)
         if self.lite.current is not None:

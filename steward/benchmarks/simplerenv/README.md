@@ -3,6 +3,8 @@
 `simplerenv_port.py` serves Steward's HTTP robot port on one official SimplerEnv Google Robot visual-matching episode.
 It only translates between Steward and the benchmark.
 
+SimplerEnv uses SAPIEN 2 and retains its own overlay path. The port rejects `STEWARD_BENCH_RENDERER=t4` because its renderer does not implement the fused T4 shader.
+
 | Port endpoint | Benchmark side |
 |---|---|
 | `/identity` | the real robot: generated profile `simplerenv-google-robot` |

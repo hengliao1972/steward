@@ -9,6 +9,7 @@ import numpy as np
 from steward.ego.universal_runtime import UniversalEgoRuntime
 from steward.ego.perception_python import PythonPerception, public_frame
 from steward.ego.plus_bench_hooks import Hooks
+from steward.ego.point_location import LOCATE, PointLocator
 from steward.ego import universal_hooks, universal_objects
 
 
@@ -122,6 +123,7 @@ class UniversalPlusRuntime(UniversalEgoRuntime):
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.corrections = universal_objects.attach(self)
         self.cells = _Cells(self)
+        self.locator = PointLocator.configured(self._cameras, self._primary_camera, self.location_frame)
         self.hooks = Hooks(self.out_dir, self.cells.frame)
         self.binding = universal_hooks.install(self, self.hooks, lambda: self.cells.sam_cells > 0, self.after_motion)
         self.trial_clock = None
@@ -141,19 +143,43 @@ class UniversalPlusRuntime(UniversalEgoRuntime):
             return info
         info.update(engine=self.engine_name, program_tracks=self.corrections.snapshot(),
                     rgbdCameras=list(self._cameras), samCells=self.cells.sam_cells,
-                    plugin=self.hooks.status(), recent_programs=self.cells.python.recent_programs(self.cells.episode))
+                    plugin=self.hooks.status())
+        if not getattr(self, 'omit_recent_programs', False):
+            info['recent_programs'] = self.cells.python.recent_programs(self.cells.episode)
         if self.trial_clock:
             info['trialClock'] = self.trial_clock()
         return info
 
+    def location_frame(self, camera):
+        _, sample = public_frame(self.cells, camera, False)
+        if camera in self.cells.intrinsics:
+            sample['K'] = self.cells.intrinsics[camera]
+        return sample
+
+    def locate(self, query, body):
+        with self.binding.serial:
+            if self.binding.busy():
+                raise ValueError("Wait for motion before locating a target")
+            if (self.out_dir / "terminal.json").exists():
+                raise ValueError("Trial ended before localization")
+            version = self.cells.review_version()
+            result = self.locator.locate(body)
+            if version != self.cells.review_version() or (self.out_dir / "terminal.json").exists():
+                raise ValueError("Trial or robot state changed during localization")
+            self.audit("locations", **result)
+            return result
+
     def control(self):
         return dict(super().control(), engine=self.engine_name, assemblyProfile='off',
                     perceptionPython=True, pythonBeliefMode='correct-egostate', runtimePlugins=True,
-                    rgbdEstimator='universal')
+                    rgbdEstimator='universal', **(self.locator.capabilities() if self.locator else {}))
 
     def plus_routes(self):
-        return {('POST','/ego/perception/python'): lambda q,b: self.cells.run(b),
-                ('POST','/ego/estimator/plugin'): lambda q,b: self.hooks.manage(b)}
+        routes = {('POST','/ego/perception/python'): lambda q,b: self.cells.run(b),
+                  ('POST','/ego/estimator/plugin'): lambda q,b: self.hooks.manage(b)}
+        if self.locator:
+            routes[LOCATE] = self.locate
+        return routes
 
     def stop(self):
         try:

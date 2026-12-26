@@ -10,7 +10,7 @@ registerHooks({
     if (specifier === '@deepseek-ai/dsh-tools')
       return { url: stub('export const defineTool = x => x'), shortCircuit: true }
     if (specifier === '@steward/dsh-ego')
-      return { url: stub('export const recordingId = x => x'), shortCircuit: true }
+      return { url: stub('export const recordingId = x => x; export class EgoError extends Error {}'), shortCircuit: true }
     return next(specifier, context)
   },
   load(url, context, next) {

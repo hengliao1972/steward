@@ -1,4 +1,4 @@
-"""Resolve pinned benchmark files on hosts without the shared installation."""
+"""Resolve current World data and release-pinned benchmark runtimes."""
 
 from __future__ import annotations
 
@@ -23,10 +23,14 @@ import zipfile
 
 BASE = "https://linxlab-research.com/steward_data/steward-benchmarks/"
 PINS = Path(__file__).with_name("benchmark_downloads.json")
-SPLIT_PATHS = {v: f"config/benchmark-splits.{v}.json" for v in ("v1", "v2")}
+SPLIT_PATHS = {v: f"config/benchmark-splits.{v}.json" for v in ("v1", "v2", "v2.1")}
+PACKAGED_SPLIT = Path(__file__).with_name("benchmark-splits.v2.1.json")
 LIBERO = "53b6776952c61959f75ac9a9e413f0cd383ab7a9b98f24a899e50b61ec315fb6"
 WORLD = "sources/steward/"
 MOUNT = Path("/mnt/sfs_steward/steward-benchmarks")
+# Removing the paired Worlds changed only the World list. Keep the verified simulator
+# archives and still check the active pins before selecting any cached scenario.
+_COMPATIBLE_CACHES = {"9ff760d3f8a931b6": "cb6505404a5b7a0f"}
 # Follow the same explicit proxy environment as the command-line download client.
 _open = build_opener(ProxyHandler(getproxies_environment())).open
 
@@ -41,6 +45,17 @@ def installation():
     if configured:
         return Path(configured)
     return MOUNT if (MOUNT / "scenarios").is_dir() else None
+
+
+@lru_cache(maxsize=1)
+def _retired_worlds(pins: Path) -> set[str]:
+    worlds = json.loads(pins.read_bytes())["worlds"]
+    return {name + "-open" for name in worlds if not name.startswith("open-")}.difference(worlds)
+
+
+def retired_world(name: str) -> bool:
+    """Identify former paired World names without reserving arbitrary private -open names."""
+    return name.endswith("-open") and name in _retired_worlds(PINS)
 
 
 def bundle_scenes(bundle):
@@ -75,16 +90,17 @@ def bundle_directory(bundle, scene):
 
 
 def published_world(name):
-    """Resolve an optional named World without replacing a user's locally authored scenario."""
+    """Read a named World from one installation or its public SFS mirror."""
     if name not in json.loads(PINS.read_bytes())["worlds"]:
         return None
     root = installation()
     if root:
-        data = root / WORLD / "data"
-        record = data / "scenarios" / (name + ".json")
+        data = (root / WORLD / "data").resolve()
+        record = _path(data, f"scenarios/{name}.json")
         if record.is_file():
             scene = json.loads(record.read_bytes())["scene"]
-            return record, _path(data.resolve(), f"scenes/{scene}.json")
+            return record, _path(data, f"scenes/{scene}.json")
+        raise DownloadError(f"missing installed World record: {record}")
     return DownloadCache().world(name)
 
 
@@ -240,8 +256,33 @@ def _link_assets(link, target, cancel=None):
                     replacement.replace(alias)
 
 
+def packaged_split(digest):
+    """Read the pinned v2.1 selectors, independent of checkout line endings."""
+    data = PACKAGED_SPLIT.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise DownloadError("SHA-256 mismatch for packaged v2.1 split manifest")
+    return data
+
+
+def split_manifest(root, version):
+    """Select the installed partition, upgrading only the exact published v2 to bundled v2.1."""
+    pins = json.loads(PINS.read_bytes())
+    current = root / SPLIT_PATHS["v2.1"]
+    previous = root / SPLIT_PATHS["v2"]
+    if version in (None, "v2.1") and os.path.lexists(current):
+        version = "v2.1"
+    elif version in (None, "v2.1") and "splitV2" in pins and _valid(previous, pins["splitV2"]):
+        return "v2.1", packaged_split(pins["split"])
+    if version is None:
+        version = "v2" if os.path.lexists(previous) else "v1"
+    raw = (root / SPLIT_PATHS[version]).read_bytes()
+    if version == "v2.1" and hashlib.sha256(raw).hexdigest() != pins["split"]:
+        raise DownloadError("SHA-256 mismatch for installed v2.1 split manifest")
+    return version, raw
+
+
 class DownloadCache:
-    """Use only indexes pinned by this Steward release, including for executable adapters."""
+    """Keep executable adapters pinned while tracking the current World files."""
 
     def __init__(self):
         data = PINS.read_bytes()
@@ -249,10 +290,13 @@ class DownloadCache:
         # Changing only the partition must not invalidate gigabytes of v1 simulator archives.
         if "splitV1" in self.pins:
             assets = self.pins.copy()
+            assets.pop("worldRuntime", None)
+            assets.pop("splitV2", None)
             assets["split"] = assets.pop("splitV1")
             data = (json.dumps(assets, indent=2) + "\n").encode()
         base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-        self.root = (base / "steward" / "benchmarks" / hashlib.sha256(data).hexdigest()[:16]).resolve()
+        key = hashlib.sha256(data).hexdigest()[:16]
+        self.root = (base / "steward" / "benchmarks" / _COMPATIBLE_CACHES.get(key, key)).resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._installed = set()
         self.split_version = None
@@ -260,25 +304,38 @@ class DownloadCache:
     def catalog(self, split, version=None):
         """Fetch small catalogs only, including the split manifest when requested."""
         if split:
+            versions = {"v1": self.pins.get("splitV1", self.pins["split"])}
             if "splitV1" in self.pins:
-                version = version or "v2"
-                digest = self.pins["splitV1" if version == "v1" else "split"]
+                versions["v2"] = self.pins.get("splitV2", self.pins["split"])
+            if "splitV2" in self.pins:
+                versions["v2.1"] = self.pins["split"]
+            version = version or next(reversed(versions))
+            if version not in versions:
+                raise DownloadError(f"this release does not include a {version} split manifest")
+            digest = versions[version]
+            if version == "v2.1":
+                _materialize(self.root / SPLIT_PATHS[version], packaged_split(digest))
             else:
-                if version == "v2":
-                    raise DownloadError("this release does not include a v2 split manifest")
-                version, digest = "v1", self.pins["split"]
-            _fetch(self.root, *_snapshot(SPLIT_PATHS[version], digest))
+                _fetch(self.root, *_snapshot(SPLIT_PATHS[version], digest))
             self.split_version = version
         return [_fetch(self.root, *_snapshot(key, digest)) for key, digest in self.pins["catalog"].items()
                 if not split or key != "scenarios/steward-open.toml"]
 
-    def world(self, name):
-        """Materialize only the named World, with server paths rewritten for this cache."""
+    def _world_root(self, name, cancel=None, progress=None):
         if name not in self.pins["worlds"]:
             raise DownloadError(f"no published World for {name}")
-        _unpack(self.root, self.pins["worlds"][name])
-        record = self.root / WORLD / f"data/scenarios/{name}.json"
-        return record, _path(self.root, WORLD + "data/scenes/" + json.loads(record.read_bytes())["scene"] + ".json")
+        if "worldRuntime" in self.pins:
+            from steward.world_download import sync_world
+
+            return sync_world(self.root, name, cancel, progress)
+        _unpack(self.root, self.pins["worlds"][name], cancel)
+        return self.root
+
+    def world(self, name):
+        """Resolve both paths inside the same completed snapshot."""
+        root = self._world_root(name)
+        record = _path(root, WORLD + f"data/scenarios/{name}.json")
+        return record, _path(root, WORLD + "data/scenes/" + json.loads(record.read_bytes())["scene"] + ".json")
 
     def portable(self, name, spec):
         """Use the local simulator Python and never copy the host's ARM interpreters or drivers."""
@@ -313,7 +370,13 @@ class DownloadCache:
                 configure(name, spec)
 
     def prepare(self, name, cancel=None, progress=None):
-        """Install shared simulator resources once per invocation, or just one World."""
+        """Prepare the shared runtime or return a standalone snapshot for a live World."""
+        if "worldRuntime" in self.pins and name in self.pins["worlds"]:
+            snapshot = self._world_root(name, cancel, progress)
+            for path, digest in self.pins["worldRuntime"].items():
+                source = _fetch(self.root, "downloads/" + digest, path, digest, cancel=cancel)
+                _materialize(_path(snapshot, path), source.read_bytes())
+            return snapshot
         if name in self._installed:
             return
         if name not in self.pins["groups"]:

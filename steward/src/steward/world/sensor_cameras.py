@@ -16,6 +16,7 @@ import numpy as np
 from steward.glrender import close_renderer, encode_image
 from steward.math3d import matrix_from_quat
 from steward.net import HttpError
+from steward.world.rendering import world_renderer
 
 
 def _intrinsics(sensor):
@@ -65,7 +66,7 @@ def _sensor_kinematics(sim, robot):
 class CameraRenderer:
     """Own a private physics snapshot and GL resources on one rendering thread."""
     def __init__(self):
-        self.source = self.model = self.data = None
+        self.source = self.model = self.data = self.template = None
         self.renderers = {}
 
     def render(self, sim, robot):
@@ -74,6 +75,7 @@ class CameraRenderer:
                 if self.source is not sim.model:
                     self.close()
                     self.source = sim.model
+                    self.template = sim.template
                     self.model = copy.deepcopy(sim.model)
                     self.data = mujoco.MjData(self.model)
                 mujoco.mj_copyData(self.data, self.model, sim.data)
@@ -84,6 +86,7 @@ class CameraRenderer:
                 if self.source is not sim.model:
                     self.close()
                     self.source = sim.model
+                    self.template = sim.template
                     self.model = copy.deepcopy(sim.model)
                     self.data = mujoco.MjData(self.model)
                 mujoco.mj_copyData(self.data, self.model, sim.data)
@@ -102,7 +105,7 @@ class CameraRenderer:
                 intrinsic = _intrinsics(calibration[camera])
                 key = (intrinsic["width"], intrinsic["height"])
                 if key not in self.renderers:
-                    self.renderers[key] = mujoco.Renderer(self.model, key[1], key[0])
+                    self.renderers[key] = world_renderer(self.model, key[1], key[0], scene=self.template)
                 renderer = self.renderers[key]
                 from steward.world.camera_optics import clip_planes
                 with clip_planes(self.model, calibration[camera]):
@@ -113,7 +116,7 @@ class CameraRenderer:
                 intrinsic = _intrinsics(calibration[camera])
                 key = (intrinsic["width"], intrinsic["height"])
                 if key not in self.renderers:
-                    self.renderers[key] = mujoco.Renderer(self.model, key[1], key[0])
+                    self.renderers[key] = world_renderer(self.model, key[1], key[0], scene=self.template)
                 renderer = self.renderers[key]
                 renderer.update_scene(self.data, camera=f"{robot}::{camera}")
                 views[camera] = intrinsic | {"rgb": renderer.render().copy()}
@@ -123,7 +126,7 @@ class CameraRenderer:
         for renderer in self.renderers.values():
             close_renderer(renderer)
         self.renderers.clear()
-        self.source = self.model = self.data = None
+        self.source = self.model = self.data = self.template = None
 
 
 class SensorCameras:
