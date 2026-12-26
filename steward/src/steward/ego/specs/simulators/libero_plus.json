@@ -7,9 +7,31 @@
   "action_interface": "tcp_6dof_osc",
   "ik_mode": "mujoco_6dof",
   "control_dt_s": 0.05,
+  "wait_dt_s": 0.05,
   "control_freq_hz": 20,
   "max_steps": 600,
   "default_resolution": [128, 128],
+  "launch": {
+    "python_env_var": "STEWARD_LIBERO_PYTHON",
+    "default_python": "/mnt/sfs_turbo/guzhai/code/gy_rua/.conda_env/bin/python",
+    "img_env_var": "LB_IMG",
+    "frame_dt_env_var": "LB_FRAME_DT",
+    "extra_pythonpath": ["/mnt/sfs_turbo/guzhai/code/gy_rua/third_party/LIBERO-plus"],
+    "env": {
+      "LIBERO_CONFIG_PATH": "/mnt/sfs_turbo/guzhai/code/gy_rua/config/libero_plus_local",
+      "MAGICK_HOME": "/mnt/sfs_turbo/guzhai/code/gy_rua/.magick_env"
+    },
+    "ld_library_path_prefix": [
+      "/mnt/sfs_turbo/guzhai/code/gy_rua/.conda_env/lib",
+      "/mnt/sfs_turbo/guzhai/code/gy_rua/.magick_env/lib"
+    ],
+    "split_key": "libero",
+    "suite_flag": "--suite",
+    "task_flag": "--task-id",
+    "variant_flag": "--init",
+    "max_steps_flag": "--max-steps",
+    "default_renderer": "tex_lit"
+  },
   "split_counts": {
     "test": 200
   },

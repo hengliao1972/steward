@@ -35,6 +35,9 @@
   "shoulder_z_m": 0.36,
   "tcp_exclusion_radius_m": 0.14,
   "forearm_capsule_radius_m": 0.11,
+  "ws_inner_radius_m": 0.16,
+  "inspect_margin_m": 0.12,
+  "push_max_radius_m": 0.84,
   "R_hand_to_tool": [
     [1.0, 0.0, 0.0],
     [0.0, 1.0, 0.0],

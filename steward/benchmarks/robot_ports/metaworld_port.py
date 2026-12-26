@@ -203,6 +203,9 @@ class MetaWorldPort(lb.LiberoPort):
         R = self.d.body("hand").xmat.reshape(3, 3).copy()
         return p, R
 
+    def identity(self) -> dict:
+        return {"robotId": "robot-1", "embodiment": BODY}
+
     def gripper(self) -> dict:
         state = None if self.closed is None else ("closed" if self.closed else "open")
         return {"state": state, "holding": None, "fingerQpos": [self._q(n) for n in self.finger_names]}
@@ -343,6 +346,41 @@ class MetaWorldPort(lb.LiberoPort):
         T[:3, :3] = R0.T @ R
         T[:3, 3] = R0.T @ (p - p0)
         return T
+
+    def ik_check(self, req: dict) -> dict:
+        """3-DoF mocap workspace-envelope reachability check for MetaWorld's translation-only hand."""
+        chains = req.get("chains") or []
+        pos_tol = float(req.get("pos_tol_m", 0.015))
+        hand_low = np.asarray(getattr(self.env, "hand_low", [-0.5, 0.4, 0.05]), dtype=np.float64)
+        hand_high = np.asarray(getattr(self.env, "hand_high", [0.5, 1.0, 0.5]), dtype=np.float64)
+        span = np.maximum(hand_high - hand_low, 1e-6)
+        p0, R0 = self._root()
+        results = []
+        for chain in chains:
+            chain_res = []
+            for T_raw in chain:
+                T_b = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                if not np.all(np.isfinite(T_b)):
+                    chain_res.append({
+                        "reachable": False, "pos_err_m": float("inf"), "rot_err_deg": 0.0,
+                        "manipulability": 0.0, "joint_margin": 0.0,
+                    })
+                    continue
+                p_w = p0 + R0 @ T_b[:3, 3]
+                p_mocap = p_w + self.mocap_off
+                clipped = np.clip(p_mocap, hand_low, hand_high)
+                pos_err = float(np.linalg.norm(p_mocap - clipped))
+                reachable = bool(pos_err <= pos_tol)
+                margin = float(np.min(np.minimum((p_mocap - hand_low) / span, (hand_high - p_mocap) / span)))
+                chain_res.append({
+                    "reachable": reachable,
+                    "pos_err_m": pos_err,
+                    "rot_err_deg": 0.0,
+                    "manipulability": 1.0 if reachable else 0.0,
+                    "joint_margin": max(0.0, min(0.5, margin)),
+                })
+            results.append(chain_res)
+        return {"results": results}
 
 
 def main() -> None:

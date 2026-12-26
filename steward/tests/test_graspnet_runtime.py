@@ -2150,3 +2150,98 @@ def test_push_object_falls_back_to_tilted_on_overhead_block_and_rejects_unreacha
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
+
+
+def test_non_grasp_skills_and_embodiment_port_sync():
+    from steward.ego.graspnet_planner import EmbodimentSpec
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.2, 0.8]
+    depth_mm = np.full((64, 64), 1000, dtype=np.uint16)
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.0, 0.60, 0.30]
+
+    bot_srv, bot_url, state = _make_mock_port(T_init, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        emb = EmbodimentSpec(
+            name="sawyer_mock",
+            max_width_m=0.072,
+            ws_x_range=(-0.5, 0.5),
+            ws_y_range=(0.35, 1.0),
+            ws_max_radius_m=1.15,
+            ws_z_range=(0.02, 0.48),
+            z_ceiling_m=0.45,
+            orientation_controllable=False,
+            width_grasp_check_reliable=False,
+            finger_qpos_mode="closing_sum",
+            min_hold_gap_m=0.006,
+        )
+        port = Direct6DoFPort(bot_url)
+        rt = GraspNetRuntime(
+            port,
+            _MockSam3([]),
+            GraspNetClient(cgn_url),
+            embodiment=emb,
+            enable_dual_view=False,
+        )
+        assert port.orientation_controllable is False
+        assert port.finger_qpos_mode == "closing_sum"
+        assert math.isclose(port.max_width_m, 0.072, rel_tol=1e-6)
+        assert math.isclose(port.min_hold_gap_m, 0.006, rel_tol=1e-6)
+
+        goal_pts = np.array([[0.10, 0.72, 0.20], [0.12, 0.74, 0.22], [0.08, 0.70, 0.18]])
+        puck_pts = np.array([[0.00, 0.60, 0.04], [0.02, 0.62, 0.06], [-0.02, 0.58, 0.02]])
+        btn_pts = np.array([[0.05, 0.75, 0.06], [0.07, 0.77, 0.08], [0.03, 0.73, 0.04]])
+        rt.scene_pts_base = np.concatenate([goal_pts, puck_pts, btn_pts], axis=0)
+        rt.T_base_cam_cv = T_bc.copy()
+        rt.objects = {
+            0: TrackedObj(
+                id=0, label="red sphere", score=0.95,
+                center=np.array([0.10, 0.72, 0.20]), size=np.array([0.04, 0.04, 0.04]),
+                top_z=0.22, bottom_z=0.18, pts_base=goal_pts,
+                mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+            ),
+            1: TrackedObj(
+                id=1, label="red puck", score=0.92,
+                center=np.array([0.00, 0.60, 0.04]), size=np.array([0.04, 0.04, 0.04]),
+                top_z=0.06, bottom_z=0.02, pts_base=puck_pts,
+                mask=np.zeros((64, 64), dtype=bool), box_xyxy=(20, 20, 30, 30),
+            ),
+            2: TrackedObj(
+                id=2, label="red button", score=0.90,
+                center=np.array([0.05, 0.75, 0.06]), size=np.array([0.04, 0.04, 0.04]),
+                top_z=0.08, bottom_z=0.04, pts_base=btn_pts,
+                mask=np.zeros((64, 64), dtype=bool), box_xyxy=(30, 30, 40, 40),
+            ),
+        }
+
+        res_reach = rt.reach(0)
+        assert res_reach["ok"] is True and res_reach["skill"] == "reach", res_reach
+        assert np.allclose(state["T"][:3, 3], [0.10, 0.72, 0.20], atol=0.015)
+
+        res_press_down = rt.press(2, direction="down")
+        assert res_press_down["ok"] is True and res_press_down["direction"] == "down", res_press_down
+
+        res_press_push = rt.press(2, direction="push")
+        assert res_press_push["ok"] is True and res_press_push["direction"] == "push", res_press_push
+
+        res_push = rt.push_to(1, 0)
+        assert res_push["ok"] is True and res_push["skill"] == "push_to", res_push
+
+        # Verify place(mode="at") releases right at the floating goal sphere center z.
+        state["closed"] = True
+        state["gap"] = 0.04
+        rt.held_id = 1
+        rt.held_label = "red puck"
+        rt.held_size = np.array([0.04, 0.04, 0.04])
+        rt.held_obj_offset_tcp = np.zeros(3)
+        res_place = rt.place(0, mode="at")
+        assert res_place["ok"] is True and res_place["mode"] == "at", res_place
+        assert state["release_tcp"] is not None
+        assert abs(float(state["release_tcp"][2]) - 0.20) <= 0.015
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()

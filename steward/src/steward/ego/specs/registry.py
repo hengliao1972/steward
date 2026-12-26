@@ -14,6 +14,12 @@ from steward.ego.graspnet_planner import EmbodimentSpec
 _SPECS_DIR = Path(__file__).resolve().parent
 _EMBODIMENTS_DIR = _SPECS_DIR / "embodiments"
 _SIMULATORS_DIR = _SPECS_DIR / "simulators"
+_TASKS_DIR = _SPECS_DIR / "tasks"
+_DEFAULT_DOWN_ROT = (
+    (0.0, 1.0, 0.0),
+    (1.0, 0.0, 0.0),
+    (0.0, 0.0, -1.0),
+)
 
 
 def _unit_vec3(v: Any, fallback: Tuple[float, float, float]) -> np.ndarray:
@@ -233,6 +239,13 @@ class EmbodimentProfile:
     shoulder_z_m: float = 0.36
     tcp_exclusion_radius_m: float = 0.14
     forearm_capsule_radius_m: float = 0.11
+    ws_inner_radius_m: float = 0.16
+    inspect_margin_m: float = 0.12
+    push_max_radius_m: Optional[float] = None
+    default_down_rotation: Tuple[Tuple[float, float, float], ...] = _DEFAULT_DOWN_ROT
+    hold_wide_gap_m: float = 0.015
+    hold_flush_gap_m: float = 0.002
+    hold_wrist_min_gap_m: float = 0.004
     R_hand_to_tool: Optional[Tuple[Tuple[float, float, float], ...]] = None
     gripper: GripperGeometrySpec = field(default_factory=GripperGeometrySpec)
     source_metadata: Dict[str, Any] = field(default_factory=dict)
@@ -252,6 +265,13 @@ class EmbodimentProfile:
             if raw_r is not None
             else None
         )
+        raw_down = data.get("default_down_rotation")
+        down_mat = (
+            tuple(tuple(float(v) for v in row) for row in raw_down)
+            if raw_down is not None
+            else _DEFAULT_DOWN_ROT
+        )
+        raw_push_r = data.get("push_max_radius_m")
         raw_wrist = data.get("wrist_camera")
         wrist_cam = str(raw_wrist) if raw_wrist else None
         return cls(
@@ -277,6 +297,13 @@ class EmbodimentProfile:
             shoulder_z_m=float(data.get("shoulder_z_m", 0.36)),
             tcp_exclusion_radius_m=float(data.get("tcp_exclusion_radius_m", 0.14)),
             forearm_capsule_radius_m=float(data.get("forearm_capsule_radius_m", 0.11)),
+            ws_inner_radius_m=float(data.get("ws_inner_radius_m", 0.16)),
+            inspect_margin_m=float(data.get("inspect_margin_m", 0.12)),
+            push_max_radius_m=float(raw_push_r) if raw_push_r is not None else None,
+            default_down_rotation=down_mat,
+            hold_wide_gap_m=float(data.get("hold_wide_gap_m", 0.015)),
+            hold_flush_gap_m=float(data.get("hold_flush_gap_m", 0.002)),
+            hold_wrist_min_gap_m=float(data.get("hold_wrist_min_gap_m", 0.004)),
             R_hand_to_tool=r_mat,
             gripper=GripperGeometrySpec.from_dict(data.get("gripper") or {}),
             source_metadata=dict(data.get("source_metadata") or {}),
@@ -320,6 +347,14 @@ class EmbodimentProfile:
             finger_z_max_m=self.gripper.finger_z_max_m,
             finger_open_clearance_m=self.gripper.finger_open_clearance_m,
             flange_to_pinch_m=self.gripper.flange_to_pinch_m,
+            wrist_cam_crop_bottom_frac=self.wrist_cam_crop_bottom_frac,
+            ws_inner_radius_m=self.ws_inner_radius_m,
+            inspect_margin_m=self.inspect_margin_m,
+            push_max_radius_m=self.push_max_radius_m,
+            default_down_rotation=self.default_down_rotation,
+            hold_wide_gap_m=self.hold_wide_gap_m,
+            hold_flush_gap_m=self.hold_flush_gap_m,
+            hold_wrist_min_gap_m=self.hold_wrist_min_gap_m,
             static_boxes=sboxes,
         )
 
@@ -447,6 +482,7 @@ class SimulatorSpec:
     action_interface: str = "tcp_6dof_osc"
     ik_mode: str = "mujoco_6dof"
     control_dt_s: float = 0.05
+    wait_dt_s: float = 0.05
     control_freq_hz: float = 20.0
     max_steps: int = 600
     default_resolution: Tuple[int, int] = (128, 128)
@@ -458,6 +494,9 @@ class SimulatorSpec:
     semantic_frame: SemanticFrameSpec = field(default_factory=SemanticFrameSpec)
     hidden_goal_tasks: Tuple[str, ...] = ()
     quirks: Tuple[str, ...] = ()
+    vlm_prompt_hints: Tuple[str, ...] = ()
+    task_text_file: Optional[str] = None
+    launch: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "SimulatorSpec":
@@ -473,6 +512,7 @@ class SimulatorSpec:
             action_interface=str(data.get("action_interface", "tcp_6dof_osc")),
             ik_mode=str(data.get("ik_mode", "mujoco_6dof")),
             control_dt_s=float(data.get("control_dt_s", 0.05)),
+            wait_dt_s=float(data.get("wait_dt_s", data.get("control_dt_s", 0.05))),
             control_freq_hz=float(data.get("control_freq_hz", 20.0)),
             max_steps=int(data.get("max_steps", 600)),
             default_resolution=(int(res[0]), int(res[1])),
@@ -484,10 +524,24 @@ class SimulatorSpec:
             semantic_frame=SemanticFrameSpec.from_dict(data.get("semantic_frame") or {}),
             hidden_goal_tasks=tuple(str(t) for t in (data.get("hidden_goal_tasks") or [])),
             quirks=tuple(str(q) for q in (data.get("quirks") or [])),
+            vlm_prompt_hints=tuple(str(h) for h in (data.get("vlm_prompt_hints") or [])),
+            task_text_file=str(data["task_text_file"]) if data.get("task_text_file") else None,
+            launch=dict(data.get("launch") or {}),
         )
 
     def is_goal_observable(self, task_name: str) -> bool:
         return str(task_name).strip() not in self.hidden_goal_tasks
+
+    def load_task_texts(self) -> Dict[str, str]:
+        if not self.task_text_file:
+            return {}
+        path = Path(self.task_text_file)
+        if not path.is_absolute():
+            path = _TASKS_DIR / path
+        if not path.is_file():
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items()}
 
 
 @dataclass(frozen=True)

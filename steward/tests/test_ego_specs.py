@@ -152,10 +152,11 @@ def test_semantic_frame_and_hidden_goal_tasks():
     note = lib.semantic_frame.camera_prompt_note(T_rot, camera_name="agentview")
     assert "ROTATED" in note
 
+    # PR #113 restored official colored goal sites in metaworld_port.py, so all virtual-goal tasks are observable.
     assert mw.is_goal_observable("coffee-push-v3") is True
-    assert mw.is_goal_observable("pick-place-wall-v3") is False
-    assert mw.is_goal_observable("reach-v3") is False
-    assert len(mw.hidden_goal_tasks) == 8
+    assert mw.is_goal_observable("pick-place-wall-v3") is True
+    assert mw.is_goal_observable("reach-v3") is True
+    assert len(mw.hidden_goal_tasks) == 0
 
 
 def test_cgn_width_and_orientation_adaptation():
@@ -401,4 +402,82 @@ def test_robocasa_port_command_mutex_and_camera_to_base():
     assert "camera_to_base" in v and abs(v["fovy"] - 58.0) < 1e-6
     T_bc = np.asarray(v["camera_to_base"])
     assert np.allclose(T_bc[:3, 3], [0.0, 0.0, 1.5])
+
+
+def test_spec_driven_no_hardcodes_runtime_and_launcher(tmp_path):
+    # 1. Task texts loaded from JSON DB (50 MetaWorld tasks, zero hidden goals after PR #113).
+    mw_sim = get_simulator("metaworld")
+    mw_texts = mw_sim.load_task_texts()
+    assert len(mw_texts) == 50
+    assert mw_texts["reach-v3"] == "reach the red goal sphere"
+    assert mw_texts["bin-picking-v3"] == "pick up the green cube and place it in the blue bin"
+    assert mw_sim.hidden_goal_tasks == ()
+
+    # 2. Embodiment spec forwards crop, workspace, inspect margin, push radius, hold gaps, and wait_dt_s.
+    mw_emb = get_embodiment("metaworld_sawyer").to_planner_spec(control_dt_s=mw_sim.control_dt_s)
+    panda_emb = get_embodiment("franka_panda").to_planner_spec()
+    assert mw_emb.wrist_cam_crop_bottom_frac == 0.0
+    assert panda_emb.wrist_cam_crop_bottom_frac == 0.12
+    assert mw_emb.inspect_margin_m == 0.04
+    assert panda_emb.inspect_margin_m == 0.12
+    assert mw_emb.push_max_radius_m == 0.96
+    assert panda_emb.push_max_radius_m == 0.84
+
+    # 3. Direct6DoFPort.step_dt_s syncs from sim_spec.wait_dt_s; _horizontal_axes honors table_world.
+    mw_port = _FakePort({"embodiment": "metaworld-sawyer"})
+    mw_port.step_dt_s = 0.01
+    rt_mw = GraspNetRuntime.from_port_identity(mw_port, None, None, benchmark="metaworld")
+    assert rt_mw.port.step_dt_s == mw_sim.wait_dt_s
+    right_mw, away_mw = rt_mw._horizontal_axes()
+    assert np.allclose(right_mw, [1.0, 0.0], atol=1e-6)
+    assert np.allclose(away_mw, [0.0, 1.0], atol=1e-6)
+
+    # Camera-projected convention still uses T_base_cam_cv for LIBERO.
+    lib_port = _FakePort({"embodiment": "libero-mounted-panda"})
+    rt_lib = GraspNetRuntime.from_port_identity(lib_port, None, None, benchmark="libero")
+    T_cam = np.eye(4)
+    T_cam[:3, :3] = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    rt_lib.T_base_cam_cv = T_cam
+    right_lib, away_lib = rt_lib._horizontal_axes()
+    assert np.allclose(right_lib, [0.0, 1.0], atol=1e-6)
+    assert np.allclose(away_lib, [1.0, 0.0], atol=1e-6)
+
+    # 4. Unified eval_route_a._build_port_launch drives metaworld, libero, and robocasa purely from specs.
+    import sys
+    from pathlib import Path
+
+    ports_dir = Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports"
+    if str(ports_dir) not in sys.path:
+        sys.path.insert(0, str(ports_dir))
+    import eval_route_a
+
+    cmd_mw, env_mw = eval_route_a._build_port_launch(
+        mw_sim, task="reach-v3", suite=None, variant=0, port=21001, out_dir=tmp_path,
+        img_size=360, max_steps=500, renderer="tex_lit", npu_card=0, side_ld="",
+        save_video=True, frame_dt=0.25, instruction=mw_texts["reach-v3"],
+    )
+    assert any(x.endswith("metaworld_port.py") for x in cmd_mw)
+    assert "--task" in cmd_mw and "reach-v3" in cmd_mw
+    assert env_mw["MW_IMG"] == "360" and env_mw["MW_CAMERAS"] == "corner,gripperPOV"
+    assert env_mw["MW_LANG"] == "reach the red goal sphere"
+
+    lib_sim = get_simulator("libero")
+    cmd_lb, env_lb = eval_route_a._build_port_launch(
+        lib_sim, task="0", suite="libero_spatial", variant=0, port=21002, out_dir=tmp_path,
+        img_size=128, max_steps=600, renderer="tex_lit", npu_card=0, side_ld="",
+        save_video=False, frame_dt=0.0, instruction="",
+    )
+    assert any(x.endswith("libero_port.py") for x in cmd_lb)
+    assert "--suite" in cmd_lb and "--task-id" in cmd_lb and "--init" in cmd_lb
+    assert env_lb["LB_IMG"] == "128" and "LIBERO_CONFIG_PATH" in env_lb
+
+    rc_sim = get_simulator("robocasa")
+    cmd_rc, env_rc = eval_route_a._build_port_launch(
+        rc_sim, task="PnPCounterToCab", suite=None, variant=0, port=21003, out_dir=tmp_path,
+        img_size=256, max_steps=600, renderer="tex_lit", npu_card=0, side_ld="",
+        save_video=False, frame_dt=0.0, instruction="",
+    )
+    assert any(x.endswith("robocasa_port.py") for x in cmd_rc)
+    assert "--seed" in cmd_rc and env_rc["RC_IMG"] == "256"
+
 

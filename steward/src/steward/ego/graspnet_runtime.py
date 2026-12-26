@@ -156,31 +156,59 @@ def _project_base_to_opencv(
     return np.stack([u, v], axis=1), z
 
 
+def _tool_rotation_from_tcp(
+    R_tcp: np.ndarray,
+    R_hand_to_tool: Optional[Sequence[Sequence[float]]] = None,
+) -> np.ndarray:
+    """Return tool-frame rotation (local +Z along finger approach) from a raw TCP/hand rotation."""
+    R = np.asarray(R_tcp, dtype=np.float64).reshape(3, 3)
+    if R_hand_to_tool is None:
+        return R
+    return R @ np.asarray(R_hand_to_tool, dtype=np.float64).reshape(3, 3)
+
+
 def _filter_gripper_points(
     pts_base: np.ndarray,
     T_tcp: np.ndarray,
     *,
     holding: bool = False,
+    R_hand_to_tool: Optional[Sequence[Sequence[float]]] = None,
+    embodiment: Optional[EmbodimentSpec] = None,
 ) -> np.ndarray:
     """Drop points inside the gripper/wrist box (plus held-object volume when holding)."""
     pts = np.asarray(pts_base, dtype=np.float64).reshape(-1, 3)
     if pts.shape[0] == 0:
         return pts
+    emb = embodiment or DEFAULT_EMBODIMENT
+    r_ht = R_hand_to_tool if R_hand_to_tool is not None else emb.R_hand_to_tool
     T = np.asarray(T_tcp, dtype=np.float64).reshape(4, 4)
-    p_loc = (pts - T[:3, 3]) @ T[:3, :3]
+    R_tool = _tool_rotation_from_tcp(T[:3, :3], r_ht)
+    p_loc = (pts - T[:3, 3]) @ R_tool
+    max_w = float(emb.max_width_m)
+    ft = float(emb.finger_thick_m)
+    z_min_box = -0.18
+    for _name, mins, _maxs in emb.static_boxes or ():
+        z_min_box = min(z_min_box, float(mins[2]))
+    z_min_box = max(-0.28, z_min_box)
     if holding:
+        hx = max(0.095, 0.5 * max_w + ft + 0.025)
+        hy = max(0.095, 0.5 * max_w + ft + 0.025)
+        z_max = max(0.095, max_w + 0.015)
         in_box = (
-            (np.abs(p_loc[:, 0]) < 0.095)
-            & (np.abs(p_loc[:, 1]) < 0.095)
-            & (p_loc[:, 2] > -0.18)
-            & (p_loc[:, 2] < 0.095)
+            (np.abs(p_loc[:, 0]) < hx)
+            & (np.abs(p_loc[:, 1]) < hy)
+            & (p_loc[:, 2] > z_min_box)
+            & (p_loc[:, 2] < z_max)
         )
     else:
+        hx = max(0.070, 0.5 * max_w + ft + 0.004)
+        hy = max(0.060, 0.5 * max_w + 0.020)
+        z_max = max(0.025, float(emb.finger_z_max_m) + 0.013)
         in_box = (
-            (np.abs(p_loc[:, 0]) < 0.070)
-            & (np.abs(p_loc[:, 1]) < 0.060)
-            & (p_loc[:, 2] > -0.18)
-            & (p_loc[:, 2] < 0.025)
+            (np.abs(p_loc[:, 0]) < hx)
+            & (np.abs(p_loc[:, 1]) < hy)
+            & (p_loc[:, 2] > z_min_box)
+            & (p_loc[:, 2] < z_max)
         )
     return pts[~in_box]
 
@@ -703,6 +731,11 @@ class Direct6DoFPort:
     def __init__(self, base_url: str, timeout_s: float = 60.0):
         self.base_url = base_url.rstrip("/")
         self.timeout_s = float(timeout_s)
+        self.orientation_controllable: bool = True
+        self.finger_qpos_mode: str = "opening_sum"
+        self.max_width_m: float = 0.080
+        self.min_hold_gap_m: float = FINGER_HOLD_GAP_M
+        self.step_dt_s: float = 0.05
 
     def _get(self, path: str, *, timeout: Optional[float] = None) -> bytes:
         with urllib.request.urlopen(f"{self.base_url}{path}", timeout=timeout or self.timeout_s) as r:
@@ -734,8 +767,9 @@ class Direct6DoFPort:
     def command(self, cmd: dict) -> dict:
         return self._post("/command", cmd, timeout=15.0)
 
-    def step(self, seconds: float = 0.05) -> float:
-        res = self._post("/clock/wait", {"seconds": float(seconds), "timeoutS": 30.0}, timeout=35.0)
+    def step(self, seconds: Optional[float] = None) -> float:
+        dt = self.step_dt_s if seconds is None else float(seconds)
+        res = self._post("/clock/wait", {"seconds": float(dt), "timeoutS": 30.0}, timeout=35.0)
         return float(res["t"])
 
     def ik_check(self, chains: list, **kwargs) -> Optional[dict]:
@@ -837,17 +871,18 @@ class Direct6DoFPort:
         self,
         action: str,
         max_settle_steps: int = 12,
-        min_hold_gap_m: float = FINGER_HOLD_GAP_M,
+        min_hold_gap_m: Optional[float] = None,
     ) -> dict:
+        eff_min_hold = float(self.min_hold_gap_m if min_hold_gap_m is None else min_hold_gap_m)
         self.command({"gripper": action})
         prev_gap: Optional[float] = None
         settled_cnt = 0
         gap = 0.0
         min_steps = 4 if action == "close" else 2
         for step_i in range(max_settle_steps):
-            self.step(0.05)
+            self.step()
             prop = self.proprioception()
-            gap = self.finger_gap(prop)
+            gap = self.finger_gap(prop, mode=self.finger_qpos_mode, max_width_m=self.max_width_m)
             if prev_gap is not None and abs(gap - prev_gap) < FINGER_SETTLE_M:
                 settled_cnt += 1
                 if step_i >= min_steps and settled_cnt >= 2:
@@ -855,7 +890,7 @@ class Direct6DoFPort:
             else:
                 settled_cnt = 0
             prev_gap = gap
-        holding = bool(action == "close" and gap > float(min_hold_gap_m))
+        holding = bool(action == "close" and gap > eff_min_hold)
         return {"state": action, "gap_m": round(gap, 5), "holding": holding}
 
     def move_tcp_6dof(
@@ -867,15 +902,16 @@ class Direct6DoFPort:
         step_m: float = 0.085,
         max_steps_per_wp: int = 18,
         contact_stop_z: Optional[float] = None,
-        orientation_controllable: bool = True,
+        orientation_controllable: Optional[bool] = None,
     ) -> Tuple[bool, bool]:
         """Continuous fly-through Cartesian + SLERP motion via ``{"tcp": 4x4}``; returns ``(reached, contact_stopped)``."""
+        eff_ori = self.orientation_controllable if orientation_controllable is None else bool(orientation_controllable)
         T_cur = self.tcp_pose()
         T_tgt = np.asarray(T_goal, dtype=np.float64).reshape(4, 4)
         p0, R0 = T_cur[:3, 3].copy(), T_cur[:3, :3].copy()
         p1, R1 = T_tgt[:3, 3].copy(), T_tgt[:3, :3].copy()
         dist = float(np.linalg.norm(p1 - p0))
-        if orientation_controllable:
+        if eff_ori:
             ang_rad = math.radians(rot_diff_deg(R0, R1))
             n_wp = max(1, int(math.ceil(max(dist / max(step_m, 0.01), ang_rad / 0.40))))
         else:
@@ -886,7 +922,7 @@ class Direct6DoFPort:
         for k in range(1, n_wp + 1):
             frac = k / n_wp
             T_wp = np.eye(4, dtype=np.float64)
-            T_wp[:3, :3] = slerp_rot(R0, R1, frac) if orientation_controllable else R0
+            T_wp[:3, :3] = slerp_rot(R0, R1, frac) if eff_ori else R0
             T_wp[:3, 3] = p0 + frac * (p1 - p0)
             waypoints.append(T_wp)
 
@@ -900,10 +936,10 @@ class Direct6DoFPort:
         reached = False
         contact_stopped = False
         for tick in range(max_total_steps):
-            self.step(0.05)
+            self.step()
             T_now = self.tcp_pose()
             dp_final = float(np.linalg.norm(T_now[:3, 3] - p1))
-            da_final = math.radians(rot_diff_deg(T_now[:3, :3], R1)) if orientation_controllable else 0.0
+            da_final = math.radians(rot_diff_deg(T_now[:3, :3], R1)) if eff_ori else 0.0
             if dp_final <= tol_pos and da_final <= tol_rot_rad:
                 reached = True
                 break
@@ -912,7 +948,7 @@ class Direct6DoFPort:
                 dp_wp = float(np.linalg.norm(T_now[:3, 3] - waypoints[wp_idx][:3, 3]))
                 da_wp = (
                     math.radians(rot_diff_deg(T_now[:3, :3], waypoints[wp_idx][:3, :3]))
-                    if orientation_controllable
+                    if eff_ori
                     else 0.0
                 )
                 if (dp_wp <= max(tol_pos * 2.5, 0.025) and da_wp <= max(tol_rot_rad * 2.0, 0.22)) or ((tick + 1) % adv_every == 0):
@@ -924,7 +960,7 @@ class Direct6DoFPort:
 
             if wp_idx == n_wp - 1:
                 d_pos = float(np.linalg.norm(T_now[:3, 3] - prev_T[:3, 3]))
-                d_deg = rot_diff_deg(T_now[:3, :3], prev_T[:3, :3]) if orientation_controllable else 0.0
+                d_deg = rot_diff_deg(T_now[:3, :3], prev_T[:3, :3]) if eff_ori else 0.0
                 if d_pos < 0.0008 and d_deg < 0.4:
                     stall += 1
                     if descending and tick >= 2 and stall >= 3 and T_now[2, 3] <= float(contact_stop_z) + 0.055:
@@ -949,11 +985,12 @@ class Direct6DoFPort:
         tol_rot_rad: float = 0.16,
         max_steps: int = 65,
         step_m: float = 0.11,
-        orientation_controllable: bool = True,
+        orientation_controllable: Optional[bool] = None,
     ) -> bool:
         """Fly continuously through multiple 6-DoF waypoints without stopping at intermediate corners."""
         if not poses:
             return True
+        eff_ori = self.orientation_controllable if orientation_controllable is None else bool(orientation_controllable)
         wp_list = [np.asarray(p, dtype=np.float64).reshape(4, 4) for p in poses]
         if len(wp_list) == 1:
             r_ok, _ = self.move_tcp_6dof(
@@ -962,7 +999,7 @@ class Direct6DoFPort:
                 tol_rot_rad=tol_rot_rad,
                 step_m=step_m,
                 max_steps_per_wp=max_steps,
-                orientation_controllable=orientation_controllable,
+                orientation_controllable=eff_ori,
             )
             return r_ok
 
@@ -977,13 +1014,13 @@ class Direct6DoFPort:
         cur_p = prev_T
         for wp in wp_list:
             dp = float(np.linalg.norm(wp[:3, 3] - cur_p[:3, 3]))
-            dr = rot_diff_deg(cur_p[:3, :3], wp[:3, :3]) if orientation_controllable else 0.0
+            dr = rot_diff_deg(cur_p[:3, :3], wp[:3, :3]) if eff_ori else 0.0
             if dp > pos_lim or dr > rot_lim_deg:
                 n_sub = max(2, int(math.ceil(max(dp / pos_step, dr / rot_lim_deg))))
                 for k in range(1, n_sub + 1):
                     frac = k / float(n_sub)
                     T_sub = np.eye(4, dtype=np.float64)
-                    T_sub[:3, :3] = slerp_rot(cur_p[:3, :3], wp[:3, :3], frac) if orientation_controllable else cur_p[:3, :3]
+                    T_sub[:3, :3] = slerp_rot(cur_p[:3, :3], wp[:3, :3], frac) if eff_ori else cur_p[:3, :3]
                     T_sub[:3, 3] = cur_p[:3, 3] + frac * (wp[:3, 3] - cur_p[:3, 3])
                     expanded.append(T_sub)
             else:
@@ -997,11 +1034,11 @@ class Direct6DoFPort:
         stall = 0
         self.command({"tcp": np.round(wp_list[0], 5).tolist()})
         for _tick in range(max(max_steps, len(wp_list) * 10 + 15)):
-            self.step(0.05)
+            self.step()
             T_now = self.tcp_pose()
             if idx == len(wp_list) - 1:
                 dp_f = float(np.linalg.norm(T_now[:3, 3] - p_final))
-                da_f = math.radians(rot_diff_deg(T_now[:3, :3], R_final)) if orientation_controllable else 0.0
+                da_f = math.radians(rot_diff_deg(T_now[:3, :3], R_final)) if eff_ori else 0.0
                 if dp_f <= tol_pos and da_f <= tol_rot_rad:
                     return True
             else:
@@ -1014,7 +1051,7 @@ class Direct6DoFPort:
                     continue
 
             d_pos = float(np.linalg.norm(T_now[:3, 3] - prev_T[:3, 3]))
-            d_deg = rot_diff_deg(T_now[:3, :3], prev_T[:3, :3]) if orientation_controllable else 0.0
+            d_deg = rot_diff_deg(T_now[:3, :3], prev_T[:3, :3]) if eff_ori else 0.0
             if d_pos < 0.0008 and d_deg < 0.4:
                 stall += 1
                 if stall >= 4:
@@ -1042,7 +1079,9 @@ class Direct6DoFPort:
         prefer_high_transit: bool = False,
         step_m: float = 0.11,
         tol_pos: float = 0.018,
+        orientation_controllable: Optional[bool] = None,
     ) -> bool:
+        eff_ori = self.orientation_controllable if orientation_controllable is None else bool(orientation_controllable)
         T_cur = self.tcp_pose()
         T_tgt = np.asarray(T_goal, dtype=np.float64).reshape(4, 4)
         wps = plan_collision_free_waypoints(
@@ -1062,11 +1101,17 @@ class Direct6DoFPort:
         for idx, wp_p in enumerate(wps):
             frac = (idx + 1) / n
             T_wp = np.eye(4, dtype=np.float64)
-            T_wp[:3, :3] = slerp_rot(T_cur[:3, :3], T_tgt[:3, :3], frac)
+            T_wp[:3, :3] = slerp_rot(T_cur[:3, :3], T_tgt[:3, :3], frac) if eff_ori else T_cur[:3, :3]
             T_wp[:3, 3] = wp_p
             poses.append(T_wp)
         return self.move_path_6dof(
-            poses, pass_tol=0.045, tol_pos=tol_pos, tol_rot_rad=0.16, max_steps=max(40, n * 20 + 15), step_m=step_m
+            poses,
+            pass_tol=0.045,
+            tol_pos=tol_pos,
+            tol_rot_rad=0.16,
+            max_steps=max(40, n * 20 + 15),
+            step_m=step_m,
+            orientation_controllable=eff_ori,
         )
 
 
@@ -1109,6 +1154,20 @@ class GraspNetRuntime:
         self.vlm_hold_fn = vlm_hold_fn
         self.embodiment = embodiment or DEFAULT_EMBODIMENT
         self.sim_spec = sim_spec
+        if hasattr(self.port, "orientation_controllable"):
+            self.port.orientation_controllable = bool(self.embodiment.orientation_controllable)
+        if hasattr(self.port, "finger_qpos_mode"):
+            self.port.finger_qpos_mode = str(self.embodiment.finger_qpos_mode)
+        if hasattr(self.port, "max_width_m"):
+            self.port.max_width_m = float(self.embodiment.max_width_m)
+        if hasattr(self.port, "min_hold_gap_m"):
+            self.port.min_hold_gap_m = float(self.embodiment.min_hold_gap_m)
+        if hasattr(self.port, "step_dt_s"):
+            self.port.step_dt_s = float(
+                getattr(sim_spec, "wait_dt_s", self.embodiment.control_dt_s)
+                if sim_spec is not None
+                else self.embodiment.control_dt_s
+            )
         if embodiment is not None:
             self.ws_x_range = (float(embodiment.ws_x_range[0]), float(embodiment.ws_x_range[1]))
             self.ws_y_range = (
@@ -1273,9 +1332,28 @@ class GraspNetRuntime:
             **kwargs,
         )
 
+    def _default_down_rotation(self) -> np.ndarray:
+        return np.asarray(self.embodiment.default_down_rotation, dtype=np.float64).reshape(3, 3)
+
+    def _horizontal_axes(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Return unit 2D ``(right_xy, away_xy)`` axes honoring ``sim_spec.semantic_frame`` when table-anchored."""
+        if (
+            self.sim_spec is not None
+            and str(getattr(self.sim_spec.semantic_frame, "convention", "")) == "table_world"
+        ):
+            r_raw = np.asarray(self.sim_spec.semantic_frame.right_vec[:2], dtype=np.float64)
+            b_raw = np.asarray(self.sim_spec.semantic_frame.back_vec[:2], dtype=np.float64)
+            rn = float(np.linalg.norm(r_raw))
+            bn = float(np.linalg.norm(b_raw))
+            if rn > 1e-6 and bn > 1e-6:
+                return r_raw / rn, b_raw / bn
+        return _camera_horizontal_axes(self.T_base_cam_cv)
+
     def _in_workspace(self, pt: np.ndarray) -> bool:
         cx_b, cy_b, cz_b = float(pt[0]), float(pt[1]), float(pt[2])
         rad_xy = math.hypot(cx_b, cy_b)
+        inner_r = float(self.embodiment.ws_inner_radius_m)
+        inner_z = max(0.08, float(self.embodiment.base_exclusion_z_min_m))
         return not (
             cx_b < self.ws_x_range[0]
             or cx_b > self.ws_x_range[1]
@@ -1284,7 +1362,7 @@ class GraspNetRuntime:
             or rad_xy > self.ws_max_radius_m
             or cz_b < self.ws_z_range[0]
             or cz_b > self.ws_z_range[1]
-            or (rad_xy < 0.16 and cz_b > 0.08)
+            or (rad_xy < inner_r and cz_b > inner_z)
         )
 
     def _clip_points_to_workspace(self, pts: np.ndarray) -> np.ndarray:
@@ -1292,6 +1370,8 @@ class GraspNetRuntime:
         if arr.shape[0] == 0:
             return arr
         rad_xy = np.hypot(arr[:, 0], arr[:, 1])
+        inner_r = float(self.embodiment.ws_inner_radius_m)
+        inner_z = max(0.08, float(self.embodiment.base_exclusion_z_min_m))
         keep = (
             (arr[:, 0] >= self.ws_x_range[0])
             & (arr[:, 0] <= self.ws_x_range[1])
@@ -1300,7 +1380,7 @@ class GraspNetRuntime:
             & (rad_xy <= self.ws_max_radius_m)
             & (arr[:, 2] >= self.ws_z_range[0])
             & (arr[:, 2] <= self.ws_z_range[1])
-            & ~((rad_xy < 0.16) & (arr[:, 2] > 0.08))
+            & ~((rad_xy < inner_r) & (arr[:, 2] > inner_z))
         )
         return arr[keep]
 
@@ -1349,7 +1429,11 @@ class GraspNetRuntime:
         currently_holding = bool(
             self.held_id is not None
             and grip_info.get("state") == "closed"
-            and self.port.finger_gap(cap_pri["header"]) > float(self.embodiment.min_hold_gap_m)
+            and self.port.finger_gap(
+                cap_pri["header"],
+                mode=self.embodiment.finger_qpos_mode,
+                max_width_m=self.embodiment.max_width_m,
+            ) > float(self.embodiment.min_hold_gap_m)
         )
 
         # Dual-view 3D scene point cloud with robot-body self-exclusion (base + TCP + forearm capsule).
@@ -1372,7 +1456,13 @@ class GraspNetRuntime:
                 w_depth, w_fovy, w_T_bc, min_depth=0.07, max_depth=2.0, stride=stride_wri
             )
             if w_pts_base.shape[0] > 0:
-                w_pts_base = _filter_gripper_points(w_pts_base, tcp_T, holding=currently_holding)
+                w_pts_base = _filter_gripper_points(
+                    w_pts_base,
+                    tcp_T,
+                    holding=currently_holding,
+                    R_hand_to_tool=self.embodiment.R_hand_to_tool,
+                    embodiment=self.embodiment,
+                )
                 w_pts_base = _filter_robot_arm_points(
                     w_pts_base, tcp_T, self.embodiment, holding=currently_holding
                 )
@@ -1501,7 +1591,13 @@ class GraspNetRuntime:
                 if o_pts.shape[0] < 12:
                     continue
                 if is_wrist:
-                    o_pts = _filter_gripper_points(o_pts, tcp_T, holding=currently_holding)
+                    o_pts = _filter_gripper_points(
+                        o_pts,
+                        tcp_T,
+                        holding=currently_holding,
+                        R_hand_to_tool=self.embodiment.R_hand_to_tool,
+                        embodiment=self.embodiment,
+                    )
                     if o_pts.shape[0] < 12:
                         continue
                 o_pts = _trim_depth_outliers(o_pts)
@@ -1515,7 +1611,8 @@ class GraspNetRuntime:
                 x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
                 edge_px = max(2, int(round(0.01 * min(img_w, img_h))))
                 clipped = (x0 <= edge_px or y0 <= edge_px or x1 >= img_w - 1 - edge_px or y1 >= img_h - 1 - edge_px)
-                if is_wrist and y1 >= int(0.86 * img_h):
+                crop_frac = float(self.embodiment.wrist_cam_crop_bottom_frac)
+                if is_wrist and crop_frac > 0.0 and y1 >= int((1.0 - crop_frac - 0.02) * img_h):
                     clipped = True
                 hollow_flag = is_truly_hollow(o_pts, center[:2], size[:2], float(bmin[2]), float(bmax[2]))
                 c_xy = (
@@ -2132,13 +2229,20 @@ class GraspNetRuntime:
                 continue
             if float(ys.size) / float(max(img_h * img_w, 1)) > max_area_frac:
                 continue
-            if is_wrist and float(np.median(ys)) >= 0.88 * float(img_h):
+            crop_frac = float(self.embodiment.wrist_cam_crop_bottom_frac)
+            if is_wrist and crop_frac > 0.0 and float(np.median(ys)) >= (1.0 - crop_frac) * float(img_h):
                 continue
             _, o_pts = _unproject_opencv_cloud(cam_depth, cam_fovy, cam_T_bc, mask=m_bool, min_depth=min_d, max_depth=max_d)
             if o_pts.shape[0] < 12:
                 continue
             if is_wrist:
-                o_pts = _filter_gripper_points(o_pts, tcp_T, holding=currently_holding)
+                o_pts = _filter_gripper_points(
+                    o_pts,
+                    tcp_T,
+                    holding=currently_holding,
+                    R_hand_to_tool=self.embodiment.R_hand_to_tool,
+                    embodiment=self.embodiment,
+                )
                 if o_pts.shape[0] < 12:
                     continue
             o_pts = _trim_depth_outliers(o_pts)
@@ -2153,7 +2257,7 @@ class GraspNetRuntime:
                 continue
             x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
             clipped = (x0 <= edge_px or y0 <= edge_px or x1 >= img_w - 1 - edge_px or y1 >= img_h - 1 - edge_px)
-            if is_wrist and y1 >= int(0.86 * img_h):
+            if is_wrist and crop_frac > 0.0 and y1 >= int((1.0 - crop_frac - 0.02) * img_h):
                 clipped = True
             hollow_flag = is_truly_hollow(o_pts, center[:2], size[:2], float(bmin[2]), float(bmax[2]))
             c_xy = (float(0.5 * (x0 + x1) / max(img_w, 1)), float(0.5 * (y0 + y1) / max(img_h, 1)))
@@ -2296,13 +2400,26 @@ class GraspNetRuntime:
         T_bc_wri = np.asarray(w_view["camera_to_base"], dtype=np.float64).reshape(4, 4)
         T_tcp_now = self.port.tcp_pose()
         p_cam_in_tcp = T_tcp_now[:3, :3].T @ (T_bc_wri[:3, 3] - T_tcp_now[:3, 3])
-        R_scan = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+        R_scan = (
+            self._default_down_rotation()
+            if self.embodiment.orientation_controllable
+            else T_tcp_now[:3, :3].copy()
+        )
         cam_off_base = R_scan @ p_cam_in_tcp
         z_scan = float(np.clip(p_tgt[2] + float(height_m), 0.24, min(0.46, self.embodiment.z_ceiling_m - 0.05)))
-        x_lo, x_hi = max(0.24, self.ws_x_range[0] + 0.12), min(0.78, self.ws_x_range[1] - 0.12)
+        margin = max(0.0, float(self.embodiment.inspect_margin_m))
+        x_lo = self.ws_x_range[0] + margin
+        x_hi = self.ws_x_range[1] - margin
+        if x_lo > x_hi:
+            x_lo, x_hi = self.ws_x_range[0], self.ws_x_range[1]
+        y_lo = self.ws_y_range[0] + margin
+        y_hi = self.ws_y_range[1] - margin
+        if y_lo > y_hi:
+            y_lo, y_hi = self.ws_y_range[0], self.ws_y_range[1]
+        ws_center = np.array([0.5 * (x_lo + x_hi), 0.5 * (y_lo + y_hi)], dtype=np.float64)
         p_tcp_goal = np.array([
             float(np.clip(p_tgt[0] - cam_off_base[0], x_lo, x_hi)),
-            float(np.clip(p_tgt[1] - cam_off_base[1], -0.38, 0.38)),
+            float(np.clip(p_tgt[1] - cam_off_base[1], y_lo, y_hi)),
             z_scan,
         ], dtype=np.float64)
 
@@ -2316,7 +2433,7 @@ class GraspNetRuntime:
         ik_resp = self.port.ik_check([[T_scan.tolist()]])
         res_l = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
         if isinstance(res_l, list) and res_l and res_l[0] and not bool(res_l[0][0].get("reachable")):
-            inward_xy = 0.75 * p_tcp_goal[:2] + 0.25 * np.array([0.45, 0.0], dtype=np.float64)
+            inward_xy = 0.75 * p_tcp_goal[:2] + 0.25 * ws_center
             T_try = _make_T(inward_xy)
             ik2 = self.port.ik_check([[T_try.tolist()]])
             r2 = (ik2 or {}).get("results") if isinstance(ik2, dict) else None
@@ -2343,7 +2460,13 @@ class GraspNetRuntime:
         )
         tcp_after = self.port.tcp_pose(cap_w["header"])
         if w_pts_base.shape[0] > 0:
-            w_pts_base = _filter_gripper_points(w_pts_base, tcp_after, holding=False)
+            w_pts_base = _filter_gripper_points(
+                w_pts_base,
+                tcp_after,
+                holding=False,
+                R_hand_to_tool=self.embodiment.R_hand_to_tool,
+                embodiment=self.embodiment,
+            )
             w_pts_base = self._clip_points_to_workspace(w_pts_base)
             if w_pts_base.shape[0] > 0:
                 if self.scene_pts_base.shape[0] > 0:
@@ -2455,12 +2578,15 @@ class GraspNetRuntime:
             if w_pts.shape[0] == 0:
                 return False
             T_tcp = self.port.tcp_pose(cap_w["header"])
-            pts_tcp = (w_pts - T_tcp[:3, 3]) @ T_tcp[:3, :3]
+            R_tool = _tool_rotation_from_tcp(T_tcp[:3, :3], self.embodiment.R_hand_to_tool)
+            pts_tcp = (w_pts - T_tcp[:3, 3]) @ R_tool
+            hw = max(0.045, 0.55 * float(self.embodiment.max_width_m))
+            z_hi = max(0.085, float(self.embodiment.max_width_m) + 0.005)
             in_hold = (
-                (np.abs(pts_tcp[:, 0]) <= 0.045)
-                & (np.abs(pts_tcp[:, 1]) <= 0.045)
+                (np.abs(pts_tcp[:, 0]) <= hw)
+                & (np.abs(pts_tcp[:, 1]) <= hw)
                 & (pts_tcp[:, 2] >= 0.005)
-                & (pts_tcp[:, 2] <= 0.085)
+                & (pts_tcp[:, 2] <= z_hi)
             )
             return bool(int(np.count_nonzero(in_hold)) >= 8)
         except Exception:
@@ -2488,10 +2614,10 @@ class GraspNetRuntime:
         if st != "closed":
             return False, "open"
         width_reliable = bool(self.embodiment.width_grasp_check_reliable)
-        if width_reliable and gap >= 0.015:
+        if width_reliable and gap >= float(self.embodiment.hold_wide_gap_m):
             return True, "gap_wide"
         wrist_depth = self._has_wrist_held_points()
-        if width_reliable and gap <= 0.002 and wrist_depth is not True:
+        if width_reliable and gap <= float(self.embodiment.hold_flush_gap_m) and wrist_depth is not True:
             return False, "gap_flush"
         if (
             use_vlm
@@ -2510,7 +2636,7 @@ class GraspNetRuntime:
                     return verdict, "eih_vlm"
             except Exception:
                 pass
-        if wrist_depth is True and (not width_reliable or gap > 0.004):
+        if wrist_depth is True and (not width_reliable or gap > float(self.embodiment.hold_wrist_min_gap_m)):
             return True, "gap_wrist_depth"
         if wrist_depth is False:
             return False, "wrist_empty"
@@ -2518,7 +2644,11 @@ class GraspNetRuntime:
 
     def state_summary(self) -> dict:
         prop = self.port.proprioception()
-        gap = self.port.finger_gap(prop)
+        gap = self.port.finger_gap(
+            prop,
+            mode=self.embodiment.finger_qpos_mode,
+            max_width_m=self.embodiment.max_width_m,
+        )
         st = (prop.get("gripper") or {}).get("state")
         return {
             "holding": self.held_id is not None and self.is_holding(),
@@ -2585,7 +2715,13 @@ class GraspNetRuntime:
         if w_pts.shape[0] < 20:
             return T_c.copy(), None, 0.0
         tcp_T = self.port.tcp_pose(cap_w["header"])
-        w_pts = _filter_gripper_points(w_pts, tcp_T, holding=False)
+        w_pts = _filter_gripper_points(
+            w_pts,
+            tcp_T,
+            holding=False,
+            R_hand_to_tool=self.embodiment.R_hand_to_tool,
+            embodiment=self.embodiment,
+        )
         if w_pts.shape[0] < 20:
             return T_c.copy(), None, 0.0
 
@@ -2749,7 +2885,11 @@ class GraspNetRuntime:
             T_lift[:2, 3] = T_grasp_exec[:2, 3]
             self.port.move_tcp_6dof(T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.11, max_steps_per_wp=18)
             prop_lift = self.port.proprioception()
-            lift_gap = self.port.finger_gap(prop_lift)
+            lift_gap = self.port.finger_gap(
+                prop_lift,
+                mode=self.embodiment.finger_qpos_mode,
+                max_width_m=self.embodiment.max_width_m,
+            )
             holding, hold_src = self.verify_holding(label=obj.label, use_vlm=True)
             attempts_log.append({
                 "attempt": idx,
@@ -2812,6 +2952,7 @@ class GraspNetRuntime:
         mode_aliases = {
             "in": "into",
             "inside": "into",
+            "to": "at",
             "in_front_of": "front",
             "front_of": "front",
             "left_of": "left",
@@ -2821,7 +2962,7 @@ class GraspNetRuntime:
         }
         norm_mode = str(mode or "on").strip().lower()
         norm_mode = mode_aliases.get(norm_mode, norm_mode)
-        if norm_mode not in ("on", "into", "front", "back", "left", "right"):
+        if norm_mode not in ("on", "into", "at", "front", "back", "left", "right"):
             norm_mode = "on"
 
         dest = self.objects[dest_id]
@@ -2848,8 +2989,13 @@ class GraspNetRuntime:
         n_out = np.array([-1.0, 0.0, 0.0], dtype=np.float64)
         front_d = 0.10
 
+        is_floating_goal = norm_mode == "at" or (
+            norm_mode == "on"
+            and float(np.max(dest.size)) <= 0.07
+            and float(dest.bottom_z) >= 0.08
+        )
         if norm_mode in ("front", "back", "left", "right"):
-            right_xy, away_xy = _camera_horizontal_axes(self.T_base_cam_cv)
+            right_xy, away_xy = self._horizontal_axes()
             dir_map = {
                 "right": right_xy,
                 "left": -right_xy,
@@ -2907,6 +3053,8 @@ class GraspNetRuntime:
 
             if is_roofed:
                 oz = min(float(dest.bottom_z) + 0.03 + 0.45 * held_h, float(dest.top_z) - 0.07)
+            elif is_floating_goal:
+                oz = float(dest.center[2])
             elif norm_mode == "into":
                 oz = float(dest.bottom_z) + 0.025 + 0.35 * held_h
             else:
@@ -2972,6 +3120,8 @@ class GraspNetRuntime:
             }
         if is_roofed:
             self.port.move_tcp_6dof(T_place, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.05, max_steps_per_wp=18)
+        elif norm_mode == "at":
+            self.port.move_tcp_6dof(T_place, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.045, max_steps_per_wp=18)
         else:
             self.port.move_tcp_6dof(
                 T_place, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.045,
@@ -2979,7 +3129,7 @@ class GraspNetRuntime:
             )
         self.port.set_gripper("open")
         for _ in range(2):
-            self.port.step(0.05)
+            self.port.step()
         self.port.move_tcp_6dof(
             T_approach, tol_pos=0.022, tol_rot_rad=0.20,
             step_m=0.07 if is_roofed else 0.08, max_steps_per_wp=16,
@@ -3058,7 +3208,10 @@ class GraspNetRuntime:
             mode = "geometric_handle"
 
         self.port.set_gripper("open")
-        self.port.move_tcp_collision_free(T_pre, bg_pts, prefer_high_transit=True, step_m=0.09, tol_pos=0.020)
+        self.port.move_tcp_collision_free(
+            T_pre, bg_pts, prefer_high_transit=True,
+            z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.09, tol_pos=0.020,
+        )
         self.port.move_tcp_6dof(T_grasp, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.045, max_steps_per_wp=18)
         self.port.set_gripper("close")
 
@@ -3134,7 +3287,11 @@ class GraspNetRuntime:
                 z_est = float(obj.center[2])
             push_z = float(np.clip(z_est, min(z_lo, z_hi), max(z_lo, z_hi)))
 
-        max_r = min(0.84, float(self.ws_max_radius_m) - 0.06)
+        max_r = (
+            float(self.embodiment.push_max_radius_m)
+            if self.embodiment.push_max_radius_m is not None
+            else max(0.20, float(self.ws_max_radius_m) - 0.04)
+        )
         behind_xy = obj.center[:2] - dirn * (surface_back_dist + float(clearance_m))
         total_sweep = float(distance_m) + float(clearance_m)
         end_xy = behind_xy + dirn * total_sweep
@@ -3158,7 +3315,7 @@ class GraspNetRuntime:
                 has_overhead_block = True
 
         # Upright closed-finger paddle aligns local X perpendicular to push direction.
-        R_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+        R_down = self._default_down_rotation()
         push_ang = math.atan2(float(dirn[1]), float(dirn[0]))
         ref_ang = math.atan2(float(R_down[1, 0]), float(R_down[0, 0]))
         paddle_rad = math.atan2(
@@ -3307,10 +3464,10 @@ class GraspNetRuntime:
                 ),
             }
         sign = 1.0 if st == "on" else -1.0
-        right_xy, _ = _camera_horizontal_axes(self.T_base_cam_cv)
+        right_xy, _ = self._horizontal_axes()
         bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.015)
 
-        R0 = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+        R0 = self._default_down_rotation()
         T_pre = np.eye(4, dtype=np.float64)
         T_pre[:3, :3] = R0
         T_pre[:3, 3] = np.array([obj.center[0], obj.center[1], obj.top_z + 0.07], dtype=np.float64)
@@ -3319,7 +3476,10 @@ class GraspNetRuntime:
         T_grip = T_pre.copy()
         T_grip[2, 3] = max(obj.bottom_z + 0.004, obj.top_z - min(0.018, 0.55 * float(obj.size[2])))
         self.port.set_gripper("open")
-        self.port.move_tcp_collision_free(T_pre, bg_pts, prefer_high_transit=True, step_m=0.09, tol_pos=0.018)
+        self.port.move_tcp_collision_free(
+            T_pre, bg_pts, prefer_high_transit=True,
+            z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.09, tol_pos=0.018,
+        )
         self.port.move_tcp_6dof(
             T_grip, tol_pos=0.010, tol_rot_rad=0.12, step_m=0.04, max_steps_per_wp=16, contact_stop_z=T_grip[2, 3]
         )
@@ -3378,5 +3538,181 @@ class GraspNetRuntime:
             "message": f"{skill_name} [{target_id}] {obj.label} via tangential_sweep",
         }
 
-    def press(self, target_id: int) -> dict:
-        return self.toggle_control(target_id, state="on")
+    def reach(self, target_id: int, close_gripper: bool = True) -> dict:
+        """Move TCP directly to a target object or visual goal marker center."""
+        if target_id not in self.objects:
+            return {"ok": False, "skill": "reach", "message": f"unknown target id {target_id}"}
+        obj = self.objects[target_id]
+        T_cur = self.port.tcp_pose()
+        R_tgt = (
+            T_cur[:3, :3].copy()
+            if not self.embodiment.orientation_controllable
+            else level_approach_rotation(T_cur[:3, :3], max_tilt_deg=40.0)
+        )
+        T_tgt = np.eye(4, dtype=np.float64)
+        T_tgt[:3, :3] = R_tgt
+        T_tgt[:3, 3] = np.asarray(obj.center, dtype=np.float64).copy()
+        T_pre = T_tgt.copy()
+        T_pre[2, 3] = min(
+            float(self.embodiment.z_ceiling_m),
+            max(float(obj.top_z) + 0.08, float(obj.center[2]) + 0.08),
+        )
+        bg_obs = _filter_robot_arm_points(self.scene_pts_base, T_cur, self.embodiment, holding=False)
+        if bg_obs.shape[0] > 0:
+            bg_obs = extract_background_cloud(bg_obs, obj.pts_base, exclude_radius_m=0.020)
+        if close_gripper:
+            self.port.set_gripper("close")
+        self.port.move_tcp_collision_free(
+            T_pre,
+            bg_obs,
+            prefer_high_transit=True,
+            z_ceiling_m=self.embodiment.z_ceiling_m,
+            step_m=0.09,
+            tol_pos=0.020,
+        )
+        self.port.move_tcp_6dof(T_tgt, tol_pos=0.012, tol_rot_rad=0.18, step_m=0.05, max_steps_per_wp=24)
+        for _ in range(2):
+            self.port.step()
+        p_now = self.port.tcp_pose()[:3, 3]
+        dist_err = float(np.linalg.norm(p_now - T_tgt[:3, 3]))
+        ok = bool(dist_err <= 0.045)
+        return {
+            "ok": ok,
+            "skill": "reach",
+            "target_id": target_id,
+            "err_m": round(dist_err, 4),
+            "message": f"reach [{target_id}] {obj.label} err={dist_err:.3f}m",
+        }
+
+    def push_to(self, target_id: int, dest_id: int) -> dict:
+        """Non-prehensile push of ``target_id`` toward ``dest_id`` in the horizontal plane."""
+        if target_id not in self.objects:
+            return {"ok": False, "skill": "push_to", "message": f"unknown target id {target_id}"}
+        if dest_id not in self.objects:
+            return {"ok": False, "skill": "push_to", "message": f"unknown destination id {dest_id}"}
+        obj = self.objects[target_id]
+        dest = self.objects[dest_id]
+        vec_xy = dest.center[:2] - obj.center[:2]
+        dist = float(np.linalg.norm(vec_xy))
+        if dist < 0.015:
+            return {
+                "ok": True,
+                "skill": "push_to",
+                "target_id": target_id,
+                "dest_id": dest_id,
+                "pushed_m": 0.0,
+                "message": f"push_to [{target_id}] {obj.label} already at [{dest_id}] {dest.label}",
+            }
+        res = self.push_object(
+            obj,
+            vec_xy,
+            distance_m=float(np.clip(dist + 0.02, 0.06, 0.45)),
+            clearance_m=0.045,
+        )
+        self._invalidated_sticky_ids.add(target_id)
+        obj.sticky_grounded = False
+        return {
+            "ok": bool(res["ok"]),
+            "skill": "push_to",
+            "target_id": target_id,
+            "dest_id": dest_id,
+            "mode": res.get("mode"),
+            "pushed_m": res.get("pushed_m", 0.0),
+            "message": (
+                f"push_to [{target_id}] {obj.label} -> [{dest_id}] {dest.label} "
+                f"via {res.get('mode')} pushed={res.get('pushed_m', 0.0):.3f}m"
+                if res["ok"]
+                else str(res["message"])
+            ),
+        }
+
+    def press(self, target_id: int, direction: str = "auto") -> dict:
+        """Press a button/handle either downward (``down``) or horizontally (``push``)."""
+        if target_id not in self.objects:
+            return {"ok": False, "skill": "press", "message": f"unknown target id {target_id}"}
+        obj = self.objects[target_id]
+        raw_dir = str(direction or "auto").strip().lower()
+        dir_aliases = {
+            "top": "down",
+            "topdown": "down",
+            "vertical": "down",
+            "side": "push",
+            "forward": "push",
+            "horizontal": "push",
+            "in": "push",
+        }
+        norm_dir = dir_aliases.get(raw_dir, raw_dir)
+        if norm_dir not in ("down", "push", "auto"):
+            norm_dir = "auto"
+
+        T_cur = self.port.tcp_pose()
+        bg_obs = _filter_robot_arm_points(self.scene_pts_base, T_cur, self.embodiment, holding=False)
+        if bg_obs.shape[0] > 0:
+            bg_obs = extract_background_cloud(bg_obs, obj.pts_base, exclude_radius_m=0.015)
+
+        n_out = _estimate_outward_normal_xy(
+            obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
+        )
+        if norm_dir == "auto":
+            has_back_wall = False
+            if bg_obs.shape[0] > 0 and float(obj.bottom_z) > 0.08:
+                rel_xy = bg_obs[:, :2] - obj.center[:2]
+                proj_back = rel_xy @ (-n_out[:2])
+                perp = np.abs(rel_xy @ np.array([-n_out[1], n_out[0]], dtype=np.float64))
+                in_z = (bg_obs[:, 2] >= float(obj.bottom_z)) & (bg_obs[:, 2] <= float(obj.top_z) + 0.04)
+                back_pts = int(np.count_nonzero((proj_back >= 0.01) & (proj_back <= 0.10) & (perp <= 0.06) & in_z))
+                has_back_wall = back_pts >= 10
+            norm_dir = "push" if has_back_wall else "down"
+
+        if norm_dir == "push":
+            res = self.push_object(obj, -n_out[:2], distance_m=0.10, clearance_m=0.045)
+            return {
+                "ok": bool(res["ok"]),
+                "skill": "press",
+                "target_id": target_id,
+                "direction": "push",
+                "mode": res.get("mode"),
+                "pushed_m": res.get("pushed_m", 0.0),
+                "message": (
+                    f"press [{target_id}] {obj.label} (push) pushed={res.get('pushed_m', 0.0):.3f}m"
+                    if res["ok"]
+                    else str(res["message"])
+                ),
+            }
+
+        R_down = self._default_down_rotation()
+        R_tgt = T_cur[:3, :3].copy() if not self.embodiment.orientation_controllable else R_down
+        cx, cy = float(obj.center[0]), float(obj.center[1])
+        T_pre = np.eye(4, dtype=np.float64)
+        T_pre[:3, :3] = R_tgt
+        T_pre[:3, 3] = [cx, cy, min(float(self.embodiment.z_ceiling_m), float(obj.top_z) + 0.08)]
+        T_press = T_pre.copy()
+        T_press[2, 3] = max(float(self.ws_z_range[0]), min(float(obj.center[2]) - 0.03, float(obj.bottom_z)))
+
+        self.port.set_gripper("close")
+        self.port.move_tcp_collision_free(
+            T_pre,
+            bg_obs,
+            prefer_high_transit=True,
+            z_ceiling_m=self.embodiment.z_ceiling_m,
+            step_m=0.09,
+            tol_pos=0.018,
+        )
+        z_start = float(self.port.tcp_pose()[2, 3])
+        self.port.move_tcp_6dof(T_press, tol_pos=0.012, tol_rot_rad=0.18, step_m=0.035, max_steps_per_wp=24)
+        for _ in range(2):
+            self.port.step()
+        p_bottom = self.port.tcp_pose()[:3, 3].copy()
+        pressed_dz = max(0.0, z_start - float(p_bottom[2]))
+        err = float(np.linalg.norm(p_bottom - T_press[:3, 3]))
+        self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=14)
+        ok = bool(pressed_dz >= 0.02 or err <= 0.04)
+        return {
+            "ok": ok,
+            "skill": "press",
+            "target_id": target_id,
+            "direction": "down",
+            "pressed_dz_m": round(pressed_dz, 4),
+            "err_m": round(err, 4),
+            "message": f"press [{target_id}] {obj.label} (down) dz={pressed_dz:.3f}m err={err:.3f}m",
+        }

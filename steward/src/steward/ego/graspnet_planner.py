@@ -64,6 +64,18 @@ class EmbodimentSpec:
     finger_z_max_m: float = 0.012
     finger_open_clearance_m: float = 0.012
     flange_to_pinch_m: float = 0.0
+    wrist_cam_crop_bottom_frac: float = 0.12
+    ws_inner_radius_m: float = 0.16
+    inspect_margin_m: float = 0.12
+    push_max_radius_m: Optional[float] = None
+    default_down_rotation: Tuple[Tuple[float, float, float], ...] = (
+        (0.0, 1.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (0.0, 0.0, -1.0),
+    )
+    hold_wide_gap_m: float = 0.015
+    hold_flush_gap_m: float = 0.002
+    hold_wrist_min_gap_m: float = 0.004
     static_boxes: Tuple[Tuple[str, Tuple[float, float, float], Tuple[float, float, float]], ...] = (
         ("palm", (-0.052, -0.032, -0.125), (0.052, 0.032, -0.045)),
         ("wrist", (-0.042, -0.042, -0.200), (0.042, 0.042, -0.125)),
@@ -607,7 +619,8 @@ def propose_geometric_grasps(
             grasp_pos = np.array([float(rim_xyz[0]), float(rim_xyz[1]), grasp_z], dtype=np.float64)
             density_sc = min(1.0, sec_pts.shape[0] / 25.0)
             base_dist = float(np.linalg.norm(grasp_pos[:2]))
-            reach_sc = max(0.0, 1.0 - max(0.0, base_dist - 0.45) / 0.45)
+            ref_r = max(0.25, 0.5 * float(spec.ws_max_radius_m))
+            reach_sc = max(0.0, 1.0 - max(0.0, base_dist - ref_r) / ref_r)
             R_vert = _orthonormal_frame_from_zx(down, radial)
             for tilt in (0.0, 12.0):
                 if spec.dof == 3 and R_locked is not None:

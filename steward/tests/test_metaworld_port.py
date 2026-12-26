@@ -269,3 +269,40 @@ def test_live_metaworld_camera_to_base_upright_projection(tmp_path=None):
             os.environ.pop("STEWARD_BENCH_RENDERER", None)
         else:
             os.environ["STEWARD_BENCH_RENDERER"] = prev_renderer
+
+
+def test_live_metaworld_ik_check():
+    import os
+
+    pytest.importorskip("metaworld")
+    pytest.importorskip("mujoco")
+    mp = _load_port_module()
+
+    prev_renderer = os.environ.get("STEWARD_BENCH_RENDERER")
+    os.environ["STEWARD_BENCH_RENDERER"] = "native"
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            port = mp.MetaWorldPort("reach-v3", 0, td, frame_dt=0.0)
+            try:
+                # Arbitrary rotation at an in-bounds TCP pose must still be reachable with rot_err_deg == 0.
+                T_in = port.tcp_root().copy()
+                T_in[:3, :3] = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+                T_out = T_in.copy()
+                T_out[:3, 3] = [1.20, 1.60, 0.85]
+
+                resp = port.ik_check({"chains": [[T_in.tolist()], [T_out.tolist()]]})
+                res_in = resp["results"][0][0]
+                res_out = resp["results"][1][0]
+                assert res_in["reachable"] is True
+                assert res_in["pos_err_m"] == 0.0
+                assert res_in["rot_err_deg"] == 0.0
+                assert res_out["reachable"] is False
+                assert res_out["pos_err_m"] > 0.1
+                assert port.identity()["embodiment"] == mp.BODY
+            finally:
+                port.env.close()
+    finally:
+        if prev_renderer is None:
+            os.environ.pop("STEWARD_BENCH_RENDERER", None)
+        else:
+            os.environ["STEWARD_BENCH_RENDERER"] = prev_renderer

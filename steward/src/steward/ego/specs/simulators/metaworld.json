@@ -7,9 +7,26 @@
   "action_interface": "tcp_3dof_mocap",
   "ik_mode": "bbox_3dof",
   "control_dt_s": 0.0125,
+  "wait_dt_s": 0.05,
   "control_freq_hz": 80,
   "max_steps": 500,
   "default_resolution": [480, 480],
+  "task_text_file": "metaworld_tasks.json",
+  "vlm_prompt_hints": [
+    "Small floating colored spheres (red/green/blue) mark 3D target goal coordinates; segment them (e.g. 'red sphere', 'blue sphere', 'green sphere') and use 'reach', 'push_to', or 'place' with mode='at' when moving an object or hand to a goal sphere."
+  ],
+  "launch": {
+    "python_env_var": "STEWARD_MW_PYTHON",
+    "default_python": "/mnt/sfs_turbo/guzhai/code/gy_rua/.venv_mw/bin/python",
+    "img_env_var": "MW_IMG",
+    "cameras_env_var": "MW_CAMERAS",
+    "lang_env_var": "MW_LANG",
+    "frame_dt_env_var": "MW_FRAME_DT",
+    "split_key": "metaworld",
+    "task_flag": "--task",
+    "variant_flag": "--variant",
+    "default_renderer": "tex_lit"
+  },
   "split_counts": {
     "train": 36,
     "validation": 9,
@@ -29,23 +46,11 @@
     "up_vec": [0.0, 0.0, 1.0],
     "summary": "Task spatial words ('front/back/left/right') are fixed in the world tabletop frame independent of rendering camera: task-right = +X, task-left = -X, task-front = -Y, task-back = +Y, up = +Z."
   },
-  "hidden_goal_tasks": [
-    "pick-place-v3",
-    "pick-place-wall-v3",
-    "push-v3",
-    "push-back-v3",
-    "push-wall-v3",
-    "reach-v3",
-    "reach-wall-v3",
-    "sweep-v3"
-  ],
+  "hidden_goal_tasks": [],
   "quirks": [
-    "corner_camera_to_base_needs_180_flip_fix_in_port",
     "orientation_ignored_by_mocap",
     "finger_qpos_is_closing_displacement_not_opening",
     "width_grasp_check_unreliable_use_eih_vlm",
-    "libero_ik_check_fails_site_is_none",
-    "task_text_needs_MW_LANG_for_46_of_50_tasks",
     "isolated_venv_mw_mujoco33"
   ]
 }

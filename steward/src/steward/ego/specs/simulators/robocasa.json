@@ -7,9 +7,19 @@
   "action_interface": "mobile_base_plus_tcp_6dof",
   "ik_mode": "mujoco_6dof",
   "control_dt_s": 0.05,
+  "wait_dt_s": 0.05,
   "control_freq_hz": 20,
   "max_steps": 600,
   "default_resolution": [256, 256],
+  "launch": {
+    "python_env_var": "STEWARD_ROBOCASA_PYTHON",
+    "default_python": "/mnt/sfs_turbo/guzhai/code/gy_rua/.conda_env/bin/python",
+    "img_env_var": "RC_IMG",
+    "frame_dt_env_var": "RC_FRAME_DT",
+    "task_flag": "--task",
+    "variant_flag": "--seed",
+    "default_renderer": "tex_lit"
+  },
   "cameras": {
     "primary": "robot0_agentview_left",
     "wrist": "robot0_eye_in_hand",

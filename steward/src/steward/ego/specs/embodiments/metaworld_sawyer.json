@@ -14,15 +14,18 @@
   "max_reach_xy_m": 0.98,
   "workspace_xy_bounds": [
     [-0.50, 0.50],
-    [0.35, 0.95]
+    [0.35, 1.00]
   ],
-  "workspace_z_bounds": [0.02, 0.45],
+  "workspace_z_bounds": [0.02, 0.48],
   "z_ceiling_m": 0.45,
   "base_exclusion_radius_m": 0.25,
   "base_exclusion_z_min_m": -0.50,
   "shoulder_z_m": 0.30,
   "tcp_exclusion_radius_m": 0.11,
   "forearm_capsule_radius_m": 0.09,
+  "ws_inner_radius_m": 0.16,
+  "inspect_margin_m": 0.04,
+  "push_max_radius_m": 0.96,
   "R_hand_to_tool": [
     [0.0, 0.0, 1.0],
     [1.0, 0.0, 0.0],

@@ -1,0 +1,754 @@
+"""Unified spec-driven Route-A visual skill evaluator across all simulator ports.
+
+All simulator-specific details (port script, Python executable, env vars, CLI flags, camera names,
+default resolution, task descriptions, semantic spatial frame, and VLM prompt hints) are loaded
+from ``steward/ego/specs/simulators/*.json`` and ``steward/ego/specs/embodiments/*.json``.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from PIL import Image
+
+HERE = Path(__file__).resolve().parent
+STEWARD_ROOT = HERE.parents[1]
+SRC_DIR = STEWARD_ROOT / "src"
+for _p in (str(HERE), str(SRC_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from eval_libero_route_a import (  # noqa: E402
+    DEFAULT_CANN_ROOT,
+    DEFAULT_GY_ENV,
+    DEFAULT_SAM3_URL,
+    DEFAULT_SIDE_PY,
+    DEFAULT_SPLITS_JSON,
+    _call_deepseek_vision_json,
+    _extract_core_tokens,
+    _free_port,
+    _load_env_file,
+    _make_sam_client,
+    _needs_tier2_grounding,
+    _obj_label_corpus,
+    _read_eval_json,
+    _side_ld_library_path,
+    _vlm_ground_missing_objects,
+    _vlm_verify_holding,
+)
+from steward.ego.specs import SimulatorSpec, get_simulator  # noqa: E402
+
+DEFAULT_CGN_SIDECAR = "/mnt/sfs_turbo/guzhai/code/gy_rua/gy_rua/grasp/cgn_npu_sidecar.py"
+DEFAULT_GY_RUA_ROOT = "/mnt/sfs_turbo/guzhai/code/gy_rua"
+
+
+def _encode_frames_video(
+    frames_dir: Path,
+    out_dir: Path,
+    fps: float = 8.0,
+    min_height: int = 256,
+) -> Optional[Path]:
+    """Encode side-by-side JPEGs to ``video.mp4`` (fallback ``video.webm``) cleanly."""
+    frame_paths = sorted(frames_dir.glob("*.jpg"))
+    if not frame_paths:
+        return None
+    import cv2
+
+    first = cv2.imread(str(frame_paths[0]))
+    if first is None:
+        return None
+    h, w = first.shape[:2]
+    out_h, out_w = h, w
+    if min_height > 0 and h < min_height:
+        scale = float(min_height) / float(h)
+        out_h = int(round(h * scale))
+        out_w = int(round(w * scale))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for fname, fourcc in (("video.mp4", "mp4v"), ("video.webm", "VP80")):
+        out_path = out_dir / fname
+        vw = cv2.VideoWriter(str(out_path), cv2.VideoWriter_fourcc(*fourcc), float(fps), (out_w, out_h))
+        if not vw.isOpened():
+            continue
+        try:
+            for p in frame_paths:
+                img = cv2.imread(str(p))
+                if img is not None:
+                    if img.shape[0] != out_h or img.shape[1] != out_w:
+                        img = cv2.resize(img, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+                    vw.write(img)
+        finally:
+            vw.release()
+        if out_path.exists() and out_path.stat().st_size > 0:
+            return out_path
+    return None
+
+
+def _build_port_launch(
+    sim_spec: SimulatorSpec,
+    *,
+    task: str,
+    suite: Optional[str],
+    variant: int,
+    port: int,
+    out_dir: Path,
+    img_size: int,
+    max_steps: int,
+    renderer: str,
+    npu_card: int,
+    side_ld: str,
+    save_video: bool,
+    frame_dt: float,
+    instruction: str,
+) -> Tuple[List[str], Dict[str, str]]:
+    """Build subprocess ``(cmd, env)`` purely from ``sim_spec``."""
+    launch = sim_spec.launch or {}
+    port_script_rel = sim_spec.port_script or ""
+    if not port_script_rel:
+        raise ValueError(f"simulator {sim_spec.id!r} missing port_script in specs/simulators/{sim_spec.id}.json")
+    port_script = (HERE / port_script_rel).resolve()
+
+    py_env = str(launch.get("python_env_var") or "")
+    py_exe = (os.environ.get(py_env) if py_env else "") or str(launch.get("default_python") or sys.executable)
+
+    cmd: List[str] = [py_exe, "-u", str(port_script)]
+    if suite and launch.get("suite_flag"):
+        cmd.extend([str(launch["suite_flag"]), str(suite)])
+    task_flag = str(launch.get("task_flag") or "--task")
+    cmd.extend([task_flag, str(task)])
+    if launch.get("variant_flag"):
+        cmd.extend([str(launch["variant_flag"]), str(variant)])
+    if launch.get("max_steps_flag"):
+        cmd.extend([str(launch["max_steps_flag"]), str(max_steps)])
+    cmd.extend(["--port", str(port), "--out", str(out_dir)])
+
+    env = os.environ.copy()
+    py_paths = [str(HERE), str(SRC_DIR), *(str(x) for x in (launch.get("extra_pythonpath") or []))]
+    if env.get("PYTHONPATH"):
+        py_paths.append(env["PYTHONPATH"])
+    env.update({
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": ":".join(p for p in py_paths if p),
+        "TORCH_DEVICE_BACKEND_AUTOLOAD": "0",
+        "STEWARD_BENCH_RENDERER": renderer,
+        "LB_FRAME_DT": str(frame_dt) if save_video else "0",
+        "LB_SIDE_PY": DEFAULT_SIDE_PY,
+        "LB_SIDE_LD_LIBRARY_PATH": side_ld,
+        "ASCEND_RT_VISIBLE_DEVICES": str(npu_card),
+        "ASCEND_OPP_PATH": f"{DEFAULT_CANN_ROOT}/opp",
+        "ASCEND_AICPU_PATH": DEFAULT_CANN_ROOT,
+        "TOOLCHAIN_HOME": f"{DEFAULT_CANN_ROOT}/toolkit",
+        "ASCEND_HOME_PATH": DEFAULT_CANN_ROOT,
+        "ASCEND_TOOLKIT_HOME": DEFAULT_CANN_ROOT,
+        "MUJOCO_GL": "osmesa",
+        "PYOPENGL_PLATFORM": "osmesa",
+    })
+    for k, v in (launch.get("env") or {}).items():
+        env[str(k)] = str(v)
+    ld_prefix = [str(p) for p in (launch.get("ld_library_path_prefix") or []) if Path(p).exists()]
+    if ld_prefix:
+        env["LD_LIBRARY_PATH"] = ":".join(ld_prefix)
+    if launch.get("img_env_var"):
+        env[str(launch["img_env_var"])] = str(img_size)
+    if launch.get("frame_dt_env_var"):
+        env[str(launch["frame_dt_env_var"])] = str(frame_dt) if save_video else "0"
+    if launch.get("cameras_env_var"):
+        cams = [c for c in (sim_spec.available_cameras or (sim_spec.primary_camera, sim_spec.wrist_camera)) if c]
+        env[str(launch["cameras_env_var"])] = ",".join(cams)
+    if launch.get("lang_env_var") and instruction:
+        env[str(launch["lang_env_var"])] = str(instruction)
+    env.pop("STEWARD_PROFILE_PATH", None)
+    return cmd, env
+
+
+def _propose_prompts_generic(
+    instruction: str,
+    rgb: np.ndarray,
+    *,
+    wrist_rgb: Optional[np.ndarray] = None,
+    hints: Sequence[str] = (),
+) -> List[str]:
+    hint_block = ("\n" + "\n".join(f"IMPORTANT: {h}" for h in hints)) if hints else ""
+    sys_p = (
+        "List concise noun phrases for every task-relevant object, container, drawer, button, handle, "
+        "wall, knob, or visual goal marker visible or needed for the robot instruction."
+        f"{hint_block}\n"
+        "ALWAYS include simple short base nouns as well (e.g. 'cube', 'bin', 'puck', 'bowl', 'drawer', 'button').\n"
+        'Output STRICT JSON only: {"prompts": ["phrase1", "phrase2", ...]}'
+    )
+    imgs: List[Tuple[str, np.ndarray]] = [("primary_view", rgb)]
+    if wrist_rgb is not None:
+        imgs.append(("wrist_view", wrist_rgb))
+    res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", imgs)
+    raw = res.get("prompts") or []
+    out = [str(x).strip() for x in raw if str(x).strip()]
+    return list(dict.fromkeys(out))[:14]
+
+
+def _choose_skill_generic(
+    instruction: str,
+    som_rgb: np.ndarray,
+    crop_grid_rgb: Optional[np.ndarray],
+    state: dict,
+    history: List[dict],
+    calls_left: int,
+    *,
+    wrist_som_rgb: Optional[np.ndarray] = None,
+    sim_hints: Sequence[str] = (),
+    semantic_note: str = "",
+) -> dict:
+    extra_lines: List[str] = []
+    if sim_hints:
+        extra_lines.extend(sim_hints)
+    if semantic_note:
+        extra_lines.append(semantic_note)
+    extra_block = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
+    sys_p = (
+        "You control a tabletop robot arm using ONLY high-level visual skills.\n"
+        "Inspect ALL attached images: primary_som (full scene view), wrist_view_som (close-up eye-in-hand view "
+        "sharing the exact same [id] labels when present), and zoomed_object_crops."
+        f"{extra_block}\n"
+        "Do NOT output coordinates, waypoints, or raw actions.\n"
+        'Reply with STRICT JSON only: {"skill": "...", "params": {...}}\n'
+        "Allowed skills:\n"
+        "- pick: {\"target_id\": INT}  (grasp a movable object)\n"
+        "- place: {\"dest_id\": INT, \"mode\": \"on\"|\"into\"|\"at\"|\"front\"|\"back\"|\"left\"|\"right\"}\n"
+        "  ('on'=on top of surface; 'into'=inside container/cavity; 'at'=release directly at a floating 3D marker)\n"
+        "- reach: {\"target_id\": INT}  (move TCP directly to a target object or visual goal marker without grasping)\n"
+        "- press: {\"target_id\": INT, \"direction\": \"down\"|\"push\"|\"auto\"}  "
+        "(press a button/handle down vertically or push horizontally)\n"
+        "- push_to: {\"target_id\": INT, \"dest_id\": INT}  (push an object horizontally toward a destination)\n"
+        "- open: {\"target_id\": INT}  (pull open a closed drawer/door handle)\n"
+        "- close: {\"target_id\": INT}  (push closed an open drawer/door/window)\n"
+        "- turn_on: {\"target_id\": INT} / turn_off: {\"target_id\": INT}  (rotate dials/faucets/knobs)\n"
+        "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
+        "- inspect: {\"target_id\": INT, \"prompts\": [...]} or {\"point_1000\": [u, v], \"prompts\": [...]}  "
+        "(fly wrist camera close above a region to inspect details; max 2 per episode)\n"
+        "- done: {\"reason\": \"...\"}\n"
+        "Choose the skill matching the task verb directly. Never invent target IDs not listed in state.objects."
+    )
+    user_text = json.dumps(
+        {
+            "task": instruction,
+            "calls_left": calls_left,
+            "state": state,
+            "recent_history": history[-6:],
+        },
+        ensure_ascii=False,
+    )
+    imgs: List[Tuple[str, np.ndarray]] = [("primary_som", som_rgb)]
+    if wrist_som_rgb is not None:
+        imgs.append(("wrist_view_som", wrist_som_rgb))
+    if crop_grid_rgb is not None:
+        imgs.append(("zoomed_object_crops", crop_grid_rgb))
+    res = _call_deepseek_vision_json(sys_p, user_text, imgs)
+    skill = str(res.get("skill") or "observe").strip()
+    params = dict(res.get("params") or {})
+    return {"skill": skill, "params": params}
+
+
+def _check_http_ready(url: str, timeout: float = 2.0) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _spawn_cgn_sidecar(npu_card: int, out_dir: Path, side_ld: str) -> Tuple[subprocess.Popen, str]:
+    port = _free_port()
+    log_path = out_dir / f"cgn_sidecar_npu_{npu_card}.log"
+    env = os.environ.copy()
+    env.update({
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": DEFAULT_GY_RUA_ROOT,
+        "LD_LIBRARY_PATH": side_ld,
+        "ASCEND_RT_VISIBLE_DEVICES": str(npu_card),
+        "ASCEND_OPP_PATH": f"{DEFAULT_CANN_ROOT}/opp",
+        "ASCEND_AICPU_PATH": DEFAULT_CANN_ROOT,
+        "TOOLCHAIN_HOME": f"{DEFAULT_CANN_ROOT}/toolkit",
+        "ASCEND_HOME_PATH": DEFAULT_CANN_ROOT,
+        "ASCEND_TOOLKIT_HOME": DEFAULT_CANN_ROOT,
+    })
+    log_f = open(log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen(
+        [DEFAULT_SIDE_PY, "-u", DEFAULT_CGN_SIDECAR, "--device", "auto", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=DEFAULT_GY_RUA_ROOT,
+        env=env,
+        stdout=log_f,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+    )
+    url = f"http://127.0.0.1:{port}"
+    for _ in range(180):
+        if proc.poll() is not None:
+            raise RuntimeError(f"cgn_sidecar exited {proc.returncode}: " + log_path.read_text(errors="ignore")[-400:])
+        if _check_http_ready(f"{url}/health", timeout=2.0):
+            print(f"[cgn] ready at {url} on NPU {npu_card}", flush=True)
+            return proc, url
+        time.sleep(1.0)
+    proc.terminate()
+    raise RuntimeError(f"cgn_sidecar start timeout on NPU {npu_card}")
+
+
+def _view_counts_tag(objects: Sequence[dict], wrist_cam: Optional[str]) -> str:
+    n_dual = sum(1 for o in objects if len(o.get("views") or ()) >= 2)
+    n_wri = sum(1 for o in objects if wrist_cam and (o.get("views") or []) == [wrist_cam])
+    return f"({n_dual} dual, {n_wri} wrist-only)"
+
+
+def _load_split_tasks(sim_spec: SimulatorSpec, split: str) -> List[str]:
+    split_key = str((sim_spec.launch or {}).get("split_key") or sim_spec.id)
+    data = json.loads(DEFAULT_SPLITS_JSON.read_text(encoding="utf-8"))
+    rows = ((data.get("benchmarks") or {}).get(split_key) or {}).get(split) or []
+    out: List[str] = []
+    for r in rows:
+        if isinstance(r, dict):
+            out.append(str(r.get("task") or r.get("task-id") or r.get("task_name") or ""))
+        else:
+            out.append(str(r))
+    return [t for t in out if t]
+
+
+def run_one_episode(
+    *,
+    sim_spec: SimulatorSpec,
+    task: str,
+    suite: Optional[str],
+    variant: int,
+    npu_card: int,
+    graspnet_url: str,
+    sam3_url: str,
+    img_size: int,
+    max_calls: int,
+    max_steps: int,
+    out_root: Path,
+    side_ld: str,
+    renderer: str,
+    enable_dual_view: bool,
+    save_video: bool,
+    frame_dt: float,
+    video_fps: float,
+    task_texts: Dict[str, str],
+) -> dict:
+    t0 = time.monotonic()
+    tag = f"{suite}_{task}_v{variant}" if suite else f"{task}_v{variant}"
+    ep_dir = out_root / tag
+    ep_dir.mkdir(parents=True, exist_ok=True)
+    port = _free_port()
+    instruction = task_texts.get(task, "")
+
+    cmd, env = _build_port_launch(
+        sim_spec,
+        task=task,
+        suite=suite,
+        variant=variant,
+        port=port,
+        out_dir=ep_dir,
+        img_size=img_size,
+        max_steps=max_steps,
+        renderer=renderer,
+        npu_card=npu_card,
+        side_ld=side_ld,
+        save_video=save_video,
+        frame_dt=frame_dt,
+        instruction=instruction,
+    )
+
+    port_log_path = ep_dir / "port.log"
+    port_log = open(port_log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(HERE),
+        env=env,
+        stdout=port_log,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+    )
+
+    rec: dict[str, Any] = {
+        "mode": "route_a",
+        "benchmark": sim_spec.id,
+        "suite": suite,
+        "task": task,
+        "variant": variant,
+        "lang": instruction,
+        "npu_card": npu_card,
+        "img_size": img_size,
+        "renderer": renderer,
+        "success": False,
+        "success_step": None,
+        "steps": 0,
+        "skill_trace": [],
+        "failure_reason": "",
+        "dual_view": bool(enable_dual_view),
+    }
+
+    try:
+        ready = False
+        for _ in range(360):
+            if proc.poll() is not None:
+                rec["failure_reason"] = f"port_exit_{proc.returncode}: " + port_log_path.read_text(errors="ignore")[-400:]
+                return rec
+            if _check_http_ready(f"http://127.0.0.1:{port}/identity", timeout=2.0):
+                ready = True
+                break
+            time.sleep(0.5)
+        if not ready:
+            rec["failure_reason"] = "port_start_timeout"
+            return rec
+
+        ev0 = _read_eval_json(ep_dir / "eval.json")
+        if not instruction:
+            instruction = str(ev0.get("lang") or task.replace("-v3", "").replace("-", " "))
+            rec["lang"] = instruction
+        ep_max_steps = int(ev0.get("horizon_steps") or max_steps or sim_spec.max_steps)
+
+        from steward.ego.graspnet_planner import GraspNetClient
+        from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime, render_coord_grid
+
+        rt = GraspNetRuntime.from_port_identity(
+            Direct6DoFPort(f"http://127.0.0.1:{port}"),
+            _make_sam_client(sam3_url),
+            GraspNetClient(graspnet_url),
+            benchmark=sim_spec.id,
+            enable_dual_view=enable_dual_view,
+            som_min_px=384 if img_size < 384 else 0,
+            sam_min_px=512 if img_size < 512 else 0,
+            vlm_hold_fn=_vlm_verify_holding,
+        )
+
+        cap0 = rt.capture_raw()
+        cap0_w_rgb: Optional[np.ndarray] = None
+        if enable_dual_view and rt.wrist_camera:
+            try:
+                cap0_w_rgb = rt.capture_raw(rt.wrist_camera)["rgb"]
+            except Exception:
+                cap0_w_rgb = None
+        prompts = _propose_prompts_generic(
+            instruction, cap0["rgb"], wrist_rgb=cap0_w_rgb, hints=sim_spec.vlm_prompt_hints
+        )
+        rec["prompts"] = prompts
+        obs = rt.observe(prompts)
+
+        def _wri_ground_cb(w_rgb: np.ndarray, w_grid: np.ndarray) -> List[dict]:
+            return _vlm_ground_missing_objects(instruction, w_rgb, w_grid, [], view_label="wrist_closeup")
+
+        if rt.last_rgb is not None and _needs_tier2_grounding(instruction, list(rt.objects.values()), img_size):
+            try:
+                cg0 = render_coord_grid(rt.last_rgb, list(rt.objects.values()), min_side=384)
+                grounded = _vlm_ground_missing_objects(
+                    instruction, rt.last_rgb, cg0, [o.to_summary() for o in rt.objects.values()], view_label="primary_view"
+                )
+                if grounded:
+                    gr = rt.ground_vlm_targets(grounded, camera=rt.primary_camera)
+                    print(
+                        f"  [{sim_spec.id}] {tag} tier2_ground {len(grounded)} -> +{gr['n_added']} ~{gr['n_updated']} "
+                        f"total={gr['total_objs']} failed={len(gr['failed_points_1000'])}",
+                        flush=True,
+                    )
+                    obs = {
+                        "objects": [o.to_summary() for o in rt.objects.values()],
+                        "som_rgb": rt.last_som_rgb,
+                        "wrist_som_rgb": rt.last_wrist_som_rgb,
+                        "crop_grid_rgb": rt.last_crop_grid_rgb,
+                    }
+            except Exception as exc:
+                print(f"  [{sim_spec.id}] {tag} tier2 warn: {str(exc)[:140]}", flush=True)
+
+        if obs.get("som_rgb") is not None:
+            Image.fromarray(obs["som_rgb"]).save(ep_dir / "som_0.png")
+        if obs.get("wrist_som_rgb") is not None:
+            Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / "wrist_som_0.png")
+        if obs.get("crop_grid_rgb") is not None:
+            Image.fromarray(obs["crop_grid_rgb"]).save(ep_dir / "crops_0.png")
+        print(
+            f"  [{sim_spec.id}] {tag} init prompts={prompts} -> {len(obs['objects'])} objs "
+            f"{_view_counts_tag(obs['objects'], rt.wrist_camera)}",
+            flush=True,
+        )
+
+        semantic_note = sim_spec.semantic_frame.camera_prompt_note(
+            rt.T_base_cam_cv, camera_name=rt.primary_camera
+        )
+        history: List[dict] = []
+        for idx in range(max_calls):
+            ev = _read_eval_json(ep_dir / "eval.json")
+            if ev.get("success"):
+                rec["success"] = True
+                rec["success_step"] = ev.get("success_step")
+                break
+            if int(ev.get("steps", 0)) >= ep_max_steps:
+                rec["failure_reason"] = f"horizon_reached_{ep_max_steps}"
+                break
+
+            try:
+                action = _choose_skill_generic(
+                    instruction,
+                    rt.last_som_rgb,
+                    rt.last_crop_grid_rgb,
+                    rt.state_summary(),
+                    history,
+                    max_calls - idx,
+                    wrist_som_rgb=rt.last_wrist_som_rgb,
+                    sim_hints=sim_spec.vlm_prompt_hints,
+                    semantic_note=semantic_note,
+                )
+            except Exception as exc:
+                history.append({"skill": "llm_error", "error": str(exc)[:160]})
+                continue
+
+            skill, params = action["skill"], action["params"]
+            if skill == "done":
+                rec["failure_reason"] = f"agent_done: {params.get('reason', '')}"
+                break
+
+            if skill == "observe":
+                new_p = params.get("prompts") or []
+                merged_p = list(dict.fromkeys([*rt.last_prompts, *(str(x).strip() for x in new_p if str(x).strip())]))
+                obs = rt.observe(merged_p, active_recenter=True)
+                cur_objs = list(rt.objects.values())
+                cur_corpus = _obj_label_corpus(cur_objs)
+                req_tokens = [t for ph in new_p for t in _extract_core_tokens(str(ph))]
+                if (
+                    any((tok not in cur_corpus and (len(tok.rstrip("s")) < 3 or tok.rstrip("s") not in cur_corpus)) for tok in req_tokens)
+                    or len(cur_objs) == 0
+                ) and rt.last_rgb is not None:
+                    try:
+                        cg_obs = render_coord_grid(rt.last_rgb, cur_objs, min_side=384)
+                        g_obs = _vlm_ground_missing_objects(
+                            instruction, rt.last_rgb, cg_obs, [o.to_summary() for o in cur_objs], view_label="primary_view"
+                        )
+                        if g_obs:
+                            rt.ground_vlm_targets(g_obs, camera=rt.primary_camera)
+                            obs = {
+                                "objects": [o.to_summary() for o in rt.objects.values()],
+                                "som_rgb": rt.last_som_rgb,
+                                "wrist_som_rgb": rt.last_wrist_som_rgb,
+                                "crop_grid_rgb": rt.last_crop_grid_rgb,
+                            }
+                    except Exception:
+                        pass
+                if obs.get("som_rgb") is not None:
+                    Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
+                if obs.get("wrist_som_rgb") is not None:
+                    Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")
+                entry = {"skill": "observe", "params": {"prompts": new_p}, "objects_found": len(obs["objects"])}
+                history.append(entry)
+                rec["skill_trace"].append(entry)
+                print(
+                    f"  [{sim_spec.id}] {tag} #{idx} observe({new_p}) -> {len(obs['objects'])} objs "
+                    f"{_view_counts_tag(obs['objects'], rt.wrist_camera)}",
+                    flush=True,
+                )
+                continue
+
+            if skill == "inspect":
+                tid_arg = int(params["target_id"]) if params.get("target_id") is not None else None
+                try:
+                    ir = rt.inspect_wrist(
+                        target_id=tid_arg,
+                        point_1000=params.get("point_1000"),
+                        prompts=params.get("prompts") or rt.last_prompts,
+                        vlm_ground_fn=_wri_ground_cb,
+                    )
+                except Exception as exc:
+                    ir = {"ok": False, "skill": "inspect", "message": str(exc)[:180]}
+                if rt.last_som_rgb is not None:
+                    Image.fromarray(rt.last_som_rgb).save(ep_dir / f"som_{idx+1}.png")
+                entry = {"skill": "inspect", "params": params, "ok": bool(ir.get("ok")), "message": str(ir.get("message") or "")[:200]}
+                history.append(entry)
+                rec["skill_trace"].append(entry)
+                print(f"  [{sim_spec.id}] {tag} #{idx} inspect({params}) -> ok={entry['ok']} {entry['message'][:110]}", flush=True)
+                continue
+
+            try:
+                if skill == "pick":
+                    res = rt.pick(int(params["target_id"]))
+                elif skill == "place":
+                    res = rt.place(int(params["dest_id"]), mode=str(params.get("mode") or "on"))
+                elif skill == "reach":
+                    res = rt.reach(int(params["target_id"]))
+                elif skill == "press":
+                    res = rt.press(int(params["target_id"]), direction=str(params.get("direction") or "auto"))
+                elif skill == "push_to":
+                    res = rt.push_to(int(params["target_id"]), int(params["dest_id"]))
+                elif skill == "open":
+                    res = rt.open_articulated(int(params["target_id"]))
+                elif skill == "close":
+                    res = rt.close_articulated(int(params["target_id"]))
+                elif skill == "turn_on":
+                    res = rt.toggle_control(int(params["target_id"]), state="on")
+                elif skill == "turn_off":
+                    res = rt.toggle_control(int(params["target_id"]), state="off")
+                else:
+                    res = {"ok": False, "skill": skill, "message": f"unknown skill {skill}"}
+            except Exception as exc:
+                err_s = str(exc)[:200]
+                is_over = "409" in err_s or "conflict" in err_s.lower() or "episode" in err_s.lower()
+                if is_over:
+                    ev_now = _read_eval_json(ep_dir / "eval.json")
+                    if ev_now.get("success"):
+                        ok_msg = "succeeded (episode completed with success=True)"
+                        rec["skill_trace"].append({"skill": skill, "params": params, "ok": True, "message": ok_msg})
+                        history.append({"skill": skill, "params": params, "ok": True, "message": ok_msg})
+                        print(f"  [{sim_spec.id}] {tag} #{idx} {skill}({params}) -> ok=True {ok_msg}", flush=True)
+                        break
+                rec["skill_trace"].append({"skill": skill, "params": params, "ok": False, "message": err_s})
+                history.append({"skill": skill, "params": params, "ok": False, "message": err_s})
+                print(f"  [{sim_spec.id}] {tag} #{idx} {skill}({params}) -> EXC {err_s[:120]}", flush=True)
+                if is_over:
+                    break
+                continue
+
+            entry = {
+                "skill": skill,
+                "params": params,
+                "ok": bool(res.get("ok")),
+                "message": str(res.get("message") or "")[:220],
+            }
+            history.append(entry)
+            rec["skill_trace"].append(entry)
+            print(f"  [{sim_spec.id}] {tag} #{idx} {skill}({params}) -> ok={entry['ok']} {entry['message'][:110]}", flush=True)
+
+            ev_mid = _read_eval_json(ep_dir / "eval.json")
+            if ev_mid.get("success") or int(ev_mid.get("steps", 0)) >= ep_max_steps:
+                break
+
+            obs = rt.observe(rt.last_prompts)
+            if obs.get("som_rgb") is not None:
+                Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
+            if obs.get("wrist_som_rgb") is not None:
+                Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")
+
+        ev_final = _read_eval_json(ep_dir / "eval.json")
+        rec["success"] = bool(ev_final.get("success", False))
+        rec["success_step"] = ev_final.get("success_step")
+        rec["steps"] = int(ev_final.get("steps", 0))
+        rec["rot_ignored_deg"] = ev_final.get("rot_ignored_deg", 0.0)
+        return rec
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        port_log.close()
+        rec["wall_s"] = round(time.monotonic() - t0, 2)
+        if save_video:
+            vid = _encode_frames_video(ep_dir / "frames", ep_dir, fps=video_fps)
+            rec["video_path"] = str(vid) if vid is not None else None
+        (ep_dir / "result.json").write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def main(default_benchmark: Optional[str] = None) -> None:
+    ap = argparse.ArgumentParser(description="Unified spec-driven Route-A visual skill evaluator")
+    ap.add_argument("--benchmark", default=default_benchmark or "metaworld", help="Simulator ID in specs/simulators/*.json")
+    ap.add_argument("--suite", default=None)
+    ap.add_argument("--tasks", default=None)
+    ap.add_argument("--split", choices=("train", "validation", "test"), default=None)
+    ap.add_argument("--variant", type=int, default=0)
+    ap.add_argument("--img-size", type=int, default=None)
+    ap.add_argument("--max-steps", type=int, default=None)
+    ap.add_argument("--max-calls", type=int, default=10)
+    ap.add_argument("--renderer", default=None)
+    ap.add_argument("--npu-card", type=int, default=2)
+    ap.add_argument("--graspnet-url", default="http://127.0.0.1:18250")
+    ap.add_argument("--spawn-cgn", action="store_true")
+    ap.add_argument("--sam3-url", default=DEFAULT_SAM3_URL)
+    ap.add_argument("--no-dual-view", action="store_true")
+    ap.add_argument("--save-video", action="store_true")
+    ap.add_argument("--frame-dt", type=float, default=0.25)
+    ap.add_argument("--video-fps", type=float, default=8.0)
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+
+    _load_env_file(DEFAULT_GY_ENV)
+    sim_spec = get_simulator(args.benchmark)
+    side_ld = _side_ld_library_path()
+    out_root = Path(args.out)
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    img_size = int(args.img_size) if args.img_size is not None else int(sim_spec.default_resolution[0])
+    max_steps = int(args.max_steps) if args.max_steps is not None else int(sim_spec.max_steps)
+    renderer = str(args.renderer or (sim_spec.launch or {}).get("default_renderer") or "tex_lit")
+    task_texts = sim_spec.load_task_texts()
+
+    if args.split:
+        tasks = _load_split_tasks(sim_spec, args.split)
+    elif args.tasks:
+        tasks = [t.strip() for t in args.tasks.split(",") if t.strip()]
+    else:
+        raise SystemExit("Pass either --tasks or --split")
+
+    cgn_proc: Optional[subprocess.Popen] = None
+    graspnet_url = args.graspnet_url
+    if not _check_http_ready(f"{graspnet_url.rstrip('/')}/health", timeout=2.0):
+        if args.spawn_cgn:
+            cgn_proc, graspnet_url = _spawn_cgn_sidecar(args.npu_card, out_root, side_ld)
+        else:
+            print(f"[warn] CGN server not reachable at {graspnet_url}; pass --spawn-cgn to start one", flush=True)
+
+    results: List[dict] = []
+    try:
+        for task in tasks:
+            r = run_one_episode(
+                sim_spec=sim_spec,
+                task=task,
+                suite=args.suite,
+                variant=args.variant,
+                npu_card=args.npu_card,
+                graspnet_url=graspnet_url,
+                sam3_url=args.sam3_url,
+                img_size=img_size,
+                max_calls=args.max_calls,
+                max_steps=max_steps,
+                out_root=out_root,
+                side_ld=side_ld,
+                renderer=renderer,
+                enable_dual_view=not args.no_dual_view,
+                save_video=args.save_video,
+                frame_dt=args.frame_dt,
+                video_fps=args.video_fps,
+                task_texts=task_texts,
+            )
+            results.append(r)
+            n_ok = sum(1 for x in results if x["success"])
+            summary = {
+                "mode": "route_a",
+                "benchmark": sim_spec.id,
+                "img_size": img_size,
+                "renderer": renderer,
+                "total": len(results),
+                "success": n_ok,
+                "success_rate": round(n_ok / max(1, len(results)), 4),
+                "results": results,
+            }
+            (out_root / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+            print(
+                f"[{sim_spec.id}] {task}: success={r['success']} steps={r['steps']} wall={r['wall_s']}s | {r['failure_reason'][:90]}",
+                flush=True,
+            )
+        n_ok = sum(1 for x in results if x["success"])
+        print(f"DONE {sim_spec.id} route_a: {n_ok}/{len(results)} -> {out_root / 'summary.json'}", flush=True)
+    finally:
+        if cgn_proc is not None and cgn_proc.poll() is None:
+            cgn_proc.terminate()
+            try:
+                cgn_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                cgn_proc.kill()
+                cgn_proc.wait()
+
+
+if __name__ == "__main__":
+    main()
