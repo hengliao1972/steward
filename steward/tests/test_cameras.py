@@ -237,6 +237,19 @@ def test_of_one_instant_each_camera_fuses_the_regions_of_its_range_that_the_othe
     assert runtime._handoff(wide, [wide]) is None, "a lone frame fuses everything"
 
 
+def test_a_region_the_near_camera_cannot_resolve_stays_with_the_camera_that_measured_it():
+    """A 2 cm screw at 1 m is a few pixels in the wide camera: deferring it there would lose it."""
+    runtime = _offline()
+    head, wide = ({"camera": c, "header": _header()} for c in ("head_camera", "wide_camera"))
+    head_defers = runtime._handoff(head, [head, wide])
+    cam = np.asarray(runtime.estimator.camera_pose(_header()["odometry"], "head_camera")["p"])
+
+    screw = _box_corners(np.array([cam[0] + 1.0, cam[1], 0.75]), np.full(3, 0.016), 0.0)
+    cup = _box_corners(np.array([cam[0] + 1.0, cam[1], 0.75]), np.full(3, 0.11), 0.0)
+    assert not head_defers(screw), "the head camera keeps the tiny region it resolves"
+    assert head_defers(cup), "a cup at the same range is still the wide camera's"
+
+
 def test_a_deferred_region_keeps_its_track_but_adds_no_observation_or_track(kitchen_scene):
     sim = WorldSim(kitchen_scene, seed=1)
     sim.perception.mode = "rgbd"

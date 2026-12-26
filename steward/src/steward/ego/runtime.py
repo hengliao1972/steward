@@ -162,6 +162,10 @@ class RuntimeConfig:
     # from its primary camera to the farthest grasp point its arm reaches (``EgoRuntime._body_near_range``).
     near_range_m: float | None = 1.5
     handoff_margin: float = 0.05
+    # The camera in charge of a range only takes a region it can resolve: a 2 cm screw is a few
+    # pixels in the wide camera and vanishes there. A region whose expected extent in that camera
+    # is under this many pixels stays with the camera that measured it.
+    handoff_min_px: float = 16.0
     esim: EsimConfig = field(default_factory=EsimConfig)
     motion: MotionConfig = field(default_factory=MotionConfig)
     roles: RoleConfig = field(default_factory=RoleConfig)
@@ -1295,8 +1299,21 @@ class EgoRuntime:
             near_region = float(np.linalg.norm(corners.mean(axis=0) - cam_p)) < cfg.near_range_m
             if near_region == near:
                 return False
-            return any(all(in_view(pose, intrinsics, c, cfg.handoff_margin) for c in corners)
-                       for is_near, pose, intrinsics in views if is_near == near_region)
+            centre = corners.mean(axis=0)
+            span = float(np.linalg.norm(corners.max(axis=0) - corners.min(axis=0)))
+            for is_near, pose, intrinsics in views:
+                if is_near != near_region:
+                    continue
+                if not all(in_view(pose, intrinsics, c, cfg.handoff_margin) for c in corners):
+                    continue
+                # A region the camera in charge cannot resolve (a 2 cm screw is a few pixels in the
+                # wide camera) stays with the camera that measured it; handing it over would lose it.
+                dist = float(np.linalg.norm(centre - np.asarray(pose["p"], float)))
+                f = (float(intrinsics["height"]) / 2.0) / math.tan(math.radians(float(intrinsics["fovy"])) / 2.0)
+                if dist > 0.0 and span * f / dist < cfg.handoff_min_px:
+                    continue
+                return True
+            return False
         return defer
 
     def _perception_rows(self, rgbd: dict) -> int:
