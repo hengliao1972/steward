@@ -2299,7 +2299,7 @@ def test_toggle_control_vertical_face_arc_sweep_vs_horizontal_knob():
         res_on = rt.toggle_control(3, state="on")
         assert res_on["ok"] is True and res_on["mode"] == "vertical_arc_sweep", res_on
         on_zs = [c["tcp"][2][3] for c in state["cmds"] if "tcp" in c]
-        assert max(on_zs) > 0.23 and min(on_zs) < 0.20  # sweeps upward from bottom to top
+        assert min(on_zs) < 0.14 and max(on_zs) > min(on_zs) + 0.04  # pushes upward from below pivot without jamming
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()

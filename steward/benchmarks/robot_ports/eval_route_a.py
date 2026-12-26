@@ -216,7 +216,8 @@ def _choose_skill_generic(
     sys_p = (
         "You control a tabletop robot arm using ONLY high-level visual skills.\n"
         "Inspect ALL attached images: primary_som (full scene view), wrist_view_som (close-up eye-in-hand view "
-        "sharing the exact same [id] labels when present), and zoomed_object_crops."
+        "sharing the exact same [id] labels when present), and zoomed_object_crops. "
+        "SoM overlays draw compact [id] pills; look up each [id]'s full label in state.objects and zoomed_object_crops."
         f"{extra_block}\n"
         "Do NOT output coordinates, waypoints, or raw actions.\n"
         'Reply with STRICT JSON only: {"skill": "...", "params": {...}}\n'
@@ -235,7 +236,8 @@ def _choose_skill_generic(
         "- inspect: {\"target_id\": INT, \"prompts\": [...]} or {\"point_1000\": [u, v], \"prompts\": [...]}  "
         "(fly wrist camera close above a region to inspect details; max 2 per episode)\n"
         "- done: {\"reason\": \"...\"}\n"
-        "Choose the skill matching the task verb directly. Never invent target IDs not listed in state.objects."
+        "Choose the skill matching the task verb directly. Never invent target IDs not listed in state.objects. "
+        "If a previous skill call had no visible effect, inspect or target a different candidate object instead of repeating the same target_id."
     )
     user_text = json.dumps(
         {
@@ -630,7 +632,18 @@ def run_one_episode(
             if ev_mid.get("success") or int(ev_mid.get("steps", 0)) >= ep_max_steps:
                 break
 
-            obs = rt.observe(rt.last_prompts)
+            obs_prompts = list(rt.last_prompts)
+            if rt.held_id is not None and rt.held_label:
+                held_toks = set(_extract_core_tokens(str(rt.held_label)))
+                if held_toks:
+                    filtered = [
+                        p
+                        for p in obs_prompts
+                        if not (set(_extract_core_tokens(str(p))) and set(_extract_core_tokens(str(p))).issubset(held_toks))
+                    ]
+                    if filtered:
+                        obs_prompts = filtered
+            obs = rt.observe(obs_prompts)
             if obs.get("som_rgb") is not None:
                 Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
             if obs.get("wrist_som_rgb") is not None:

@@ -13,7 +13,7 @@
   "default_resolution": [480, 480],
   "task_text_file": "metaworld_tasks.json",
   "vlm_prompt_hints": [
-    "Small floating colored spheres (red/green/blue) mark 3D target goal coordinates; segment them (e.g. 'red sphere', 'blue sphere', 'green sphere') and use 'reach', 'push_to', or 'place' with mode='at' when moving an object or hand to a goal sphere."
+    "Small colored spheres (red/green/blue)—whether floating in mid-air or sitting inside a hole, bin, or container—mark exact 3D goal coordinates; segment them (e.g. 'red sphere', 'blue sphere', 'green sphere') and ALWAYS target the colored goal sphere with 'reach', 'push_to', or 'place' (mode='at') whenever one is visible in either view."
   ],
   "launch": {
     "python_env_var": "STEWARD_MW_PYTHON",

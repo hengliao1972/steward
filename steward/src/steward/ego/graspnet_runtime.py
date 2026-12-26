@@ -639,17 +639,26 @@ def render_som_image(
         )
     draw = ImageDraw.Draw(img)
     h, w = img.height, img.width
+    placed_rects: List[Tuple[int, int, int, int]] = []
+
+    def _overlaps(r: Tuple[int, int, int, int]) -> bool:
+        rx0, ry0, rx1, ry1 = r
+        for px0, py0, px1, py1 in placed_rects:
+            if rx0 < px1 and rx1 > px0 and ry0 < py1 and ry1 > py0:
+                return True
+        return False
+
     for o in objs:
         if use_wrist:
             if o.wrist_box_xyxy is None:
                 continue
             x0, y0, x1, y1 = o.wrist_box_xyxy
-            tag = f"[{o.id}] {o.label}"
+            tag = f"[{o.id}]"
         else:
             if not o.has_primary_box:
                 continue
             x0, y0, x1, y1 = o.box_xyxy
-            tag = f"[{o.id}] {o.label}*" if o.primary_projected else f"[{o.id}] {o.label}"
+            tag = f"[{o.id}]*" if o.primary_projected else f"[{o.id}]"
         if scale != 1.0:
             x0 = int(round(x0 * scale))
             y0 = int(round(y0 * scale))
@@ -657,11 +666,28 @@ def render_som_image(
             y1 = int(round(y1 * scale))
         col = _SOM_PALETTE[o.id % len(_SOM_PALETTE)]
         draw.rectangle([x0, y0, x1, y1], outline=col, width=2)
-        tx = max(2, min(x0, w - 90))
-        ty = max(2, y0 - 14) if y0 >= 16 else min(h - 16, y1 + 2)
-        tw = min(w - tx - 1, max(28, 7 * len(tag) + 6))
-        draw.rectangle([tx, ty, tx + tw, ty + 14], fill=col)
-        draw.text((tx + 3, ty + 1), tag[: max(4, (tw - 4) // 6)], fill=(15, 15, 15))
+        tw = max(20, 7 * len(tag) + 6)
+        th = 14
+        candidates = [
+            (x0, y0 - th),
+            (x0, y1 + 2),
+            (x1 - tw, y0 - th),
+            (x1 - tw, y1 + 2),
+        ]
+        best_rect = None
+        for cx, cy in candidates:
+            rx0 = max(2, min(cx, w - tw - 1))
+            ry0 = max(2, min(cy, h - th - 1))
+            cand = (rx0, ry0, rx0 + tw, ry0 + th)
+            if best_rect is None:
+                best_rect = cand
+            if not _overlaps(cand):
+                best_rect = cand
+                break
+        rx0, ry0, rx1, ry1 = best_rect
+        placed_rects.append(best_rect)
+        draw.rectangle([rx0, ry0, rx1, ry1], fill=col)
+        draw.text((rx0 + 3, ry0 + 1), tag, fill=(15, 15, 15))
     return np.asarray(img, dtype=np.uint8)
 
 
@@ -3588,16 +3614,22 @@ class GraspNetRuntime:
                     dtype=np.float64,
                 )
             else:
+                finger_len = abs(float(self.embodiment.finger_z_min_m))
+                lever_xy_up = obj.center[:2] + front_off * n_out_xy
+                z_lo_up = max(0.025, float(self.ws_z_range[0]) + 0.04)
+                z_start = float(np.clip(obj.bottom_z + 0.015 - finger_len, z_lo_up, obj.bottom_z - 0.015))
+                z_mid = float(np.clip(z_start + 0.030, z_lo_up, z_hi))
+                z_end = float(np.clip(obj.top_z - 0.040, z_mid + 0.04, z_hi))
                 p_start = np.array(
-                    [lever_xy[0] - 0.055 * t_right_xy[0], lever_xy[1] - 0.055 * t_right_xy[1], float(np.clip(obj.bottom_z - 0.015, z_lo, z_hi))],
+                    [lever_xy_up[0] - 0.055 * t_right_xy[0], lever_xy_up[1] - 0.055 * t_right_xy[1], z_start],
                     dtype=np.float64,
                 )
                 p_mid = np.array(
-                    [lever_xy[0] + 0.065 * t_right_xy[0], lever_xy[1] + 0.065 * t_right_xy[1], float(np.clip(obj.bottom_z + 0.015, z_lo, z_hi))],
+                    [lever_xy_up[0] + 0.060 * t_right_xy[0], lever_xy_up[1] + 0.060 * t_right_xy[1], z_mid],
                     dtype=np.float64,
                 )
                 p_end = np.array(
-                    [lever_xy[0] + 0.095 * t_right_xy[0], lever_xy[1] + 0.095 * t_right_xy[1], float(np.clip(obj.top_z + 0.025, z_lo, z_hi))],
+                    [lever_xy_up[0] + 0.105 * t_right_xy[0], lever_xy_up[1] + 0.105 * t_right_xy[1], z_end],
                     dtype=np.float64,
                 )
             p_pre = p_start + np.array([0.085 * n_out_xy[0], 0.085 * n_out_xy[1], 0.0], dtype=np.float64)
