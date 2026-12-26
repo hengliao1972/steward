@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from json import JSONDecodeError
+import os
 import re
 from uuid import uuid4
 
@@ -26,8 +27,12 @@ class EgoIdentity:
     def create(cls, robot_id: str, embodiment: str, *, skills: tuple[str, ...] = (),
                arms: tuple[str, ...] = (), head_recording: bool = False, prediction: bool = False,
                fixed_base: bool = False, fixed_heading: bool = False) -> "EgoIdentity":
-        """Assign a fresh identity to an Ego API as it starts."""
-        return cls(robot_id, embodiment, uuid4().hex, skills, arms, head_recording, prediction, fixed_base,
+        """Assign a fresh identity to an Ego API as it starts.
+
+        STEWARD_EGO_INSTANCE pins the instance id so an operator can restart the Ego process under
+        the same console session: the host refuses tasks when the Ego API identity changes."""
+        instance = os.environ.get("STEWARD_EGO_INSTANCE", "").strip() or uuid4().hex
+        return cls(robot_id, embodiment, instance, skills, arms, head_recording, prediction, fixed_base,
                    fixed_heading)
 
     @property
