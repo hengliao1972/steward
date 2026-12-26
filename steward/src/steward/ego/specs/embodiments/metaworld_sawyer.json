@@ -1,0 +1,69 @@
+{
+  "id": "metaworld_sawyer",
+  "aliases": ["metaworld-sawyer", "sawyer", "metaworld"],
+  "description": "Meta-World Rethink Sawyer arm (3-DOF XYZ mocap translation + 1-DOF parallel-jaw gripper, fixed hand orientation)",
+  "arm_dof": 3,
+  "orientation_controllable": false,
+  "mobile_base": false,
+  "bimanual": false,
+  "reference_frame": "base",
+  "primary_camera": "corner",
+  "wrist_camera": "gripperPOV",
+  "extra_cameras": [],
+  "wrist_cam_crop_bottom_frac": 0.0,
+  "max_reach_xy_m": 0.98,
+  "workspace_xy_bounds": [
+    [-0.50, 0.50],
+    [0.35, 0.95]
+  ],
+  "workspace_z_bounds": [0.02, 0.45],
+  "z_ceiling_m": 0.45,
+  "base_exclusion_radius_m": 0.25,
+  "base_exclusion_z_min_m": -0.50,
+  "shoulder_z_m": 0.30,
+  "tcp_exclusion_radius_m": 0.11,
+  "forearm_capsule_radius_m": 0.09,
+  "R_hand_to_tool": [
+    [0.0, 0.0, 1.0],
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0]
+  ],
+  "gripper": {
+    "gripper_type": "parallel_jaw",
+    "max_width_m": 0.072,
+    "min_width_m": 0.0,
+    "finger_thickness_m": 0.020,
+    "finger_y_half_m": 0.012,
+    "finger_z_min_m": -0.045,
+    "finger_z_max_m": 0.010,
+    "finger_open_clearance_m": 0.008,
+    "finger_qpos_mode": "closing_sum",
+    "min_hold_gap_m": 0.006,
+    "width_grasp_check_reliable": false,
+    "static_boxes": [
+      {
+        "name": "palm",
+        "mins": [-0.068, -0.032, -0.110],
+        "maxs": [0.068, 0.032, -0.030]
+      },
+      {
+        "name": "wrist",
+        "mins": [-0.045, -0.045, -0.190],
+        "maxs": [0.045, 0.045, -0.110]
+      }
+    ]
+  },
+  "source_metadata": {
+    "measured_from": "metaworld 3.1.2 / mujoco 3.3.0 (bin-picking-v3 & drawer-open-v3)",
+    "pad_dist_open_m": 0.0943,
+    "pad_dist_closed_m": 0.0236,
+    "inner_gap_m": 0.0707,
+    "r_close_range": [0.0, 0.04],
+    "l_close_range": [-0.03, 0.0],
+    "dt_s": 0.0125,
+    "action_scale": 0.01,
+    "max_path_length": 500,
+    "hand_R_in_base_note": "local +X points base -Z (down), local +Y points base +Y (opening), local +Z points base +X",
+    "R_HAND_TO_TOOL": [[0, 0, 1], [1, 0, 0], [0, 1, 0]]
+  }
+}

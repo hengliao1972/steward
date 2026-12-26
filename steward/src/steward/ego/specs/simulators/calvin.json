@@ -1,0 +1,32 @@
+{
+  "id": "calvin",
+  "aliases": ["calvin", "calvin_d"],
+  "description": "CALVIN environment D tabletop benchmark (PyBullet, single static narrow-FOV camera)",
+  "default_embodiment": "franka_panda",
+  "port_script": "calvin_port.py",
+  "action_interface": "tcp_6dof_abs",
+  "ik_mode": "none",
+  "control_dt_s": 0.0333,
+  "control_freq_hz": 30,
+  "max_steps": 360,
+  "default_resolution": [200, 200],
+  "cameras": {
+    "primary": "static",
+    "wrist": null,
+    "available": ["static"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "robot0_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Single static front-facing camera with narrow 10 deg FOV; verify workspace axes before projecting spatial directions."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "single_static_camera_narrow_fov_10deg",
+    "pybullet_physics_custom_renderer"
+  ]
+}

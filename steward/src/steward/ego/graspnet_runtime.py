@@ -755,9 +755,17 @@ class Direct6DoFPort:
         return np.asarray(json.loads(self._get("/tcp").decode("utf-8"))["tcp"], dtype=np.float64).reshape(4, 4)
 
     @staticmethod
-    def finger_gap(prop: dict) -> float:
+    def finger_gap(
+        prop: dict,
+        *,
+        mode: str = "opening_sum",
+        max_width_m: float = 0.080,
+    ) -> float:
         fq = (prop.get("gripper") or {}).get("fingerQpos") or []
-        return float(sum(abs(float(q)) for q in fq))
+        raw = sum(abs(float(q)) for q in fq)
+        if str(mode).strip().lower() == "closing_sum":
+            return max(0.0, float(max_width_m) - raw)
+        return float(raw)
 
     def set_gripper(
         self,
@@ -793,6 +801,7 @@ class Direct6DoFPort:
         step_m: float = 0.085,
         max_steps_per_wp: int = 18,
         contact_stop_z: Optional[float] = None,
+        orientation_controllable: bool = True,
     ) -> Tuple[bool, bool]:
         """Continuous fly-through Cartesian + SLERP motion via ``{"tcp": 4x4}``; returns ``(reached, contact_stopped)``."""
         T_cur = self.tcp_pose()
@@ -800,15 +809,18 @@ class Direct6DoFPort:
         p0, R0 = T_cur[:3, 3].copy(), T_cur[:3, :3].copy()
         p1, R1 = T_tgt[:3, 3].copy(), T_tgt[:3, :3].copy()
         dist = float(np.linalg.norm(p1 - p0))
-        ang_rad = math.radians(rot_diff_deg(R0, R1))
-        n_wp = max(1, int(math.ceil(max(dist / max(step_m, 0.01), ang_rad / 0.40))))
+        if orientation_controllable:
+            ang_rad = math.radians(rot_diff_deg(R0, R1))
+            n_wp = max(1, int(math.ceil(max(dist / max(step_m, 0.01), ang_rad / 0.40))))
+        else:
+            n_wp = max(1, int(math.ceil(dist / max(step_m, 0.01))))
         descending = contact_stop_z is not None and p1[2] < p0[2] - 0.005
 
         waypoints: List[np.ndarray] = []
         for k in range(1, n_wp + 1):
             frac = k / n_wp
             T_wp = np.eye(4, dtype=np.float64)
-            T_wp[:3, :3] = slerp_rot(R0, R1, frac)
+            T_wp[:3, :3] = slerp_rot(R0, R1, frac) if orientation_controllable else R0
             T_wp[:3, 3] = p0 + frac * (p1 - p0)
             waypoints.append(T_wp)
 
@@ -825,14 +837,18 @@ class Direct6DoFPort:
             self.step(0.05)
             T_now = self.tcp_pose()
             dp_final = float(np.linalg.norm(T_now[:3, 3] - p1))
-            da_final = math.radians(rot_diff_deg(T_now[:3, :3], R1))
+            da_final = math.radians(rot_diff_deg(T_now[:3, :3], R1)) if orientation_controllable else 0.0
             if dp_final <= tol_pos and da_final <= tol_rot_rad:
                 reached = True
                 break
 
             if wp_idx < n_wp - 1:
                 dp_wp = float(np.linalg.norm(T_now[:3, 3] - waypoints[wp_idx][:3, 3]))
-                da_wp = math.radians(rot_diff_deg(T_now[:3, :3], waypoints[wp_idx][:3, :3]))
+                da_wp = (
+                    math.radians(rot_diff_deg(T_now[:3, :3], waypoints[wp_idx][:3, :3]))
+                    if orientation_controllable
+                    else 0.0
+                )
                 if (dp_wp <= max(tol_pos * 2.5, 0.025) and da_wp <= max(tol_rot_rad * 2.0, 0.22)) or ((tick + 1) % adv_every == 0):
                     wp_idx += 1
                     self.command({"tcp": np.round(waypoints[wp_idx], 5).tolist()})
@@ -842,7 +858,7 @@ class Direct6DoFPort:
 
             if wp_idx == n_wp - 1:
                 d_pos = float(np.linalg.norm(T_now[:3, 3] - prev_T[:3, 3]))
-                d_deg = rot_diff_deg(T_now[:3, :3], prev_T[:3, :3])
+                d_deg = rot_diff_deg(T_now[:3, :3], prev_T[:3, :3]) if orientation_controllable else 0.0
                 if d_pos < 0.0008 and d_deg < 0.4:
                     stall += 1
                     if descending and tick >= 2 and stall >= 3 and T_now[2, 3] <= float(contact_stop_z) + 0.055:
@@ -867,6 +883,7 @@ class Direct6DoFPort:
         tol_rot_rad: float = 0.16,
         max_steps: int = 65,
         step_m: float = 0.11,
+        orientation_controllable: bool = True,
     ) -> bool:
         """Fly continuously through multiple 6-DoF waypoints without stopping at intermediate corners."""
         if not poses:
@@ -874,7 +891,12 @@ class Direct6DoFPort:
         wp_list = [np.asarray(p, dtype=np.float64).reshape(4, 4) for p in poses]
         if len(wp_list) == 1:
             r_ok, _ = self.move_tcp_6dof(
-                wp_list[0], tol_pos=tol_pos, tol_rot_rad=tol_rot_rad, step_m=step_m, max_steps_per_wp=max_steps
+                wp_list[0],
+                tol_pos=tol_pos,
+                tol_rot_rad=tol_rot_rad,
+                step_m=step_m,
+                max_steps_per_wp=max_steps,
+                orientation_controllable=orientation_controllable,
             )
             return r_ok
 
@@ -889,13 +911,13 @@ class Direct6DoFPort:
         cur_p = prev_T
         for wp in wp_list:
             dp = float(np.linalg.norm(wp[:3, 3] - cur_p[:3, 3]))
-            dr = rot_diff_deg(cur_p[:3, :3], wp[:3, :3])
+            dr = rot_diff_deg(cur_p[:3, :3], wp[:3, :3]) if orientation_controllable else 0.0
             if dp > pos_lim or dr > rot_lim_deg:
                 n_sub = max(2, int(math.ceil(max(dp / pos_step, dr / rot_lim_deg))))
                 for k in range(1, n_sub + 1):
                     frac = k / float(n_sub)
                     T_sub = np.eye(4, dtype=np.float64)
-                    T_sub[:3, :3] = slerp_rot(cur_p[:3, :3], wp[:3, :3], frac)
+                    T_sub[:3, :3] = slerp_rot(cur_p[:3, :3], wp[:3, :3], frac) if orientation_controllable else cur_p[:3, :3]
                     T_sub[:3, 3] = cur_p[:3, 3] + frac * (wp[:3, 3] - cur_p[:3, 3])
                     expanded.append(T_sub)
             else:
@@ -913,7 +935,7 @@ class Direct6DoFPort:
             T_now = self.tcp_pose()
             if idx == len(wp_list) - 1:
                 dp_f = float(np.linalg.norm(T_now[:3, 3] - p_final))
-                da_f = math.radians(rot_diff_deg(T_now[:3, :3], R_final))
+                da_f = math.radians(rot_diff_deg(T_now[:3, :3], R_final)) if orientation_controllable else 0.0
                 if dp_f <= tol_pos and da_f <= tol_rot_rad:
                     return True
             else:
@@ -926,7 +948,7 @@ class Direct6DoFPort:
                     continue
 
             d_pos = float(np.linalg.norm(T_now[:3, 3] - prev_T[:3, 3]))
-            d_deg = rot_diff_deg(T_now[:3, :3], prev_T[:3, :3])
+            d_deg = rot_diff_deg(T_now[:3, :3], prev_T[:3, :3]) if orientation_controllable else 0.0
             if d_pos < 0.0008 and d_deg < 0.4:
                 stall += 1
                 if stall >= 4:
@@ -998,10 +1020,12 @@ class GraspNetRuntime:
         wrist_camera: str = "robot0_eye_in_hand",
         sam_threshold: float = 0.35,
         ws_x_range: Tuple[float, float] = (0.06, 0.95),
+        ws_y_range: Optional[Tuple[float, float]] = None,
         ws_max_radius_m: float = 0.98,
         ws_z_range: Tuple[float, float] = (-0.15, 0.62),
         enable_dual_view: bool = True,
         embodiment: Optional[EmbodimentSpec] = None,
+        sim_spec: Optional[Any] = None,
         som_min_px: int = 0,
         sam_min_px: int = 0,
         max_wrist_inspects: int = 2,
@@ -1018,12 +1042,23 @@ class GraspNetRuntime:
         self.max_wrist_inspects = int(max_wrist_inspects)
         self.vlm_hold_fn = vlm_hold_fn
         self.embodiment = embodiment or DEFAULT_EMBODIMENT
+        self.sim_spec = sim_spec
         if embodiment is not None:
             self.ws_x_range = (float(embodiment.ws_x_range[0]), float(embodiment.ws_x_range[1]))
+            self.ws_y_range = (
+                (float(ws_y_range[0]), float(ws_y_range[1]))
+                if ws_y_range is not None
+                else (float(embodiment.ws_y_range[0]), float(embodiment.ws_y_range[1]))
+            )
             self.ws_max_radius_m = float(embodiment.ws_max_radius_m)
             self.ws_z_range = (float(embodiment.ws_z_range[0]), float(embodiment.ws_z_range[1]))
         else:
             self.ws_x_range = (float(ws_x_range[0]), float(ws_x_range[1]))
+            self.ws_y_range = (
+                (float(ws_y_range[0]), float(ws_y_range[1]))
+                if ws_y_range is not None
+                else (float(self.embodiment.ws_y_range[0]), float(self.embodiment.ws_y_range[1]))
+            )
             self.ws_max_radius_m = float(ws_max_radius_m)
             self.ws_z_range = (float(ws_z_range[0]), float(ws_z_range[1]))
         self.enable_dual_view = bool(enable_dual_view)
@@ -1137,12 +1172,49 @@ class GraspNetRuntime:
             self.T_base_wrist_cv = T_bc
         return {"rgb": rgbd["rgb"], "depth": rgbd["depth"], "fovy": fovy, "T_base_cam_cv": T_bc, "header": rgbd["header"]}
 
+    @classmethod
+    def from_port_identity(
+        cls,
+        port: Direct6DoFPort,
+        sam_client: Any,
+        graspnet_client: GraspNetClient,
+        *,
+        benchmark: Optional[str] = None,
+        **kwargs: Any,
+    ) -> "GraspNetRuntime":
+        """Instantiate ``GraspNetRuntime`` with specs resolved from ``port.identity()``."""
+        from steward.ego.specs import resolve_from_identity
+
+        bundle = resolve_from_identity(port.identity(), benchmark_hint=benchmark)
+        dt_s = bundle.simulator.control_dt_s if bundle.simulator is not None else 0.05
+        emb = kwargs.pop("embodiment", None) or bundle.embodiment.to_planner_spec(control_dt_s=dt_s)
+        sim_spec = kwargs.pop("sim_spec", bundle.simulator)
+        pri_cam = kwargs.pop("primary_camera", None) or (
+            bundle.simulator.primary_camera if bundle.simulator is not None else bundle.embodiment.primary_camera
+        )
+        wri_cam = kwargs.pop(
+            "wrist_camera",
+            bundle.simulator.wrist_camera if bundle.simulator is not None else bundle.embodiment.wrist_camera,
+        )
+        return cls(
+            port,
+            sam_client,
+            graspnet_client,
+            primary_camera=pri_cam,
+            wrist_camera=wri_cam,
+            embodiment=emb,
+            sim_spec=sim_spec,
+            **kwargs,
+        )
+
     def _in_workspace(self, pt: np.ndarray) -> bool:
         cx_b, cy_b, cz_b = float(pt[0]), float(pt[1]), float(pt[2])
         rad_xy = math.hypot(cx_b, cy_b)
         return not (
             cx_b < self.ws_x_range[0]
             or cx_b > self.ws_x_range[1]
+            or cy_b < self.ws_y_range[0]
+            or cy_b > self.ws_y_range[1]
             or rad_xy > self.ws_max_radius_m
             or cz_b < self.ws_z_range[0]
             or cz_b > self.ws_z_range[1]
@@ -1157,6 +1229,8 @@ class GraspNetRuntime:
         keep = (
             (arr[:, 0] >= self.ws_x_range[0])
             & (arr[:, 0] <= self.ws_x_range[1])
+            & (arr[:, 1] >= self.ws_y_range[0])
+            & (arr[:, 1] <= self.ws_y_range[1])
             & (rad_xy <= self.ws_max_radius_m)
             & (arr[:, 2] >= self.ws_z_range[0])
             & (arr[:, 2] <= self.ws_z_range[1])
@@ -2328,21 +2402,30 @@ class GraspNetRuntime:
 
     def is_holding(self) -> bool:
         prop = self.port.proprioception()
-        gap = self.port.finger_gap(prop)
+        gap = self.port.finger_gap(
+            prop,
+            mode=self.embodiment.finger_qpos_mode,
+            max_width_m=self.embodiment.max_width_m,
+        )
         st = (prop.get("gripper") or {}).get("state")
         return bool(st == "closed" and gap > float(self.embodiment.min_hold_gap_m))
 
     def verify_holding(self, *, label: str = "", use_vlm: bool = True) -> Tuple[bool, str]:
         """3-tier grasp verification: fast gap -> wrist depth -> EIH+VLM for ambiguous thin rims."""
         prop = self.port.proprioception()
-        gap = self.port.finger_gap(prop)
+        gap = self.port.finger_gap(
+            prop,
+            mode=self.embodiment.finger_qpos_mode,
+            max_width_m=self.embodiment.max_width_m,
+        )
         st = (prop.get("gripper") or {}).get("state")
         if st != "closed":
             return False, "open"
-        if gap >= 0.015:
+        width_reliable = bool(self.embodiment.width_grasp_check_reliable)
+        if width_reliable and gap >= 0.015:
             return True, "gap_wide"
         wrist_depth = self._has_wrist_held_points()
-        if gap <= 0.002 and wrist_depth is not True:
+        if width_reliable and gap <= 0.002 and wrist_depth is not True:
             return False, "gap_flush"
         if (
             use_vlm
@@ -2361,7 +2444,7 @@ class GraspNetRuntime:
                     return verdict, "eih_vlm"
             except Exception:
                 pass
-        if wrist_depth is True and gap > 0.004:
+        if wrist_depth is True and (not width_reliable or gap > 0.004):
             return True, "gap_wrist_depth"
         if wrist_depth is False:
             return False, "wrist_empty"

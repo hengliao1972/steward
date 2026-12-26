@@ -1,0 +1,33 @@
+{
+  "id": "robotwin",
+  "aliases": ["robotwin", "robotwin2", "robotwin-2.0"],
+  "description": "RoboTwin 2.0 bimanual tabletop benchmark (robot egocentric head-camera frame anchored to left/right arms)",
+  "default_embodiment": "robotwin_aloha_agilex",
+  "port_script": "robotwin_port.py",
+  "action_interface": "joint_qpos_14dof",
+  "ik_mode": "none",
+  "control_dt_s": 0.01,
+  "control_freq_hz": 100,
+  "max_steps": 400,
+  "default_resolution": [320, 240],
+  "cameras": {
+    "primary": "head_camera",
+    "wrist": "left_camera",
+    "available": ["head_camera", "left_camera", "right_camera"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "robot_egocentric_head",
+    "reference_frame": "robot0_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, -1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words ('front/back/left/right') are robot-egocentric (head-camera perspective anchored to left/right arms): task-front = +X, task-back = -X, task-left = +Y (left arm side), task-right = -Y (right arm side), up = +Z."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "bimanual_14dof_direct_qpos_no_tcp_command",
+    "sapien_vulkan_renderer",
+    "idle_clock_wait_frozen_zero_step_cost"
+  ]
+}

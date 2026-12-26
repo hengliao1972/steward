@@ -1,0 +1,37 @@
+{
+  "id": "libero_pro",
+  "aliases": ["libero_pro", "libero-pro"],
+  "description": "LIBERO-PRO perturbed suites (lan/object/swap/task perturbations over spatial/object/goal/10)",
+  "default_embodiment": "franka_panda",
+  "port_script": "libero_pro_port.py",
+  "action_interface": "tcp_6dof_osc",
+  "ik_mode": "mujoco_6dof",
+  "control_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 600,
+  "default_resolution": [128, 128],
+  "split_counts": {
+    "test": 150
+  },
+  "cameras": {
+    "primary": "agentview",
+    "wrist": "robot0_eye_in_hand",
+    "available": ["agentview", "robot0_eye_in_hand"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "robot0_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words ('front/back/left/right') are defined in the fixed tabletop/base frame (canonical front viewer facing the robot base), NEVER changing when the camera viewpoint moves: task-front = +X (away from robot base), task-back = -X (toward robot base), task-right = +Y (robot's left), task-left = -Y (robot's right), up = +Z."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "prefer_env_language_instruction_over_task_language",
+    "separate_LIBERO_PRO_pythonpath_and_config_path",
+    "multi_arena_dynamic_camera_to_base_unset_STEWARD_PROFILE_PATH",
+    "tex_lit_npu_sidecar_with_osmesa_physics_env"
+  ]
+}

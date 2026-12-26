@@ -1,0 +1,59 @@
+{
+  "id": "robocasa_panda_omron",
+  "aliases": ["robocasa-panda-omron", "panda-omron", "panda_omron"],
+  "description": "RoboCasa PandaOmron mobile manipulator (Omron mobile base + 7-DoF Franka Panda arm + Panda Hand)",
+  "arm_dof": 7,
+  "orientation_controllable": true,
+  "mobile_base": true,
+  "bimanual": false,
+  "reference_frame": "mobilebase0_base",
+  "primary_camera": "robot0_agentview_left",
+  "wrist_camera": "robot0_eye_in_hand",
+  "extra_cameras": ["robot0_agentview_right"],
+  "wrist_cam_crop_bottom_frac": 0.12,
+  "max_reach_xy_m": 0.98,
+  "workspace_xy_bounds": [
+    [0.10, 0.90],
+    [-0.55, 0.55]
+  ],
+  "workspace_z_bounds": [-0.15, 0.70],
+  "z_ceiling_m": 0.65,
+  "base_exclusion_radius_m": 0.24,
+  "base_exclusion_z_min_m": 0.04,
+  "shoulder_z_m": 0.36,
+  "tcp_exclusion_radius_m": 0.14,
+  "forearm_capsule_radius_m": 0.11,
+  "R_hand_to_tool": [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0]
+  ],
+  "gripper": {
+    "gripper_type": "parallel_jaw",
+    "max_width_m": 0.080,
+    "min_width_m": 0.0,
+    "finger_thickness_m": 0.026,
+    "finger_y_half_m": 0.012,
+    "finger_z_min_m": -0.045,
+    "finger_z_max_m": 0.010,
+    "finger_open_clearance_m": 0.010,
+    "finger_qpos_mode": "opening_sum",
+    "min_hold_gap_m": 0.008,
+    "width_grasp_check_reliable": true,
+    "static_boxes": [
+      {
+        "name": "palm",
+        "mins": [-0.104, -0.034, -0.125],
+        "maxs": [0.106, 0.034, -0.031]
+      },
+      {
+        "name": "wrist",
+        "mins": [-0.050, -0.050, -0.215],
+        "maxs": [0.050, 0.050, -0.125]
+      }
+    ]
+  },
+  "source_metadata": {
+    "source": "robocasa / robosuite 1.5.2 PandaOmron compositional robot"
+  }
+}

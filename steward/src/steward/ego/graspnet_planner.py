@@ -52,6 +52,12 @@ class EmbodimentSpec:
     shoulder_z_m: float = 0.36
     tcp_exclusion_radius_m: float = 0.14
     forearm_capsule_radius_m: float = 0.11
+    ws_y_range: Tuple[float, float] = (-0.98, 0.98)
+    orientation_controllable: bool = True
+    width_grasp_check_reliable: bool = True
+    finger_qpos_mode: str = "opening_sum"
+    control_dt_s: float = 0.05
+    R_hand_to_tool: Optional[Tuple[Tuple[float, float, float], ...]] = None
 
 
 DEFAULT_EMBODIMENT = EmbodimentSpec()

@@ -1,0 +1,33 @@
+{
+  "id": "robocasa",
+  "aliases": ["robocasa", "robocasa_kitchen"],
+  "description": "RoboCasa mobile kitchen manipulation (robot faces active fixture/countertop)",
+  "default_embodiment": "robocasa_panda_omron",
+  "port_script": null,
+  "action_interface": "mobile_base_plus_tcp_6dof",
+  "ik_mode": "mujoco_6dof",
+  "control_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 600,
+  "default_resolution": [256, 256],
+  "cameras": {
+    "primary": "robot0_agentview_left",
+    "wrist": "robot0_eye_in_hand",
+    "available": ["robot0_agentview_left", "robot0_agentview_right", "robot0_eye_in_hand"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "robot_egocentric_fixture",
+    "reference_frame": "robot0_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, -1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words ('front/back/left/right') are defined in the robot/fixture-facing egocentric frame: task-front = +X (into countertop), task-back = -X (toward robot), task-left = +Y (robot's left), task-right = -Y (robot's right), up = +Z."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "mobile_base_navigation_required",
+    "egocentric_left_right_opposite_libero",
+    "dual_shoulder_agentview_cameras"
+  ]
+}

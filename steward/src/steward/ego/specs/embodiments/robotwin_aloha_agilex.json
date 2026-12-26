@@ -1,0 +1,60 @@
+{
+  "id": "robotwin_aloha_agilex",
+  "aliases": ["robotwin-aloha-agilex", "aloha-agilex", "aloha_agilex"],
+  "description": "RoboTwin 2.0 fixed-root bimanual ALOHA AgileX (dual 6-DoF arms + parallel-jaw grippers)",
+  "arm_dof": 6,
+  "orientation_controllable": true,
+  "mobile_base": false,
+  "bimanual": true,
+  "arms": ["left", "right"],
+  "reference_frame": "base_link",
+  "primary_camera": "head_camera",
+  "wrist_camera": "left_camera",
+  "extra_cameras": ["right_camera"],
+  "wrist_cam_crop_bottom_frac": 0.0,
+  "max_reach_xy_m": 0.85,
+  "workspace_xy_bounds": [
+    [0.05, 0.75],
+    [-0.55, 0.55]
+  ],
+  "workspace_z_bounds": [0.0, 0.55],
+  "z_ceiling_m": 0.50,
+  "base_exclusion_radius_m": 0.24,
+  "base_exclusion_z_min_m": 0.04,
+  "shoulder_z_m": 0.30,
+  "tcp_exclusion_radius_m": 0.12,
+  "forearm_capsule_radius_m": 0.09,
+  "R_hand_to_tool": [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0]
+  ],
+  "gripper": {
+    "gripper_type": "parallel_jaw",
+    "max_width_m": 0.070,
+    "min_width_m": 0.0,
+    "finger_thickness_m": 0.018,
+    "finger_y_half_m": 0.012,
+    "finger_z_min_m": -0.040,
+    "finger_z_max_m": 0.010,
+    "finger_open_clearance_m": 0.008,
+    "finger_qpos_mode": "opening_sum",
+    "min_hold_gap_m": 0.006,
+    "width_grasp_check_reliable": true,
+    "static_boxes": [
+      {
+        "name": "palm",
+        "mins": [-0.065, -0.032, -0.105],
+        "maxs": [0.065, 0.032, -0.025]
+      },
+      {
+        "name": "wrist",
+        "mins": [-0.045, -0.045, -0.180],
+        "maxs": [0.045, 0.045, -0.105]
+      }
+    ]
+  },
+  "source_metadata": {
+    "source": "RoboTwin 2.0 assets/embodiments/aloha-agilex (dual arx5/piper kinematics)"
+  }
+}

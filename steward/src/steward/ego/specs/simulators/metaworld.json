@@ -1,0 +1,51 @@
+{
+  "id": "metaworld",
+  "aliases": ["metaworld", "meta-world", "meta_world", "metaworld-v3"],
+  "description": "Meta-World ML45 v3 tabletop RL benchmark (fixed world tabletop frame, 3-DoF Sawyer mocap)",
+  "default_embodiment": "metaworld_sawyer",
+  "port_script": "metaworld_port.py",
+  "action_interface": "tcp_3dof_mocap",
+  "ik_mode": "bbox_3dof",
+  "control_dt_s": 0.0125,
+  "control_freq_hz": 80,
+  "max_steps": 500,
+  "default_resolution": [480, 480],
+  "split_counts": {
+    "train": 36,
+    "validation": 9,
+    "test": 5
+  },
+  "cameras": {
+    "primary": "corner",
+    "wrist": "gripperPOV",
+    "available": ["corner", "gripperPOV"],
+    "upright_flip_cameras": ["corner"]
+  },
+  "semantic_frame": {
+    "convention": "table_world",
+    "reference_frame": "world",
+    "front_vec": [0.0, -1.0, 0.0],
+    "right_vec": [1.0, 0.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words ('front/back/left/right') are fixed in the world tabletop frame independent of rendering camera: task-right = +X, task-left = -X, task-front = -Y, task-back = +Y, up = +Z."
+  },
+  "hidden_goal_tasks": [
+    "pick-place-v3",
+    "pick-place-wall-v3",
+    "push-v3",
+    "push-back-v3",
+    "push-wall-v3",
+    "reach-v3",
+    "reach-wall-v3",
+    "sweep-v3"
+  ],
+  "quirks": [
+    "corner_camera_to_base_needs_180_flip_fix_in_port",
+    "orientation_ignored_by_mocap",
+    "finger_qpos_is_closing_displacement_not_opening",
+    "width_grasp_check_unreliable_use_eih_vlm",
+    "libero_ik_check_fails_site_is_none",
+    "task_text_needs_MW_LANG_for_46_of_50_tasks",
+    "isolated_venv_mw_mujoco33"
+  ]
+}
