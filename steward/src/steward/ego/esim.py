@@ -306,6 +306,20 @@ class Esim:
                     out.append(item)
         return out
 
+    @staticmethod
+    def _hole_flat_xy(ent: Entity, hole: dict) -> list[float]:
+        """Hole centre projected into the entity's horizontal (yaw) frame using its full orientation.
+
+        Body-frame ``p.xy`` is wrong once a part is tipped (a side mount's local y becomes world
+        up); rotating ``p`` by the pose quaternion and un-yawing keeps a lying part's mounts at
+        their true planar coordinates, and equals ``p.xy`` for an upright part."""
+        from steward.math3d import quat_rotate, yaw_from_quat
+        q = ent.pose.value["q"]
+        w = quat_rotate(q, [float(hole["p"][0]), float(hole["p"][1]), float(hole["p"][2])])
+        yaw = yaw_from_quat(q)
+        c, s = math.cos(-yaw), math.sin(-yaw)
+        return [c * w[0] - s * w[1], s * w[0] + c * w[1]]
+
     if not _assembly_enabled():
         @staticmethod
         def _hole_up_dot(ent: Entity, hole: dict) -> float:
@@ -575,6 +589,11 @@ class Esim:
                     posture=info['posture'], extentXM=entity_box(entity)[0].hx*2))
             if entity.id in requested and entity.pose.t is not None and es.stamp-entity.pose.t > 20:
                 warnings.append(dict(reason='stale_pose_estimate', entity=entity.id, ageS=es.stamp-entity.pose.t))
+            if entity.id in requested and not (entity.pose.t is not None and es.stamp - entity.pose.t > 20):
+                from steward.ego import observation_meta as _om
+                _ok, _why = _om.gate(_om.entity_meta(entity), es.stamp, max_age_s=20.)
+                if not _ok:
+                    warnings.append(dict(reason='observation_rejected', entity=entity.id, detail=_why))
         return {
             "id": f"rcpt-{next(self._ids)}",
             "skill": skill,
@@ -2190,7 +2209,8 @@ class Esim:
                 over = None
                 # Screw-hole parts that are not furniture: the held piece may hang past them (wing on
                 # fuselage). Mark the plan so release only checks the centre, not footprint containment.
-                mating_on = bool(self._screw_holes(support) and not self._affords(support, "support-surface"))
+                mating_on = bool(self._screw_holes(support) and (
+                    not self._affords(support, "support-surface") or self._screw_holes(held)))
                 sbox, _, top = entity_box(support)
                 assembly = (support_orientation.value or {}).get('assembly') if support_orientation else None
                 from steward.ego.assembly_landing import same_destination
@@ -2316,8 +2336,11 @@ class Esim:
                 required_edge = (edge_placement["requiredComMarginM"] if edge_placement is not None
                                  else 2 * sigma + 0.03)
                 from steward.ego.edge_geometry import enabled as contact_window_enabled
+                from steward.ego import capabilities as assembly_capabilities
                 intentional_edge = contact_window_enabled() and edge_placement is not None and edge_placement.get("contactWindow")
-                if edge < required_edge and not intentional_edge and self._affords(support, "support-surface"):
+                margin_check_on = assembly_capabilities.get('STEWARD_ASSEMBLY_SUPPORT_MARGIN_CHECK') != '0'
+                if (edge < required_edge and not intentional_edge
+                        and self._affords(support, "support-surface") and margin_check_on):
                     issues.append(f"placement is {edge * 100:.0f} cm from the edge with {sigma * 100:.1f} cm support uncertainty")
                     risk = 0.4
             else:
@@ -2366,7 +2389,8 @@ class Esim:
                 over = None
                 # Screw-hole parts that are not furniture: the held piece may hang past them (wing on
                 # fuselage). Mark the plan so release only checks the centre, not footprint containment.
-                mating_on = bool(self._screw_holes(support) and not self._affords(support, "support-surface"))
+                mating_on = bool(self._screw_holes(support) and (
+                    not self._affords(support, "support-surface") or self._screw_holes(held)))
                 sbox, _, top = entity_box(support)
                 assembly = (support_orientation.value or {}).get('assembly') if support_orientation else None
                 if mate is support and assembly:
@@ -2422,7 +2446,9 @@ class Esim:
                 edge = self._edge_margin(sbox, spot, ex, ey)
                 sigma = self._sigma_xy(support)
                 risk = 0.02
-                if edge < 2 * sigma + 0.03 and self._affords(support, "support-surface"):
+                from steward.ego import capabilities as assembly_capabilities
+                if (edge < 2 * sigma + 0.03 and self._affords(support, "support-surface")
+                        and assembly_capabilities.get('STEWARD_ASSEMBLY_SUPPORT_MARGIN_CHECK') != '0'):
                     issues.append(f"placement is {edge * 100:.0f} cm from the edge with {sigma * 100:.1f} cm support uncertainty")
                     risk = 0.4
             else:
@@ -2604,6 +2630,10 @@ class Esim:
                 "support": support.id, "planar": not params.get("flip") and place_roll is None,
                 "partCategory": held.category.value,
             }
+        if (_assembly_enabled() and self._side_screw_holes(self._screw_holes(held))
+                and not params.get("flip")
+                and (support is None or self._affords(support, "support-surface"))):
+            plan = self._plan_side_lying_place(es, held, approach, plan, place_roll, yaw_goal, params)
         if _assembly_enabled():
             if contact_surface is not None and 'placementTarget' in plan:
                 plan['placementTarget']['placementSurface'] = contact_surface
@@ -2985,8 +3015,8 @@ class Esim:
                                   "or explicitly select heldHole and hole; constraints will not be truncated")
         if math.perm(m, n) > cfg.hole_assignment_limit:
             raise PredictionError("[RSI_HOLE_MATCH] too many possible assignments; select heldHole and hole")
-        hp = np.asarray([h["p"][:2] for h in held_holes], float)
-        mp = np.asarray([h["p"][:2] for h in mate_holes], float)
+        hp = np.asarray([self._hole_flat_xy(held, h) for h in held_holes], float)
+        mp = np.asarray([self._hole_flat_xy(mate, h) for h in mate_holes], float)
         if not np.isfinite(hp).all() or not np.isfinite(mp).all() or (yaw is not None and not math.isfinite(float(yaw))):
             raise PredictionError("[RSI_HOLE_MATCH] non-finite feature geometry or yaw")
         myaw = yaw_from_quat(mate.pose.value["q"])
@@ -3368,6 +3398,104 @@ class Esim:
             approach['armApproach'] = checked_paths[(approach['yaw'], approach['reach'],
                                                      approach['retractReach'], approach.get('wristPitch', 0.))]
         return approach, grip_at(approach["yaw"])
+
+    @staticmethod
+    def _side_screw_holes(holes: list) -> list:
+        """Holes whose body normals are mostly horizontal (side mounts); available in every profile."""
+        return [h for h in holes if abs(float((h.get("n") or [0.0, 0.0, 1.0])[2])) < 0.5]
+
+    def _final_place_quat(self, es: SceneState, held: Entity, dock_yaw: float,
+                          wrist_yaw: float, wrist_roll: float) -> list[float]:
+        """World orientation of the held object after docking at ``dock_yaw`` with wrist yaw/roll."""
+        from steward.math3d import quat_conj, quat_from_axis_angle, quat_from_yaw, quat_mul
+        _, _, ryaw = self._robot_xy_yaw(es)
+        joints = self._arm_joints(es)
+        g_now = quat_mul(quat_from_yaw(float(ryaw)),
+                         quat_mul(quat_from_yaw(float(joints.get("wrist_yaw", 0.0))),
+                                  quat_from_axis_angle([1.0, 0.0, 0.0], float(joints.get("wrist_roll", 0.0)))))
+        held_local = quat_mul(quat_conj(g_now), held.pose.value["q"])
+        g_final = quat_mul(quat_from_yaw(float(dock_yaw)),
+                           quat_mul(quat_from_yaw(float(wrist_yaw)),
+                                    quat_from_axis_angle([1.0, 0.0, 0.0], float(wrist_roll))))
+        return quat_mul(g_final, held_local)
+
+    def _side_lying_posture(self, es: SceneState, held: Entity, dock_yaw: float,
+                            wrist_yaw: float, wrist_roll: float):
+        """(best side-hole up-dot, predicted resting height, max dimension) for a place pose."""
+        from steward.math3d import quat_rotate
+        q = self._final_place_quat(es, held, dock_yaw, wrist_yaw, wrist_roll)
+        geom = held.rigid.links[0].geometry["collision"][0]
+        sx, sy, sz = [float(v) for v in geom["size"]]
+        axes = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
+        height = sum(abs(quat_rotate(q, a)[2]) * s for a, s in zip(axes, (sx, sy, sz)))
+        up = 0.0
+        for hole in self._side_screw_holes(self._screw_holes(held)):
+            n = hole.get("n") or [0.0, 0.0, 1.0]
+            d = float(quat_rotate(q, [float(n[0]), float(n[1]), float(n[2])])[2])
+            if hole.get("through"):
+                d = abs(d)
+            up = max(up, d)
+        return up, height, max(sx, sy, sz)
+
+    def _plan_side_lying_place(self, es: SceneState, held: Entity, approach: dict, plan: dict,
+                               place_roll, yaw_goal, params: dict) -> dict:
+        """Lay a side-hole part (car body) on its side with a mount up — long axis horizontal.
+
+        Wrist roll spins about the gripper reach axis; rolling a flat body with its long axis
+        across the reach stands it on end.  Search yaw x roll from the actual grasp so a wheel
+        mount faces up AND the resting height is a side face (not the long dimension); record the
+        chosen yaw/roll in the plan.  Explicit roll/yaw that cannot achieve this is refused.
+        """
+        from steward.math3d import yaw_from_quat
+        dock = float(approach["yaw"])
+        base_yaw = yaw_from_quat(held.pose.value["q"])
+        joints = self._arm_joints(es)
+        has_roll = params.get("roll") is not None
+        has_yaw = params.get("yaw") is not None
+        yaws = [float(yaw_goal)] if has_yaw else [base_yaw + k * math.pi / 2 for k in range(4)]
+        rolls = [float(place_roll)] if has_roll else [math.pi / 2, -math.pi / 2]
+        best = None
+        for yaw_c in yaws:
+            try:
+                wy = self._wrist_for(es, held, yaw_c, dock, False)
+            except PredictionError:
+                continue
+            for roll_c in rolls:
+                up, height, mx = self._side_lying_posture(es, held, dock, wy, roll_c)
+                if up >= 0.5 and height <= 0.85 * mx:
+                    score = (height, -up)
+                    if best is None or score < best[0]:
+                        best = (score, yaw_c, wy, roll_c, up, height, mx)
+        if best is None:
+            if params.get("alignHoles") is False and not has_roll and not has_yaw:
+                # Explicit escape hatch: an ordinary (non-mating) placement may set a side-hole
+                # part down as-is so the robot can re-grasp it from the end side afterwards.
+                plan["sideLyingSkipped"] = "alignHoles=false: ordinary placement without side-lying"
+                return plan
+            wy0 = float(plan.get("wristYaw", joints.get("wrist_yaw", 0.0)))
+            wr0 = float(place_roll if has_roll else joints.get("wrist_roll", 0.0))
+            up0, h0, mx0 = self._side_lying_posture(es, held, dock, wy0, wr0)
+            hint = ("omit roll and yaw to let the planner choose a side-lying (yaw, roll)"
+                    if (has_roll or has_yaw)
+                    else "grasp it while docked on the part's end side (e.g. the table's west/east edge facing along its long axis) so wrist roll tips about the long axis, then place with roll omitted")
+            raise PredictionError(
+                f"{held.id} would not rest on its side with a screw mount up after this place "
+                f"(predicted height {h0:.3f} m vs max dim {mx0:.3f} m, holes upDot {up0:.2f}); {hint}")
+        _, yaw_c, wy, roll_c, up, height, mx = best
+        plan["wristYaw"] = wy
+        plan["wristRoll"] = roll_c
+        pt = plan.get("placementTarget")
+        if isinstance(pt, dict):
+            pt["yawRad"] = float(yaw_c)
+            pt["planar"] = False
+        else:
+            hbox, hb, ht = entity_box(held)
+            plan["placementTarget"] = {"yawRad": float(yaw_c), "sizeM": [2 * hbox.hx, 2 * hbox.hy, ht - hb],
+                                       "support": None, "planar": False,
+                                       "partCategory": held.category.value}
+        plan["sideLyingPlan"] = {"yawRad": round(float(yaw_c), 4), "rollRad": round(float(roll_c), 4),
+                                 "predictedHeightM": round(float(height), 4), "holeUpDot": round(float(up), 3)}
+        return plan
 
     def _wrist_for(self, es: SceneState, held: Entity, yaw: float, dock_yaw: float, flip: bool = False) -> float:
         """Wrist yaw that sets the held object down at heading ``yaw`` with the base at ``dock_yaw``.

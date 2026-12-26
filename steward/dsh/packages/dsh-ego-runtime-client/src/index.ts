@@ -88,6 +88,19 @@ export class EgoRuntimeClient extends EgoService {
     return this.call('POST', '/ego/observe', {}, signal)
   }
 
+  freshRead(entity: string | undefined, maxAgeS: number | undefined, signal?: AbortSignal): Promise<JsonObject> {
+    return this.call('POST', '/ego/fresh-read',
+      { ...(entity === undefined ? {} : { entity }), ...(maxAgeS === undefined ? {} : { maxAgeS }) }, signal)
+  }
+
+  monitorChronicle(options: { lastN?: number; since?: number } | undefined, signal?: AbortSignal): Promise<JsonObject> {
+    const params = new URLSearchParams()
+    if (options?.lastN !== undefined) params.set('last_n', String(options.lastN))
+    if (options?.since !== undefined) params.set('since', String(options.since))
+    const suffix = params.size ? `?${params}` : ''
+    return this.call('GET', `/ego/monitor/chronicle${suffix}`, undefined, signal)
+  }
+
   async captureCameras(signal?: AbortSignal): Promise<JsonObject> {
     const packet = await this.call<unknown>('POST', '/ego/cameras/capture', {}, signal)
     return saveCameraCapture(packet, this.config.cameraCaptureDir, this.config.cameraMaxBytes, signal)

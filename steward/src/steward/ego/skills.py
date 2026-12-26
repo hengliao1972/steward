@@ -10,6 +10,7 @@ the current skill between control ticks and holds the current pose.
 from __future__ import annotations
 
 from steward.assembly_profile import enabled as _assembly_enabled
+from steward.ego import receipt_lifecycle
 
 
 if _assembly_enabled():
@@ -198,6 +199,8 @@ class Job:
     log: list[str] = field(default_factory=TimedLog)
     posterior: dict | None = None  # what a look after the skill found (observed z / settled state)
     postcondition: dict | None = None
+    lifecycle: dict | None = None  # admitted -> controller_ack -> state_reached -> outcome_verified
+    verdict: dict | None = None  # independent Watcher verdict bound to (run, call, step, belief)
 
     def to_dict(self) -> dict:
         if _assembly_enabled():
@@ -219,13 +222,17 @@ class Job:
                     "message": message, "started": self.started, "finished": self.finished, "log": self.log[-log_limit:],
                     "timing": getattr(self.log, "events", [])[-(4 if precision and hasattr(self, "phaseTiming") else log_limit):],
                     **({"phaseTiming": snapshot(self)} if hasattr(self, "phaseTiming") else {}),
-                    **({"postcondition": postcondition} if postcondition is not None else {})})
+                    **({"postcondition": postcondition} if postcondition is not None else {}),
+                    **({"lifecycle": receipt_lifecycle.public(self)} if self.lifecycle is not None else {}),
+                    **({"watcherVerdict": self.verdict} if self.verdict is not None else {})})
         else:
             return {"id": self.id, "skill": self.skill, "receipt": self.receipt, "state": self.state,
                     "message": self.message, "started": self.started, "finished": self.finished, "log": self.log[-20:],
                     "timing": getattr(self.log, "events", [])[-20:],
                     **({"posterior": self.posterior} if self.posterior else {}),
-                    **({"postcondition": self.postcondition} if self.postcondition is not None else {})}
+                    **({"postcondition": self.postcondition} if self.postcondition is not None else {}),
+                    **({"lifecycle": receipt_lifecycle.public(self)} if self.lifecycle is not None else {}),
+                    **({"watcherVerdict": self.verdict} if self.verdict is not None else {})}
 
 
 class _Stall:
@@ -275,6 +282,7 @@ class SkillExecutor:
                      prepare_place_surface: Callable[[Job, dict], dict] | None = None,
                      fasten: Callable[[Job, dict], None] | None = None,
                      posterior: Callable[[str, dict], dict] | None = None,
+                     pour_contents: Callable[[str], list[str]] | None = None,
                      fastened: Callable[[str, str, str | None], None] | None = None,
                      verify_screw_seat: Callable[[str], tuple[bool, str]] | None = None,
                      replan_pick: Callable[[str], dict | None] | None = None,
@@ -317,6 +325,7 @@ class SkillExecutor:
             self._validate_placement = validate_placement
             self._prepare_place_surface = prepare_place_surface
             self._posterior = posterior
+            self._pour_contents = pour_contents
             self._fastened = fastened
             self._verify_screw_seat = verify_screw_seat
             self._replan_pick = replan_pick
@@ -358,6 +367,7 @@ class SkillExecutor:
                      on_begin: Callable[[str, dict], None] | None = None,
                      on_release: Callable[..., None] | None = None,
                      posterior: Callable[[str, dict], dict] | None = None,
+                     pour_contents: Callable[[str], list[str]] | None = None,
                      fastened: Callable[[str, str, str | None], None] | None = None,
                      clock: RobotLink | None = None,
                      closed_drawers: Callable[[], list[str]] | None = None,
@@ -412,6 +422,7 @@ class SkillExecutor:
             self._on_begin = on_begin
             self._on_release = on_release
             self._posterior = posterior
+            self._pour_contents = pour_contents
             self._fastened = fastened
             self._home_empty = home_empty
             self._placement_evidence = placement_evidence
@@ -473,6 +484,7 @@ class SkillExecutor:
                     raise RuntimeError(f"skill {self.current.skill} ({self.current.id}) is still running")
                 initial = self._state()
                 job = Job(id=f"job-{next(self._ids)}", skill=skill, receipt=receipt["id"], started=initial["stamp"])
+                job.lifecycle = receipt_lifecycle.admitted(receipt["id"], skill, stamp=initial["stamp"])
                 if bounded_look:
                     receipt = {**receipt, 'plan':dict(receipt.get('plan', {}), timeoutS=timeout,
                         _lookDeadline=time.monotonic()+timeout, _lookInitialState=initial)}
@@ -485,7 +497,9 @@ class SkillExecutor:
             with self._lock:
                 if self.current is not None and self.current.state == "running":
                     raise RuntimeError(f"skill {self.current.skill} ({self.current.id}) is still running")
-                job = Job(id=f"job-{next(self._ids)}", skill=skill, receipt=receipt["id"], started=self._state()["stamp"])
+                stamp = self._state()["stamp"]
+                job = Job(id=f"job-{next(self._ids)}", skill=skill, receipt=receipt["id"], started=stamp)
+                job.lifecycle = receipt_lifecycle.admitted(receipt["id"], skill, stamp=stamp)
                 self.jobs[job.id] = job
                 self.current = job
                 self._stop.clear()
@@ -586,6 +600,7 @@ class SkillExecutor:
                     self._now = self._clock.wait_until(None, self._hold)
                 plan = receipt.get("plan", {})
                 self._begin(job, skill, receipt)
+                receipt_lifecycle.controller_ack(job, stamp=self._state().get("stamp"))
                 if self._stop.is_set():
                     raise SkillStopped()
                 self._gentle = bool(plan.get("gentle"))
@@ -650,6 +665,7 @@ class SkillExecutor:
                     self._safe_retract()
             finally:
                 job.finished = self._state()["stamp"]
+                receipt_lifecycle.finish(job, stamp=job.finished)
                 if self._clock is not None:
                     self._release_clock(f"skill/{job.id}")
                 if self._on_finish is not None:
@@ -671,6 +687,7 @@ class SkillExecutor:
                     self._now = self._clock.wait_until(None, self._hold)
                 plan = receipt.get("plan", {})
                 self._begin(job, skill, receipt)
+                receipt_lifecycle.controller_ack(job, stamp=self._state().get("stamp"))
                 if self._stop.is_set():
                     raise SkillStopped()
                 self._gentle = bool(plan.get("gentle"))
@@ -727,6 +744,7 @@ class SkillExecutor:
             finally:
                 observe_decision(self, 'action_end', skill)
                 job.finished = self._state()["stamp"]
+                receipt_lifecycle.finish(job, stamp=job.finished)
                 if self._clock is not None:
                     self._release_clock(f"skill/{job.id}")
                 if self._on_finish is not None:
@@ -1044,6 +1062,7 @@ class SkillExecutor:
                 self._translate_to(wx, wy, heading)
                 job.log.append(f"reached waypoint ({wx:.2f}, {wy:.2f})")
             self._turn_to(final_yaw)
+            self._record_navigation(job, path, final_yaw)
     else:
         def _drive(self, job: Job, path: list, final_yaw: float) -> None:
             for waypoint in path[1:]:
@@ -1061,6 +1080,22 @@ class SkillExecutor:
                 self._translate_to(wx, wy, heading)
                 job.log.append(f"reached waypoint ({wx:.2f}, {wy:.2f})")
             self._turn_to(final_yaw)
+            self._record_navigation(job, path, final_yaw)
+
+    def _record_navigation(self, job: Job, path: list, final_yaw: float) -> None:
+        """Record the odometry readback at the end of a drive, for independent navigation verification."""
+        o = self._state().get("odometry") or {}
+        target = path[-1][:2] if path else None
+        evidence = {
+            "kind": "navigate",
+            "terminal": {k: round(float(o.get(k, 0.0)), 4) for k in ("x", "y", "yaw")},
+            "targetYaw": float(final_yaw),
+            "positionTol": float(self.config.position_tol),
+            "yawTol": float(self.config.yaw_tol),
+        }
+        if target is not None:
+            evidence["targetX"], evidence["targetY"] = float(target[0]), float(target[1])
+        job.postcondition = evidence
 
     def _set_joint(self, name: str, target: float, timeout: float = 8.0, ramp: bool = True,
                    tol: float | None = None) -> None:
@@ -1571,6 +1606,7 @@ class SkillExecutor:
             self._pin(host_id, True)
         try:
             opened = self._drawer(job, plan)
+            self._record_drawer(job, plan, opened)
             self._remember_pull(plan, opened)
             if not self.config.look_into_opened_drawers:
                 return
@@ -1585,6 +1621,19 @@ class SkillExecutor:
         finally:
             if host_id and self._pin is not None:
                 self._pin(host_id, False)
+
+    def _record_drawer(self, job: Job, plan: dict, moved: float) -> None:
+        """Record the measured drawer travel (odometry readback) for independent open/close verification."""
+        direction = float(plan.get("direction", 1.0 if moved >= 0 else -1.0))
+        planned = float(plan.get("distance", 0.0)) * direction
+        job.postcondition = {
+            "kind": "drawer",
+            "verb": "opened" if direction > 0 else "closed",
+            "drawer": plan.get("drawer"),
+            "measuredM": round(float(moved), 4),
+            "plannedM": round(planned, 4),
+            "minTravelM": round(max(0.02, 0.5 * abs(planned)), 4) if planned else None,
+        }
 
     def _remember_pull(self, plan: dict, opened: float) -> None:
         """Record where a pull of ``opened`` metres left the handle of the plan's drawer."""
@@ -1608,6 +1657,7 @@ class SkillExecutor:
             self._pin(host_id, True)
         try:
             closed = self._drawer(job, plan)
+            self._record_drawer(job, plan, closed)
             self._pulls.pop(drawer_id, None)
             message = job.message
             self._wait(self.config.look_dwell_s)
@@ -2574,6 +2624,8 @@ class SkillExecutor:
     def _pour(self, job: Job, plan: dict) -> None:
         """Hold the container low over the spot, tip it slowly about the arm, wait for the contents
         to fall out, raise it ``rise`` off the pile, set it upright again and back away still holding it."""
+        contents_of = self._pour_contents
+        before = list(contents_of(plan["object"])) if contents_of is not None else None
         self._dock(job, plan)
         grip = plan.get("gripSpot", plan["spot"])
         self._align_lateral(grip)
@@ -2604,6 +2656,11 @@ class SkillExecutor:
         self._set_joint("lift", max(plan["lift"], self.config.stow_lift))
         self._backoff(plan)
         job.message = f"poured {plan['object']} over {plan['support']}"
+        after = list(contents_of(plan["object"])) if contents_of is not None else None
+        job.postcondition = {"kind": "pour", "object": plan["object"], "support": plan["support"],
+                             "tiltRoll": float(plan["roll"]), "dwellS": float(plan["pourS"]),
+                             "contentsBefore": before, "contentsAfter": after,
+                             "emptied": None if before is None else not after}
 
     def _tip(self, lift0: float, pivot: float, roll0: float, roll1: float) -> None:
         """Turn the wrist roll from ``roll0`` to ``roll1`` about the held container's lower edge, ``pivot``

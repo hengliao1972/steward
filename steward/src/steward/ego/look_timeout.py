@@ -49,6 +49,7 @@ def capture(ex, state):
 def run(ex, job, receipt):
     """Timed exploration is rotation only; no after-scan arm homing/inspection."""
     from steward.ego.skills import SkillStopped
+    from steward.ego import receipt_lifecycle
     plan = receipt['plan']; deadline = plan['_lookDeadline']
     wall_start = time.monotonic()
     if ab.enabled():
@@ -73,6 +74,7 @@ def run(ex, job, receipt):
             if ex._stop.is_set():
                 raise SkillStopped()
             ex._begin(job, 'look_around', receipt)
+            receipt_lifecycle.controller_ack(job, stamp=ex._state().get('stamp'))
             ex._look_around(job)
     except LookExpired:
         reason, message = 'timeout', ('look_around simulation budget or deadlock guard reached; returning partial observations'
@@ -106,5 +108,6 @@ def run(ex, job, receipt):
         if completion:
             job.postcondition['lookCompletion'] = completion
         job.state, job.message = state, message
+        receipt_lifecycle.finish(job, stamp=job.finished)
         if ex._on_finish is not None:
             ex._on_finish(job)

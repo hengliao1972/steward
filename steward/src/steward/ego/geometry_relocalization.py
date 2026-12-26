@@ -76,7 +76,8 @@ def identity(ref, pairs, points, detected, outline, stamp, tolerance):
             for h in holes:
                 hp = np.asarray(h['p'])
                 if h['id'] in (a['id'], b['id']) or abs(hp[2]-p[0, 2]) > noise: continue
-                if abs(np.cross(da, hp[:2]-p[0, :2])) <= noise*np.linalg.norm(da): continue
+                offset = hp[:2]-p[0, :2]
+                if abs(da[0]*offset[1]-da[1]*offset[0]) <= noise*np.linalg.norm(da): continue
                 predicted = r @ hp[:2]+centre
                 for d in detected:
                     dp = np.asarray(d['point'])

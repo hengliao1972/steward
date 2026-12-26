@@ -42,10 +42,13 @@ if _assembly_enabled():
         "airplane_propeller": {"dims": (0.06, 0.06, 0.01), "floor": False, "color": "orange"},
         "airplane_landing_gear": {"dims": (0.08, 0.03, 0.025), "extent_slack": 0.015, "floor": False},
         "car_body": {"dims": (0.16, 0.101, 0.07), "floor": False, "color": "blue"},
-        "car_wheel": {"dims": (0.05, 0.05, 0.016), "floor": False, "color": "dark"},
+        # A wheel that rolled off a table stands on its rim (axle horizontal): its measured box is
+        # the flat prototype turned a quarter turn, and it rests on the floor rather than a table.
+        "car_wheel": {"dims": (0.05, 0.05, 0.016), "variants": [(0.05, 0.016, 0.05)], "floor_ok": True,
+                      "floor": False, "color": "dark"},
         # At this scale two depth-voxel boundaries can double the measured diameter.
         # Tolerate that error in scoring only; completion still uses the physical prior.
-        "toy_screw": {"dims": (0.016, 0.016, 0.022), "extent_slack": 0.020, "floor": False},
+        "toy_screw": {"dims": (0.016, 0.016, 0.022), "extent_slack": 0.020, "floor_ok": True, "floor": False},
         "electric_screwdriver": {"dims": (0.16, 0.035, 0.04), "extent_slack": 0.015, "floor": False, "color": "orange"},
         "manual": {"dims": (0.24, 0.24, 0.004), "plan_scale": (0.25, 1.3), "floor": False},
         "picture": {"dims": (0.24, 0.24, 0.004), "plan_scale": (0.25, 1.3), "floor": False},
@@ -78,11 +81,14 @@ else:
         "airplane_propeller": {"dims": (0.06, 0.06, 0.01), "floor": False, "color": "orange"},
         "airplane_landing_gear": {"dims": (0.08, 0.03, 0.025), "extent_slack": 0.015, "floor": False},
         "car_body": {"dims": (0.16, 0.101, 0.07), "floor": False, "color": "blue"},
-        "car_wheel": {"dims": (0.05, 0.05, 0.016), "floor": False, "color": "dark"},
+        # A wheel that rolled off a table stands on its rim (axle horizontal): its measured box is
+        # the flat prototype turned a quarter turn, and it rests on the floor rather than a table.
+        "car_wheel": {"dims": (0.05, 0.05, 0.016), "variants": [(0.05, 0.016, 0.05)], "floor_ok": True,
+                      "floor": False, "color": "dark"},
         # At this scale two depth-voxel boundaries can double the measured diameter.
         # Tolerate that error in scoring only; completion still uses the physical prior.
         # extent_slack also covers the larger screw-board toy_screw (~5 cm).
-        "toy_screw": {"dims": (0.016, 0.016, 0.022), "extent_slack": 0.040, "floor": False},
+        "toy_screw": {"dims": (0.016, 0.016, 0.022), "extent_slack": 0.040, "floor_ok": True, "floor": False},
         "screw_board": {"dims": (0.28, 0.20, 0.018), "floor": False, "color": "light"},
         "electric_screwdriver": {"dims": (0.16, 0.035, 0.04), "extent_slack": 0.015, "floor": False, "color": "orange"},
         "manual": {"dims": (0.24, 0.24, 0.004), "plan_scale": (0.25, 1.3), "floor": False},
@@ -296,37 +302,43 @@ def classify(size: np.ndarray, bottom: float, color: np.ndarray, invalid_frac: f
     # State has its tableware resting on nothing.
     flat = seen[2] < FLAT and not on_floor
     for name, shape in SHAPES.items():
-        proto = np.array(shape["dims"], float)
         # An occluded base does not make a tabletop object extend to the floor.
         # Only floor-standing hypotheses can use height above the floor as size.
         reaches_down = shape["floor"] and (not bottom_seen or flat)
         obs = np.array([seen[0], seen[1], max(seen[2], top)]) if reaches_down else seen
-        lo, hi = shape.get("scale", (1.0, 1.0))
-        # One scale for the whole object, set by the axis that fills the prototype most: a partial
-        # view only shrinks the other axes, which costs little, while a flat wide region cannot pass
-        # for a small deep object scaled per axis.
-        scale = min(max(float(np.max(obs / proto)), lo), hi)
-        # Printed sheets vary in outline, not proportionally in thickness.
-        # A small print must not lose to scissors just for being below A4 size.
-        if "plan_scale" in shape:
-            plan_lo, plan_hi = shape["plan_scale"]
-            proto[:2] *= min(max(float(np.max(obs[:2] / proto[:2])), plan_lo), plan_hi)
-        cost = 0.0
-        for k in range(3):
-            expected = proto[k] * scale
-            # Small kit parts have edges comparable to a depth voxel. Allow an
-            # absolute measurement error before applying the relative oversize cost;
-            # do not inflate the prototype used to complete missing geometry.
-            observed = max(expected, obs[k] - shape.get("extent_slack", 0.0)) if obs[k] > expected else obs[k]
-            r = math.log(observed / expected)
-            cost += (r / UNDER[k]) ** 2 if r < 0 else (r / OVER) ** 2
-        if bottom_seen and not reaches_down and shape["floor"] != on_floor:
-            cost += 6.0
-        if bottom_seen and bottom < shape.get("min_bottom", -1.0):
-            cost += 6.0
-        if bottom + obs[2] < shape.get("min_top", -1.0):
-            cost += 6.0
-        geom_cost = cost
+        geom_cost = None
+        # A part that rolled onto its side measures as the prototype turned a quarter turn
+        # (``variants``): the lowest geometric cost over the orientations is the shape's cost.
+        for dims in (shape["dims"], *shape.get("variants", ())):
+            proto = np.array(dims, float)
+            lo, hi = shape.get("scale", (1.0, 1.0))
+            # One scale for the whole object, set by the axis that fills the prototype most: a partial
+            # view only shrinks the other axes, which costs little, while a flat wide region cannot pass
+            # for a small deep object scaled per axis.
+            scale = min(max(float(np.max(obs / proto)), lo), hi)
+            # Printed sheets vary in outline, not proportionally in thickness.
+            # A small print must not lose to scissors just for being below A4 size.
+            if "plan_scale" in shape:
+                plan_lo, plan_hi = shape["plan_scale"]
+                proto[:2] *= min(max(float(np.max(obs[:2] / proto[:2])), plan_lo), plan_hi)
+            cost = 0.0
+            for k in range(3):
+                expected = proto[k] * scale
+                # Small kit parts have edges comparable to a depth voxel. Allow an
+                # absolute measurement error before applying the relative oversize cost;
+                # do not inflate the prototype used to complete missing geometry.
+                observed = max(expected, obs[k] - shape.get("extent_slack", 0.0)) if obs[k] > expected else obs[k]
+                r = math.log(observed / expected)
+                cost += (r / UNDER[k]) ** 2 if r < 0 else (r / OVER) ** 2
+            if bottom_seen and not reaches_down and shape["floor"] != on_floor \
+                    and not (on_floor and shape.get("floor_ok")):
+                cost += 6.0
+            if bottom_seen and bottom < shape.get("min_bottom", -1.0):
+                cost += 6.0
+            if bottom + obs[2] < shape.get("min_top", -1.0):
+                cost += 6.0
+            geom_cost = cost if geom_cost is None else min(geom_cost, cost)
+        cost = geom_cost
         cost -= _color_score(shape.get("color"), color, invalid_frac,
                              geom_cost if shape.get("color") == "clear" else None)
         scores[name] = -cost / temperature

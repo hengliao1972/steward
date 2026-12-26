@@ -108,4 +108,6 @@ def execute(executor: SkillExecutor, job: Job, plan: dict) -> None:
     executor._backoff(plan)
     if not executor._state()["gripper"]["holding"]:
         raise SkillFailed("the gripper lost its cloth during wiping")
+    job.postcondition = {"kind": "wipe", "object": plan["object"], "support": plan["support"],
+                         "strokeHalfM": float(plan["strokeHalf"]), "clothHeld": True}
     job.message = "wipe stroke executed; check the surface with the camera"

@@ -256,6 +256,8 @@ export interface SkillJob {
   timing?: JsonObject[]
   /** Sensor evidence for the requested result; execution success alone does not verify it. */
   postcondition?: JsonObject
+  /** admitted -> controller_ack -> state_reached -> outcome_verified; outcome is the independent verdict. */
+  lifecycle?: JsonObject
 }
 
 /** Failure reported by an Ego provider, carrying the runtime status when one exists. */
@@ -304,6 +306,22 @@ export abstract class EgoService extends Service {
    * @returns visible categories, ranges and the camera of each, plus saved camera image paths when available.
    */
   abstract observe(signal?: AbortSignal): Promise<JsonObject>
+
+  /**
+   * Fresh Read: optionally force a fresh look at one entity, then report that belief with its
+   * observation provenance and the freshness gate verdict (accepted / reason / sourceAgeS).
+   * @param entity - Ego-State object id to re-read (omitted: gate the current estimate only).
+   * @param maxAgeS - maximum accepted age of the observation in seconds.
+   * @param signal - caller cancellation.
+   */
+  abstract freshRead(entity: string | undefined, maxAgeS: number | undefined, signal?: AbortSignal): Promise<JsonObject>
+
+  /**
+   * Change-only monitor chronicle of the scene snapshots (only changes are recorded).
+   * @param options - `lastN` (summary of the last n entries) or `since` (entries after a sequence).
+   * @param signal - caller cancellation.
+   */
+  abstract monitorChronicle(options: { lastN?: number; since?: number } | undefined, signal?: AbortSignal): Promise<JsonObject>
 
   /**
    * Start looking around in place to extend the Ego-State.

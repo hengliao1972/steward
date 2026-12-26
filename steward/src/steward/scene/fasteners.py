@@ -158,7 +158,13 @@ def occupied(scene) -> set[tuple[str, str, str]]:
 
 
 def mating(upper: dict, lower: dict, screw: dict, cfg: FastenConfig) -> bool:
-    """Directed entry faces: upper bore exits onto lower entry, screw tip at upper entry."""
+    """Directed entry faces: upper bore exits onto lower entry, screw lying in the upper bore.
+
+    The screw's tip must be on the bore axis, at the mouth (a driver holding the screw before
+    driving) or inside the bore down to its far end (seat mode: the screw was placed and rests
+    with its head underside on the mouth, tip one shaft length below the entry). A screw
+    floating above the mouth or pushed past the far end does not mate.
+    """
     if len({upper["entity"], lower["entity"], screw["entity"]}) != 3:
         return False
     axis = upper["axis"]
@@ -180,7 +186,13 @@ def mating(upper: dict, lower: dict, screw: dict, cfg: FastenConfig) -> bool:
             return False
     tip = screw["tip"] - upper["entry"]
     along = float(tip @ axis)
-    return bool(np.linalg.norm(tip - along * axis) <= cfg.radial and abs(along) <= cfg.gap)
+    if np.linalg.norm(tip - along * axis) > cfg.radial:
+        return False
+    # The tip may sit at the mouth (starter pose) or down inside the bore as far as a fully
+    # seated screw reaches (head underside at the mouth: tip one shaft length below the entry,
+    # which can pass through a thin upper part into the lower hole).
+    reach = max(float(upper["depth"]), length) + cfg.gap
+    return bool(-reach <= along <= cfg.gap)
 
 
 def driving(driver: dict, screw: dict, cfg: FastenConfig) -> bool:

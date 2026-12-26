@@ -44,8 +44,9 @@ if _assembly_enabled():
     from steward.ego import supply_reliability as sr
 from steward.ego.hole_registration import assembly_posture, register_hole_template, coherent_interface_box
 if _assembly_enabled():
-    from steward.math3d import (matrix_from_quat, pose_compose, pose_inverse, quat_from_axis_angle, quat_from_yaw,
-                                quat_mul, quat_rotate, wrap_angle, yaw_from_quat)
+    from steward.math3d import (matrix_from_quat, pose_compose, pose_inverse, quat_conj, quat_from_axis_angle,
+                                quat_from_matrix, quat_from_yaw, quat_mul, quat_rotate, tip_roll_from_quat,
+                                wrap_angle, yaw_from_quat)
 else:
     from steward.math3d import (matrix_from_quat, pose_compose, pose_inverse, quat_conj, quat_from_axis_angle,
                                 quat_from_matrix, quat_from_yaw, quat_mul, quat_rotate, tip_roll_from_quat,
@@ -159,6 +160,12 @@ class Track:
     # While held: object orientation in the gripper frame (so wrist_roll tips tip_roll, not only yaw).
     if not _assembly_enabled():
         held_q: list[float] | None = None
+    # Assembly profile: world orientation [w, x, y, z] of a released object, from grasp-relative FK
+    # (gripper rotation now vs at grasp, applied to the object's heading at grasp). Keeps a rolled
+    # side-lying part's true orientation (e.g. car body tipped about +x) so holes project in 3-D.
+    released_quat: list[float] | None = None
+    released_tip_source: str = "unknown"  # "released_fk" once released_quat was set at release
+    released_category: str | None = None  # category at release: keeps the hole template if the label drifts
     carried_offset: np.ndarray | None = None  # while inside the held container: its offset from that container, in the gripper's frame
     yaw_conflicts: int = 0  # views in a row at a clearly different heading from its settled one
     absent_views: list[tuple[float, float, float, float]] = field(default_factory=list)
@@ -368,6 +375,11 @@ class EstimatorConfig:
     opening a fresh id. Recent only — a spot long vacant is free for a genuinely new object."""
     birth_lineage_radius_m: float = 0.20
     """How close to a dropped track's last position a birth must stand to count as its return."""
+    spot_held_alias_s: float = 45.0
+    """How long a label-contradiction plain drop (``spot_held``) keeps aliasing same-kind re-births
+    at its spot to a fresh id: the drop asserted the label was wrong, not that the object left, so
+    holders of the dead id resolve forward instead of dying. Short window — the spot does free up
+    eventually."""
     floor_suspect_existence: float = 0.25
     """A birth resting on the floor of a kind whose shape prior says it never stands there (a car
     wheel, a screw) starts doubted: further views raise its existence, silence lets it fade. A
@@ -1052,8 +1064,20 @@ class EgoEstimator:
                         continue  # the drawer that is out already has a track; a second one would be seated shut
                     if self._over_several_objects(m):
                         continue  # one mask over pieces that already stand apart is not one more piece
+                    perceived_birth = max(m["probs"], key=m["probs"].get) if m["probs"] else "unknown"
+                    lineage = self._birth_lineage(m["centre"], perceived_birth)
+                    if lineage is not None:
+                        # A region standing where a same-kind track was just dropped/merged belongs to
+                        # that track's survivor, not to a fresh id (mirrors the non-assembly branch's
+                        # gate and update()'s detections gate): one physical object must not become a
+                        # crowd of ids over an assembly.
+                        self._fuse_cloud(lineage, m, cam_p)
+                        matched.add(lineage.id)
+                        continue
                     track = self._new_cloud_track(m, cam_p)
-                    if track is not None: matched.add(track.id)
+                    if track is not None:
+                        self._adopt_spot_held(track)
+                        matched.add(track.id)
             self._decay_unseen_rgbd(cam, matched, frame)
             self._drop_printed_fragments()
             self._drop_assembly_composites()
@@ -1298,6 +1322,15 @@ class EgoEstimator:
                         continue  # the drawer that is out already has a track; a second one would be seated shut
                     if self._over_several_objects(m):
                         continue  # one mask over pieces that already stand apart is not one more piece
+                    perceived_birth = max(m["probs"], key=m["probs"].get) if m["probs"] else "unknown"
+                    lineage = self._birth_lineage(m["centre"], perceived_birth)
+                    if lineage is not None:
+                        # A region standing where a same-kind track was just dropped/merged belongs to
+                        # that track's survivor, not to a fresh id (mirrors update()'s detections gate):
+                        # one physical object must not become a crowd of ids over an assembly.
+                        self._fuse_cloud(lineage, m, cam_p)
+                        matched.add(lineage.id)
+                        continue
                     track = self._new_cloud_track(m, cam_p)
                     matched.add(track.id)
             self._decay_unseen_rgbd(cam, matched, frame)
@@ -1650,10 +1683,15 @@ class EgoEstimator:
         seen: set[str] = set()
         while track_id in self.merged_into and track_id not in seen:
             seen.add(track_id)
-            track_id = self.merged_into[track_id]
+            nxt = self.merged_into[track_id]
+            # A merged-away id can later be re-born (or its target forgotten): never alias a live
+            # track to an id that no longer exists, or every consumer of the live id breaks.
+            if track_id in self.tracks and nxt not in self.tracks:
+                break
+            track_id = nxt
         return track_id
 
-    def _drop(self, track: Track, reason: str, into: Track | None = None) -> None:
+    def _drop(self, track: Track, reason: str, into: Track | None = None, spot_held: bool = False) -> None:
         """Remove a track and record why, for the operator and for diagnosis. A merge keeps the
         surviving track's own id and records the dropped one under it (``into``): ids never swap."""
         if _assembly_enabled():
@@ -1667,6 +1705,20 @@ class EgoEstimator:
                 return
             from steward.ego.session_identity import dropped
             dropped(self, track, into)
+        if _assembly_enabled() and getattr(track, "released_quat", None) is not None:
+            ghosts = getattr(self, "_released_quat_ghosts", None)
+            if ghosts is None:
+                ghosts = self._released_quat_ghosts = []
+            ghosts.append({"t": float(self.stamp), "pos": np.asarray(track.pos, float).copy(),
+                           "quat": [float(v) for v in track.released_quat],
+                           "source": track.released_tip_source,
+                           "category": getattr(track, "released_category", None) or track.category})
+            del ghosts[:-12]
+        if into is not None and _assembly_enabled():
+            if getattr(track, "released_quat", None) is not None and getattr(into, "released_quat", None) is None:
+                into.released_quat = [float(v) for v in track.released_quat]
+                into.released_tip_source = track.released_tip_source
+                into.released_category = getattr(track, "released_category", None) or track.category
         del self.tracks[track.id]
         if into is not None:
             self.merged_into[track.id] = into.id
@@ -1678,7 +1730,8 @@ class EgoEstimator:
                              "position": [round(float(v), 3) for v in track.pos],
                              "size": [round(float(v), 3) for v in track.size],
                              "robot": [round(self.odometry["x"], 3), round(self.odometry["y"], 3)],
-                             **({"into": into.id} if into is not None else {})})
+                             **({"into": into.id} if into is not None else {}),
+                             **({"spot_held": True} if spot_held else {})})
 
     def _dedupe_furniture(self, cam_p: np.ndarray) -> None:
         """Fold furniture-scale duplicates at one spot into the copy that can be trusted.
@@ -2376,6 +2429,10 @@ class EgoEstimator:
         for track in list(self.tracks.values()):
             if track.held or track.category not in ("bowl", "plate", "cup"):
                 continue
+            if _assembly_enabled() and (track.placement is not None or track.fastened_holes
+                                        or getattr(track, "released_quat", None) is not None
+                                        or getattr(track, "released_category", None) is not None):
+                continue  # a released assembly part keeps its track: never reaped as tableware
             long = float(max(track.size[0], track.size[1]))
             cap = max_long_extent("bowl")
             if (track.category == "bowl" and cap is not None and long > cap and track.voxels is not None
@@ -3248,12 +3305,12 @@ class EgoEstimator:
             if track.id not in self.tracks or track.held or track.category != "toy_airplane":
                 continue
             if float(max(track.size[0], track.size[1])) > 0.40:
-                self._drop(track, "an airplane the size of the furniture")
+                self._drop(track, "an airplane the size of the furniture", spot_held=True)
         for track in list(self.tracks.values()):
             if track.id not in self.tracks or track.held or track.category not in ("pill_bottle", "perfume_bottle"):
                 continue
             if float(max(track.size[0], track.size[1])) > 0.20:
-                self._drop(track, "a bottle the size of the furniture")
+                self._drop(track, "a bottle the size of the furniture", spot_held=True)
         planes = [t for t in self.tracks.values() if t.category == "toy_airplane" and not t.held]
         cabinet_drawers = []
         for drawer in drawers:
@@ -5200,6 +5257,26 @@ class EgoEstimator:
                 color_counts={det["color"]: 1.0} if det.get("color") else {},
             )
             self._remember_screw_holes(track, det, pos, yaw)
+            ghosts = getattr(self, "_released_quat_ghosts", None) or []
+            for g in list(ghosts):
+                gp = np.asarray(g["pos"], float)
+                if (float(self.stamp) - float(g["t"]) <= 180.0
+                        and float(np.linalg.norm(gp[:2] - track.pos[:2])) <= 0.15
+                        and abs(float(gp[2]) - float(track.pos[2])) <= 0.12):
+                    # A freshly released part re-observed under a new id: keep its release
+                    # orientation and, when the new label carries no holes, the released category.
+                    track.released_quat = list(g["quat"])
+                    track.released_tip_source = g.get("source", "released_fk")
+                    from steward.ego.priors import screw_holes as _prior_holes
+                    if (_prior_holes(g.get("category")) and not _prior_holes(track.category)
+                            and g["category"] != track.category):
+                        track.released_category = g["category"]
+                        track.label = g["category"]
+                        track.category_counts = {g["category"]: float(max(track.observations, 1))}
+                    else:
+                        track.released_category = g.get("category")
+                    ghosts.remove(g)
+                    break
             self.tracks[track.id] = track
             return track
     else:
@@ -5227,6 +5304,30 @@ class EgoEstimator:
                 self._adopt_tip_roll(track, quat)
             self.tracks[track.id] = track
             return track
+
+    def _adopt_spot_held(self, track: Track) -> None:
+        """A label-contradiction plain drop (``spot_held``) does not free the spot: the object stood
+        there all along, so the next same-kind birth at the same place is that object under a fresh
+        id. Point the dead id at the newborn (merge-style aliasing, no geometry fused) so holders of
+        the old id resolve instead of dying. Never renames the newborn — ids never swap."""
+        best = None
+        for record in reversed(self.dropped):
+            if not record.get("spot_held"):
+                continue
+            if self.stamp - float(record["t"]) > self.config.spot_held_alias_s:
+                break
+            if not compatible(track.category, record["category"]):
+                continue
+            d = float(np.linalg.norm(np.asarray(record["position"], float) - track.pos))
+            if d < self.config.birth_lineage_radius_m and (best is None or d < best[0]):
+                best = (d, record)
+        if best is None:
+            return
+        dead = best[1]["id"]
+        for gone, host in list(self.merged_into.items()):  # chain repoint, mirrors _drop's alias fixup
+            if host == dead:
+                self.merged_into[gone] = track.id
+        self.merged_into[dead] = track.id
 
     def _birth_lineage(self, pos: np.ndarray, category: str) -> Track | None:
         """The living track a birth at ``pos`` must reconcile with, or None.
@@ -5374,9 +5475,10 @@ class EgoEstimator:
         @observation_wins
         @sr.guard_fusion
         def _fuse(self, track: Track, det: dict, pos: np.ndarray, yaw: float, sigma: float) -> None:
-            track.category_counts[det["category"]] = track.category_counts.get(det["category"], 0.0) + 1.0
-            if det.get("color"):
-                track.color_counts[det["color"]] = track.color_counts.get(det["color"], 0.0) + 1.0
+            if not track.held:
+                track.category_counts[det["category"]] = track.category_counts.get(det["category"], 0.0) + 1.0
+                if det.get("color"):
+                    track.color_counts[det["color"]] = track.color_counts.get(det["color"], 0.0) + 1.0
             track.observations += 1
             track.last_seen = self.stamp
             track.existence = min(1.0, track.existence + 0.2 * (1.0 - track.existence))
@@ -5418,9 +5520,10 @@ class EgoEstimator:
     else:
         def _fuse(self, track: Track, det: dict, pos: np.ndarray, yaw: float, sigma: float,
                   quat: list[float] | None = None) -> None:
-            track.category_counts[det["category"]] = track.category_counts.get(det["category"], 0.0) + 1.0
-            if det.get("color"):
-                track.color_counts[det["color"]] = track.color_counts.get(det["color"], 0.0) + 1.0
+            if not track.held:
+                track.category_counts[det["category"]] = track.category_counts.get(det["category"], 0.0) + 1.0
+                if det.get("color"):
+                    track.color_counts[det["color"]] = track.color_counts.get(det["color"], 0.0) + 1.0
             # While held, orientation follows the grasp (held_q + gripper); camera tip snaps would
             # fight wrist_roll and leave ES tip ≠ WS (e.g. screwdriver stood bit-down).
             if quat is not None and not track.held:
@@ -5695,12 +5798,16 @@ class EgoEstimator:
                 "arrivalCorrection": copy.deepcopy(track.grasp_estimate_correction),
                 "positionAtGrasp": track.pos.tolist(), "gripperAtGrasp": closed_at.tolist(),
                 "gripperRotationAtGrasp": self.gripper_rotation(gripper, joints, odometry).tolist(),
+                "graspWorldYawRad": float(track.yaw),
                 "observedAt": float(track.last_seen), "recordedAt": float(self.stamp),
                 "distanceToGripperM": float(np.linalg.norm(track.pos - closed_at)),
                 "source": "ego_track_before_transport", "identityVerified": False,
                 **({"protectedObservedAgeS": track.pin_observed_age}
                    if track.pinned and track.pin_observed_age is not None else {}),
             }
+            track.released_quat = None
+            track.released_tip_source = "unknown"
+            track.released_category = None
             from steward.ego import grasp_endpoints
             pregrasp, endpoint_reason = grasp_endpoints.before_grasp(
                 track, max(self.stamp, float(since) if since is not None else self.stamp),
@@ -6500,12 +6607,34 @@ class EgoEstimator:
                     and track.held and self.held_id == track_id and track.held_offset is not None:
                 z = float(self.held_position(body["joints"], body["odometry"])[2])
             track.pos = np.array([float(spot[0]), float(spot[1]), z])
+            # Release orientation from the robot's own encoders: the gripper rotation now relative
+            # to its rotation at grasp, applied to the object's heading at grasp. A part tipped
+            # onto its side by wrist roll (car body) keeps its true roll here, so its holes project
+            # in 3-D (up-facing mounts, true world XY) instead of collapsing to a yaw-only box.
+            if body and body.get("joints") is not None and body.get("odometry") is not None:
+                ga = track.grasp_association or {}
+                q_grasp = ga.get("gripperRotationAtGrasp")
+                grip_now = track.held_by or self.held_gripper
+                yaw0 = ga.get("graspWorldYawRad", track.grasp_world_yaw)
+                if q_grasp is not None and grip_now is not None and yaw0 is not None:
+                    try:
+                        from steward.math3d import quat_conj, quat_from_matrix, quat_from_yaw, quat_mul, yaw_from_quat
+                        q_grasp_m = quat_from_matrix(np.asarray(q_grasp, float))
+                        q_now = quat_from_matrix(self.gripper_rotation(grip_now, body["joints"], body["odometry"]))
+                        q_world = quat_mul(quat_mul(q_now, quat_conj(q_grasp_m)), quat_from_yaw(float(yaw0)))
+                        track.released_quat = [float(v) for v in q_world]
+                        track.released_tip_source = "released_fk"
+                        track.released_category = track.category
+                        track.yaw = wrap_angle(yaw_from_quat(q_world))
+                    except Exception:  # noqa: BLE001 - orientation is an improvement, never a release blocker
+                        pass
             track.placement = {"releasedAt": float((body or {}).get("stamp", self.stamp)),
                                "expectedXYM": [float(spot[0]), float(spot[1])], "observation": None}
             from steward.ego.geometry_relocalization import annotate_release
             annotate_release(track.placement, target, self)
             if target is not None:
-                track.placement["orientationTarget"] = {**target, "sizeM": list(target["sizeM"])}
+                track.placement["orientationTarget"] = ({**target, "sizeM": list(target["sizeM"])}
+                                                           if "sizeM" in target else {**target})
             self.assembly_memory.released(track_id, track.pos, target, track.placement["releasedAt"])
             self.stationary_assemblies.released(track_id, track.pos, target, track.placement["releasedAt"])
             track.var = np.maximum(track.var, 0.02**2)
@@ -6597,7 +6726,8 @@ class EgoEstimator:
             track.placement = {"releasedAt": float((body or {}).get("stamp", self.stamp)),
                                "expectedXYM": [float(spot[0]), float(spot[1])], "observation": None}
             if target is not None:
-                track.placement["orientationTarget"] = {**target, "sizeM": list(target["sizeM"])}
+                track.placement["orientationTarget"] = ({**target, "sizeM": list(target["sizeM"])}
+                                                           if "sizeM" in target else {**target})
             self.assembly_memory.released(track_id, track.pos, target, track.placement["releasedAt"])
             self.stationary_assemblies.released(track_id, track.pos, target, track.placement["releasedAt"])
             track.var = np.maximum(track.var, 0.02**2)
@@ -6685,6 +6815,9 @@ class EgoEstimator:
             return
         if not target.get("planar", True):
             orientation["reason"] = "tilted placement requires full 3D feature verification"
+            return
+        if target.get("sizeM") is None:
+            orientation["reason"] = "no expected size recorded for this placement"
             return
         expected_size = np.asarray(target["sizeM"], float)
 
@@ -7387,14 +7520,21 @@ class EgoEstimator:
             posture = assembly_posture(
                 track.size, SHAPES.get(posture_category, {}).get("dims"),
                 slack_m=float(SHAPES.get(posture_category, {}).get("extent_slack", 0)) + 2.0 * track.sigma)
+            hole_category = track.category
+            if (getattr(track, "released_quat", None) is not None and not screw_holes(track.category)
+                    and getattr(track, "released_category", None)
+                    and screw_holes(track.released_category)):
+                # A released assembly part whose label drifted (bowl / wine glass) keeps the
+                # hole template of the category it was released as.
+                hole_category = track.released_category
             if track.screw_holes is not None:
                 hole_src, holes = "observed", track.screw_holes
             else:
-                template_category = track.category
+                template_category = hole_category
                 # The segmenter sometimes names the family instead of the component.
                 # Offer a component interface only when its measured outline registers;
                 # never give a broad/merged airplane the fuselage's holes by label alone.
-                family_candidate = track.category == "toy_airplane"
+                family_candidate = hole_category == "toy_airplane"
                 if family_candidate:
                     template_category = "airplane_fuselage"
                 hole_src, holes = "prior", screw_holes(template_category)
@@ -7414,6 +7554,23 @@ class EgoEstimator:
                         else:
                             registration = {**registration, "templateCategory": template_category,
                                             "categoryHypothesis": True}
+            if hole_src == "prior" and holes:
+                # The catalogue's hole coordinates are in the asset frame, whose origin is the
+                # part's base (z = 0 at the bottom). The ES entity's pose is the box centre, so
+                # the hole heights are restated about that centre (p_z - height/2). Without this
+                # a part tipped onto its side (car body rolled +-90 deg) maps the asset-origin
+                # offset into a sideways error of half the part height (~3.4 cm for the car body).
+                dims = (SHAPES.get(template_category, {}).get("dims")
+                        or SHAPES.get(posture_category, {}).get("dims"))
+                if dims is not None and len(dims) >= 3 and float(dims[2]) > 0:
+                    half_z = float(dims[2]) / 2.0
+
+                    def _centred(vec):
+                        return [float(vec[0]), float(vec[1]), float(vec[2]) - half_z]
+                    holes = [{**h, "p": _centred(h["p"]),
+                              **({"positionsByRegistration": [_centred(q) for q in h["positionsByRegistration"]]}
+                                 if h.get("positionsByRegistration") else {})}
+                             for h in holes]
             assembly = getattr(self, "_assembly_views", {}).get(track.id)
             if assembly is not None and assembly['status'] != 'stationary_envelope_observed':
                 posture = {**posture, 'status': 'inconsistent',
@@ -7437,12 +7594,27 @@ class EgoEstimator:
                 affordances=affordances,
             )
             root_value = max(p["root"], key=p["root"].get)
+            if yaw is None and not track.held and getattr(track, "released_quat", None) is not None:
+                # A released object's orientation from release FK keeps its roll (side-lying body);
+                # holes and mating surfaces are built in the object's own frame and must rotate 3-D.
+                # The heading follows the current fused yaw (the body can be nudged after release),
+                # with the released roll about +x kept: Rz(track.yaw) . Rx(roll).
+                tip_rel = tip_roll_from_quat(track.released_quat)
+                snapped = min((0.0, math.pi / 2, -math.pi / 2, math.pi),
+                              key=lambda c: abs(wrap_angle(tip_rel - c)))
+                if abs(snapped) > 0.05:
+                    orient_q = quat_mul(quat_from_yaw(track.yaw),
+                                        quat_from_axis_angle([1.0, 0.0, 0.0], snapped))
+                else:
+                    orient_q = quat_from_yaw(track.yaw)
+            else:
+                orient_q = quat_from_yaw(track.yaw if yaw is None else yaw)
             return Entity(
                 id=track.id,
                 role=p["role"],
                 category=Est(value=track.category, unc=cat_unc, t=track.last_seen, src=src),
                 pose=Est(value={"p": (track.pos if at is None else np.asarray(at, dtype=float)).tolist(),
-                                "q": quat_from_yaw(track.yaw if yaw is None else yaw)},
+                                "q": orient_q},
                          unc=_gaussian6([*track.var.tolist(), 1e-4, 1e-4, track.yaw_var]),
                          t=track.interface_estimate_at if track.interface_estimate_at is not None else track.last_seen,
                          src="inferred" if assembly is not None else src),
@@ -7465,6 +7637,9 @@ class EgoEstimator:
                                 **({"graspObservedAt": track.grasp_association["observedAt"]}
                                    if track.held and track.grasp_association else {}),
                                 **({"graspWorldYawRad": track.grasp_world_yaw} if track.held and track.grasp_world_yaw is not None else {}),
+                                **({"releaseOrientationSource": track.released_tip_source,
+                                    "releasedTipRollDeg": round(math.degrees(tip_roll_from_quat(track.released_quat)), 1)}
+                                   if (not track.held and getattr(track, "released_quat", None) is not None) else {}),
                             }, src="inferred")} if holes or assembly is not None or track.interface_axis_consistent is False or (track.placement and "orientationTarget" in track.placement) else {})},
             )
     else:

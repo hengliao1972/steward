@@ -1,0 +1,75 @@
+diff --git a/index.js.pre-sandbox.bak b/index.js
+index 94a84a95f1..005a962045 100644
+--- a/index.js.pre-sandbox.bak
++++ b/index.js
+@@ -655,6 +655,27 @@ function resolveLaunch(config) {
+ * @param persistent - Select the in-memory REPL bootstrap instead of the one-shot evaluator.
+ * @returns Arguments following the resolved Node executable.
+ */
++/** Local hardening ahead of the bootstrap script: Node permission model (fs reads limited to the
++ * harness runtime tree and the evaluation cwd; no child processes) plus the network guard preload
++ * (the permission model does not cover sockets). Added by steward: keep the robot's programs
++ * inside the Ego boundary. */
++function ptcSandboxArgs(fs, launch, cwd) {
++	try {
++		if (launch.kind !== "node-script") return [];
++		const bootstrapHost = launch.bootstrapPath ?? fileURLToPath(new URL("./persistent-process.js", import.meta.url));
++		const mapped = fs.processPathFromHostPath(bootstrapHost) ?? bootstrapHost;
++		const text = String(mapped).replace(/\\/g, "/");
++		const at = text.indexOf("/node_modules/");
++		const dshRoot = at > 0 ? text.slice(0, at) : dirname(dirname(text));
++		const guard = pathToFileURL(`${dshRoot}/guard/ptc-network-guard.mjs`).href;
++		const args = ["--permission", `--allow-fs-read=${dshRoot}`];
++		if (cwd) args.push(`--allow-fs-read=${String(cwd)}`);
++		args.push("--import", guard);
++		return args;
++	} catch {
++		return [];
++	}
++}
+ function bootstrapArgs(fs, config, maxMessageBytes, persistent = false) {
+ 	switch (config.kind) {
+ 		case "embedded":
+@@ -1141,6 +1162,7 @@ var Kernel = class {
+ 		const argv = [
+ 			executable,
+ 			`--max-old-space-size=${this.config.maxOldGenerationSizeMb}`,
++			...ptcSandboxArgs(this.ctx.fs, this.config.launch, cwd),
+ 			...bootstrapArgs(this.ctx.fs, this.config.launch, this.config.maxMessageBytes, true)
+ 		];
+ 		const policy = this.policy;
+@@ -1604,7 +1626,7 @@ var NodePtcRuntime = class extends PtcRuntime {
+ 			const heapFlag = `--max-old-space-size=${this.config.maxOldGenerationSizeMb}`;
+ 			const argv = [
+ 				executable,
+-				...packaged ? [] : [heapFlag],
++				...packaged ? [] : [heapFlag, ...ptcSandboxArgs(this.ctx.fs, this.config.launch, spec.cwd)],
+ 				...bootstrapArgs(this.ctx.fs, this.config.launch, this.config.maxMessageBytes)
+ 			];
+ 			confined = policy.mode === "danger-full-access" ? void 0 : await this.ctx.sandbox.confine(argv, {
+diff --git a/persistent-process.js.pre-sandbox.bak b/persistent-process.js
+index 5b009a8373..1517ecd54a 100644
+--- a/persistent-process.js.pre-sandbox.bak
++++ b/persistent-process.js
+@@ -1111,6 +1111,7 @@ async function runPersistentMain(stream, maxMessageBytes, processState) {
+ 			maxOutputBytes: data.maxOutputBytes,
+ 			active: true,
+ 			finish(result) {
++				globalThis.__ptcGuard?.disarm?.();
+ 				if (!evaluation.active) return;
+ 				evaluation.active = false;
+ 				for (const call of pending.values()) call.reject(/* @__PURE__ */ new Error("PTC evaluation ended before the binding completed"));
+@@ -1152,10 +1153,13 @@ async function runPersistentMain(stream, maxMessageBytes, processState) {
+ 					});
+ 				}
+ 				const program = data.code.trimStart().startsWith("{") ? `;${data.code}` : data.code;
++				globalThis.__ptcGuard?.arm?.();  // steward: deny network for the model program only
+ 				repl.eval(`${program}\n`, repl.context, "ptc-repl", (error, value) => {
++					globalThis.__ptcGuard?.disarm?.();
+ 					evaluation.finish(error ? prepareException(error, logs.remainingOutputBytes(), data.maxOutputBytes) : prepareCompletion(value, logs.remainingOutputBytes(), data.maxOutputBytes));
+ 				});
+ 			} catch (error) {
++				globalThis.__ptcGuard?.disarm?.();
+ 				evaluation.finish(prepareException(error, logs.remainingOutputBytes(), data.maxOutputBytes));
+ 			}
+ 		});

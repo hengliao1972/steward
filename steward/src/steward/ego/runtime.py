@@ -208,14 +208,21 @@ def _fresh_look_prompts(category: str, color: str | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))[:3]  # three prompts at most: each one is a segmenter round trip
 
 
-def _anonymous_reading(frame: dict, cam: dict, believed: np.ndarray, cfg) -> np.ndarray | None:
+def _anonymous_reading(frame: dict, cam: dict, believed: np.ndarray, cfg, max_dz: float | None = None,
+                       box_mode: bool = False, half_height: float | None = None,
+                       expected_size: tuple[float, float] | None = None) -> np.ndarray | None:
     """The world-frame centre of the anonymous instance that stands where ``believed`` says, or None.
 
     Without a robot-side segmenter the world's frames carry class-agnostic instance masks whose ids
     are shuffled every frame and carry no identity, so the instance meant is chosen geometrically,
     exactly like a segmented look: of the instances whose depth reads, the nearest to the belief
     that also agrees in height (``relocate_max_dz_m``) and stays within ``relocate_max_jump_m``.
-    The reading is the depth's own median, not the plan's spot."""
+    By default the reading is the depth's own median, not the plan's spot.
+
+    ``box_mode`` reads a box-like support/part seen from one side: the visible top face spans the
+    true horizontal extents, so the midrange of the points is its horizontal centre (a point
+    median sits on the camera-facing half, several cm off for a 16 cm part), and the top surface
+    minus ``half_height`` is its centre height (the underside is never visible)."""
     mask, depth = frame.get("mask"), frame["depth"]
     if mask is None:
         return None
@@ -229,13 +236,36 @@ def _anonymous_reading(frame: dict, cam: dict, believed: np.ndarray, cfg) -> np.
     best, best_d = None, cfg.relocate_max_jump_m
     for label in np.unique(labels):
         sel = labels == label
+        if box_mode:
+            vy, vx = ys[sel], xs[sel]
+            if vy.min() == 0 or vx.min() == 0 or vy.max() == h - 1 or vx.max() == w - 1:
+                continue  # an instance cut by the image border has no full visible extent to measure
         dd = depth[ys[sel], xs[sel]].astype(np.float32)
         ok = (dd > 0.05) & (dd < 6.0)
         if int(ok.sum()) < cfg.relocate_min_points:
             continue
         pts = np.stack([dd[ok], -(xs[sel][ok] - cx) * dd[ok] / f, -(ys[sel][ok] - cy) * dd[ok] / f], axis=1)
-        centre = np.median(pts @ rot.T + origin, axis=0)
-        if abs(float(centre[2]) - float(believed[2])) > cfg.relocate_max_dz_m:
+        world = pts @ rot.T + origin
+        if box_mode:
+            lo = np.percentile(world, 2.0, axis=0)
+            hi = np.percentile(world, 98.0, axis=0)
+            if expected_size is not None:
+                # A big support (car body) mask is never the small part meant: the measured
+                # horizontal extent must agree with the track's own turned extents.
+                span = hi[:2] - lo[:2]
+                want = np.asarray(expected_size, float)
+                if np.any(want <= 1e-3):
+                    continue
+                ratio = span / want
+                # Tight lower bound: a toy screw (0.02-0.03 m) is far smaller than the 0.05 m
+                # wheel expected here; 0.45 let the screw mask pass and relocate wheels onto it.
+                if np.any(ratio < 0.72) or np.any(ratio > 1.6):
+                    continue
+            centre = np.array([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0,
+                               float(hi[2]) - float(half_height or 0.0)])
+        else:
+            centre = np.median(world, axis=0)
+        if abs(float(centre[2]) - float(believed[2])) > (cfg.relocate_max_dz_m if max_dz is None else max_dz):
             continue  # an instance at another height is another thing (a table edge, the floor)
         dist = float(np.linalg.norm(centre - believed[:3]))
         if dist < best_d:
@@ -321,7 +351,8 @@ class RobotLink:
         def rgbd(self, camera: str | None = None) -> bytes:
             """One RGB-D frame (``npz``) of ``camera`` (None: the primary one) when the world provides
             raw imaging instead of detections."""
-            return call("GET", f"{self.url}/sensors/rgbd" + ("" if camera is None else f"?camera={camera}"))
+            return call("GET", f"{self.url}/sensors/rgbd" + ("" if camera is None else f"?camera={camera}"),
+                        timeout=10.)
 
     def command(self, cmd: dict) -> None:
         if _assembly_enabled():
@@ -573,6 +604,22 @@ class EgoRuntime:
         self.activity: collections.deque[dict] = collections.deque(maxlen=ACTIVITY_MAX)
         self._activity_ids = itertools.count(1)
         self.boot = uuid.uuid4().hex  # a console drops the activity it shows when this changes
+        from steward.ego.context_fence import ContextFence
+        from steward.ego.capability_registry import CapabilityRegistry, INSTANCE_ROBOT
+        from steward.ego.control_lease import ControlLease, ToolProfile
+        from steward.ego.monitor_chronicle import MonitorChronicle
+        from steward.ego.watcher import Watcher
+        self.fence = ContextFence(run_id=f"ego-{self.boot[:8]}")
+        self.watcher = Watcher(os.environ.get("STEWARD_WATCHER_MODE", "rules"))
+        self.chronicle = MonitorChronicle()
+        self._lease = ControlLease(float(os.environ.get("STEWARD_CONTROL_LEASE_S", "900") or 900))
+        self._tool_profiles = ToolProfile()
+        self._stop_latch: dict | None = None
+        self._instruction_log: list[dict] = []
+        self.capabilities = CapabilityRegistry(os.environ.get("STEWARD_CAPABILITY_STORE") or None)
+        from steward.ego.skill_catalog import PUBLIC_SKILLS
+        for _skill in (*PUBLIC_SKILLS, "look_around", "tighten", "complete_assembly"):
+            self.capabilities.declare(INSTANCE_ROBOT, _skill, schema={"skill": _skill})
         self._input_lock = threading.Lock()
         self.inputs: list[dict] = []  # Ego API requests as applied, with their world time (:meth:`apply`)
         self._alert_ids = itertools.count(1)
@@ -582,6 +629,7 @@ class EgoRuntime:
                                           shift=self._shift_track, on_error=lambda msg: self.alert(msg, "skill"),
                                           on_finish=self._skill_finished, on_release=self._released,
                                           posterior=self._posterior_look,
+                                          pour_contents=self._carried_contents,
                                           placement_evidence=self._placement_evidence,
                                           on_release_target=self._released,
                                           assemble_onto=self._assemble_onto,
@@ -622,7 +670,8 @@ class EgoRuntime:
                                           self._mark_held, self.config.motion,
                                           shift=self._shift_track, on_error=lambda msg: self.alert(msg, "skill"),
                                           on_finish=self._skill_finished, on_release=self._released,
-                                          posterior=self._posterior_look, fastened=self._fastened,
+                                          posterior=self._posterior_look, pour_contents=self._carried_contents,
+                                          fastened=self._fastened,
                                           placement_evidence=self._placement_evidence,
                                           on_release_target=self._released,
                                           assemble_onto=self._assemble_onto,
@@ -697,6 +746,7 @@ class EgoRuntime:
                     if memory is not None:
                         with self._lock:
                             memory.after_observation()
+                    self._update_chronicle()
                 finally:
                     self._observation_reason = old
     else:
@@ -754,6 +804,7 @@ class EgoRuntime:
                         self._look_at_faces(full)
                     self._publish_view_scene()
                     self._keep_motion_belief()
+                self._update_chronicle()
                 return
             frame = {**frame, "cameras": [c for c in frame.get("cameras", []) if c["id"] in cameras],
                      "detections": [d for d in frame.get("detections", []) if d.get("camera") in cameras]}
@@ -768,6 +819,7 @@ class EgoRuntime:
                 self.estimator.update(frame)
                 self._publish_view_scene()
                 self._keep_motion_belief()
+            self._update_chronicle()
 
     if _assembly_enabled():
         def _observe_decision(self, reason, skill=None):
@@ -949,6 +1001,7 @@ class EgoRuntime:
                 self.estimator.update(frame)
                 self._publish_view_scene()
                 self._keep_motion_belief()
+            self._update_chronicle()
 
         def _remember_decision_frames(self, pairs):
             # Keep each camera's previous decision, not the previous encoder tick.
@@ -1730,6 +1783,32 @@ class EgoRuntime:
                 "entities": {t.id: {"p": t.pos.tolist()} for t in est.tracks.values()}}
         return self._motion_belief
 
+    def _clamp_held_size(self, track) -> None:
+        """Restore the pre-grasp size when a held load's box swelled with neighbours' points.
+
+        A load approached close to clutter can fuse neighbouring point clouds into an oversized box
+        (the world monitor even sees the robot inside it); while held, views are not used to relabel
+        or shrink it, so every placement then plans that swollen footprint and no spot fits the
+        table.  When the box grew far beyond the snapshot taken before the grasp, restore the
+        snapshot size."""
+        snapshot = getattr(self.estimator, "_binding_pickup_snapshot", None)
+        if snapshot is None or track is None:
+            return
+        if getattr(snapshot, "id", None) not in (None, getattr(track, "id", None)):
+            return
+        try:
+            before = [float(v) for v in snapshot.size]
+            now = [float(v) for v in track.size]
+        except (AttributeError, TypeError, ValueError):
+            return
+        if len(before) != len(now) or max(before, default=0.0) <= 1e-4:
+            return
+        if max(now) > max(1.6 * max(before) + 0.02, max(before) + 0.25):
+            import numpy as _np
+            track.size = _np.asarray(before, float).copy()
+            self._log("skill", f"held {track.id} size restored to pre-grasp {[round(v, 3) for v in before]} "
+                               f"(swollen box was {[round(v, 3) for v in now]})")
+
     def _mark_held(self, track_id: str) -> str:
         """Record the grasp the skill just felt, measured against the body as it is now: the last
         perception update can be a slow segmentation old, from before the base docked and the arm
@@ -1748,6 +1827,7 @@ class EgoRuntime:
                 body = self._feedback_header(body)
                 held = self.estimator.mark_held(track_id, at, gripper=self.arm.geometry.gripper, body=body, verify_binding=True)
                 track = getattr(self.estimator, 'tracks', {}).get(held)
+                self._clamp_held_size(track)
                 if track is not None and track.held_tool_feature is not None:
                     virtual = self.arm.joints_of((body or {}).get('joints', self.estimator.joints),
                                                 (body or {}).get('odometry', self.estimator.odometry))
@@ -1763,6 +1843,7 @@ class EgoRuntime:
                 body = self._feedback_header(body)
                 held = self.estimator.mark_held(track_id, at, gripper=self.arm.geometry.gripper, body=body)
                 track = getattr(self.estimator, 'tracks', {}).get(held)
+                self._clamp_held_size(track)
                 if track is not None and track.held_tool_feature is not None:
                     virtual = self.arm.joints_of((body or {}).get('joints', self.estimator.joints),
                                                 (body or {}).get('odometry', self.estimator.odometry))
@@ -1806,7 +1887,11 @@ class EgoRuntime:
         """After a place or tighten, take the look a pick gets and report what the belief now says
         about the object: its observed height and settled state, and whether the position it stands
         at is still the release plan's prediction rather than an observation."""
-        self._fresh_look(object_id)  # the raw look, not the pick's throttle: this one is the evidence
+        after_release = getattr(self, "_fresh_look_after_release", None)
+        if after_release is not None:
+            after_release(object_id)
+        else:
+            self._fresh_look(object_id)
         with self._lock:
             # A merge mid-skill can have replaced the id; the old name still names the object.
             track = self.estimator.tracks.get(self.estimator.canonical_id(object_id))
@@ -1818,6 +1903,67 @@ class EgoRuntime:
                     "p": [round(float(v), 3) for v in track.pos],
                     "predictedSpot": None if track.predicted_spot is None
                     else [round(float(v), 3) for v in track.predicted_spot]}
+
+    def _fresh_look_after_release(self, object_id: str, wait_s: float = 3.0) -> bool:
+        """Post-release evidence must come from a frame taken AFTER the gripper opened.
+
+        At release the perception loop's latest frame can still be the one rendered while the
+        hand held the object over the planned spot: reading it restates the plan as if it were
+        an observation and hides a part that slid off (the wheel believed on the body while it
+        lies on the table). Wait for a frame stamped after ``releasedAt`` (plus one settle
+        period), then relocate the object from that frame with a height gate wide enough for a
+        part that dropped to the surface below."""
+        with self._lock:
+            track = self.estimator.tracks.get(self.estimator.canonical_id(object_id))
+            if track is None or not isinstance(track.placement, dict):
+                return False
+            released_at = track.placement.get("releasedAt")
+            if released_at is None:
+                return False
+        settle = 0.6
+        deadline = time.monotonic() + max(0.2, float(wait_s))
+        frame = None
+        while time.monotonic() <= deadline:
+            cand = getattr(self, "_latest_frame", None)
+            stamp = None
+            if isinstance(cand, dict):
+                hdr = cand.get("header") if isinstance(cand.get("header"), dict) else {}
+                stamp = hdr.get("stamp", cand.get("stamp", cand.get("t")))
+            try:
+                stamp = None if stamp is None else float(stamp)
+            except (TypeError, ValueError):
+                stamp = None
+            if stamp is not None and stamp >= float(released_at) + settle:
+                frame = cand
+                break
+            time.sleep(0.05)
+        if frame is None:
+            # No frame after the release: do not let a pre-release frame stand in as evidence.
+            try:
+                with self._lock:
+                    track = self.estimator.tracks.get(self.estimator.canonical_id(object_id))
+                    if track is not None and isinstance(track.placement, dict):
+                        track.placement["observation"] = None
+            except Exception:  # noqa: BLE001 - evidence bookkeeping must not fail the skill
+                pass
+            print(f"ego: posterior look for {object_id} skipped (no frame after release)",
+                  file=sys.stderr, flush=True)
+            return False
+        with self._lock:
+            track = self.estimator.tracks.get(self.estimator.canonical_id(object_id))
+            if track is None:
+                return False
+            max_dz = max(float(self.config.relocate_max_dz_m), 0.3)
+        look_frame = frame if isinstance(frame, dict) else None
+        if look_frame is not None and look_frame.get("mask") is None and "cameras" not in look_frame:
+            look_frame = None
+        return bool(self._fresh_look(object_id, frame=look_frame, max_dz=max_dz, box_mode=True))
+
+    def _carried_contents(self, container_id: str) -> list[str]:
+        """Tracks still carried inside a container: the pour outcome evidence."""
+        with self._lock:
+            return [t.id for t in self.estimator.tracks.values()
+                    if t.carried_by == container_id and t.carried_offset is not None]
 
     def _fastened(self, screw_id: str, part_id: str, hole_id: str | None) -> None:
         """A tighten finished: the screw stops being a separate object and its hole is marked done."""
@@ -2085,6 +2231,7 @@ class EgoRuntime:
                 self._poll_once()
             except Exception:  # noqa: BLE001 - still answer from the last belief when sensors fail
                 pass
+            entity = self.estimator.canonical_id(entity)
             es = self.ego_state()
             ent = es.find(entity)
             if ent is None:
@@ -2421,7 +2568,7 @@ class EgoRuntime:
         if not 4 <= px <= 128:
             raise ValueError("px must be between 4 and 128")
         with self._lock:
-            track = self.estimator.tracks.get(entity)
+            track = self.estimator.tracks.get(self.estimator.canonical_id(entity))
             if track is None:
                 raise KeyError(f"unknown object {entity!r}")
             centre, size, yaw, top = track.pos.copy(), track.size.copy(), float(track.yaw), track.top()
@@ -2775,12 +2922,56 @@ class EgoRuntime:
             return out
 
     if _assembly_enabled():
+        def _refresh_support_look(self, skill: str, params: dict) -> None:
+            """Best single close look at a screw-hole support before a mating place is planned.
+
+            An accumulated position can be biased by the partial views it was fused from (a body
+            believed 3–4 cm off its hole); the depth-mask fresh look restates where the support
+            actually stands, so the hole target is planned at the measured pose. Throttled like a
+            pick's fresh look (``fresh_look_every_s``)."""
+            if skill not in ('place', 'assemble_onto', 'fasten_onto'):
+                return
+            sid = params.get('on') if skill == 'place' else params.get('body')
+            if not isinstance(sid, str) or not sid:
+                return
+            try:
+                from steward.ego.priors import screw_holes
+                with self._lock:
+                    eid = self.estimator.canonical_id(sid)
+                    track = self.estimator.tracks.get(eid)
+                    supports_mate = bool(track is not None and (getattr(track, 'screw_holes', None)
+                                                                or screw_holes(track.category)
+                                                                or track.category in ('car_body', 'transport_box')))
+                if not supports_mate:
+                    return
+                now = float(self.estimator.stamp)
+                if now - self._looked_at.get(eid, -1e9) < self.config.fresh_look_every_s:
+                    return
+                self._looked_at[eid] = now
+                with self._lock:
+                    tr = self.estimator.tracks.get(eid)
+                    before = None if tr is None else np.asarray(tr.pos, float).copy()
+                moved = self._fresh_look(eid, max_dz=0.06, box_mode=True)
+                if moved and before is not None:
+                    with self._lock:
+                        tr = self.estimator.tracks.get(eid)
+                        if tr is not None and float(np.linalg.norm(np.asarray(tr.pos, float) - before)) < 0.03:
+                            # A sub-3 cm look/belief difference is camera-side extent bias (a cabin
+                            # or occlusion shaving the mask), not a moved support: keep the belief.
+                            tr.pos = before
+                            self.estimator.version += 1
+            except Exception as exc:  # noqa: BLE001 - a look is an improvement, never a prediction blocker
+                print(f"ego: support fresh look for {sid} failed: {type(exc).__name__}: {exc}",
+                      file=sys.stderr, flush=True)
+
         @timed("prediction")
         def predict(self, skill: str, params: dict) -> dict:
+            self._check_stop_latch()
             self._observe_decision('prediction', skill)
             self.observation_audit.consume(skill, reason='prediction')
             params = {k:v for k,v in params.items() if k != 'preconditionContext'}
             params = self._canonical_params(params)
+            self._refresh_support_look(skill, params)
             es = self.ego_state()
             from steward.ego import placement_support_margin
             protected = placement_support_margin.guard(self.estimator.stationary_assemblies.records, skill, params)
@@ -2830,15 +3021,14 @@ class EgoRuntime:
                 self._configuration_pending = False
             from steward.ego.memory_checkpoint import result_fields
             receipt.update(result_fields(self))
-            with self._lock:
-                self.receipts[receipt["id"]] = receipt
-                self._receipt_generation[receipt["id"]] = self._generation
+            self._store_receipt(receipt, skill)
             from steward.ego.assembly_session import current
             if current() is not None:
                 current().emit('primitive_predict', skill=skill, receipt=deepcopy(receipt))
             return receipt
     else:
         def predict(self, skill: str, params: dict) -> dict:
+            self._check_stop_latch()
             params = self._canonical_params(params)
             planner = self._planner_for(params)
             if isinstance(planner.arm, PiperArm):
@@ -2870,9 +3060,7 @@ class EgoRuntime:
                     limit = self.config.max_risk
                     receipt["withinRiskLimit"] = False
                     receipt["maxRisk"] = limit
-                    with self._lock:
-                        self.receipts[receipt["id"]] = receipt
-                        self._receipt_generation[receipt["id"]] = self._generation
+                    self._store_receipt(receipt, skill)
                     return receipt
             if skill == "insert_screw_into_hole":
                 gate = self._insert_screw_tip_gate(params.get("object") or params.get("target"), planner.arm.geometry.gripper)
@@ -2882,17 +3070,13 @@ class EgoRuntime:
                     limit = self.config.max_risk
                     receipt["withinRiskLimit"] = False
                     receipt["maxRisk"] = limit
-                    with self._lock:
-                        self.receipts[receipt["id"]] = receipt
-                        self._receipt_generation[receipt["id"]] = self._generation
+                    self._store_receipt(receipt, skill)
                     return receipt
             receipt = planner.predict(es, skill, params)
             limit = self.config.max_pick_risk if receipt.get("skill") == "pick" else self.config.max_risk
             receipt["withinRiskLimit"] = receipt["feasible"] and receipt["risk"] <= limit
             receipt["maxRisk"] = limit
-            with self._lock:
-                self.receipts[receipt["id"]] = receipt
-                self._receipt_generation[receipt["id"]] = self._generation
+            self._store_receipt(receipt, skill)
             return receipt
 
     def annotate(self, request: dict) -> dict:
@@ -2909,6 +3093,7 @@ class EgoRuntime:
         if affordances is not None and (not isinstance(affordances, list) or not all(isinstance(a, str) for a in affordances)):
             raise ValueError("affordances must be a list of strings")
         with self._lock:
+            entity = self.estimator.canonical_id(entity)
             if entity not in self.estimator.tracks:
                 raise KeyError(f"unknown object {entity!r}")
             self.estimator.annotate(entity, label, affordances)
@@ -2971,6 +3156,7 @@ class EgoRuntime:
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("forget needs a reason: what made the object implausible and how it was looked for again")
         with self._lock:
+            entity = self.estimator.canonical_id(entity)
             if entity not in self.estimator.tracks:
                 raise KeyError(f"unknown object {entity!r}")
             self.estimator.forget(entity, reason.strip())
@@ -2986,6 +3172,22 @@ class EgoRuntime:
         receipt["now"] = round(now, 3)
         receipt["expired"] = now > float(receipt["expiresAt"])
         return receipt
+
+    def _store_receipt(self, receipt: dict, skill: str) -> None:
+        """Pin the causal context version and the capability contract digest, then store the receipt."""
+        receipt.setdefault("contextVersion", self.fence.snapshot())
+        receipt.setdefault("contractDigest", self.capabilities.digest_for("robot", skill))
+        with self._lock:
+            self.receipts[receipt["id"]] = receipt
+            self._receipt_generation[receipt["id"]] = self._generation
+
+    def _check_receipt_guards(self, receipt: dict) -> None:
+        """Pre-write revalidation: causal context fence (Eq.4) and live capability contract digest."""
+        self.fence.require(receipt.get("contextVersion"), what=f"skill_run {receipt.get('skill')}")
+        skill = receipt.get("skill")
+        ok, reason, _digest = self.capabilities.check_write("robot", skill, receipt.get("contractDigest"))
+        if not ok:
+            raise PermissionError(f"capability rejected before write: {reason}")
 
     # ------------------------------------------------------------------ alerts
     def alert(self, message: str, source: str, level: str = "error", goal: str = "", step: str = "",
@@ -3078,11 +3280,24 @@ class EgoRuntime:
               file=sys.stderr, flush=True)
 
     def _skill_finished(self, job) -> None:
+        from steward.ego import receipt_lifecycle
+        outcome = receipt_lifecycle.verify(job) or {}
+        try:
+            from steward.ego.watcher import binding as watcher_binding
+            b = watcher_binding(job.receipt, job.id, 0, int(getattr(self.estimator, "version", 0)))
+            verdict = self.watcher.verdict_from_outcome(b, outcome, message=job.message or "")
+            self.watcher.submit(verdict, b)
+            job.verdict = verdict
+        except Exception:  # noqa: BLE001 - a watcher failure must not break the skill hook
+            pass
         if _assembly_enabled():
             from steward.ego.preconditions import publish
             publish(job)
         result = {"succeeded": "完成", "failed": "失败", "stopped": "被停止"}.get(job.state, job.state)
         self._log("skill", f"{job.skill} {result}" + (f"：{job.message}" if job.state != "succeeded" else ""))
+        if job.state == "succeeded" and outcome.get("status") != receipt_lifecycle.VERIFIED:
+            self._log("skill", f"{job.skill} 结果未经验证（outcome={outcome.get('status', 'unknown')}）："
+                               f"{outcome.get('reason', '')}")
         if _assembly_enabled():
             memory = getattr(self, "_memory_checkpoint", None)
             if memory is not None:
@@ -3123,6 +3338,7 @@ class EgoRuntime:
             record['assemblyRequirements'] = [{k:r[k] for k in ('part', 'body', 'hole')} for r in requirements]
         with self._lock:
             previous, self.plan = self.plan or {}, record
+        self.fence.bump("plan_rev")
         if record["current"] and record["current"] != previous.get("current"):
             self._log("step", record["current"])
         if record["difficulty"] and record["difficulty"] != previous.get("difficulty"):
@@ -3150,29 +3366,186 @@ class EgoRuntime:
 
     # ----------------------------------------------------------------- control
     def control(self) -> dict:
+        self._lease.status()  # reap an expired lease
+        self.control_owner = self._lease.owner
         return {"owner": self.control_owner}
 
+    def control_status(self) -> dict:
+        """Lease-backed control status: owner, busy, expiry, monotonic epoch and the live context."""
+        status = self._lease.status()
+        self.control_owner = status["owner"]
+        return {**status, "fence": self.fence.snapshot()}
+
     def acquire_control(self, owner: str) -> dict:
-        """Give ``owner`` exclusive use of skills until it releases control; the running skill stops.
+        """Give ``owner`` exclusive use of skills as a renewable lease; the running skill stops.
         Clients that are not the owner cannot start skills meanwhile, but anyone may still stop."""
         if not owner:
             raise ValueError("control needs an owner name")
-        with self._lock:
-            if self.control_owner not in (None, owner):
-                raise PermissionError(f"the robot is already controlled by {self.control_owner}")
-            self.control_owner = owner
+        self._lease.acquire(owner)
+        self.control_owner = owner
+        self.fence.bump("permission_epoch")
         self.executor.stop()
         return self.control()
 
     def release_control(self, owner: str) -> dict:
-        with self._lock:
-            if self.control_owner == owner:
-                self.control_owner = None
+        if self._lease.release(owner):
+            self.control_owner = None
+            self.fence.bump("permission_epoch")
         return self.control()
 
     def _check_control(self, owner: str | None) -> None:
-        if self.control_owner is not None and owner != self.control_owner:
-            raise PermissionError(f"the robot is controlled by {self.control_owner}; wait until it releases control")
+        if not self._lease.may_control(owner):
+            self.control_owner = self._lease.owner
+            raise PermissionError(f"the robot is controlled by {self._lease.owner}; wait until it releases control")
+        if owner and self._lease.owner == owner:
+            self._lease.renew(owner)  # an active turn keeps its lease alive
+        self.control_owner = self._lease.owner
+
+    # ------------------------------------------------------------- causal fence
+    def context_version(self) -> dict:
+        return self.fence.snapshot()
+
+    def apply_instruction(self, payload: dict) -> dict:
+        """Apply a mid-run instruction only if its context snapshot is current.
+
+        On mismatch the instruction is rejected atomically and the live context is returned."""
+        payload = payload if isinstance(payload, dict) else {}
+        ok, latest, mismatched = self.fence.check(payload.get("context"))
+        if not ok:
+            return {"accepted": False, "latest": latest, "mismatched": mismatched,
+                    "reason": f"stale instruction rejected: context changed ({', '.join(mismatched)})"}
+        entry = {"context": latest, "instruction": payload.get("instruction"),
+                 "at": round(float(self.estimator.stamp), 3)}
+        self._instruction_log.append(entry)
+        return {"accepted": True, "latest": latest, "entry": entry}
+
+    def begin_takeover(self, owner: str) -> dict:
+        """Human/operator takeover: exclusive control, permission_epoch bumped; session stays alive."""
+        self.acquire_control(owner)
+        return {"control": self.control(), "context": self.fence.snapshot()}
+
+    def end_takeover(self, owner: str) -> dict:
+        """Release takeover; the next epoch lets the agent resume in the same session."""
+        control = self.release_control(owner)
+        return {"control": control, "context": self.fence.snapshot()}
+
+    # ------------------------------------------------------- tool profile freeze
+    def freeze_tool_profile(self, owner: str, tools) -> dict:
+        frozen = self._tool_profiles.freeze(owner, tools)
+        return {"owner": owner, "tools": frozen}
+
+    def tool_profile(self, owner: str) -> dict:
+        visible = self._tool_profiles.visible(owner)
+        return {"owner": owner, "frozen": visible is not None, "tools": visible or []}
+
+    def check_tool(self, owner: str, tool: str) -> dict:
+        ok, reason = self._tool_profiles.check(owner, tool)
+        if not ok:
+            raise PermissionError(reason)
+        return {"allowed": True, "tool": tool}
+
+    # ---------------------------------------------------- stop_unconfirmed latch
+    def _check_stop_latch(self) -> None:
+        if self._stop_latch is not None:
+            raise PermissionError("motion blocked: previous stop is unconfirmed; call safe_stop and confirm_stopped first")
+
+    def stop_latch_state(self) -> dict:
+        return {"stopUnconfirmed": self._stop_latch is not None,
+                "latch": dict(self._stop_latch) if self._stop_latch else None}
+
+    def safe_stop(self, owner: str | None = None, confirm_timeout_s: float = 1.0) -> dict:
+        """Independent emergency stop: never blocked by ownership, the run lock or the stop latch.
+
+        When the controller cannot confirm the stop, a ``stop_unconfirmed`` latch blocks further
+        motion until ``confirm_stopped`` clears it."""
+        try:
+            result = self.executor.stop() or {}
+        except Exception as exc:  # noqa: BLE001 - an unconfirmed stop must block, not raise
+            self._stop_latch = {"since": round(float(self.estimator.stamp), 3),
+                                "reason": f"stop failed: {type(exc).__name__}: {exc}"}
+            return {"stopped": False, "stopUnconfirmed": True, "blockedMotion": True, "latch": dict(self._stop_latch)}
+        deadline = time.monotonic() + max(0.0, float(confirm_timeout_s))
+        job = self.executor.current
+        while job is not None and job.state == "running" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        job = self.executor.current
+        if job is not None and job.state == "running":
+            self._stop_latch = {"since": round(float(self.estimator.stamp), 3),
+                                "reason": f"job {job.id} still running after stop"}
+            return {"stopped": False, "stopUnconfirmed": True, "blockedMotion": True, "latch": dict(self._stop_latch)}
+        return {"stopped": True, "stopUnconfirmed": False, "blockedMotion": False, "latch": None, "result": result}
+
+    def confirm_stopped(self, owner: str | None = None) -> dict:
+        job = self.executor.current
+        if job is not None and job.state == "running":
+            return {"confirmed": False, "blockedMotion": True, "reason": f"job {job.id} is still running"}
+        self._stop_latch = None
+        return {"confirmed": True, "blockedMotion": False}
+
+    # ------------------------------------------------ capability declarations
+    def describe_capabilities(self) -> dict:
+        """Live Describe: enabled capabilities only (disabled ones are hidden from the catalogue)."""
+        from steward.ego.capability_registry import INSTANCE_ROBOT
+        return {"capabilities": self.capabilities.describe(INSTANCE_ROBOT)}
+
+    def set_capability_enabled(self, capability: str, enabled: bool) -> dict:
+        from steward.ego.capability_registry import INSTANCE_ROBOT
+        return self.capabilities.set_enabled(INSTANCE_ROBOT, capability, bool(enabled))
+
+    def capability_write(self, capability: str, contract_digest: str | None = None, payload=None) -> dict:
+        from steward.ego.capability_registry import INSTANCE_ROBOT
+        return self.capabilities.write(INSTANCE_ROBOT, capability, contract_digest, payload)
+
+    # ----------------------------------------------------- observation / monitor
+    def fresh_read(self, entity_id: str | None = None, max_age_s: float | None = None) -> dict:
+        """One fresh Read: force a fresh look when an entity is named, return provenance + gate verdict."""
+        from steward.ego import observation_meta as om
+        max_age = float(max_age_s if max_age_s is not None else om.DEFAULT_MAX_AGE_S)
+        look_taken = False
+        if entity_id is not None:
+            try:
+                look_taken = bool(self._fresh_look_once(str(entity_id)))
+            except Exception:  # noqa: BLE001 - report gated evidence instead of raising
+                look_taken = False
+        now = float(self.estimator.stamp)
+        with self._lock:
+            eid = self.estimator.canonical_id(str(entity_id)) if entity_id is not None else None
+            track = self.estimator.tracks.get(eid) if eid is not None else None
+            if entity_id is not None and track is None:
+                meta = om.observation("fresh-read", now, clock_id="world-sim", frame_id="world")
+                return {"entity": entity_id, "observed": False, "lookTaken": look_taken, "meta": meta,
+                        "accepted": False, "reason": "entity not in belief", "now": round(now, 3)}
+            ts = (getattr(track, "last_seen", None) if track is not None else None)
+            if ts is None:
+                ts = now
+            meta = om.observation("fresh-read", ts, clock_id="world-sim", frame_id="world")
+            ok, reason = om.gate(meta, now, max_age_s=max_age)
+            out = {"entity": eid, "observed": True, "lookTaken": look_taken, "meta": meta,
+                   "accepted": ok, "reason": reason, "now": round(now, 3),
+                   "sourceAgeS": round(max(0.0, now - float(ts)), 3)}
+            if track is not None:
+                out["position"] = [round(float(v), 3) for v in track.pos]
+                out["existence"] = round(float(getattr(track, "existence", 1.0)), 2)
+            return out
+
+    def _update_chronicle(self) -> None:
+        """Feed the Monitor with the current scene snapshot; it records only changes."""
+        try:
+            with self._lock:
+                stamp = float(self.estimator.stamp)
+                objects = [{"id": t.id, "category": getattr(t, "category", ""),
+                            "position": [float(v) for v in t.pos[:2]],
+                            "existence": float(getattr(t, "existence", 1.0)),
+                            "uncertain": bool(float(getattr(t, "existence", 1.0)) < 0.35)}
+                           for t in self.estimator.tracks.values() if not getattr(t, "held", False)]
+            self.chronicle.observe(stamp, objects)
+        except Exception:  # noqa: BLE001 - the monitor must never break perception
+            pass
+
+    def monitor_chronicle(self, last_n: int | None = None, since: int | None = None) -> dict:
+        if since is not None:
+            return {"entries": self.chronicle.since(since), "lastSeq": self.chronicle._seq}
+        return self.chronicle.summary(last_n)
 
     def _fresh_look_once(self, target_id: str) -> bool:
         """At most one fresh look per target per few seconds of body time.
@@ -3185,7 +3558,8 @@ class EgoRuntime:
         self._looked_at[target_id] = now
         return self._fresh_look(target_id)
 
-    def _fresh_look(self, target_id: str) -> bool:
+    def _fresh_look(self, target_id: str, frame: dict | None = None, max_dz: float | None = None,
+                    box_mode: bool = False) -> bool:
         """Re-place the pick's target from a segmentation taken right now.
 
         An accumulated position can be biased by the partial views it was fused from — a rim arc
@@ -3208,7 +3582,12 @@ class EgoRuntime:
             # No robot-side segmenter: the world's own frame geometry (anonymous masks in phase1,
             # the detector's noisy boxes in phase0) is the segmentation channel, read from the
             # perception loop's latest frame.
-            return self._fresh_look_latest(target_id, track)
+            if frame is None and max_dz is None and not box_mode:
+                return self._fresh_look_latest(target_id, track)
+            try:
+                return self._fresh_look_latest(target_id, track, frame=frame, max_dz=max_dz, box_mode=box_mode)
+            except TypeError:  # a lightweight test rig stubs the 2-argument form
+                return self._fresh_look_latest(target_id, track)
         try:
             frame = decode_rgbd(self.link.rgbd())
             cam = self.estimator.camera_pose()
@@ -3341,16 +3720,18 @@ class EgoRuntime:
             controller._observation_job = job
             return refresh(controller, job, plan, params)
 
-    def _fresh_look_latest(self, target_id: str, track) -> bool:
+    def _fresh_look_latest(self, target_id: str, track, frame: dict | None = None,
+                           max_dz: float | None = None, box_mode: bool = False) -> bool:
         """Re-place the target from the perception loop's latest frame, read by itself.
 
         Without a segmenter URL there is no service to ask: phase1 worlds send anonymous instance
         masks with every frame and phase0 worlds the detector's own noisy boxes, so the latest
         primary frame carries the geometry (never a render from this skill thread — see
         :meth:`_poll_once`). The instance standing where the belief says is the fresh reading,
-        under the same gates as a segmented look."""
+        under the same gates as a segmented look. ``frame`` pins the reading to a frame already
+        checked to postdate an action (a release); ``max_dz`` widens the height gate for that read."""
         try:
-            frame = self._latest_frame
+            frame = self._latest_frame if frame is None else frame
             if frame is None:
                 print(f"ego: fresh look for {target_id} skipped (no perception frame to read)",
                       file=sys.stderr, flush=True)
@@ -3358,7 +3739,15 @@ class EgoRuntime:
             believed = np.asarray(track.pos, float)
             if frame.get("mask") is not None:
                 what = "the frame's own masks"
-                centre = _anonymous_reading(frame, self.estimator.camera_pose(), believed, self.config)
+                expected_size = None
+                if box_mode:
+                    c_y, s_y = abs(math.cos(track.yaw)), abs(math.sin(track.yaw))
+                    sx, sy = float(track.size[0]), float(track.size[1])
+                    expected_size = (c_y * sx + s_y * sy, s_y * sx + c_y * sy)
+                centre = _anonymous_reading(frame, self.estimator.camera_pose(), believed, self.config,
+                                            max_dz=max_dz, box_mode=box_mode,
+                                            half_height=float(track.size[2]) / 2.0 if box_mode else None,
+                                            expected_size=expected_size)
             else:
                 what = "the frame's own detections"
                 cameras = [c["id"] for c in frame.get("cameras", []) if c["id"] in self.estimator.cameras] \
@@ -3455,12 +3844,14 @@ class EgoRuntime:
 
     def run(self, receipt_id: str, owner: str | None = None) -> dict:
         """Execute a predicted plan. The runtime re-checks the receipt here, where the motion happens."""
+        self._check_stop_latch()
         self._check_control(owner)
         with self._arm_selection_lock:
             current = self.executor.current
             if current is not None and current.state == "running":
                 raise RuntimeError(f"skill {current.skill} ({current.id}) is still running")
             receipt = self.receipt(receipt_id)
+            self._check_receipt_guards(receipt)
             planner = self._planner_for(receipt.get("params") or {})
             issue = self._arm_load_issue(planner)
             if issue is not None:

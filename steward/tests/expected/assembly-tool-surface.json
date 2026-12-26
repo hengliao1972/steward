@@ -38,6 +38,40 @@
       }
     },
     {
+      "name": "ego_fresh_read",
+      "description": "Fresh Read: gate one Ego-State object on observation provenance and freshness. With an entity id, take one fresh look at it first (rate-limited) and then report the belief: observed, lookTaken, meta (source / clock / frame / time), accepted (freshness gate verdict), reason, sourceAgeS, position and existence. Use before trusting a stale or uncertain id.",
+      "parameters": {
+        "entity": {
+          "type": "string",
+          "description": "Ego-State object id to re-read, for example \"e:3\"."
+        },
+        "maxAgeS": {
+          "type": "number",
+          "description": "Maximum accepted observation age in seconds."
+        }
+      },
+      "schema": {
+        "type": "json"
+      }
+    },
+    {
+      "name": "ego_monitor_chronicle",
+      "description": "Change-only monitor chronicle of your Ego-State: only object changes (new / moved / category / existence / uncertain) are recorded. Pass last_n for a summary of the latest entries, or since for entries after a given sequence number.",
+      "parameters": {
+        "last_n": {
+          "type": "number",
+          "description": "Summarise the last n chronicle entries."
+        },
+        "since": {
+          "type": "number",
+          "description": "Return entries whose sequence is greater than this."
+        }
+      },
+      "schema": {
+        "type": "json"
+      }
+    },
+    {
       "name": "ego_capture_cameras",
       "description": "Capture all installed RGB cameras, including the optional wrist_camera, at one sensor timestamp without moving. Saves JPEG images and a manifest in your workspace and returns their paths, pixel intrinsics K, and encoder-synchronized camera_to_reference calibration in OpenCV axes, metres, relative to the original head camera. Includes gripper_pose from the same encoder timestamp, with gripper_to_camera transforms for all installed views. Works independently of the console camera display mode. No absolute camera poses or synthesized views are provided.",
       "parameters": {},
@@ -428,7 +462,7 @@
     },
     {
       "name": "skill_run",
-      "description": "Execute the plan of a receipt from ego_predict. Waits for the skill to finish unless wait is false. Staged assembly skills can take tens of minutes: a wait timeout leaves the job running. Poll its status; keep each run_code wait at most 240 seconds and do not body_stop just because a poll times out. The robot refuses receipts that are infeasible, expired, already used, or above the risk limit.",
+      "description": "Execute the plan of a receipt from ego_predict. Waits for the skill to finish unless wait is false. Staged assembly skills can take tens of minutes: a wait timeout leaves the job running. Poll its status; keep each run_code wait at most 240 seconds and do not body_stop just because a poll times out. The robot refuses receipts that are infeasible, expired, already used, or above the risk limit. A state of \"succeeded\" only means the motion finished (stages admitted/controller_ack/state_reached). Check lifecycle.outcome.status for the independent physical verdict: \"verified\" means a fresh observation confirmed the result, \"failed\" contradicts it, \"unknown\" means unverified (lifecycle.unverifiedSuccess is then true) — look or inspect before treating the step as done.",
       "parameters": {
         "receipt": {
           "type": "string",

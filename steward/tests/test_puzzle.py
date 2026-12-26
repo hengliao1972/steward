@@ -108,6 +108,32 @@ def test_the_goal_counts_neighbours_in_place_wherever_and_however_turned_the_pic
     assert all(e["positionErrM"] > 0.03 for e in missing)
 
 
+def test_interchangeable_identical_parts_satisfy_constraints_in_any_assignment():
+    # a kit's identical wheels carry no signal telling them apart, so same-asset constraints
+    # under one parent match by assignment: any physical arrangement of one wheel per corner counts
+    goal = {"kind": "relative-poses", "entities": ["body", "wl", "wr"],
+            "constraints": [
+                {"a": "body", "b": "wl", "offset": [0.05, 0.06]},
+                {"a": "body", "b": "wr", "offset": [0.05, -0.06]},
+            ]}
+    poses = {"body": {"p": [0.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0]},
+             "wl": {"p": [0.05, -0.06, 0.0], "q": [1.0, 0.0, 0.0, 0.0]},
+             "wr": {"p": [0.05, 0.06, 0.0], "q": [1.0, 0.0, 0.0, 0.0]}}
+    r = evaluate(goal, lambda eid: poses[eid], lambda eid: "wheel")
+    assert r["satisfied"] == 2 and r["complete"], "swapped identical wheels still sit one per corner"
+    # per-constraint errors describe the best assignment, so the caller sees which corner is off
+    assert all(e["positionErrM"] <= 0.03 for e in r["errors"])
+    # without asset knowledge the report falls back to the historical fixed pairing
+    assert evaluate(goal, lambda eid: poses[eid])["satisfied"] == 0
+    # distinct assets keep the strict pairing: a wing is not a landing gear
+    distinct = {"wl": "wheel-fl", "wr": "wheel-fr"}
+    assert evaluate(goal, lambda eid: poses[eid], lambda eid: distinct.get(eid))["satisfied"] == 0
+    # an arrangement with only one corner right reports exactly that one
+    poses["wr"] = {"p": [0.30, -0.06, 0.0], "q": [1.0, 0.0, 0.0, 0.0]}
+    r = evaluate(goal, lambda eid: poses[eid], lambda eid: "wheel")
+    assert r["satisfied"] == 1 and not r["complete"]
+
+
 def test_a_pourable_box_is_grasped_with_its_contents_only_without_its_lid_and_carries_them(kitchen_root):
     sim = WorldSim(_scenario(kitchen_root)["sceneState"])
     box = sim._entity_pose("w:box")["p"]

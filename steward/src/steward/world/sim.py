@@ -53,7 +53,10 @@ from steward.world.odometry import OdometryTrack
 
 _COLLISION_GROUPS = np.array([1, 0, 0, 1, 0, 0], dtype=np.uint8)
 HIDDEN_GROUP = 4  # not drawn by MuJoCo's default visualisation options
-HOLD_LEASE_S = 2.0  # wall seconds a hold may go unseen (its owner neither waiting nor done) before the world ignores it
+HOLD_LEASE_S = 2.0  # wall seconds a hold may go unseen (its owner neither waiting nor renewing)
+WOKEN_HOLD_MAX_S = float(__import__("os").environ.get("STEWARD_HOLD_MAX_S", "180") or 0)
+# Hard wall-clock cap on one woken hold (0 disables the cap). A woken hold whose owner hung forever
+# froze the whole world clock: the renewer kept its lease alive while every other client 504'd.
 _JOINT_WIDTH = {int(mujoco.mjtJoint.mjJNT_FREE): (7, 6), int(mujoco.mjtJoint.mjJNT_BALL): (4, 3),
                 int(mujoco.mjtJoint.mjJNT_SLIDE): (1, 1), int(mujoco.mjtJoint.mjJNT_HINGE): (1, 1)}
 # Shared by every simulation of the process, so a newly loaded scenario never repeats a number.
@@ -199,6 +202,7 @@ class _Hold:
     rank: int
     pulls: bool = True  # with ``freeze_idle``, a waiting hold that pulls lets the world step towards it
     woken: bool = False
+    woken_at: float | None = None  # wall time it woke (the hard-cap clock starts here, immune to renew)
     seen: float = field(default_factory=time.monotonic)  # wall time its owner last waited or woke
 
 
@@ -366,7 +370,7 @@ class WorldSim:
         with self.lock:
             if self._episode_goal is not None:
                 return self._episode_goal.report()
-            return evaluate_goal(self._goal, self._entity_pose) if self._goal is not None else None
+            return evaluate_goal(self._goal, self._entity_pose, self._entity_asset) if self._goal is not None else None
 
     # ------------------------------------------------------------------ setup
     def _load(self, scene_dict: dict) -> None:
@@ -530,6 +534,10 @@ class WorldSim:
             x, y, yaw = (self._joint_q(j) for j in self.build.names[entity_id].root_joints)
             return {"p": [x, y, ent.pose.value["p"][2]], "q": quat_from_yaw(yaw)}
         return copy.deepcopy(ent.pose.value)
+
+    def _entity_asset(self, entity_id: str) -> str | None:
+        asset = self.template.entity(entity_id).asset
+        return (asset or {}).get("id")
 
     def _editable(self, entity_id: str) -> object:
         ent = self.template.find(entity_id)
@@ -881,7 +889,7 @@ class WorldSim:
             finally:
                 self._pulling_waits -= pulling
             if hold is not None and self._epoch == epoch and hold in self._holds:
-                self._holds[hold] = _Hold(step, rank, pulls, woken=True)
+                self._holds[hold] = _Hold(step, rank, pulls, woken=True, woken_at=time.monotonic())
             return self.time
 
     def _wait_due(self, step: int, hold: str | None, epoch: int, end: float | None) -> None:
@@ -917,7 +925,17 @@ class WorldSim:
 
     def _live_holds(self) -> dict[str, _Hold]:
         now = time.monotonic()
-        return {name: h for name, h in self._holds.items() if now - h.seen < HOLD_LEASE_S}
+        out = {}
+        for name, h in self._holds.items():
+            if now - h.seen >= HOLD_LEASE_S:
+                continue  # lease expired: its owner neither waited nor renewed in time
+            if h.woken and WOKEN_HOLD_MAX_S > 0 and h.woken_at is not None \
+                    and now - h.woken_at >= WOKEN_HOLD_MAX_S:
+                continue  # a woken hold past the hard cap stops governing the clock: its owner hung
+                # (renew keeps the lease alive forever), so after STEWARD_HOLD_MAX_S the world may
+                # step again and the hung owner's own calls fail instead of freezing everything.
+            out[name] = h
+        return out
 
     def _due(self, step: int, hold: str | None) -> bool:
         """True when the caller of :meth:`wait_until` may wake: ``step`` is reached and, for a hold, no

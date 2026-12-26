@@ -17,6 +17,7 @@ the shared frame clock of :mod:`steward.viewloop`.
 from __future__ import annotations
 
 import math
+import os
 import queue
 from urllib.parse import urlencode
 import threading
@@ -81,6 +82,37 @@ def start_blocked(scenario: dict, tolerance: float = 0.01) -> list[str]:
     return sorted(set(out))
 
 
+_STEWARD_DIR = Path(__file__).resolve().parents[3]
+
+
+def operator_token() -> str:
+    """Shared secret for the World Control API (operator plane).
+
+    Read from ``$STEWARD_WCA_TOKEN`` when set, else from ``steward/var/wca-token`` (created with a
+    random value on first use). It is never placed in a robot's environment or workspace: the
+    robot-facing ports (robot sensors, Ego API) stay token-free. The operator's browser console
+    and operator scripts present it as ``X-Steward-Token`` header, ``?token=`` query or the
+    ``steward_token`` cookie (set when the console page is opened with ``?token=``)."""
+    env = os.environ.get("STEWARD_WCA_TOKEN")
+    if env and env.strip():
+        return env.strip()
+    path = _STEWARD_DIR / "var" / "wca-token"
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+        if token:
+            return token
+    except OSError:
+        pass
+    import secrets
+    token = secrets.token_urlsafe(24)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(token, encoding="utf-8")
+    except OSError:
+        pass
+    return token
+
+
 class StewardHost:
     def __init__(self, root: Path | str, *, scenario: str | None = None, speed: float = 1.0, seed: int = 0,
                  run_dir: Path | None = None, wca_port: int = 0, robot_ports: dict[str, int] | None = None,
@@ -123,7 +155,9 @@ class StewardHost:
         self._paused_by_monitor = False
         self._alert_lock = threading.Lock()
         self.bind_wait_s = bind_wait_s
-        self.wca = JsonServer(self._wca_routes(), port=wca_port, name="wca", bind_wait_s=bind_wait_s)
+        self.auth_token = operator_token()
+        self.wca = JsonServer(self._wca_routes(), port=wca_port, name="wca", bind_wait_s=bind_wait_s,
+                              auth_token=self.auth_token)
         self._robot_port_config = robot_ports or {}
         self.robot_servers: dict[str, JsonServer] = {}
         self._main_tasks: queue.Queue[_MainTask] = queue.Queue()
@@ -487,7 +521,10 @@ class StewardHost:
                           IMAGE_FORMATS[fmt])
 
         def console_page(q, b):
-            return Binary(CONSOLE_HTML.read_bytes(), "text/html; charset=utf-8")
+            headers = {}
+            if self.auth_token and q.get("token") == self.auth_token:
+                headers["Set-Cookie"] = f"steward_token={self.auth_token}; Path=/; HttpOnly; SameSite=Strict"
+            return Binary(CONSOLE_HTML.read_bytes(), "text/html; charset=utf-8", headers or None)
 
         def frame(q, b):
             after = q.get("after")
@@ -749,9 +786,9 @@ class StewardHost:
             except TimeoutError as exc:
                 message = str(exc)
                 if sim.paused:
-                    message += ("; the world is paused" + (
-                        " by a perception fault — acknowledge it (POST /console/alerts/ack)" if self._paused_by_monitor
-                        else "") + ' — resume it (POST /wca/clock {"action": "resume"}) to continue')
+                    # Robot-facing: say the clock is paused and to wait; never name the operator's
+                    # World Control API endpoints (a model must not be hinted at the operator plane).
+                    message += "; the world is paused — stop acting and wait for the operator to resume it"
                 raise HttpError(504, message) from exc
 
         def telemetry(q, b):
@@ -781,4 +818,5 @@ class StewardHost:
             ("POST", "/clock/wait"): clock_wait,
             ("POST", "/clock/release"): lambda q, b: self._require_sim().release(f"{rid}/{b['hold']}") or {},
             ("POST", "/clock/renew"): lambda q, b: self._require_sim().renew(f"{rid}/{b['hold']}") or {},
-        }
+
+}

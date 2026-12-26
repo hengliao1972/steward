@@ -580,7 +580,21 @@ def toy_assembly_spec() -> dict:
 
 
 def toy_assembly_goal() -> dict:
-    """Assembled airplane and car as relative poses of the structural parts (screws are left to the task)."""
+    """Assembled airplane and car as relative poses of the structural parts (screws are left to the task).
+
+    The car follows the task's assembly rule: the body lies on its side with the wheels mounted on
+    the side screw holes (hole centres at body-frame (±0.05, ±0.048, 0.01575), wheel centres a half
+    wheel thickness out along the hole axis → (±0.05, ±0.06, 0.01575), checked in 3D so a loose
+    wheel lying on the table beside the body does not count). The body's side-hole axis (local y) is
+    vertical, the round wheels lie flat on the up side face (hub facing the body or the table), and
+    their spin about the hub axis carries no heading, so the yaw check is waived for the wheels.
+    """
+    wheel_pairs = (
+        ("w:car-wheel-fl", [0.05, 0.06]),
+        ("w:car-wheel-fr", [0.05, -0.06]),
+        ("w:car-wheel-rl", [-0.05, 0.06]),
+        ("w:car-wheel-rr", [-0.05, -0.06]),
+    )
     return {
         "kind": "relative-poses",
         "upright": True,
@@ -593,11 +607,10 @@ def toy_assembly_goal() -> dict:
             # Wing centred on the fuselage; gear under the fuselage.
             {"a": "w:plane-fuselage", "b": "w:plane-wing", "offset": [0.02, 0.0]},
             {"a": "w:plane-fuselage", "b": "w:plane-gear", "offset": [0.0, 0.0]},
-            # Wheels at the four undercarriage mounts of the car body.
-            {"a": "w:car-body", "b": "w:car-wheel-fl", "offset": [0.05, 0.06]},
-            {"a": "w:car-body", "b": "w:car-wheel-fr", "offset": [0.05, -0.06]},
-            {"a": "w:car-body", "b": "w:car-wheel-rl", "offset": [-0.05, 0.06]},
-            {"a": "w:car-body", "b": "w:car-wheel-rr", "offset": [-0.05, -0.06]},
+            # Wheels mounted on the side screw holes of the side-lying car body.
+            *({"a": "w:car-body", "b": wheel, "offset": offset, "offsetZ": 0.01575,
+               "posture": "side-mount", "ignoreYaw": True}
+              for wheel, offset in wheel_pairs),
         ],
     }
 

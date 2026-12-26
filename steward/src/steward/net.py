@@ -11,6 +11,7 @@ from steward.assembly_profile import enabled as _assembly_enabled
 
 
 import errno
+import hmac
 import json
 import os
 import select
@@ -80,15 +81,29 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
 
 
+def operator_token_ok(headers, query: dict, token: str) -> bool:
+    """Whether an operator-plane request carries the shared token (header, query or cookie)."""
+    supplied = headers.get("X-Steward-Token") or query.get("token")
+    if not supplied:
+        for part in (headers.get("Cookie") or "").split(";"):
+            key, _, value = part.strip().partition("=")
+            if key == "steward_token":
+                supplied = value.strip()
+                break
+    return bool(supplied) and hmac.compare_digest(str(supplied), str(token))
+
+
 class JsonServer:
     """Serves ``routes`` on one port. A fixed port that is still held (a service just restarted on
     it) is retried for up to ``bind_wait_s`` seconds before the bind error is raised."""
 
     if _assembly_enabled():
         def __init__(self, routes: dict[tuple[str, str], Handler | CancellableHandler], host: str = "127.0.0.1", port: int = 0, name: str = "",
-                     bind_wait_s: float = 0.0, json_view: Callable[[Any], Any] | None = None):
+                     bind_wait_s: float = 0.0, json_view: Callable[[Any], Any] | None = None,
+                     auth_token: str | None = None):
             self.routes = routes
             self.name = name
+            self.auth_token = auth_token
             server = self
 
             class _Handler(BaseHTTPRequestHandler):
@@ -106,6 +121,9 @@ class JsonServer:
                 def _dispatch(self, method: str) -> None:
                     parsed = urllib.parse.urlparse(self.path)
                     query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+                    if server.auth_token is not None and not operator_token_ok(self.headers, query, server.auth_token):
+                        self._send(403, {"error": "operator token required"})
+                        return
                     handler = server.routes.get((method, parsed.path))
                     if handler is None:
                         self._send(404, {"error": f"no route {method} {parsed.path}"})
@@ -179,9 +197,10 @@ class JsonServer:
             self._thread: threading.Thread | None = None
     else:
         def __init__(self, routes: dict[tuple[str, str], Handler | CancellableHandler], host: str = "127.0.0.1", port: int = 0, name: str = "",
-                     bind_wait_s: float = 0.0):
+                     bind_wait_s: float = 0.0, auth_token: str | None = None):
             self.routes = routes
             self.name = name
+            self.auth_token = auth_token
             server = self
 
             class _Handler(BaseHTTPRequestHandler):
@@ -199,6 +218,9 @@ class JsonServer:
                 def _dispatch(self, method: str) -> None:
                     parsed = urllib.parse.urlparse(self.path)
                     query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+                    if server.auth_token is not None and not operator_token_ok(self.headers, query, server.auth_token):
+                        self._send(403, {"error": "operator token required"})
+                        return
                     handler = server.routes.get((method, parsed.path))
                     if handler is None:
                         self._send(404, {"error": f"no route {method} {parsed.path}"})

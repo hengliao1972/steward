@@ -211,3 +211,21 @@ class FastenerMathTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SeatModeMatingTests(unittest.TestCase):
+    """STEWARD_FASTEN_MODE=seat: a placed screw comes to rest seated in the bore (head underside
+    on the mouth, tip one shaft length below the entry). That rest pose must mate, not only the
+    driver-held starter pose with the tip at the mouth."""
+
+    def test_a_seated_screw_mates_and_tips_outside_the_bore_do_not(self):
+        _, _, up, low, screw, sc = fixture()
+        cfg = FastenConfig(mode="seat")
+        seated = screw.at(seated_pose(screw, up, sc))
+        self.assertTrue(mating(up, low, seated, cfg))
+        # floating above the mouth: rejected
+        self.assertFalse(mating(up, low, dict(seated, tip=up["entry"] + [0, 0, .01],
+                                             seat=up["entry"] + [0, 0, .01 + .018]), cfg))
+        # pushed too deep (past the seated reach): rejected
+        deep = dict(seated, tip=seated["tip"] - [0, 0, .02], seat=seated["seat"] - [0, 0, .02])
+        self.assertFalse(mating(up, low, deep, cfg))

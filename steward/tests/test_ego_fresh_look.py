@@ -205,3 +205,18 @@ def test_a_failed_posterior_look_does_not_fail_a_finished_skill():
     executor._report_posterior(job, 'piece', {})
     assert job.state == 'running' and job.posterior is None
     assert any('posterior look failed: RuntimeError: camera gone' in line for line in job.log)
+
+
+def test_a_box_mode_reading_centres_a_surface_seen_from_one_side(kitchen_scene):
+    """A box-like support seen from one side: the point median sits on the camera-facing half,
+    while the midrange of the visible extent minus half the height is the box centre. Support
+    and post-release looks use box_mode so hole targets keep the part's measured pose."""
+    sim = _sim(kitchen_scene, [-0.5, 1.0, 1.5708])
+    est = _perceive(sim, 2)
+    track, gt = _cup_track(sim, est)
+    frame = decode_rgbd(sim.rgbd("w:robot-1"))
+    believed = np.asarray(track.pos, float) + np.array([0.06, -0.02, 0.0])
+    box = _anonymous_reading(frame, est.camera_pose(), believed, RuntimeConfig(), box_mode=True,
+                             half_height=float(track.size[2]) / 2.0)
+    assert box is not None
+    assert float(np.linalg.norm(box - gt.center)) < 0.07, f"box centre {box} vs gt {gt.center}"
