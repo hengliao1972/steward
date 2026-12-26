@@ -238,6 +238,9 @@ class MetaWorldPort(lb.LiberoPort):
             T = np.asarray(v["camera_to_reference"], float)
             T = (turn if ref in self.upright else np.eye(4)) @ T @ (turn if c in self.upright else np.eye(4))
             v["camera_to_reference"] = np.round(T, 12).tolist()
+            if c in self.upright and "camera_to_base" in v:
+                T_cb = np.asarray(v["camera_to_base"], float) @ turn
+                v["camera_to_base"] = np.round(T_cb, 12).tolist()
         return out
 
     def _render(self, cam: str):

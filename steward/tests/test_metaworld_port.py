@@ -1,6 +1,7 @@
-"""Tests for MetaWorld goal-site visibility in ``metaworld_port.py``."""
+"""Tests for MetaWorld goal-site visibility and camera_to_base 180-deg upright flip in ``metaworld_port.py``."""
 from __future__ import annotations
 
+import ast
 import copy
 import importlib.util
 import pathlib
@@ -57,8 +58,6 @@ def test_is_active_goal_site_filters_correctly():
 
 
 def test_metaworld_port_source_does_not_blanket_hide_sites():
-    import ast
-
     src = _PORT_PATH.read_text(encoding="utf-8")
     tree = ast.parse(src)
     # Check active AST nodes so docstring explanations mentioning the old bug don't trip the assertion.
@@ -74,9 +73,71 @@ def test_metaworld_port_source_does_not_blanket_hide_sites():
         node
         for node in ast.walk(tree)
         if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Subscript) and isinstance(t.value, ast.Attribute) and t.value.attr == "sitegroup" for t in node.targets)
+        and any(
+            isinstance(t, ast.Subscript) and isinstance(t.value, ast.Attribute) and t.value.attr == "sitegroup"
+            for t in node.targets
+        )
     ]
     assert not sitegroup_zero_assigns
+
+
+def test_kinematics_flips_camera_to_base_for_upright_cameras():
+    mp = _load_port_module()
+    turn = np.diag([-1.0, -1.0, 1.0, 1.0])
+
+    T_cb_corner = np.array(
+        [
+            [0.0, -1.0, 0.0, 0.3],
+            [1.0, 0.0, 0.0, -0.4],
+            [0.0, 0.0, 1.0, 0.8],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    )
+    T_cb_wrist = np.array(
+        [
+            [1.0, 0.0, 0.0, 0.1],
+            [0.0, 0.0, 1.0, 0.5],
+            [0.0, -1.0, 0.0, 0.25],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    )
+    raw = {
+        "reference_camera": "corner",
+        "views": {
+            "corner": {
+                "camera_to_reference": np.eye(4).tolist(),
+                "camera_to_base": T_cb_corner.tolist(),
+                "width": 480,
+                "height": 480,
+            },
+            "gripperPOV": {
+                "camera_to_reference": (np.linalg.inv(T_cb_corner) @ T_cb_wrist).tolist(),
+                "camera_to_base": T_cb_wrist.tolist(),
+                "width": 480,
+                "height": 480,
+            },
+        },
+    }
+
+    orig_kin = mp.lb.LiberoPort.kinematics
+    mp.lb.LiberoPort.kinematics = lambda self: copy.deepcopy(raw)
+    try:
+        dummy = object.__new__(mp.MetaWorldPort)
+        dummy.upright = {"corner"}
+        out = dummy.kinematics()
+    finally:
+        mp.lb.LiberoPort.kinematics = orig_kin
+
+    corner_cb = np.asarray(out["views"]["corner"]["camera_to_base"], dtype=float)
+    wrist_cb = np.asarray(out["views"]["gripperPOV"]["camera_to_base"], dtype=float)
+    assert np.allclose(corner_cb, T_cb_corner @ turn, atol=1e-9)
+    assert np.allclose(wrist_cb, T_cb_wrist, atol=1e-9)
+
+    ref_cb_inv = np.linalg.inv(np.asarray(out["views"][out["reference_camera"]]["camera_to_base"], dtype=float))
+    for name, view in out["views"].items():
+        T_cb_c = np.asarray(view["camera_to_base"], dtype=float)
+        T_cr_c = np.asarray(view["camera_to_reference"], dtype=float)
+        assert np.allclose(ref_cb_inv @ T_cb_c, T_cr_c, atol=1e-9), name
 
 
 def _visible_scene_sites(mujoco, model, data) -> list[str]:
@@ -159,3 +220,52 @@ def test_live_metaworld_goal_site_visibility(task, expected_sites):
         assert pack_sites == expected_sites
     finally:
         env.close()
+
+
+def test_live_metaworld_camera_to_base_upright_projection(tmp_path=None):
+    import os
+
+    pytest.importorskip("metaworld")
+    pytest.importorskip("mujoco")
+    mp = _load_port_module()
+
+    prev_renderer = os.environ.get("STEWARD_BENCH_RENDERER")
+    os.environ["STEWARD_BENCH_RENDERER"] = "native"
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = str(tmp_path) if tmp_path is not None else td
+            port = mp.MetaWorldPort("reach-v3", 0, out_dir, frame_dt=0.0)
+            try:
+                assert "corner" in port.upright
+                assert "gripperPOV" not in port.upright
+
+                kin = port.kinematics()
+                ref = kin["reference_camera"]
+                T_cb_ref = np.asarray(kin["views"][ref]["camera_to_base"], dtype=float)
+                T_cb_ref_inv = np.linalg.inv(T_cb_ref)
+                for c, view in kin["views"].items():
+                    T_cb_c = np.asarray(view["camera_to_base"], dtype=float)
+                    T_cr_c = np.asarray(view["camera_to_reference"], dtype=float)
+                    assert np.allclose(T_cb_ref_inv @ T_cb_c, T_cr_c, atol=1e-9), c
+
+                # 3D projection round-trip for the 180-deg-flipped "corner" camera:
+                # raw MuJoCo OpenCV camera coords -> image flip (-x, -y, z) -> T_cb_corner -> base coords.
+                cid = port.m.camera("corner").id
+                R_wc_raw = port.d.cam_xmat[cid].reshape(3, 3) @ np.diag([1.0, -1.0, -1.0])
+                p_wc_raw = port.d.cam_xpos[cid]
+                p_goal_w = np.asarray(port.env._target_pos, dtype=float)
+                p_cam_raw = R_wc_raw.T @ (p_goal_w - p_wc_raw)
+                p_cam_img = np.array([-p_cam_raw[0], -p_cam_raw[1], p_cam_raw[2], 1.0])
+
+                T_cb_corner = np.asarray(kin["views"]["corner"]["camera_to_base"], dtype=float)
+                p_goal_base_from_img = (T_cb_corner @ p_cam_img)[:3]
+                p0, R0 = port._root()
+                p_goal_base_gt = R0.T @ (p_goal_w - p0)
+                assert np.allclose(p_goal_base_from_img, p_goal_base_gt, atol=1e-6)
+            finally:
+                port.env.close()
+    finally:
+        if prev_renderer is None:
+            os.environ.pop("STEWARD_BENCH_RENDERER", None)
+        else:
+            os.environ["STEWARD_BENCH_RENDERER"] = prev_renderer
