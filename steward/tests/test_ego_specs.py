@@ -178,6 +178,14 @@ def test_cgn_width_and_orientation_adaptation():
     assert len(plans) == 1
     assert abs(plans[0].width_m - 0.040) < 1e-6
 
+    # CGN clips wide Panda predictions to exactly 0.080m; Panda must keep them while narrower jaws reject.
+    c_panda_max = GraspCandidate(T_base_tcp=T_ok.copy(), score=0.85, width_m=0.080, source="cgn")
+    plans_pm, stats_pm = plan_6dof_grasps([c_panda_max], None, embodiment=panda)
+    assert stats_pm["width_rejected"] == 0 and len(plans_pm) == 1
+    _, stats_sm = adapt_cgn_candidates_for_embodiment([c_panda_max], sawyer)
+    _, stats_wm = adapt_cgn_candidates_for_embodiment([c_panda_max], widowx)
+    assert stats_sm["width_rejected"] == 1 and stats_wm["width_rejected"] == 1
+
     # Wide 11cm block: Panda (8.0cm) rejects, Google Robot (14.37cm) generates geometric grasps.
     rng = np.random.default_rng(7)
     block = rng.uniform([-0.055, -0.055, 0.0], [0.055, 0.055, 0.06], size=(300, 3))

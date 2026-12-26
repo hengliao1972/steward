@@ -260,11 +260,11 @@ def adapt_cgn_candidates_for_embodiment(
     spec: EmbodimentSpec,
     *,
     R_locked: Optional[np.ndarray] = None,
-    width_margin_m: float = 0.002,
+    width_margin_m: float = 0.0,
     max_locked_rot_deg: float = 55.0,
 ) -> Tuple[List[GraspCandidate], dict]:
     """Filter Panda-trained CGN proposals for a target parallel-jaw gripper's width & orientation limits."""
-    max_w = float(spec.max_width_m) - float(width_margin_m)
+    max_w = float(spec.max_width_m) - float(width_margin_m) + 1e-4
     ori_ctrl = bool(spec.orientation_controllable)
     R_lock_mat = (
         np.asarray(R_locked, dtype=np.float64).reshape(3, 3)
@@ -686,7 +686,7 @@ def _gripper_boxes_local(
     """Data-driven parallel-jaw gripper OBBs in canonical pinch-center frame (+Z approach, +X opening)."""
     s = spec or DEFAULT_EMBODIMENT
     max_half = max(0.015, 0.5 * float(s.max_width_m) - 0.001)
-    min_half = min(max_half, 0.018)
+    min_half = min(max_half, 0.022)
     half_open = min(max_half, max(min_half, 0.5 * float(width_m) + float(s.finger_open_clearance_m)))
     f_thick = float(s.finger_thick_m)
     fy = float(s.finger_y_half_m)
