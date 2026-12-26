@@ -3,7 +3,7 @@
   "aliases": ["robocasa", "robocasa_kitchen"],
   "description": "RoboCasa mobile kitchen manipulation (robot faces active fixture/countertop)",
   "default_embodiment": "robocasa_panda_omron",
-  "port_script": null,
+  "port_script": "../robocasa/robocasa_port.py",
   "action_interface": "mobile_base_plus_tcp_6dof",
   "ik_mode": "mujoco_6dof",
   "control_dt_s": 0.05,
@@ -27,9 +27,12 @@
   "hidden_goal_tasks": [],
   "quirks": [
     "mobile_base_navigation_required",
+    "hybrid_mobile_base_mutex_base_or_arm",
     "egocentric_left_right_opposite_libero",
     "dual_shoulder_agentview_cameras",
     "gripper_speed_0.218_mps",
+    "gripper_command_auto_settles_up_to_20_steps",
+    "tcp_accepts_4x4_or_move_tcp_dict",
     "base_footprint_0.70x0.50_height_0.698",
     "tex_lit_depth_mae_11.4mm"
   ]

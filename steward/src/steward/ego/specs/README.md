@@ -35,7 +35,7 @@ Two orthogonal JSON databases decoupled for cross-embodiment and cross-simulator
 | `libero_pro` | `franka_panda` | `libero_pro_port.py` | `0.05s` (20) | 600 | `128×128` | `+X`, `+Y` | prefer `env.language_instruction` over `task.language`; separate `LIBERO-PRO` paths |
 | `libero_plus` | `franka_panda` | `libero_plus_port.py` | `0.05s` (20) | 600 | `128×128` | `+X`, `+Y` | `fog` mapsize patch >256px; `MAGICK_HOME` for `motion_blur`; noise on `agentview` only |
 | `metaworld` | `metaworld_sawyer` | `metaworld_port.py` | `0.0125s` (80) | 500 | `480×480` | `-Y`, `+X` | `corner` 180° flip missing in `camera_to_base`; 8 hidden-goal tasks; `closing_sum`; `MW_LANG` for 46/50 tasks; `/ik` `site=None`; `.venv_mw` |
-| `robocasa` | `robocasa_panda_omron` | *(TBD)* | `0.05s` (20) | 600 | `256×256` | `+X`, `-Y` | mobile base nav; egocentric left/right opposite LIBERO; dual shoulder cams; gripper `0.218m/s` |
+| `robocasa` | `robocasa_panda_omron` | `../robocasa/robocasa_port.py` | `0.05s` (20) | 600 | `256×256` | `+X`, `-Y` | mobile base mutex (`HYBRID_MOBILE_BASE`); accepts 4×4 `tcp` + `/ik` + `camera_to_base`; gripper auto-settles ≤20 steps; dual shoulder cams |
 | `robotwin` | `robotwin_aloha_agilex` | `robotwin_port.py` | `0.004s` (250) | 800 | `320×240` | `+X`, `-Y` | 14-DoF direct `qpos`; `fl_link6→pinch` `84.6mm`; SAM3 cap 32 for 3 cams; SAPIEN Vulkan |
 | `aloha` | `aloha_viperx` | `aloha_port.py` | `0.02s` (50) | 400 | `640×480` | `+X`, `+Y` | 14-DoF direct joints; port-only; `72mm` jaw width filter |
 | `simplerenv_widowx` | `simplerenv_widowx` | *(TBD)* | `0.2s` (5) | 120 | `640×480` | `+X`, `+Y` | narrow `52mm` jaw (filter CGN); closed gap `8mm`, stroke `44mm` |

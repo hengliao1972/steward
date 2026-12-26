@@ -752,7 +752,73 @@ class Direct6DoFPort:
             arr = np.asarray(raw, dtype=np.float64)
             if arr.shape == (4, 4) and np.all(np.isfinite(arr)):
                 return arr
+        tib = p.get("tcpInBase")
+        if isinstance(tib, dict) and tib.get("p") is not None and tib.get("q") is not None:
+            from steward.math3d import matrix_from_quat
+
+            pos = np.asarray(tib["p"], dtype=np.float64).reshape(3)
+            quat = np.asarray(tib["q"], dtype=np.float64).reshape(4)
+            if np.all(np.isfinite(pos)) and np.all(np.isfinite(quat)):
+                T = np.eye(4, dtype=np.float64)
+                T[:3, :3] = matrix_from_quat(quat)
+                T[:3, 3] = pos
+                return T
         return np.asarray(json.loads(self._get("/tcp").decode("utf-8"))["tcp"], dtype=np.float64).reshape(4, 4)
+
+    def odometry(self, prop: Optional[dict] = None) -> Optional[Tuple[float, float, float]]:
+        """Read ``(x, y, yaw)`` mobile-base odometry if exposed by the port."""
+        p = prop if prop is not None else self.proprioception()
+        odom = p.get("odometry")
+        if not isinstance(odom, dict):
+            try:
+                odom = json.loads(self._get("/sensors", timeout=10.0).decode("utf-8")).get("odometry")
+            except Exception:
+                return None
+        if not isinstance(odom, dict) or not all(k in odom for k in ("x", "y", "yaw")):
+            return None
+        return float(odom["x"]), float(odom["y"]), float(odom["yaw"])
+
+    def move_base(
+        self,
+        x: float,
+        y: float,
+        yaw: float,
+        *,
+        tol_pos: float = 0.02,
+        tol_yaw: float = 0.04,
+        max_steps: int = 120,
+        dt_s: float = 0.05,
+    ) -> bool:
+        """Command an omnidirectional mobile base to ``(x, y, yaw)`` until settled or stalled."""
+        tgt_x, tgt_y, tgt_yaw = float(x), float(y), float(yaw)
+        self.command({"base": [tgt_x, tgt_y, tgt_yaw]})
+        prev = self.odometry()
+        stall = 0
+        settled = 0
+        for _ in range(int(max_steps)):
+            self.step(float(dt_s))
+            cur = self.odometry()
+            if cur is None:
+                continue
+            ep = math.hypot(tgt_x - cur[0], tgt_y - cur[1])
+            ey = abs((tgt_yaw - cur[2] + math.pi) % (2.0 * math.pi) - math.pi)
+            if ep <= float(tol_pos) and ey <= float(tol_yaw):
+                settled += 1
+                if settled >= 2:
+                    return True
+            else:
+                settled = 0
+            if prev is not None:
+                dp = math.hypot(cur[0] - prev[0], cur[1] - prev[1])
+                dy = abs((cur[2] - prev[2] + math.pi) % (2.0 * math.pi) - math.pi)
+                if dp < 0.001 and dy < 0.003:
+                    stall += 1
+                    if stall >= 6:
+                        return False
+                else:
+                    stall = 0
+            prev = cur
+        return False
 
     @staticmethod
     def finger_gap(

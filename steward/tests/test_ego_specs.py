@@ -302,3 +302,95 @@ def test_runtime_from_identity_workspace_and_verify_holding():
     assert rt_lib._in_workspace(np.array([0.5, 0.1, 0.1])) is True
     ok_l, src_l = rt_lib.verify_holding(label="bowl", use_vlm=False)
     assert ok_l is True and src_l == "gap_wide"
+
+
+def test_robocasa_port_spec_and_direct_base_client():
+    rc_sim = get_simulator("robocasa")
+    assert rc_sim.port_script == "../robocasa/robocasa_port.py"
+    assert "hybrid_mobile_base_mutex_base_or_arm" in rc_sim.quirks
+
+    # Direct6DoFPort.tcp_pose decodes tcpInBase (wxyz quaternion -> 4x4 matrix).
+    port = Direct6DoFPort("http://127.0.0.1:1")
+    qw = float(np.cos(np.pi / 4.0))
+    qz = float(np.sin(np.pi / 4.0))
+    T = port.tcp_pose({"tcpInBase": {"p": [0.4, -0.1, 0.9], "q": [qw, 0.0, 0.0, qz]}})
+    assert T.shape == (4, 4)
+    assert np.allclose(T[:3, 3], [0.4, -0.1, 0.9], atol=1e-6)
+    assert np.allclose(T[:3, :3], np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]), atol=1e-6)
+
+    # Direct6DoFPort.odometry + move_base settle cleanly.
+    state = {"x": 0.0, "y": 0.0, "yaw": 0.0, "cmds": []}
+
+    class _MockMobilePort(Direct6DoFPort):
+        def __init__(self):
+            super().__init__("http://127.0.0.1:1")
+
+        def proprioception(self) -> dict:
+            return {"odometry": {"x": state["x"], "y": state["y"], "yaw": state["yaw"]}}
+
+        def command(self, cmd: dict) -> dict:
+            state["cmds"].append(cmd)
+            return {"ok": True}
+
+        def step(self, seconds: float = 0.05) -> float:
+            tx, ty, tyaw = state["cmds"][-1]["base"]
+            state["x"] += 0.5 * (tx - state["x"])
+            state["y"] += 0.5 * (ty - state["y"])
+            state["yaw"] += 0.5 * (tyaw - state["yaw"])
+            return 0.05
+
+    mp = _MockMobilePort()
+    assert mp.odometry() == (0.0, 0.0, 0.0)
+    assert mp.move_base(0.3, -0.2, 0.2, tol_pos=0.01, tol_yaw=0.02, max_steps=20) is True
+    assert state["cmds"][0] == {"base": [0.3, -0.2, 0.2]}
+
+
+def test_robocasa_port_command_mutex_and_camera_to_base():
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    rc_path = Path(__file__).resolve().parents[1] / "benchmarks" / "robocasa" / "robocasa_port.py"
+    spec = importlib.util.spec_from_file_location("_test_robocasa_port", rc_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Lightweight stub exercising command() mutex and kinematics() without launching RoboCasa.
+    stub = mod.RoboCasaPort.__new__(mod.RoboCasaPort)
+    stub.is_gr1 = False
+    stub.base_goal = (1.0, 2.0, 0.5)
+    stub.arm_goal = None
+    stub.arm_cmd = {}
+    stub.closed = None
+    stub.d = SimpleNamespace(
+        time=1.0,
+        cam_xpos=np.array([[1.0, 2.0, 1.5]]),
+        cam_xmat=np.array([np.eye(3).ravel()]),
+    )
+    stub.m = SimpleNamespace(
+        camera=lambda name: SimpleNamespace(id=0),
+        cam_fovy=np.array([58.0]),
+    )
+    stub.cameras = {"robot0_agentview_left": (256, 256)}
+    stub._tcp_base_frame = lambda: (np.array([1.0, 2.0, 0.0]), np.eye(3))
+    stub.virtual_joints = lambda: {"lift": 1.0, "reach": 0.4, "wrist_yaw": 0.0, "wrist_pitch": 0.0, "wrist_roll": 0.0}
+    stub.joints = lambda: {}
+
+    T_cmd = np.eye(4)
+    T_cmd[:3, 3] = [0.45, 0.10, 0.95]
+    stub.command({"tcp": T_cmd.tolist()})
+    assert stub.base_goal is None
+    assert stub.arm_goal is not None
+    assert np.allclose(stub.arm_goal[0], [1.45, 2.10, 0.95])
+
+    stub.command({"base": [0.2, 0.3, 0.1]})
+    assert stub.base_goal == (0.2, 0.3, 0.1)
+    assert stub.arm_goal is None
+
+    kin = stub.kinematics()
+    v = kin["views"]["robot0_agentview_left"]
+    assert "camera_to_base" in v and abs(v["fovy"] - 58.0) < 1e-6
+    T_bc = np.asarray(v["camera_to_base"])
+    assert np.allclose(T_bc[:3, 3], [0.0, 0.0, 1.5])
+
