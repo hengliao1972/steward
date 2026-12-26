@@ -419,20 +419,23 @@ def _vlm_verify_holding(
         return np.asarray(arr, dtype=np.uint8)
 
     sys_p = (
-        "You verify whether a parallel-jaw robot gripper is currently HOLDING an object in mid-air.\n"
+        "You verify whether a parallel-jaw robot gripper is currently HOLDING ANY physical object in mid-air.\n"
         "Look closely at the eye-in-hand camera image (the two gripper finger pads sit at the very BOTTOM edge). "
-        "When an object IS held, part of it (e.g. a bowl rim, plate edge, box, bottle, or handle) physically touches "
-        "or is pinched between the finger pads at the bottom edge AND rises with the gripper.\n"
+        "Judge PURELY by physical grasp geometry: when an object IS held, part of it (a rim, edge, block, box, bottle, "
+        "lid, or handle) physically touches or is pinched between the finger pads at the bottom edge AND rises with the gripper.\n"
+        "Do NOT reject because the object's color, material, or wording differs from the hint label "
+        "(e.g. a brown/wooden block or dark handle pinched between the pads IS holding=true).\n"
         "An object merely sitting far below on the table with empty air/table visible directly between the finger pads "
-        "is NOT held. Use the agentview image as a cross-check.\n"
+        "is NOT held. Use the external view as a cross-check.\n"
         "Output STRICT JSON only: {\"holding\": true/false, \"reason\": \"short phrase\"}"
     )
     imgs: List[Tuple[str, np.ndarray]] = [("eye_in_hand_closeup", _upscale(wrist_rgb))]
     if pri_rgb is not None:
-        imgs.append(("agentview", _upscale(pri_rgb)))
+        imgs.append(("primary_view", _upscale(pri_rgb)))
     res = _call_deepseek_vision_json(
         sys_p,
-        f"Expected held object: {label or 'object'}. Is the gripper currently holding it?",
+        f"Approximate target hint (do NOT reject over color/name mismatch): {label or 'object'}. "
+        "Is ANY physical object currently pinched and lifted by the gripper?",
         imgs,
     )
     if "holding" not in res:

@@ -45,8 +45,8 @@
   "soccer-v3": "kick the soccer ball into the goal net",
   "sweep-v3": "sweep the brown puck to the blue goal sphere",
   "bin-picking-v3": "pick up the green cube and place it in the blue bin",
-  "box-close-v3": "grasp the red lid and close the box",
+  "box-close-v3": "grasp the wooden lid handle and close the box",
   "door-lock-v3": "lock the door by rotating the lock downward",
   "door-unlock-v3": "unlock the door by rotating the lock upward",
-  "hand-insert-v3": "pick up the red block and insert it into the hole in the table"
+  "hand-insert-v3": "pick up the wooden block and insert it into the hole in the table"
 }

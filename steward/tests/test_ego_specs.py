@@ -599,4 +599,60 @@ def test_sawyer_tool_frame_pinch_mapping_and_3dof_cgn_filtering():
     assert abs((T_ref_panda[2, 3] - T_ref_sawyer[2, 3]) - 0.018) < 1e-6
 
 
+def test_primary_view_filters_gripper_mask_and_coord_grid_tags():
+    from steward.ego.graspnet_runtime import render_coord_grid
+
+    # Camera looking straight down from (0.0, 0.65, 0.60) onto tabletop (z=0.05 -> depth=0.55)
+    # and a gripper sitting at (0.0, 0.65, 0.25 -> depth=0.35).
+    h, w = 128, 128
+    T_cam = np.eye(4, dtype=np.float64)
+    T_cam[:3, :3] = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]])
+    T_cam[:3, 3] = [0.0, 0.65, 0.60]
+
+    depth = np.full((h, w), 0.55, dtype=np.float64)
+    m_gripper = np.zeros((h, w), dtype=bool)
+    m_gripper[56:72, 56:72] = True  # centered at (0.0, 0.65, 0.25) -> right inside tcp_T box
+    depth[m_gripper] = 0.35
+
+    m_table_obj = np.zeros((h, w), dtype=bool)
+    m_table_obj[20:36, 90:106] = True  # offset tabletop object well outside gripper box
+    depth[m_table_obj] = 0.52
+
+    T_tcp = np.eye(4, dtype=np.float64)
+    # Sawyer hand orientation (+X down, +Y opening, +Z side) at (0.0, 0.65, 0.25).
+    T_tcp[:3, :3] = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])
+    T_tcp[:3, 3] = [0.0, 0.65, 0.25]
+
+    rt = GraspNetRuntime.from_port_identity(_FakePort({"embodiment": "metaworld-sawyer"}), None, None, benchmark="metaworld")
+    dets = [
+        ("sweeper brush", 0.95, m_gripper, {"sweeper brush": 0.95}),
+        ("brown puck", 0.85, m_table_obj, {"brown puck": 0.85}),
+    ]
+    objs = rt._build_objs_from_dets(
+        dets,
+        "corner",
+        depth,
+        60.0,
+        T_cam,
+        h,
+        w,
+        T_tcp,
+        is_wrist=False,
+        currently_holding=False,
+    )
+    assert [o.label for o in objs] == ["brown puck"]
+
+    # render_coord_grid keeps exact (h, w) when >= min_side (zero exterior margin) and draws [id] tag pixels.
+    rgb = np.full((360, 360, 3), 120, dtype=np.uint8)
+    objs[0].box_xyxy = (140, 150, 200, 210)
+    objs[0].has_primary_box = True
+    grid = render_coord_grid(rgb, objs, min_side=384)
+    assert grid.shape == (384, 384, 3)
+    grid_native = render_coord_grid(rgb, objs, min_side=0)
+    assert grid_native.shape == (360, 360, 3)
+    # The colored [0] tag pill sits right above box (140, 150), distinct from uniform gray 120.
+    assert np.any(grid_native[138:150, 140:160] != 120)
+
+
+
 

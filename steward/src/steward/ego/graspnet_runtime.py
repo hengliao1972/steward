@@ -612,7 +612,11 @@ def render_coord_grid(
                 int(round(y1 * scale)),
             )
         col = _SOM_PALETTE[o.id % len(_SOM_PALETTE)]
-        draw.rectangle([x0, y0, x1, y1], outline=col, width=1)
+        draw.rectangle([x0, y0, x1, y1], outline=col, width=2)
+        tag = f"[{o.id}]"
+        ty0 = max(0, y0 - 12)
+        draw.rectangle([x0, ty0, min(w - 1, x0 + max(20, len(tag) * 7 + 4)), max(ty0 + 12, y0)], fill=col)
+        draw.text((x0 + 2, ty0 + 1), tag, fill=(10, 10, 10))
     return np.asarray(img, dtype=np.uint8)
 
 
@@ -1590,16 +1594,16 @@ class GraspNetRuntime:
                 )
                 if o_pts.shape[0] < 12:
                     continue
-                if is_wrist:
-                    o_pts = _filter_gripper_points(
-                        o_pts,
-                        tcp_T,
-                        holding=currently_holding,
-                        R_hand_to_tool=self.embodiment.R_hand_to_tool,
-                        embodiment=self.embodiment,
-                    )
-                    if o_pts.shape[0] < 12:
-                        continue
+                n_raw_pts = o_pts.shape[0]
+                o_pts = _filter_gripper_points(
+                    o_pts,
+                    tcp_T,
+                    holding=currently_holding,
+                    R_hand_to_tool=self.embodiment.R_hand_to_tool,
+                    embodiment=self.embodiment,
+                )
+                if o_pts.shape[0] < 12 or o_pts.shape[0] < int(math.ceil(0.35 * n_raw_pts)):
+                    continue
                 o_pts = _trim_depth_outliers(o_pts)
                 o_pts = _voxel_downsample(o_pts, voxel_m=0.003)
                 if o_pts.shape[0] < 10:
@@ -2235,16 +2239,16 @@ class GraspNetRuntime:
             _, o_pts = _unproject_opencv_cloud(cam_depth, cam_fovy, cam_T_bc, mask=m_bool, min_depth=min_d, max_depth=max_d)
             if o_pts.shape[0] < 12:
                 continue
-            if is_wrist:
-                o_pts = _filter_gripper_points(
-                    o_pts,
-                    tcp_T,
-                    holding=currently_holding,
-                    R_hand_to_tool=self.embodiment.R_hand_to_tool,
-                    embodiment=self.embodiment,
-                )
-                if o_pts.shape[0] < 12:
-                    continue
+            n_raw_pts = o_pts.shape[0]
+            o_pts = _filter_gripper_points(
+                o_pts,
+                tcp_T,
+                holding=currently_holding,
+                R_hand_to_tool=self.embodiment.R_hand_to_tool,
+                embodiment=self.embodiment,
+            )
+            if o_pts.shape[0] < 12 or o_pts.shape[0] < int(math.ceil(0.35 * n_raw_pts)):
+                continue
             o_pts = _trim_depth_outliers(o_pts)
             o_pts = _voxel_downsample(o_pts, voxel_m=0.003)
             if o_pts.shape[0] < 10:

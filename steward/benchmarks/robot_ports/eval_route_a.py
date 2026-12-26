@@ -182,6 +182,7 @@ def _propose_prompts_generic(
         "List concise noun phrases for every task-relevant object, container, drawer, button, handle, "
         "wall, knob, or visual goal marker visible or needed for the robot instruction."
         f"{hint_block}\n"
+        "Do NOT include the robot arm, gripper, or gripper fingers in the prompts.\n"
         "ALWAYS include simple short base nouns as well (e.g. 'cube', 'bin', 'puck', 'bowl', 'drawer', 'button').\n"
         'Output STRICT JSON only: {"prompts": ["phrase1", "phrase2", ...]}'
     )
