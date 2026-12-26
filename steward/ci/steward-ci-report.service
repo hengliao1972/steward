@@ -1,0 +1,28 @@
+[Unit]
+Description=Steward GitHub commit status publisher
+After=steward-ci-worker.service network-online.target
+Wants=steward-ci-worker.service
+
+[Service]
+User=steward-report
+Group=steward-ci
+LoadCredential=status-token:/etc/steward-ci/status-token
+WorkingDirectory=/opt/steward-ci
+ExecStart=/usr/bin/python3 -B /opt/steward-ci/report.py
+Restart=on-failure
+RestartSec=5
+UMask=0007
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+InaccessiblePaths=/run/docker.sock
+ReadWritePaths=/var/lib/steward-ci
+MemoryMax=128M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target

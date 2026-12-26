@@ -1,0 +1,28 @@
+[Unit]
+Description=Steward optional validation episodes
+After=steward-ci-worker.service docker.service network-online.target
+Requires=docker.service
+
+[Service]
+WorkingDirectory=/opt/steward-ci
+Group=steward-ci
+UMask=0007
+LoadCredential=deepseek-key:/etc/steward-ci/deepseek-key
+ExecStart=/usr/bin/python3 -B /opt/steward-ci/optional.py
+ExecStopPost=/usr/bin/python3 -B -c 'import optional; optional.cleanup()'
+Restart=always
+RestartSec=5
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/steward-ci /var/cache/steward-ci
+LimitFSIZE=450M
+MemoryMax=768M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

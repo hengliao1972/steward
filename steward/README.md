@@ -402,13 +402,15 @@ Remove `--dry-run` to run the two batches sequentially with the installed Ego Ha
 
 ## CI test suites
 
-On pull requests to `master`, require the GitHub Actions check `steward checks passed` in branch protection. The [default test manifest](tests/core_tests.json) selects the Steward HTTP and runtime interfaces, shipped scenarios, perception phases and robot assets, including the bundled AgileX meshes and native USD import. The toy suite runs the profile-specific tests in [the assembly test manifest](tests/assembly_profile_tests.json). Both suites and the live SAM check must pass without skips or expected failures.
+Require the `steward checks passed` commit status in branch protection for `master`. The [Steward CI server](ci/README.md) receives GitHub webhooks for pull requests and the merge queue. It publishes success only when the core and toy suites and the live SAM check pass without skips or expected failures.
 
-Core scenario tests check loading, simulation, task dispatch and framework behavior. Robot extensions and Skill execution tests run in `Steward extensions`. On Ubuntu, the Python test suites use Mesa software EGL for offscreen rendering alongside the native USD plugin. CI installs the rendering libraries from Ubuntu's signed package archives.
+The [core test manifest](tests/core_tests.json) covers HTTP and runtime interfaces, scenario loading, simulation, task dispatch, perception phases and robot assets, including the bundled AgileX meshes. The ARM64 server uses Mesa software EGL for offscreen rendering and runs native USD import tests under x86-64 emulation in an offline container. The toy suite runs the profile-specific tests in the [assembly test manifest](tests/assembly_profile_tests.json).
 
 The live SAM check sends a synthetic image to the [configured SAM service](config/perception-services.toml) and requires the Steward client to decode a nonempty mask at the original image size. The client requests prompt labels and confidence scores alongside the masks. An outage or incompatible response blocks merging. The core suite also checks that the Python NovelAnything client probes `/api/health` and requires a ready response.
 
-`Steward extensions` runs the Cobot Magic tasks, AgileX USD tasks, chores and puzzles, and remaining Python extensions in four parallel jobs. The last group also runs RSI and the Steward Harness and Skill tests. Leave these jobs optional in branch protection. Live SAM localization experiments and live Skill tests remain opt-in. [Steward CI workflow](../.github/workflows/ci-steward.yml)
+On each PR, the server also runs [18 v2 validation cases](ci/README.md) with DeepSeek and SAM. Keep the separate `Steward extensions` status optional. Its results do not affect the required check.
+
+The [manual x86-64 workflow](../.github/workflows/ci-steward.yml) runs `Steward extensions` in four parallel jobs covering Cobot Magic tasks, AgileX USD tasks, chores and puzzles, and remaining Python extensions. The last group also runs RSI and the Steward Harness and Skill tests. Leave these jobs optional in branch protection. Live SAM localization experiments and live Skill tests remain opt-in.
 
 ## Windows
 

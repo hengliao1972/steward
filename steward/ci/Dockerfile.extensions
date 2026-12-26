@@ -1,0 +1,11 @@
+FROM steward-ci:ext-node AS node
+FROM steward-ci:gate
+USER root
+RUN rm -f /etc/apt/sources.list.d/x86.list && apt-get update -qq && apt-get install -y --no-install-recommends \
+    mesa-vulkan-drivers libglfw3 libglib2.0-0 libxrandr2 libxi6 libxcursor1 libxinerama1 libsm6 libxrender1 \
+    libgomp1 libusb-1.0-0 libopenblas0-pthread git libc++1 && rm -rf /var/lib/apt/lists/*
+COPY --from=node /opt/pnpm /opt/pnpm
+COPY --from=node /opt/dsh.sha256 /opt/dsh.tar /opt/node.sh /opt/
+RUN ln -s /opt/pnpm/bin/pnpm.cjs /usr/local/bin/pnpm
+USER 65534:65534
+ENTRYPOINT ["/bin/sh", "/opt/ci/episode.sh"]

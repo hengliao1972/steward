@@ -1,0 +1,17 @@
+FROM steward-ci:gate AS deps
+USER root
+WORKDIR /tmp/steward/dsh
+COPY pnpm.tgz /tmp/
+COPY dsh/ ./
+RUN mkdir /opt/pnpm && tar xzf /tmp/pnpm.tgz --strip-components=1 -C /opt/pnpm \
+    && sha256sum package.json pnpm-lock.yaml pnpm-workspace.yaml packages/*/package.json > /opt/dsh.sha256 \
+    && node /opt/pnpm/bin/pnpm.cjs install --frozen-lockfile --ignore-scripts \
+    && tar cf /opt/dsh.tar node_modules packages/*/node_modules
+
+FROM steward-ci:gate
+USER root
+COPY --from=deps /opt/pnpm /opt/pnpm
+RUN ln -s /opt/pnpm/bin/pnpm.cjs /usr/local/bin/pnpm
+COPY --from=deps /opt/dsh.sha256 /opt/dsh.tar /opt/
+COPY node.sh /opt/
+USER 65534:65534

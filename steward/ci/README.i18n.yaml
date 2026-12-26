@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write steward/ci/README.md
+/steward-ci-server:
+  en: 32153e3df4efa015
+  zh: 94c424007c1a08ba
+/steward-ci-server/connect-the-repository:
+  en: 0a3ffd55e25ae655
+  zh: 93d46ef7eef84a21
+/steward-ci-server/optional-live-validation:
+  en: bc059fcd3d230a7a
+  zh: 5afeda0068accbf6
+/steward-ci-server/execution-and-recovery:
+  en: e03ea8d0d8389550
+  zh: f96a1208427d8884
+/steward-ci-server/server-maintenance:
+  en: 674fba0ad8fa2ef4
+  zh: f6e24d9e32310834
