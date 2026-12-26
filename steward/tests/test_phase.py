@@ -3391,6 +3391,28 @@ def test_a_young_sliver_centred_on_a_walls_plane_is_the_wall_whatever_it_was_nam
     assert "e:276" in est.tracks
 
 
+def test_a_kit_part_resting_on_the_floor_against_the_wall_is_not_a_wall_edge():
+    """A wheel that rolled off the table stands on its rim at the wall's foot: its centre can lie
+    within the wall's plane, but it rests on the floor and is a real kit part, not a sliver."""
+    def scene(category, pos, size):
+        est = EgoEstimator(robot_model=steward_bot().to_dict())
+        north = _remembered("e:2", "wall", [0.0, 2.5, 0.78], [3.2, 0.02, 1.6])
+        part = _remembered("e:31", category, pos, size)
+        part.observations = 1
+        est.tracks = {"e:2": north, "e:31": part}
+        return est
+
+    est = scene("car_wheel", [1.029, 2.475, 0.025], [0.05, 0.016, 0.05])
+    est._drop_wall_edges()
+    assert "e:31" in est.tracks
+
+    # an unnamed young fragment with its centre on the wall plane and off the floor is still dropped
+    est = scene("unknown", [1.029, 2.495, 0.30], [0.03, 0.02, 0.06])
+    est._drop_wall_edges()
+    assert "e:31" not in est.tracks
+    assert est.dropped[-1]["reason"] == "a wall edge, not an object"
+
+
 def test_a_sliver_where_two_walls_meet_is_the_corner_of_the_room():
     """Each wall was measured a few centimetres short of the corner, so the corner is past the
     length of both. A glass two hands' widths off both walls is in the room."""

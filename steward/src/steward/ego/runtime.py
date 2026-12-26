@@ -3528,8 +3528,30 @@ class EgoRuntime:
                 out["existence"] = round(float(getattr(track, "existence", 1.0)), 2)
             return out
 
+    def _adopt_held_load(self) -> None:
+        """A restarted Ego finds the gripper closed on a load it never grasped itself: adopt it.
+
+        The gripper feedback still reports ``holding`` and a track sits at the pinch point (the
+        load was carried in, so it is the nearest object to the gripper); without this the fresh
+        Ego-State says the hand is empty and every place prediction is refused."""
+        est = self.estimator
+        try:
+            if not est.gripper.get("holding") or est.held_id is not None or est.tracks.get(est.held_id or ""):
+                return
+            grip = est.gripper_position()
+            candidates = [t for t in est.tracks.values()
+                          if not t.held and t.category not in ("wall", "table", "floor")]
+            near = min(candidates, key=lambda t: float(np.linalg.norm(t.pos - grip)), default=None)
+            if near is None or float(np.linalg.norm(near.pos - grip)) > 0.20:
+                return
+            est.mark_held(near.id, gripper=self.arm.geometry.gripper, at=grip.tolist())
+            self._log("held", f"adopted {near.id} ({near.category}) already in the gripper after a restart")
+        except Exception:  # noqa: BLE001 - adoption is best effort; perception must keep running
+            pass
+
     def _update_chronicle(self) -> None:
         """Feed the Monitor with the current scene snapshot; it records only changes."""
+        self._adopt_held_load()
         try:
             with self._lock:
                 stamp = float(self.estimator.stamp)

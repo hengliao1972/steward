@@ -3467,9 +3467,10 @@ class Esim:
                     if best is None or score < best[0]:
                         best = (score, yaw_c, wy, roll_c, up, height, mx)
         if best is None:
-            if params.get("alignHoles") is False and not has_roll and not has_yaw:
+            if params.get("alignHoles") is False:
                 # Explicit escape hatch: an ordinary (non-mating) placement may set a side-hole
-                # part down as-is so the robot can re-grasp it from the end side afterwards.
+                # part down in the roll/yaw asked for — as-is for a later re-grasp, or standing
+                # upright as the finished model (the final pose is not an assembly station).
                 plan["sideLyingSkipped"] = "alignHoles=false: ordinary placement without side-lying"
                 return plan
             wy0 = float(plan.get("wristYaw", joints.get("wrist_yaw", 0.0)))

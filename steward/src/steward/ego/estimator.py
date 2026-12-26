@@ -3800,6 +3800,8 @@ class EgoEstimator:
                 continue
             if track.observations >= ESTABLISHED_VIEWS or track.category in _FURNITURE_CAP + ("wall", "drawer"):
                 continue
+            if track.category in ASSEMBLY_PARTS and track.bottom() <= 0.06:
+                continue  # a kit part that fell to the floor may rest against the wall's foot
             if self.support_of(track) is None and any(_on_wall_plane(track, wall) for wall in walls):
                 self._drop(track, "a wall edge, not an object")
 
