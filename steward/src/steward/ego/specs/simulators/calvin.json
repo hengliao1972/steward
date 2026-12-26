@@ -27,6 +27,8 @@
   "hidden_goal_tasks": [],
   "quirks": [
     "single_static_camera_narrow_fov_10deg",
-    "pybullet_physics_custom_renderer"
+    "pybullet_physics_custom_renderer",
+    "kinematics_missing_camera_to_base_only_camera_to_reference",
+    "reach_ceiling_approx_0.70m"
   ]
 }

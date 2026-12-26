@@ -58,6 +58,16 @@ class EmbodimentSpec:
     finger_qpos_mode: str = "opening_sum"
     control_dt_s: float = 0.05
     R_hand_to_tool: Optional[Tuple[Tuple[float, float, float], ...]] = None
+    gripper_type: str = "parallel_jaw"
+    finger_y_half_m: float = 0.012
+    finger_z_min_m: float = -0.045
+    finger_z_max_m: float = 0.012
+    finger_open_clearance_m: float = 0.012
+    flange_to_pinch_m: float = 0.0
+    static_boxes: Tuple[Tuple[str, Tuple[float, float, float], Tuple[float, float, float]], ...] = (
+        ("palm", (-0.052, -0.032, -0.125), (0.052, 0.032, -0.045)),
+        ("wrist", (-0.042, -0.042, -0.200), (0.042, 0.042, -0.125)),
+    )
 
 
 DEFAULT_EMBODIMENT = EmbodimentSpec()
@@ -209,6 +219,90 @@ def canonicalize_grasp_pose(T_grasp: np.ndarray, R_ref: Optional[np.ndarray]) ->
     if rot_diff_deg(R_flip, R_cur) < rot_diff_deg(R_orig, R_cur):
         T[:3, :3] = R_flip
     return T
+
+
+def pinch_to_flange_pose(T_base_pinch: np.ndarray, spec: EmbodimentSpec) -> np.ndarray:
+    """Convert canonical pinch-center tool pose (+Z approach, +X opening) to native flange/hand pose."""
+    T = np.asarray(T_base_pinch, dtype=np.float64).reshape(4, 4).copy()
+    R_pinch = T[:3, :3]
+    p_pinch = T[:3, 3]
+    p_flange = p_pinch - float(spec.flange_to_pinch_m) * R_pinch[:, 2]
+    if spec.R_hand_to_tool is not None:
+        R_ht = np.asarray(spec.R_hand_to_tool, dtype=np.float64).reshape(3, 3)
+        R_flange = R_pinch @ R_ht.T
+    else:
+        R_flange = R_pinch.copy()
+    T_out = np.eye(4, dtype=np.float64)
+    T_out[:3, :3] = R_flange
+    T_out[:3, 3] = p_flange
+    return T_out
+
+
+def flange_to_pinch_pose(T_base_flange: np.ndarray, spec: EmbodimentSpec) -> np.ndarray:
+    """Convert native flange/hand pose into canonical pinch-center tool pose (+Z approach, +X opening)."""
+    T = np.asarray(T_base_flange, dtype=np.float64).reshape(4, 4).copy()
+    R_flange = T[:3, :3]
+    p_flange = T[:3, 3]
+    if spec.R_hand_to_tool is not None:
+        R_ht = np.asarray(spec.R_hand_to_tool, dtype=np.float64).reshape(3, 3)
+        R_pinch = R_flange @ R_ht
+    else:
+        R_pinch = R_flange.copy()
+    p_pinch = p_flange + float(spec.flange_to_pinch_m) * R_pinch[:, 2]
+    T_out = np.eye(4, dtype=np.float64)
+    T_out[:3, :3] = R_pinch
+    T_out[:3, 3] = p_pinch
+    return T_out
+
+
+def adapt_cgn_candidates_for_embodiment(
+    candidates: Sequence[GraspCandidate],
+    spec: EmbodimentSpec,
+    *,
+    R_locked: Optional[np.ndarray] = None,
+    width_margin_m: float = 0.002,
+    max_locked_rot_deg: float = 55.0,
+) -> Tuple[List[GraspCandidate], dict]:
+    """Filter Panda-trained CGN proposals for a target parallel-jaw gripper's width & orientation limits."""
+    max_w = float(spec.max_width_m) - float(width_margin_m)
+    ori_ctrl = bool(spec.orientation_controllable)
+    R_lock_mat = (
+        np.asarray(R_locked, dtype=np.float64).reshape(3, 3)
+        if (not ori_ctrl and R_locked is not None)
+        else None
+    )
+    adapted: List[GraspCandidate] = []
+    width_rejected = 0
+    ori_rejected = 0
+    for c in candidates:
+        if float(c.width_m) > max_w:
+            width_rejected += 1
+            continue
+        T_use = np.asarray(c.T_base_tcp, dtype=np.float64).reshape(4, 4).copy()
+        src = str(getattr(c, "source", "cgn") or "cgn")
+        if R_lock_mat is not None:
+            T_chk = canonicalize_grasp_pose(T_use, R_lock_mat)
+            if src == "cgn":
+                diff_deg = grasp_rot_diff_deg(T_chk[:3, :3], R_lock_mat, symmetric_z=True)
+                if diff_deg > float(max_locked_rot_deg):
+                    ori_rejected += 1
+                    continue
+            T_use[:3, :3] = R_lock_mat
+        adapted.append(
+            GraspCandidate(
+                T_base_tcp=T_use,
+                score=float(c.score),
+                width_m=float(c.width_m),
+                contact_pt=None if c.contact_pt is None else np.asarray(c.contact_pt, dtype=np.float64).copy(),
+                clearance_m=float(c.clearance_m),
+                ik_ok=bool(c.ik_ok),
+                ik_score=float(c.ik_score),
+                rot_delta_deg=float(c.rot_delta_deg),
+                total_score=float(c.total_score),
+                source=src,
+            )
+        )
+    return adapted, {"width_rejected": width_rejected, "ori_rejected": ori_rejected}
 
 
 def slerp_rot(R_a: np.ndarray, R_b: np.ndarray, alpha: float) -> np.ndarray:
@@ -583,40 +677,51 @@ def propose_geometric_grasps(
     return cands
 
 
+def _gripper_boxes_local(
+    width_m: float,
+    spec: Optional[EmbodimentSpec] = None,
+    *,
+    fingers_only: bool = False,
+) -> List[Tuple[str, np.ndarray, np.ndarray]]:
+    """Data-driven parallel-jaw gripper OBBs in canonical pinch-center frame (+Z approach, +X opening)."""
+    s = spec or DEFAULT_EMBODIMENT
+    max_half = max(0.015, 0.5 * float(s.max_width_m) - 0.001)
+    min_half = min(max_half, 0.018)
+    half_open = min(max_half, max(min_half, 0.5 * float(width_m) + float(s.finger_open_clearance_m)))
+    f_thick = float(s.finger_thick_m)
+    fy = float(s.finger_y_half_m)
+    fz0 = float(s.finger_z_min_m)
+    fz1 = float(s.finger_z_max_m)
+    boxes: List[Tuple[str, np.ndarray, np.ndarray]] = [
+        (
+            "left_finger",
+            np.array([half_open, -fy, fz0], dtype=np.float64),
+            np.array([half_open + f_thick, fy, fz1], dtype=np.float64),
+        ),
+        (
+            "right_finger",
+            np.array([-(half_open + f_thick), -fy, fz0], dtype=np.float64),
+            np.array([-half_open, fy, fz1], dtype=np.float64),
+        ),
+    ]
+    if not fingers_only:
+        for bname, bmin, bmax in s.static_boxes:
+            boxes.append(
+                (
+                    str(bname),
+                    np.asarray(bmin, dtype=np.float64).reshape(3),
+                    np.asarray(bmax, dtype=np.float64).reshape(3),
+                )
+            )
+    return boxes
+
+
 def _panda_boxes_local(
     width_m: float,
     spec: Optional[EmbodimentSpec] = None,
 ) -> List[Tuple[str, np.ndarray, np.ndarray]]:
-    """Simplified 4-box parallel-jaw gripper OBBs in ``gripper0_grip_site`` frame.
-
-    Convention: local ``+Z`` = approach toward fingertips, local ``+X`` = finger opening.
-    """
-    s = spec or DEFAULT_EMBODIMENT
-    max_half = max(0.025, 0.5 * float(s.max_width_m) - 0.001)
-    half_open = min(max_half, max(0.022, 0.5 * float(width_m) + 0.012))
-    f_thick = float(s.finger_thick_m)
-    return [
-        (
-            "left_finger",
-            np.array([half_open, -0.012, -0.045], dtype=np.float64),
-            np.array([half_open + f_thick, 0.012, 0.012], dtype=np.float64),
-        ),
-        (
-            "right_finger",
-            np.array([-(half_open + f_thick), -0.012, -0.045], dtype=np.float64),
-            np.array([-half_open, 0.012, 0.012], dtype=np.float64),
-        ),
-        (
-            "palm",
-            np.array([-0.052, -0.032, -0.125], dtype=np.float64),
-            np.array([0.052, 0.032, -0.045], dtype=np.float64),
-        ),
-        (
-            "wrist",
-            np.array([-0.042, -0.042, -0.200], dtype=np.float64),
-            np.array([0.042, 0.042, -0.125], dtype=np.float64),
-        ),
-    ]
+    """Backwards-compatible alias for ``_gripper_boxes_local``."""
+    return _gripper_boxes_local(width_m, spec=spec, fingers_only=False)
 
 
 def check_gripper_collision(
@@ -625,8 +730,10 @@ def check_gripper_collision(
     width_m: float = 0.04,
     max_tol_pts: int = 2,
     embodiment: Optional[EmbodimentSpec] = None,
+    *,
+    fingers_only: bool = False,
 ) -> Tuple[bool, int, float]:
-    """Check 4-box parallel-jaw gripper against background point cloud.
+    """Check data-driven parallel-jaw gripper boxes against background point cloud.
 
     Returns ``(collision_free, hit_count, clearance_m)``.
     """
@@ -636,16 +743,21 @@ def check_gripper_collision(
     T = np.asarray(T_base_tcp, dtype=np.float64).reshape(4, 4)
     pts_local = (bg - T[:3, 3]) @ T[:3, :3]
 
-    # Bounding-sphere prefilter around gripper center.
+    boxes = _gripper_boxes_local(width_m, spec=embodiment, fingers_only=fingers_only)
+    max_corner_r = max(
+        (float(np.max(np.linalg.norm(np.stack([np.abs(mn), np.abs(mx)], axis=0), axis=1))) for _, mn, mx in boxes),
+        default=0.22,
+    )
+    prefilter_r = max(0.28, max_corner_r + 0.06)
     local_r2 = np.sum((pts_local - np.array([0.0, 0.0, -0.08])) ** 2, axis=1)
-    near_mask = local_r2 < (0.28 * 0.28)
+    near_mask = local_r2 < (prefilter_r * prefilter_r)
     if not np.any(near_mask):
         return True, 0, 0.15
     pts = pts_local[near_mask]
 
     total_hits = 0
     min_dist = 0.15
-    for _name, mins, maxs in _panda_boxes_local(width_m, spec=embodiment):
+    for _name, mins, maxs in boxes:
         inside = np.all((pts >= mins) & (pts <= maxs), axis=1)
         total_hits += int(np.sum(inside))
         dx = np.maximum(np.maximum(mins[0] - pts[:, 0], 0.0), pts[:, 0] - maxs[0])
@@ -713,12 +825,17 @@ def plan_6dof_grasps(
     diverse_top_k: bool = True,
     prefer_geometric: bool = False,
     max_cgn_tilt_deg: Optional[float] = None,
+    R_locked: Optional[np.ndarray] = None,
 ) -> Tuple[List[GraspPlan], dict]:
-    """Canonicalize, collision-filter, NMS, IK-verify, and rank 6-DoF grasp plans."""
+    """Canonicalize, adapt to target gripper, collision-filter, NMS, IK-verify, and rank 6-DoF grasp plans."""
+    spec = embodiment or DEFAULT_EMBODIMENT
     stats = {
         "raw": len(candidates),
+        "width_rejected": 0,
+        "ori_rejected": 0,
         "collision_free": 0,
         "relaxed_collision": False,
+        "finger_only_fallback": False,
         "nms": 0,
         "ik_checked": 0,
         "ik_ok": 0,
@@ -727,9 +844,17 @@ def plan_6dof_grasps(
     if not candidates:
         return [], stats
 
+    eff_R_locked = R_locked if R_locked is not None else (R_ref if not spec.orientation_controllable else None)
+    work_cands, adapt_stats = adapt_cgn_candidates_for_embodiment(
+        candidates, spec, R_locked=eff_R_locked
+    )
+    stats["width_rejected"] = adapt_stats["width_rejected"]
+    stats["ori_rejected"] = adapt_stats["ori_rejected"]
+    if not work_cands:
+        return [], stats
+
     # Soft tilt guard for noisy CGN proposals (falls back to keeping all if nothing passes).
-    work_cands = list(candidates)
-    if max_cgn_tilt_deg is not None:
+    if max_cgn_tilt_deg is not None and spec.orientation_controllable:
         tilt_filtered: List[GraspCandidate] = []
         for raw in work_cands:
             src = str(getattr(raw, "source", "cgn") or "cgn")
@@ -743,18 +868,18 @@ def plan_6dof_grasps(
         if tilt_filtered:
             work_cands = tilt_filtered
 
-    def _filter_col(tol: int) -> List[Tuple[GraspCandidate, np.ndarray, np.ndarray]]:
+    def _filter_col(tol: int, *, fingers_only: bool = False) -> List[Tuple[GraspCandidate, np.ndarray, np.ndarray]]:
         passed: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
         for raw in work_cands:
             T_g = canonicalize_grasp_pose(raw.T_base_tcp, R_ref)
             T_pre, T_lift = _make_pre_and_lift(T_g, pre_backoff_m, lift_m)
             ok_g, _, clr_g = check_gripper_collision(
-                T_g, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol, embodiment=embodiment
+                T_g, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol, embodiment=spec, fingers_only=fingers_only
             )
             if not ok_g:
                 continue
             ok_p, _, clr_p = check_gripper_collision(
-                T_pre, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol, embodiment=embodiment
+                T_pre, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol, embodiment=spec, fingers_only=fingers_only
             )
             if not ok_p:
                 continue
@@ -788,6 +913,11 @@ def plan_6dof_grasps(
         filtered = _filter_col(max(6, max_tol_pts * 3))
         if filtered:
             stats["relaxed_collision"] = True
+    # Controlled soft-collision fallback ONLY for fixed-orientation arms (e.g. Sawyer recessed handles).
+    if not filtered and not spec.orientation_controllable:
+        filtered = _filter_col(max(6, max_tol_pts * 3), fingers_only=True)
+        if filtered:
+            stats["finger_only_fallback"] = True
     stats["collision_free"] = len(filtered)
     if not filtered:
         return [], stats

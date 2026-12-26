@@ -1,0 +1,33 @@
+{
+  "id": "molmospaces",
+  "aliases": ["molmospaces", "molmo-spaces", "molmospaces-franka"],
+  "description": "MolmoSpaces Franka FR3 + Robotiq 2F-85 benchmark (5 official cameras, 624x352)",
+  "default_embodiment": "franka_robotiq_2f85",
+  "port_script": "molmospaces_port.py",
+  "action_interface": "joint_position_7dof_or_tcp",
+  "ik_mode": "none",
+  "control_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 400,
+  "default_resolution": [624, 352],
+  "cameras": {
+    "primary": "droid_shoulder_light_randomization",
+    "wrist": null,
+    "available": ["droid_shoulder_light_randomization"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "robot_0/fr3_link0",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Franka FR3 with Robotiq 2F-85 gripper in MolmoSpaces indoor benchmark scenes."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "robotiq_2f85_ctrl_0_to_255_normalized_0_1_mode",
+    "max_width_87mm_slightly_wider_than_panda_80mm",
+    "non_square_624x352_resolution_5_official_cameras"
+  ]
+}

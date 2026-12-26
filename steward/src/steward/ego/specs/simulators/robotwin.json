@@ -6,9 +6,9 @@
   "port_script": "robotwin_port.py",
   "action_interface": "joint_qpos_14dof",
   "ik_mode": "none",
-  "control_dt_s": 0.01,
-  "control_freq_hz": 100,
-  "max_steps": 400,
+  "control_dt_s": 0.004,
+  "control_freq_hz": 250,
+  "max_steps": 800,
   "default_resolution": [320, 240],
   "cameras": {
     "primary": "head_camera",
@@ -27,7 +27,10 @@
   "hidden_goal_tasks": [],
   "quirks": [
     "bimanual_14dof_direct_qpos_no_tcp_command",
-    "sapien_vulkan_renderer",
+    "flange_to_pinch_84_6mm_along_l6_plus_x",
+    "dual_arm_base_mounts_x_pm_0.30_y_neg_0.42",
+    "sam3_prompt_cap_32_for_3_cameras",
+    "sapien_vulkan_renderer_slow_native_use_tex_lit_when_worker_ok",
     "idle_clock_wait_frozen_zero_step_cost"
   ]
 }

@@ -1,0 +1,68 @@
+{
+  "id": "simplerenv_widowx",
+  "aliases": ["simplerenv-widowx", "widowx", "widowx-250"],
+  "description": "SimplerEnv / BridgeData WidowX 250 6-DoF arm (narrow 5.2cm parallel-jaw gripper)",
+  "arm_dof": 6,
+  "orientation_controllable": true,
+  "mobile_base": false,
+  "bimanual": false,
+  "reference_frame": "base_link",
+  "primary_camera": "3rd_view_camera",
+  "wrist_camera": null,
+  "extra_cameras": [],
+  "wrist_cam_crop_bottom_frac": 0.0,
+  "max_reach_xy_m": 0.65,
+  "workspace_xy_bounds": [
+    [0.05, 0.55],
+    [-0.35, 0.35]
+  ],
+  "workspace_z_bounds": [-0.05, 0.45],
+  "z_ceiling_m": 0.40,
+  "base_exclusion_radius_m": 0.16,
+  "base_exclusion_z_min_m": 0.02,
+  "shoulder_z_m": 0.22,
+  "tcp_exclusion_radius_m": 0.10,
+  "forearm_capsule_radius_m": 0.08,
+  "R_hand_to_tool": [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0]
+  ],
+  "gripper": {
+    "gripper_type": "parallel_jaw",
+    "max_width_m": 0.052,
+    "min_width_m": 0.0,
+    "gap_closed_m": 0.008,
+    "opening_stroke_m": 0.044,
+    "finger_thickness_m": 0.016,
+    "finger_y_half_m": 0.010,
+    "finger_z_min_m": -0.040,
+    "finger_z_max_m": 0.010,
+    "finger_open_clearance_m": 0.006,
+    "flange_to_pinch_m": 0.0,
+    "finger_qpos_mode": "opening_sum",
+    "min_hold_gap_m": 0.006,
+    "width_grasp_check_reliable": true,
+    "static_boxes": [
+      {
+        "name": "palm",
+        "mins": [-0.048, -0.026, -0.095],
+        "maxs": [0.048, 0.026, -0.032]
+      },
+      {
+        "name": "wrist",
+        "mins": [-0.036, -0.036, -0.155],
+        "maxs": [0.036, 0.036, -0.095]
+      }
+    ]
+  },
+  "source_metadata": {
+    "source": "steward/embodiments/generated/simplerenv-widowx.yaml",
+    "gap_open_m": 0.052,
+    "gap_closed_m": 0.008,
+    "opening_stroke_m": 0.044,
+    "finger_limits": [[0.015, 0.037], [0.015, 0.037]],
+    "base_footprint_m": [0.2335, 0.1531],
+    "base_height_m": 0.0716
+  }
+}

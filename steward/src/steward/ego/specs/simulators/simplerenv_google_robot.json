@@ -1,0 +1,33 @@
+{
+  "id": "simplerenv_google_robot",
+  "aliases": ["simplerenv_google_robot", "simplerenv-google-robot", "google_robot_fractal"],
+  "description": "SimplerEnv Google Robot Fractal benchmark (wide 14.37cm angular gripper)",
+  "default_embodiment": "simplerenv_google_robot",
+  "port_script": null,
+  "action_interface": "tcp_6dof_delta",
+  "ik_mode": "none",
+  "control_dt_s": 0.333,
+  "control_freq_hz": 3,
+  "max_steps": 120,
+  "default_resolution": [640, 512],
+  "cameras": {
+    "primary": "overhead_camera",
+    "wrist": null,
+    "available": ["overhead_camera"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "base_link",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Overhead camera looking at Google Robot manipulation scene."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "wide_144mm_jaw_objects_gt_80mm_need_geometric_proposer",
+    "angular_finger_joints_use_eih_vlm_or_depth_not_width",
+    "single_overhead_camera_no_wrist_cam"
+  ]
+}

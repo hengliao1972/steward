@@ -1,0 +1,33 @@
+{
+  "id": "simplerenv_widowx",
+  "aliases": ["simplerenv_widowx", "simplerenv-widowx", "widowx_bridge"],
+  "description": "SimplerEnv WidowX 250 BridgeData benchmark (narrow 5.2cm parallel-jaw gripper)",
+  "default_embodiment": "simplerenv_widowx",
+  "port_script": null,
+  "action_interface": "tcp_6dof_delta",
+  "ik_mode": "none",
+  "control_dt_s": 0.2,
+  "control_freq_hz": 5,
+  "max_steps": 120,
+  "default_resolution": [640, 480],
+  "cameras": {
+    "primary": "3rd_view_camera",
+    "wrist": null,
+    "available": ["3rd_view_camera"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "base_link",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Third-person BridgeData WidowX tabletop scene."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "narrow_52mm_jaw_requires_cgn_width_filtering",
+    "single_3rd_view_camera_no_wrist_cam",
+    "closed_gap_offset_8mm_stroke_44mm"
+  ]
+}

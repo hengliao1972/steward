@@ -55,11 +55,24 @@ def compute_finger_gap_m(
     mode: str = "opening_sum",
     max_width_m: float = 0.080,
 ) -> float:
-    """Compute physical jaw opening width (m) from raw finger encoder readings."""
-    raw = sum(abs(float(q)) for q in finger_qpos)
-    if str(mode).strip().lower() == "closing_sum":
-        return max(0.0, float(max_width_m) - raw)
-    return float(raw)
+    """Compute physical jaw opening width (m) from raw finger encoder readings.
+
+    Supported modes:
+      - ``"opening_sum"``: ``sum(|q|)`` (e.g. Franka Panda, ALOHA, WidowX).
+      - ``"closing_sum"``: ``max(0, max_width_m - sum(|q|))`` (e.g. MetaWorld Sawyer).
+      - ``"normalized_0_1"``: ``max_width_m * (1 - clamp(mean(q), 0, 1))`` where ``0=open, 1=closed``
+        (e.g. Robotiq 2F-85 normalized control).
+    """
+    m = str(mode).strip().lower()
+    if m == "closing_sum":
+        return max(0.0, float(max_width_m) - sum(abs(float(q)) for q in finger_qpos))
+    if m == "normalized_0_1":
+        if not finger_qpos:
+            return float(max_width_m)
+        mean_q = sum(float(q) for q in finger_qpos) / float(len(finger_qpos))
+        clamped = max(0.0, min(1.0, mean_q))
+        return float(max_width_m) * (1.0 - clamped)
+    return float(sum(abs(float(q)) for q in finger_qpos))
 
 
 @dataclass(frozen=True)
@@ -104,6 +117,9 @@ class GripperGeometrySpec:
     finger_z_min_m: float = -0.045
     finger_z_max_m: float = 0.010
     finger_open_clearance_m: float = 0.010
+    flange_to_pinch_m: float = 0.0
+    gap_closed_m: float = 0.0
+    opening_stroke_m: Optional[float] = None
     finger_qpos_mode: str = "opening_sum"
     min_hold_gap_m: float = 0.008
     width_grasp_check_reliable: bool = True
@@ -119,6 +135,7 @@ class GripperGeometrySpec:
             )
             for b in (data.get("static_boxes") or [])
         )
+        raw_stroke = data.get("opening_stroke_m")
         return cls(
             gripper_type=str(data.get("gripper_type", "parallel_jaw")),
             max_width_m=float(data.get("max_width_m", 0.080)),
@@ -128,6 +145,9 @@ class GripperGeometrySpec:
             finger_z_min_m=float(data.get("finger_z_min_m", -0.045)),
             finger_z_max_m=float(data.get("finger_z_max_m", 0.010)),
             finger_open_clearance_m=float(data.get("finger_open_clearance_m", 0.010)),
+            flange_to_pinch_m=float(data.get("flange_to_pinch_m", 0.0)),
+            gap_closed_m=float(data.get("gap_closed_m", 0.0)),
+            opening_stroke_m=float(raw_stroke) if raw_stroke is not None else None,
             finger_qpos_mode=str(data.get("finger_qpos_mode", "opening_sum")),
             min_hold_gap_m=float(data.get("min_hold_gap_m", 0.008)),
             width_grasp_check_reliable=bool(data.get("width_grasp_check_reliable", True)),
@@ -264,6 +284,14 @@ class EmbodimentProfile:
 
     def to_planner_spec(self, *, control_dt_s: float = 0.05) -> EmbodimentSpec:
         """Convert this full profile into the lightweight ``EmbodimentSpec`` used by planner/runtime."""
+        sboxes = tuple(
+            (
+                b.name,
+                (float(b.mins[0]), float(b.mins[1]), float(b.mins[2])),
+                (float(b.maxs[0]), float(b.maxs[1]), float(b.maxs[2])),
+            )
+            for b in self.gripper.static_boxes
+        )
         return EmbodimentSpec(
             name=self.id,
             max_width_m=self.gripper.max_width_m,
@@ -286,6 +314,13 @@ class EmbodimentProfile:
             finger_qpos_mode=self.gripper.finger_qpos_mode,
             control_dt_s=float(control_dt_s),
             R_hand_to_tool=self.R_hand_to_tool,
+            gripper_type=self.gripper.gripper_type,
+            finger_y_half_m=self.gripper.finger_y_half_m,
+            finger_z_min_m=self.gripper.finger_z_min_m,
+            finger_z_max_m=self.gripper.finger_z_max_m,
+            finger_open_clearance_m=self.gripper.finger_open_clearance_m,
+            flange_to_pinch_m=self.gripper.flange_to_pinch_m,
+            static_boxes=sboxes,
         )
 
 
@@ -486,10 +521,15 @@ def _ensure_embodiments() -> Tuple[Dict[str, EmbodimentProfile], Dict[str, str]]
     aliases: Dict[str, str] = {}
     for p in sorted(_EMBODIMENTS_DIR.glob("*.json")):
         prof = EmbodimentProfile.from_dict(json.loads(p.read_text(encoding="utf-8")))
+        if prof.id in by_id:
+            raise ValueError(f"Duplicate embodiment id {prof.id!r} in {p.name}")
         by_id[prof.id] = prof
-        aliases[prof.id.lower()] = prof.id
-        for a in prof.aliases:
-            aliases[a.lower()] = prof.id
+        for raw_key in (prof.id, *prof.aliases):
+            lk = raw_key.lower()
+            prev = aliases.get(lk)
+            if prev is not None and prev != prof.id:
+                raise ValueError(f"Duplicate embodiment alias {raw_key!r}: {prev!r} vs {prof.id!r}")
+            aliases[lk] = prof.id
     _EMBODIMENT_BY_ID = by_id
     _EMBODIMENT_ALIAS = aliases
     return by_id, aliases
@@ -503,10 +543,15 @@ def _ensure_simulators() -> Tuple[Dict[str, SimulatorSpec], Dict[str, str]]:
     aliases: Dict[str, str] = {}
     for p in sorted(_SIMULATORS_DIR.glob("*.json")):
         spec = SimulatorSpec.from_dict(json.loads(p.read_text(encoding="utf-8")))
+        if spec.id in by_id:
+            raise ValueError(f"Duplicate simulator id {spec.id!r} in {p.name}")
         by_id[spec.id] = spec
-        aliases[spec.id.lower()] = spec.id
-        for a in spec.aliases:
-            aliases[a.lower()] = spec.id
+        for raw_key in (spec.id, *spec.aliases):
+            lk = raw_key.lower()
+            prev = aliases.get(lk)
+            if prev is not None and prev != spec.id:
+                raise ValueError(f"Duplicate simulator alias {raw_key!r}: {prev!r} vs {spec.id!r}")
+            aliases[lk] = spec.id
     _SIMULATOR_BY_ID = by_id
     _SIMULATOR_ALIAS = aliases
     return by_id, aliases

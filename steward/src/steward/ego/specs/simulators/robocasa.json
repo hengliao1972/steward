@@ -28,6 +28,9 @@
   "quirks": [
     "mobile_base_navigation_required",
     "egocentric_left_right_opposite_libero",
-    "dual_shoulder_agentview_cameras"
+    "dual_shoulder_agentview_cameras",
+    "gripper_speed_0.218_mps",
+    "base_footprint_0.70x0.50_height_0.698",
+    "tex_lit_depth_mae_11.4mm"
   ]
 }

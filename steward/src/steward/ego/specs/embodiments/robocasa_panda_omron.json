@@ -37,6 +37,7 @@
     "finger_z_min_m": -0.045,
     "finger_z_max_m": 0.010,
     "finger_open_clearance_m": 0.010,
+    "flange_to_pinch_m": 0.0,
     "finger_qpos_mode": "opening_sum",
     "min_hold_gap_m": 0.008,
     "width_grasp_check_reliable": true,
@@ -54,6 +55,11 @@
     ]
   },
   "source_metadata": {
-    "source": "robocasa / robosuite 1.5.2 PandaOmron compositional robot"
+    "source": "robocasa / robosuite 1.5.2 PandaOmron compositional robot (steward/embodiments/generated/robocasa-panda-omron.yaml)",
+    "gripper_speed_mps": 0.218,
+    "finger_joints": ["gripper0_right_finger_joint1", "gripper0_right_finger_joint2"],
+    "base_footprint_m": [0.70, 0.50],
+    "base_height_m": 0.698,
+    "yaw_joint": "mobilebase0_joint_mobile_yaw"
   }
 }
