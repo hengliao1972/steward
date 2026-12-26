@@ -303,6 +303,8 @@ def test_runtime_from_identity_workspace_and_verify_holding():
     assert rt_mw.embodiment.control_dt_s == 0.0125
     assert rt_mw.sim_spec is not None and rt_mw.sim_spec.id == "metaworld"
     assert rt_mw._in_workspace(np.array([-0.3, 0.6, 0.1])) is True
+    assert rt_mw._in_workspace(np.array([0.0, 0.85, -0.02])) is True
+    assert rt_mw.ws_z_range[0] <= -0.05
 
     ok, src = rt_mw.verify_holding(label="puck", use_vlm=True)
     assert ok is False and src == "eih_vlm" and vlm_called["n"] == 1

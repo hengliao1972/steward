@@ -16,7 +16,7 @@
     [-0.50, 0.50],
     [0.35, 1.00]
   ],
-  "workspace_z_bounds": [0.02, 0.48],
+  "workspace_z_bounds": [-0.08, 0.48],
   "z_ceiling_m": 0.45,
   "base_exclusion_radius_m": 0.25,
   "base_exclusion_z_min_m": -0.50,

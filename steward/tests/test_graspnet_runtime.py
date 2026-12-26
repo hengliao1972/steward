@@ -2245,3 +2245,90 @@ def test_non_grasp_skills_and_embodiment_port_sync():
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()
+
+
+def test_toggle_control_vertical_face_arc_sweep_vs_horizontal_knob():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = matrix_from_quat([0.0, -0.333168, 0.0, 0.942868]) @ R_ST_FROM_CV
+    T_bc[:3, 3] = [0.55, 0.20, 0.45]
+    depth_mm = np.full((64, 64), 1000, dtype=np.uint16)
+
+    # 1. Elevated lock lever on a vertical safe door face (3-DoF Sawyer): must run vertical_arc_sweep.
+    T_init_mw = np.eye(4, dtype=np.float64)
+    T_init_mw[:3, :3] = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float64)
+    T_init_mw[:3, 3] = [0.0, 0.50, 0.30]
+    bot_srv, bot_url, state = _make_mock_port(T_init_mw, T_bc, depth_mm)
+    cgn_srv, cgn_url = _make_mock_cgn(lambda _req: [])
+    try:
+        sawyer = get_embodiment("metaworld_sawyer").to_planner_spec()
+        rt = GraspNetRuntime(
+            Direct6DoFPort(bot_url), _MockSam3([]), GraspNetClient(cgn_url),
+            embodiment=sawyer, enable_dual_view=False,
+        )
+        # Safe door wall at y=0.73 spanning z=[0.05, 0.28], lock lever protruding at y=0.68..0.70, z=0.19..0.23.
+        xs = np.linspace(-0.08, 0.08, 9)
+        zs = np.linspace(0.05, 0.28, 12)
+        gx, gz = np.meshgrid(xs, zs, indexing="ij")
+        wall_pts = np.column_stack([gx.ravel(), np.full(gx.size, 0.73), gz.ravel()])
+        lx = np.linspace(-0.02, 0.06, 5)
+        ly = np.linspace(0.68, 0.70, 3)
+        lz = np.linspace(0.19, 0.23, 3)
+        lgx, lgy, lgz = np.meshgrid(lx, ly, lz, indexing="ij")
+        lock_pts = np.column_stack([lgx.ravel(), lgy.ravel(), lgz.ravel()])
+        rt.scene_pts_base = np.concatenate([wall_pts, lock_pts], axis=0)
+        rt.T_base_cam_cv = np.eye(4, dtype=np.float64)
+        rt.T_base_cam_cv[:3, 3] = [0.0, 0.20, 0.35]
+        rt.objects = {
+            3: TrackedObj(
+                id=3, label="lock", score=0.95,
+                center=np.array([0.02, 0.69, 0.21]), size=np.array([0.08, 0.02, 0.04]),
+                top_z=0.23, bottom_z=0.19, pts_base=lock_pts,
+                mask=np.zeros((64, 64), dtype=bool), box_xyxy=(20, 20, 30, 30),
+            )
+        }
+        state["cmds"].clear()
+        res_off = rt.toggle_control(3, state="off")
+        assert res_off["ok"] is True and res_off["mode"] == "vertical_arc_sweep", res_off
+        off_zs = [c["tcp"][2][3] for c in state["cmds"] if "tcp" in c]
+        assert min(off_zs) < 0.14  # sweeps downward below lock center (0.21)
+
+        state["cmds"].clear()
+        res_on = rt.toggle_control(3, state="on")
+        assert res_on["ok"] is True and res_on["mode"] == "vertical_arc_sweep", res_on
+        on_zs = [c["tcp"][2][3] for c in state["cmds"] if "tcp" in c]
+        assert max(on_zs) > 0.23 and min(on_zs) < 0.20  # sweeps upward from bottom to top
+    finally:
+        bot_srv.shutdown()
+        cgn_srv.shutdown()
+
+    # 2. Low horizontal stove knob on 6-DoF Panda: must keep pinch_rotate behavior when holding succeeds.
+    T_init_p = np.eye(4, dtype=np.float64)
+    T_init_p[:3, :3] = _tool_down()
+    T_init_p[:3, 3] = [0.40, 0.0, 0.25]
+    bot_srv2, bot_url2, state2 = _make_mock_port(T_init_p, T_bc, depth_mm)
+    cgn_srv2, cgn_url2 = _make_mock_cgn(lambda _req: [])
+    try:
+        rt2 = GraspNetRuntime(
+            Direct6DoFPort(bot_url2), _MockSam3([]), GraspNetClient(cgn_url2), enable_dual_view=False,
+        )
+        knob_pts = np.array([[0.45, 0.0, 0.02], [0.47, 0.02, 0.04], [0.43, -0.02, 0.01]])
+        rt2.scene_pts_base = knob_pts.copy()
+        rt2.T_base_cam_cv = np.eye(4, dtype=np.float64)
+        rt2.T_base_cam_cv[:3, 3] = [1.0, 0.0, 0.5]
+        rt2.objects = {
+            0: TrackedObj(
+                id=0, label="stove knob", score=0.95,
+                center=np.array([0.45, 0.0, 0.025]), size=np.array([0.04, 0.04, 0.03]),
+                top_z=0.04, bottom_z=0.01, pts_base=knob_pts,
+                mask=np.zeros((64, 64), dtype=bool), box_xyxy=(20, 20, 30, 30),
+            )
+        }
+        state2["gap"] = 0.03
+        res_knob = rt2.toggle_control(0, state="on")
+        assert res_knob["ok"] is True and res_knob["mode"] == "pinch_rotate", res_knob
+    finally:
+        bot_srv2.shutdown()
+        cgn_srv2.shutdown()

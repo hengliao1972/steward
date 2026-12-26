@@ -230,7 +230,7 @@ def _choose_skill_generic(
         "- push_to: {\"target_id\": INT, \"dest_id\": INT}  (push an object horizontally toward a destination)\n"
         "- open: {\"target_id\": INT}  (pull open a closed drawer/door handle)\n"
         "- close: {\"target_id\": INT}  (push closed an open drawer/door/window)\n"
-        "- turn_on: {\"target_id\": INT} / turn_off: {\"target_id\": INT}  (rotate dials/faucets/knobs)\n"
+        "- turn_on: {\"target_id\": INT} / turn_off: {\"target_id\": INT}  (rotate dials/faucets/knobs/locks; turn_on rotates on/up/unlock, turn_off rotates off/down/lock)\n"
         "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
         "- inspect: {\"target_id\": INT, \"prompts\": [...]} or {\"point_1000\": [u, v], \"prompts\": [...]}  "
         "(fly wrist camera close above a region to inspect details; max 2 per episode)\n"

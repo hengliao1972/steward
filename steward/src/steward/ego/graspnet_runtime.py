@@ -3497,49 +3497,134 @@ class GraspNetRuntime:
             }
         sign = 1.0 if st == "on" else -1.0
         right_xy, _ = self._horizontal_axes()
-        bg_pts = extract_background_cloud(self.scene_pts_base, obj.pts_base, exclude_radius_m=0.015)
+        T_cur = self.port.tcp_pose()
+        bg_pts = _filter_robot_arm_points(self.scene_pts_base, T_cur, self.embodiment, holding=False)
+        if bg_pts.shape[0] > 0:
+            bg_pts = extract_background_cloud(bg_pts, obj.pts_base, exclude_radius_m=0.015)
 
-        R0 = self._default_down_rotation()
+        R0 = T_cur[:3, :3].copy() if not self.embodiment.orientation_controllable else self._default_down_rotation()
         T_pre = np.eye(4, dtype=np.float64)
         T_pre[:3, :3] = R0
         T_pre[:3, 3] = np.array([obj.center[0], obj.center[1], obj.top_z + 0.07], dtype=np.float64)
 
-        # Phase A: pinch & rotary twist around world +Z for vertical-axis knobs/dials.
-        T_grip = T_pre.copy()
-        T_grip[2, 3] = max(obj.bottom_z + 0.004, obj.top_z - min(0.018, 0.55 * float(obj.size[2])))
-        self.port.set_gripper("open")
-        self.port.move_tcp_collision_free(
-            T_pre, bg_pts, prefer_high_transit=True,
-            z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.09, tol_pos=0.018,
+        # Geometric vertical-face control detection (e.g., latch/lever mounted on a vertical door/panel).
+        n_out = _estimate_outward_normal_xy(
+            obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
         )
-        self.port.move_tcp_6dof(
-            T_grip, tol_pos=0.010, tol_rot_rad=0.12, step_m=0.04, max_steps_per_wp=16, contact_stop_z=T_grip[2, 3]
-        )
-        self.port.set_gripper("close")
-        if self.is_holding():
-            T_hold = self.port.tcp_pose()
-            p_hold = T_hold[:3, 3].copy()
-            R_hold = T_hold[:3, :3].copy()
-            for deg in (sign * 45.0, sign * 90.0):
-                rad = math.radians(deg)
-                c_y, s_y = math.cos(rad), math.sin(rad)
-                Rz = np.array([[c_y, -s_y, 0.0], [s_y, c_y, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-                T_rot = np.eye(4, dtype=np.float64)
-                T_rot[:3, :3] = Rz @ R_hold
-                T_rot[:3, 3] = p_hold
-                self.port.move_tcp_6dof(T_rot, tol_pos=0.018, tol_rot_rad=0.15, step_m=0.05, max_steps_per_wp=14)
+        n_out_norm = float(np.linalg.norm(n_out[:2]))
+        n_out_xy = (n_out[:2] / n_out_norm) if n_out_norm > 1e-6 else np.array([0.0, -1.0], dtype=np.float64)
+        t_right_xy = np.array([-n_out_xy[1], n_out_xy[0]], dtype=np.float64)
+        is_vertical_face = False
+        if bg_pts.shape[0] > 0 and float(obj.bottom_z) > 0.08:
+            rel_xy = bg_pts[:, :2] - obj.center[:2]
+            proj_back = rel_xy @ (-n_out_xy)
+            perp = np.abs(rel_xy @ t_right_xy)
+            in_z = (bg_pts[:, 2] >= float(obj.bottom_z) - 0.03) & (bg_pts[:, 2] <= float(obj.top_z) + 0.06)
+            back_mask = (proj_back >= 0.01) & (proj_back <= 0.12) & (perp <= 0.08) & in_z
+            if int(np.count_nonzero(back_mask)) >= 10:
+                z_span_back = float(
+                    np.percentile(bg_pts[back_mask, 2], 95) - np.percentile(bg_pts[back_mask, 2], 5)
+                )
+                is_vertical_face = z_span_back >= 0.06
+
+        # Phase A: pinch & rotary twist around world +Z for vertical-axis knobs/dials (6-DoF arms only).
+        if self.embodiment.orientation_controllable and not is_vertical_face:
+            T_grip = T_pre.copy()
+            T_grip[2, 3] = max(obj.bottom_z + 0.004, obj.top_z - min(0.018, 0.55 * float(obj.size[2])))
             self.port.set_gripper("open")
-            self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
+            self.port.move_tcp_collision_free(
+                T_pre, bg_pts, prefer_high_transit=True,
+                z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.09, tol_pos=0.018,
+            )
+            self.port.move_tcp_6dof(
+                T_grip, tol_pos=0.010, tol_rot_rad=0.12, step_m=0.04, max_steps_per_wp=16, contact_stop_z=T_grip[2, 3]
+            )
+            self.port.set_gripper("close")
+            if self.is_holding():
+                T_hold = self.port.tcp_pose()
+                p_hold = T_hold[:3, 3].copy()
+                R_hold = T_hold[:3, :3].copy()
+                for deg in (sign * 45.0, sign * 90.0):
+                    rad = math.radians(deg)
+                    c_y, s_y = math.cos(rad), math.sin(rad)
+                    Rz = np.array([[c_y, -s_y, 0.0], [s_y, c_y, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+                    T_rot = np.eye(4, dtype=np.float64)
+                    T_rot[:3, :3] = Rz @ R_hold
+                    T_rot[:3, 3] = p_hold
+                    self.port.move_tcp_6dof(T_rot, tol_pos=0.018, tol_rot_rad=0.15, step_m=0.05, max_steps_per_wp=14)
+                self.port.set_gripper("open")
+                self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
+                return {
+                    "ok": True,
+                    "skill": skill_name,
+                    "target_id": target_id,
+                    "mode": "pinch_rotate",
+                    "message": f"{skill_name} [{target_id}] {obj.label} via pinch_rotate ({int(sign * 90)}deg)",
+                }
+            self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=14)
+        else:
+            self.port.set_gripper("close")
+
+        # Phase B1: front-approach arc sweep in the vertical face plane for wall/door-mounted latches/levers.
+        if is_vertical_face:
+            if obj.pts_base is not None and obj.pts_base.shape[0] >= 5:
+                front_off = float(np.percentile((obj.pts_base[:, :2] - obj.center[:2]) @ n_out_xy, 75))
+            else:
+                front_off = 0.015
+            lever_xy = obj.center[:2] + (front_off - 0.008) * n_out_xy
+            z_lo = float(self.ws_z_range[0]) + 0.02
+            z_hi = float(self.embodiment.z_ceiling_m)
+            if st == "off":
+                p_start = np.array(
+                    [lever_xy[0] + 0.035 * t_right_xy[0], lever_xy[1] + 0.035 * t_right_xy[1], float(np.clip(obj.top_z + 0.025, z_lo, z_hi))],
+                    dtype=np.float64,
+                )
+                p_mid = np.array(
+                    [lever_xy[0] + 0.025 * t_right_xy[0], lever_xy[1] + 0.025 * t_right_xy[1], float(np.clip(obj.center[2] - 0.055, z_lo, z_hi))],
+                    dtype=np.float64,
+                )
+                p_end = np.array(
+                    [lever_xy[0] - 0.045 * t_right_xy[0], lever_xy[1] - 0.045 * t_right_xy[1], float(np.clip(obj.center[2] - 0.115, z_lo, z_hi))],
+                    dtype=np.float64,
+                )
+            else:
+                p_start = np.array(
+                    [lever_xy[0] - 0.055 * t_right_xy[0], lever_xy[1] - 0.055 * t_right_xy[1], float(np.clip(obj.bottom_z - 0.015, z_lo, z_hi))],
+                    dtype=np.float64,
+                )
+                p_mid = np.array(
+                    [lever_xy[0] + 0.065 * t_right_xy[0], lever_xy[1] + 0.065 * t_right_xy[1], float(np.clip(obj.bottom_z + 0.015, z_lo, z_hi))],
+                    dtype=np.float64,
+                )
+                p_end = np.array(
+                    [lever_xy[0] + 0.095 * t_right_xy[0], lever_xy[1] + 0.095 * t_right_xy[1], float(np.clip(obj.top_z + 0.025, z_lo, z_hi))],
+                    dtype=np.float64,
+                )
+            p_pre = p_start + np.array([0.085 * n_out_xy[0], 0.085 * n_out_xy[1], 0.0], dtype=np.float64)
+            p_ret = p_end + np.array([0.085 * n_out_xy[0], 0.085 * n_out_xy[1], 0.0], dtype=np.float64)
+
+            def _pose(p: np.ndarray) -> np.ndarray:
+                T_p = np.eye(4, dtype=np.float64)
+                T_p[:3, :3] = R0
+                T_p[:3, 3] = p
+                return T_p
+
+            self.port.move_tcp_collision_free(
+                _pose(p_pre), bg_pts, prefer_high_transit=True, z_ceiling_m=z_hi, step_m=0.09, tol_pos=0.018,
+            )
+            self.port.move_tcp_6dof(_pose(p_start), tol_pos=0.012, tol_rot_rad=0.18, step_m=0.045, max_steps_per_wp=18)
+            self.port.move_tcp_6dof(_pose(p_mid), tol_pos=0.014, tol_rot_rad=0.20, step_m=0.035, max_steps_per_wp=20)
+            self.port.move_tcp_6dof(_pose(p_end), tol_pos=0.014, tol_rot_rad=0.20, step_m=0.035, max_steps_per_wp=22)
+            self.port.move_tcp_6dof(_pose(p_ret), tol_pos=0.022, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
             return {
                 "ok": True,
                 "skill": skill_name,
                 "target_id": target_id,
-                "mode": "pinch_rotate",
-                "message": f"{skill_name} [{target_id}] {obj.label} via pinch_rotate ({int(sign * 90)}deg)",
+                "mode": "vertical_arc_sweep",
+                "message": f"{skill_name} [{target_id}] {obj.label} via vertical_arc_sweep",
             }
 
-        # Phase B: closed-gripper horizontal tangential sweep for flush knobs/levers/switches.
-        self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=14)
+        # Phase B2: closed-gripper horizontal tangential sweep for flush knobs/levers/switches.
         s_xy = sign * right_xy
         z_sw = max(obj.bottom_z + 0.005, obj.top_z - min(0.012, 0.4 * float(obj.size[2])))
         T_sw_start = np.eye(4, dtype=np.float64)
@@ -3556,7 +3641,13 @@ class GraspNetRuntime:
         T_sw_lift = T_sw_end.copy()
         T_sw_lift[2, 3] = obj.top_z + 0.08
 
-        self.port.move_tcp_6dof(T_sw_pre, tol_pos=0.020, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=14)
+        if self.embodiment.orientation_controllable:
+            self.port.move_tcp_6dof(T_sw_pre, tol_pos=0.020, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=14)
+        else:
+            self.port.move_tcp_collision_free(
+                T_sw_pre, bg_pts, prefer_high_transit=True,
+                z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.09, tol_pos=0.020,
+            )
         self.port.move_tcp_6dof(
             T_sw_start, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.045, max_steps_per_wp=16, contact_stop_z=z_sw
         )
