@@ -9,10 +9,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -72,7 +74,7 @@ def _encode_frames_video(
         out_h = int(round(h * scale))
         out_w = int(round(w * scale))
     out_dir.mkdir(parents=True, exist_ok=True)
-    for fname, fourcc in (("video.mp4", "mp4v"), ("video.webm", "VP80")):
+    for fname, fourcc in (("video.webm", "VP80"), ("video.mp4", "mp4v")):
         out_path = out_dir / fname
         vw = cv2.VideoWriter(str(out_path), cv2.VideoWriter_fourcc(*fourcc), float(fps), (out_w, out_h))
         if not vw.isOpened():
@@ -651,7 +653,15 @@ def run_one_episode(
         rec["wall_s"] = round(time.monotonic() - t0, 2)
         if save_video:
             vid = _encode_frames_video(ep_dir / "frames", ep_dir, fps=video_fps)
-            rec["video_path"] = str(vid) if vid is not None else None
+            if vid is not None:
+                status_tag = "PASS" if rec.get("success") else "FAIL"
+                videos_dir = out_root / "videos"
+                videos_dir.mkdir(parents=True, exist_ok=True)
+                named_vid = videos_dir / f"{tag}_{status_tag}{vid.suffix}"
+                shutil.copy2(vid, named_vid)
+                rec["video_path"] = str(named_vid)
+            else:
+                rec["video_path"] = None
         (ep_dir / "result.json").write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -667,6 +677,9 @@ def main(default_benchmark: Optional[str] = None) -> None:
     ap.add_argument("--max-calls", type=int, default=10)
     ap.add_argument("--renderer", default=None)
     ap.add_argument("--npu-card", type=int, default=2)
+    ap.add_argument("--npu-cards", default=None, help="Optional comma-separated NPU card list")
+    ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--resume", action="store_true")
     ap.add_argument("--graspnet-url", default="http://127.0.0.1:18250")
     ap.add_argument("--spawn-cgn", action="store_true")
     ap.add_argument("--sam3-url", default=DEFAULT_SAM3_URL)
@@ -695,56 +708,134 @@ def main(default_benchmark: Optional[str] = None) -> None:
     else:
         raise SystemExit("Pass either --tasks or --split")
 
+    cards = (
+        [int(x) for x in args.npu_cards.split(",") if x.strip() != ""]
+        if args.npu_cards
+        else [int(args.npu_card)]
+    )
+    if not cards:
+        cards = [int(args.npu_card)]
+
     cgn_proc: Optional[subprocess.Popen] = None
     graspnet_url = args.graspnet_url
     if not _check_http_ready(f"{graspnet_url.rstrip('/')}/health", timeout=2.0):
         if args.spawn_cgn:
-            cgn_proc, graspnet_url = _spawn_cgn_sidecar(args.npu_card, out_root, side_ld)
+            cgn_proc, graspnet_url = _spawn_cgn_sidecar(cards[0], out_root, side_ld)
         else:
             print(f"[warn] CGN server not reachable at {graspnet_url}; pass --spawn-cgn to start one", flush=True)
 
+    def _write_summary(cur_results: List[dict]) -> Path:
+        cur_sorted = sorted(cur_results, key=lambda x: (str(x.get("task", "")), int(x.get("variant", 0))))
+        n_ok = sum(1 for x in cur_sorted if x.get("success"))
+        summary = {
+            "mode": "route_a",
+            "benchmark": sim_spec.id,
+            "img_size": img_size,
+            "renderer": renderer,
+            "total": len(cur_sorted),
+            "success": n_ok,
+            "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),
+            "results": cur_sorted,
+        }
+        out_f = out_root / "summary.json"
+        tmp_f = out_root / f".summary.{os.getpid()}.tmp"
+        tmp_f.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_f, out_f)
+        return out_f
+
     results: List[dict] = []
-    try:
+    pending_tasks: List[str] = []
+    if args.resume:
         for task in tasks:
-            r = run_one_episode(
-                sim_spec=sim_spec,
-                task=task,
-                suite=args.suite,
-                variant=args.variant,
-                npu_card=args.npu_card,
-                graspnet_url=graspnet_url,
-                sam3_url=args.sam3_url,
-                img_size=img_size,
-                max_calls=args.max_calls,
-                max_steps=max_steps,
-                out_root=out_root,
-                side_ld=side_ld,
-                renderer=renderer,
-                enable_dual_view=not args.no_dual_view,
-                save_video=args.save_video,
-                frame_dt=args.frame_dt,
-                video_fps=args.video_fps,
-                task_texts=task_texts,
-            )
-            results.append(r)
-            n_ok = sum(1 for x in results if x["success"])
-            summary = {
-                "mode": "route_a",
-                "benchmark": sim_spec.id,
-                "img_size": img_size,
-                "renderer": renderer,
-                "total": len(results),
-                "success": n_ok,
-                "success_rate": round(n_ok / max(1, len(results)), 4),
-                "results": results,
-            }
-            (out_root / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+            tag = f"{args.suite}_{task}_v{args.variant}" if args.suite else f"{task}_v{args.variant}"
+            res_path = out_root / tag / "result.json"
+            loaded = _read_eval_json(res_path) if res_path.exists() else {}
+            fr = str(loaded.get("failure_reason") or "")
+            if (
+                loaded
+                and "task" in loaded
+                and "success" in loaded
+                and "port_exit_" not in fr
+                and "port_start_timeout" not in fr
+            ):
+                results.append(loaded)
+            else:
+                pending_tasks.append(task)
+        if results:
             print(
-                f"[{sim_spec.id}] {task}: success={r['success']} steps={r['steps']} wall={r['wall_s']}s | {r['failure_reason'][:90]}",
+                f"[{sim_spec.id}] resume: loaded {len(results)} done, running {len(pending_tasks)} remaining",
                 flush=True,
             )
+            _write_summary(results)
+    else:
+        pending_tasks = list(tasks)
+
+    try:
+        if args.workers <= 1:
+            for i, task in enumerate(pending_tasks):
+                r = run_one_episode(
+                    sim_spec=sim_spec,
+                    task=task,
+                    suite=args.suite,
+                    variant=args.variant,
+                    npu_card=cards[i % len(cards)],
+                    graspnet_url=graspnet_url,
+                    sam3_url=args.sam3_url,
+                    img_size=img_size,
+                    max_calls=args.max_calls,
+                    max_steps=max_steps,
+                    out_root=out_root,
+                    side_ld=side_ld,
+                    renderer=renderer,
+                    enable_dual_view=not args.no_dual_view,
+                    save_video=args.save_video,
+                    frame_dt=args.frame_dt,
+                    video_fps=args.video_fps,
+                    task_texts=task_texts,
+                )
+                results.append(r)
+                _write_summary(results)
+                print(
+                    f"[{sim_spec.id}] {task}: success={r['success']} steps={r['steps']} wall={r['wall_s']}s | {r['failure_reason'][:90]}",
+                    flush=True,
+                )
+        elif pending_tasks:
+            with ThreadPoolExecutor(max_workers=args.workers) as pool:
+                futs = [
+                    pool.submit(
+                        run_one_episode,
+                        sim_spec=sim_spec,
+                        task=task,
+                        suite=args.suite,
+                        variant=args.variant,
+                        npu_card=cards[i % len(cards)],
+                        graspnet_url=graspnet_url,
+                        sam3_url=args.sam3_url,
+                        img_size=img_size,
+                        max_calls=args.max_calls,
+                        max_steps=max_steps,
+                        out_root=out_root,
+                        side_ld=side_ld,
+                        renderer=renderer,
+                        enable_dual_view=not args.no_dual_view,
+                        save_video=args.save_video,
+                        frame_dt=args.frame_dt,
+                        video_fps=args.video_fps,
+                        task_texts=task_texts,
+                    )
+                    for i, task in enumerate(pending_tasks)
+                ]
+                for fut in as_completed(futs):
+                    r = fut.result()
+                    results.append(r)
+                    _write_summary(results)
+                    print(
+                        f"[{sim_spec.id}] {r['task']}: success={r['success']} steps={r['steps']} wall={r['wall_s']}s | {r['failure_reason'][:90]}",
+                        flush=True,
+                    )
+        out_f = _write_summary(results)
         n_ok = sum(1 for x in results if x["success"])
-        print(f"DONE {sim_spec.id} route_a: {n_ok}/{len(results)} -> {out_root / 'summary.json'}", flush=True)
+        print(f"DONE {sim_spec.id} route_a: {n_ok}/{len(results)} -> {out_f}", flush=True)
     finally:
         if cgn_proc is not None and cgn_proc.poll() is None:
             cgn_proc.terminate()
