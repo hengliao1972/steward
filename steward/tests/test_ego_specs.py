@@ -484,7 +484,8 @@ def test_spec_driven_no_hardcodes_runtime_and_launcher(tmp_path):
         save_video=False, frame_dt=0.0, instruction="",
     )
     assert any(x.endswith("robocasa_port.py") for x in cmd_rc)
-    assert "--seed" in cmd_rc and env_rc["RC_IMG"] == "256"
+    assert "--seed" in cmd_rc and "--split" in cmd_rc and "target" in cmd_rc
+    assert env_rc["RC_CAMERA_SIZE"] == "256"
 
 
 def test_sawyer_tool_frame_pinch_mapping_and_3dof_cgn_filtering():

@@ -109,6 +109,7 @@ def _build_port_launch(
     save_video: bool,
     frame_dt: float,
     instruction: str,
+    split: Optional[str] = None,
 ) -> Tuple[List[str], Dict[str, str]]:
     """Build subprocess ``(cmd, env)`` purely from ``sim_spec``."""
     launch = sim_spec.launch or {}
@@ -127,6 +128,9 @@ def _build_port_launch(
     cmd.extend([task_flag, str(task)])
     if launch.get("variant_flag"):
         cmd.extend([str(launch["variant_flag"]), str(variant)])
+    split_val = split or launch.get("default_split")
+    if split_val and launch.get("split_flag"):
+        cmd.extend([str(launch["split_flag"]), str(split_val)])
     if launch.get("max_steps_flag"):
         cmd.extend([str(launch["max_steps_flag"]), str(max_steps)])
     cmd.extend(["--port", str(port), "--out", str(out_dir)])
@@ -322,6 +326,26 @@ def _load_split_tasks(sim_spec: SimulatorSpec, split: str) -> List[str]:
     return [t for t in out if t]
 
 
+def _load_task_split_map(sim_spec: SimulatorSpec) -> Dict[str, str]:
+    """Map task name -> simulator env split (e.g. RoboCasa 'pretrain'/'target') from splits JSON."""
+    if not (sim_spec.launch or {}).get("split_flag") or not DEFAULT_SPLITS_JSON.exists():
+        return {}
+    split_key = str((sim_spec.launch or {}).get("split_key") or sim_spec.id)
+    data = json.loads(DEFAULT_SPLITS_JSON.read_text(encoding="utf-8"))
+    bench = (data.get("benchmarks") or {}).get(split_key) or {}
+    out: Dict[str, str] = {}
+    for rows in bench.values():
+        if not isinstance(rows, list):
+            continue
+        for r in rows:
+            if isinstance(r, dict):
+                t = str(r.get("task") or r.get("task-id") or r.get("task_name") or "")
+                sp = str(r.get("split") or "")
+                if t and sp:
+                    out[t] = sp
+    return out
+
+
 def run_one_episode(
     *,
     sim_spec: SimulatorSpec,
@@ -342,6 +366,7 @@ def run_one_episode(
     frame_dt: float,
     video_fps: float,
     task_texts: Dict[str, str],
+    env_split: Optional[str] = None,
 ) -> dict:
     t0 = time.monotonic()
     tag = f"{suite}_{task}_v{variant}" if suite else f"{task}_v{variant}"
@@ -365,6 +390,7 @@ def run_one_episode(
         save_video=save_video,
         frame_dt=frame_dt,
         instruction=instruction,
+        split=env_split,
     )
 
     port_log_path = ep_dir / "port.log"
@@ -714,6 +740,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
     max_steps = int(args.max_steps) if args.max_steps is not None else int(sim_spec.max_steps)
     renderer = str(args.renderer or (sim_spec.launch or {}).get("default_renderer") or "tex_lit")
     task_texts = sim_spec.load_task_texts()
+    task_split_map = _load_task_split_map(sim_spec)
 
     if args.split:
         tasks = _load_split_tasks(sim_spec, args.split)
@@ -806,6 +833,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
                     frame_dt=args.frame_dt,
                     video_fps=args.video_fps,
                     task_texts=task_texts,
+                    env_split=task_split_map.get(task),
                 )
                 results.append(r)
                 _write_summary(results)
@@ -836,6 +864,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
                         frame_dt=args.frame_dt,
                         video_fps=args.video_fps,
                         task_texts=task_texts,
+                        env_split=task_split_map.get(task),
                     )
                     for i, task in enumerate(pending_tasks)
                 ]

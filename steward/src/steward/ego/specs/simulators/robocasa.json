@@ -13,11 +13,13 @@
   "default_resolution": [256, 256],
   "launch": {
     "python_env_var": "STEWARD_ROBOCASA_PYTHON",
-    "default_python": "/mnt/sfs_turbo/guzhai/code/gy_rua/.conda_env/bin/python",
-    "img_env_var": "RC_IMG",
+    "default_python": "/mnt/sfs_turbo/guzhai/code/gy_rua/.venv_robocasa/bin/python",
+    "img_env_var": "RC_CAMERA_SIZE",
     "frame_dt_env_var": "RC_FRAME_DT",
     "task_flag": "--task",
     "variant_flag": "--seed",
+    "split_flag": "--split",
+    "default_split": "target",
     "default_renderer": "tex_lit"
   },
   "cameras": {
