@@ -3578,10 +3578,31 @@ def test_pick_elevated_side_grasp_fallback_and_horizontal_retract():
     # Inward depth offset steps past front surface (>= 0.60 + 0.015), and near-horizontal (85/75deg) ranks ahead of 60deg (-0.50).
     assert float(T_grasp_cmd[0, 3]) >= 0.60 + 0.015, T_grasp_cmd[:3, 3]
     assert float(T_grasp_cmd[2, 2]) > -0.35, T_grasp_cmd[:3, :3]
-    # Post-grasp retract pulls horizontally outward along -z_tool (x decreases by ~0.09m) with small +0.03m lift.
+    # Two-stage shelf extraction: small vertical lift then full horizontal retract along -z_tool (~0.16m).
     T_lift_cmd = st["moves"][-1]
-    assert float(T_lift_cmd[0, 3]) < float(T_grasp_cmd[0, 3]) - 0.06, (T_grasp_cmd[:3, 3], T_lift_cmd[:3, 3])
-    assert float(T_lift_cmd[2, 3]) < float(T_grasp_cmd[2, 3]) + 0.06, (T_grasp_cmd[:3, 3], T_lift_cmd[:3, 3])
+    assert float(T_lift_cmd[0, 3]) < float(T_grasp_cmd[0, 3]) - 0.12, (T_grasp_cmd[:3, 3], T_lift_cmd[:3, 3])
+    assert float(T_lift_cmd[2, 3]) < float(T_grasp_cmd[2, 3]) + 0.08, (T_grasp_cmd[:3, 3], T_lift_cmd[:3, 3])
+
+    # Verify start-roof transit guard: placing onto an open counter while TCP is under a shelf roof uses low transit.
+    st["T"][:3, 3] = [0.60, 0.0, 1.50]
+    st["high_transits"].clear()
+    cx_p, cy_p = np.meshgrid(np.linspace(0.35, 0.65, 5), np.linspace(-0.45, -0.15, 5))
+    ctr_pts = np.column_stack([cx_p.ravel(), cy_p.ravel(), np.full(cx_p.size, 0.92)])
+    rt.scene_pts_base = np.vstack([bottle_pts, shelf_pts, roof_pts, ctr_pts])
+    rt.objects[0] = TrackedObj(
+        id=0, label="counter", score=0.9,
+        center=np.array([0.50, -0.30, 0.90]), size=np.array([0.30, 0.30, 0.04]),
+        top_z=0.92, bottom_z=0.88, pts_base=ctr_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(5, 5, 25, 25),
+    )
+    rt.held_id = 2
+    rt.held_label = "bottle"
+    rt.held_size = np.array([0.05, 0.05, 0.14])
+    rt.held_obj_offset_tcp = np.zeros(3)
+    st["holding"] = True
+    st["gap"] = 0.045
+    res_pl = rt.place(0, mode="on")
+    assert res_pl["ok"] is True and st["high_transits"] == [False], (res_pl, st["high_transits"])
 
 
     # Verify multi-height side grasp selects a collision-free lower/mid height when a shelf lip sits right above top_z.
@@ -3654,7 +3675,7 @@ def test_open_articulated_bottom_hinged_downward_arc_fallback():
                 st["cmds"].append(T_n.copy())
                 if st["h_pulls"] == 1:
                     T_stall = st["T"].copy()
-                    T_stall[0, 3] -= 0.025
+                    T_stall[0, 3] -= 0.042  # matches OpenOven 0.043m initial flex before stalling
                     st["T"] = T_stall
                     return False, {}
                 st["gap"] = 0.001

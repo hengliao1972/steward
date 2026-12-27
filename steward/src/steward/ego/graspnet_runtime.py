@@ -3595,13 +3595,13 @@ class GraspNetRuntime:
             raw_off[2] = float(np.clip(raw_off[2], -0.05, 0.03))
             cand_off = raw_off.copy()
             if is_side_grasp:
-                T_lift = T_grasp_exec.copy()
-                p_lift = (
-                    T_grasp_exec[:3, 3]
-                    - 0.09 * T_grasp_exec[:3, 2]
-                    + np.array([0.0, 0.0, 0.03], dtype=np.float64)
-                )
-                p_lift[2] = min(float(self.embodiment.z_ceiling_m), float(p_lift[2]))
+                # Two-stage shelf extraction: small vertical clearance lift first, then full horizontal retract.
+                T_clear = T_grasp_exec.copy()
+                T_clear[2, 3] = min(float(self.embodiment.z_ceiling_m), float(T_grasp_exec[2, 3]) + 0.025)
+                self.port.move_tcp_6dof(T_clear, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.05, max_steps_per_wp=12)
+                T_lift = T_clear.copy()
+                p_lift = T_clear[:3, 3] - 0.16 * T_grasp_exec[:3, 2]
+                p_lift[2] = float(np.clip(p_lift[2], float(self.ws_z_range[0]) + 0.04, float(self.embodiment.z_ceiling_m)))
                 T_lift[:3, 3] = p_lift
             else:
                 T_lift = gp.T_lift.copy()
@@ -3948,10 +3948,15 @@ class GraspNetRuntime:
         if obs_pts.shape[0] > 0:
             obs_pts = extract_background_cloud(obs_pts, dest.pts_base, exclude_radius_m=0.020)
 
+        has_start_roof = False
+        if obs_pts.shape[0] > 0:
+            d_xy_st = np.linalg.norm(obs_pts[:, :2] - T_cur[:2, 3], axis=1)
+            in_z_st = (obs_pts[:, 2] >= float(T_cur[2, 3]) + 0.04) & (obs_pts[:, 2] <= float(T_cur[2, 3]) + 0.35)
+            has_start_roof = int(np.count_nonzero((d_xy_st <= 0.14) & in_z_st)) >= 15
         horiz_r = max(0.06, 0.5 * held_xy + 0.02)
         self.port.move_tcp_collision_free(
             T_approach, obs_pts, horiz_radius_m=horiz_r, z_below_m=0.05, z_above_m=0.14,
-            z_ceiling_m=self.embodiment.z_ceiling_m, prefer_high_transit=not is_roofed, step_m=0.11, tol_pos=0.018,
+            z_ceiling_m=self.embodiment.z_ceiling_m, prefer_high_transit=not (is_roofed or has_start_roof), step_m=0.11, tol_pos=0.018,
         )
         held_ok, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=True)
         if not held_ok:
@@ -4164,11 +4169,12 @@ class GraspNetRuntime:
             if bool(self.embodiment.width_grasp_check_reliable) and gap_now <= float(self.embodiment.hold_flush_gap_m):
                 gripped_during_pull = False
                 break
-            # If the initial straight pull stalls while still gripping, probe free orthogonal axes once.
+            # If an early straight pull stalls while still gripping, probe free orthogonal axes once.
             if (
-                step_idx == 0
-                and (not reached)
-                and step_prog < 0.035
+                (not probed_axis)
+                and step_idx <= 2
+                and pulled < 0.12
+                and (step_prog < 0.025 or (not reached and step_prog < 0.048))
                 and gripped_during_pull
                 and self.embodiment.orientation_controllable
             ):
