@@ -2584,3 +2584,344 @@ def test_robocasa_floor_frame_regressions_after_audit():
     tcp_state["holding"] = True
     res_kn = rt.toggle_control(0, state="on")
     assert res_kn["ok"] is True and res_kn["mode"] == "pinch_rotate", res_kn
+
+
+def test_open_articulated_handle_axis_and_flush_miss_guard():
+    from steward.ego.graspnet_runtime import TrackedObj, _estimate_handle_bar_axis, _make_handle_tool_frames
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    n_out = np.array([-1.0, 0.0, 0.0], dtype=np.float64)
+
+    # Vertical cabinet handle bar: tall in Z, narrow in Y.
+    zs = np.linspace(1.46, 1.70, 16)
+    ys = np.linspace(0.24, 0.26, 3)
+    vy, vz = np.meshgrid(ys, zs)
+    vert_pts = np.column_stack([np.full(vy.size, 0.37), vy.ravel(), vz.ravel()])
+    v_bar = _estimate_handle_bar_axis(vert_pts, n_out)
+    assert v_bar is not None and abs(float(v_bar[2])) > 0.95
+    R_vert = _make_handle_tool_frames(-n_out, v_bar, rc_emb.R_hand_to_tool)[0]
+    # Jaw opening axis (+X) must be horizontal (perpendicular to Z) to straddle a vertical bar.
+    assert abs(float(R_vert[2, 0])) < 0.15
+
+    # Horizontal drawer handle bar: wide in Y, narrow in Z.
+    ys_h = np.linspace(0.35, 0.60, 16)
+    zs_h = np.linspace(0.77, 0.79, 3)
+    hy, hz = np.meshgrid(ys_h, zs_h)
+    horiz_pts = np.column_stack([np.full(hy.size, 0.33), hy.ravel(), hz.ravel()])
+    h_bar = _estimate_handle_bar_axis(horiz_pts, n_out)
+    assert h_bar is not None and abs(float(h_bar[1])) > 0.95
+    R_horiz = _make_handle_tool_frames(-n_out, h_bar, rc_emb.R_hand_to_tool)[0]
+    # Jaw opening axis (+X) must be vertical (perpendicular to Y) to straddle a horizontal bar.
+    assert abs(float(R_horiz[1, 0])) < 0.15
+
+    # Flush-close guard in open_articulated: empty air miss returns ok=False instead of false-positive ok=True.
+    st = {"T": np.eye(4, dtype=np.float64), "closed": False, "gap": 0.08, "pulls": 0}
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.40, 0.0, 1.40]
+
+    class _EmptyCGN:
+        def propose(self, *a, **kw):
+            return []
+
+    class _MockHandlePort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return (0.0, 0.0, 0.0)
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["closed"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            st["closed"] = s == "close"
+            st["gap"] = 0.0005 if st["closed"] else 0.08  # closed flush on empty air
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            if st["closed"]:
+                st["pulls"] += 1
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def move_base(self, *a, **kw):
+            return True
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return st["gap"]
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.60]
+
+    rt = GraspNetRuntime(_MockHandlePort(), None, _EmptyCGN(), embodiment=rc_emb, enable_dual_view=False)
+    rt.T_base_cam_cv = T_bc.copy()
+    rt.scene_pts_base = vert_pts.copy()
+    rt.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+    rt.objects = {
+        0: TrackedObj(
+            id=0, label="cabinet handle", score=0.9,
+            center=np.mean(vert_pts, axis=0), size=np.array([0.02, 0.03, 0.24]),
+            top_z=float(np.max(vert_pts[:, 2])), bottom_z=float(np.min(vert_pts[:, 2])),
+            pts_base=vert_pts.copy(), mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 40),
+        )
+    }
+    res_miss = rt.open_articulated(0)
+    assert res_miss["ok"] is False and res_miss["pulled_m"] == 0.0 and st["pulls"] == 0, res_miss
+    assert abs(float(st["T"][2, 0])) < 0.15  # approached with horizontal jaw-opening axis
+
+
+def test_mobile_base_offset_tracking_and_deadband():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    odom_state = {"p": (1.0, 2.0, math.pi / 2.0), "moves": 0}
+
+    class _MockBasePort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return odom_state["p"]
+
+        def move_base(self, tx, ty, tyaw, dt_s=0.05):
+            odom_state["p"] = (tx, ty, tyaw)
+            odom_state["moves"] += 1
+            return True
+
+        def proprioception(self):
+            return {"gripper": {"state": "open", "fingerQpos": [0.04, -0.04]}}
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return 0.08
+
+    rt = GraspNetRuntime(_MockBasePort(), None, None, embodiment=rc_emb, enable_dual_view=False)
+    rt._ensure_initial_odom()
+    # Target at |cy|=0.28m is inside widened deadband (<=0.34m) -> must NOT shift base.
+    obj_near = TrackedObj(
+        id=0, label="handle", score=0.9,
+        center=np.array([0.45, 0.28, 1.50]), size=np.array([0.02, 0.04, 0.12]),
+        top_z=1.56, bottom_z=1.44, pts_base=np.zeros((10, 3)),
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+    )
+    assert rt._maybe_shift_base_for_target(obj_near) is False and odom_state["moves"] == 0
+
+    res_mv = rt.move_base_local(dx_m=0.10, dy_m=0.40, dyaw_deg=0.0)
+    assert res_mv["ok"] is True and odom_state["moves"] == 1
+    st_sum = rt.state_summary()
+    assert "base_offset_from_start" in st_sum
+    assert abs(st_sum["base_offset_from_start"]["fwd_m"] - 0.10) < 1e-2
+    assert abs(st_sum["base_offset_from_start"]["left_m"] - 0.40) < 1e-2
+
+    # Fixed-base embodiment omits base_offset_from_start.
+    sawyer = get_embodiment("metaworld_sawyer").to_planner_spec()
+    rt_fix = GraspNetRuntime(_MockBasePort(), None, None, embodiment=sawyer, enable_dual_view=False)
+    assert "base_offset_from_start" not in rt_fix.state_summary()
+
+
+def test_inspect_wrist_front_facing_fallback_for_vertical_panel():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_tcp0 = np.eye(4, dtype=np.float64)
+    T_tcp0[:3, :3] = _tool_down()
+    T_tcp0[:3, 3] = [0.40, 0.0, 1.30]
+    p_cam_in_tcp = np.array([0.0, 0.05, -0.097], dtype=np.float64)
+    T_bc_wri0 = np.eye(4, dtype=np.float64)
+    T_bc_wri0[:3, :3] = T_tcp0[:3, :3]
+    T_bc_wri0[:3, 3] = T_tcp0[:3, 3] + T_tcp0[:3, :3] @ p_cam_in_tcp
+    T_tcp_cam = np.linalg.inv(T_tcp0) @ T_bc_wri0
+
+    moved = {"T": None}
+    depth = np.full((64, 64), 0.30, dtype=np.float32)
+    rgb = np.full((64, 64, 3), 128, dtype=np.uint8)
+
+    class _MockWallInspectPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def proprioception(self):
+            return {"gripper": {"state": "open", "fingerQpos": [0.04, -0.04]}}
+
+        def tcp_pose(self, header=None):
+            return (moved["T"] if moved["T"] is not None else T_tcp0).copy()
+
+        def kinematics(self):
+            T_now = self.tcp_pose()
+            T_w = T_now @ T_tcp_cam
+            return {
+                "views": {
+                    "robot0_eye_in_hand": {"camera_to_base": T_w.tolist(), "fovy": 55.0, "width": 64, "height": 64},
+                }
+            }
+
+        def rgbd(self, cam):
+            return {"rgb": rgb, "depth": depth, "fovy": 55.0, "header": {}}
+
+        def ik_check(self, chains, **kw):
+            # Reject top-down poses (pointing along -Z); accept front-facing poses (camera pointing along +X).
+            out = []
+            for ch in chains:
+                T_c = np.asarray(ch[0], dtype=np.float64).reshape(4, 4)
+                T_cam_c = T_c @ T_tcp_cam
+                is_front = float(T_cam_c[0, 2]) > 0.85
+                out.append([{"reachable": is_front}])
+            return {"results": out}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            moved["T"] = T_tgt.copy()
+            return True
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return 0.08
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.55]
+
+    rt = GraspNetRuntime(_MockWallInspectPort(), _MockSam3([]), None, embodiment=rc_emb, enable_dual_view=True)
+    rt.T_base_cam_cv = T_bc.copy()
+    btn_pts = np.array([[0.58, -0.10, 1.53], [0.58, -0.12, 1.52], [0.58, -0.08, 1.54]])
+    wy, wz = np.meshgrid(np.linspace(-0.18, -0.02, 6), np.linspace(1.48, 1.58, 6))
+    wall_pts = np.column_stack([np.full(wy.size, 0.62), wy.ravel(), wz.ravel()])
+    rt.scene_pts_base = np.vstack([btn_pts, wall_pts])
+    rt.objects = {
+        0: TrackedObj(
+            id=0, label="start button", score=0.9,
+            center=np.mean(btn_pts, axis=0), size=np.array([0.01, 0.04, 0.02]),
+            top_z=1.54, bottom_z=1.52, pts_base=btn_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(20, 20, 30, 30),
+        )
+    }
+    res = rt.inspect_wrist(target_id=0, prompts=["start button"])
+    assert res["ok"] is True and moved["T"] is not None, res
+    T_cam_final = moved["T"] @ T_tcp_cam
+    # Wrist camera optical axis (+Z) looks horizontally at wall (+X), and sits ~0.24m in front of button.
+    assert float(T_cam_final[0, 2]) > 0.85
+    assert abs(float(T_cam_final[0, 3]) - (0.58 - 0.24)) < 0.05
+
+
+def test_place_roofed_shelf_and_press_flush_wall_guards():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.60]
+
+    st = {"T": np.eye(4, dtype=np.float64), "holding": True, "opened": False, "stall_place": False, "cmds": []}
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.40, 0.0, 1.30]
+
+    class _MockShelfPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [0.02, -0.02]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            if s == "open":
+                st["opened"] = True
+                st["holding"] = False
+            elif s == "close":
+                st["holding"] = True
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["cmds"].append(T_tgt.copy())
+            if not st["stall_place"]:
+                st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return 0.04
+
+    rt = GraspNetRuntime(_MockShelfPort(), None, None, embodiment=rc_emb, enable_dual_view=False)
+    rt.T_base_cam_cv = T_bc.copy()
+    sx, sy = np.meshgrid(np.linspace(0.45, 0.65, 8), np.linspace(-0.15, 0.15, 8))
+    shelf_pts = np.column_stack([sx.ravel(), sy.ravel(), np.full(sx.size, 1.41)])
+    roof_pts = np.column_stack([sx.ravel(), sy.ravel(), np.full(sx.size, 1.70)])
+    rt.scene_pts_base = np.vstack([shelf_pts, roof_pts])
+    rt.objects = {
+        0: TrackedObj(
+            id=0, label="cabinet shelf", score=0.9,
+            center=np.array([0.55, 0.0, 1.40]), size=np.array([0.20, 0.30, 0.03]),
+            top_z=1.415, bottom_z=1.385, pts_base=shelf_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 40, 20),
+        )
+    }
+    rt.held_id = 7
+    rt.held_label = "cup"
+    rt.held_size = np.array([0.06, 0.06, 0.08])
+    rt.held_obj_offset_tcp = np.zeros(3)
+
+    # Shelf with overhead roof triggers horizontal_insert and places above top_z (not bottom_z).
+    res_ok = rt.place(0, mode="into")
+    assert res_ok["ok"] is True and res_ok["horizontal_insert"] is True, res_ok
+    assert float(st["cmds"][0][2, 3]) > 1.415 + 0.02
+
+    # Unreachable place (err > 0.18m) keeps gripper closed and returns ok=False.
+    st["holding"] = True
+    st["opened"] = False
+    st["stall_place"] = True
+    rt.held_id = 7
+    res_far = rt.place(0, mode="into")
+    assert res_far["ok"] is False and st["opened"] is False and st["holding"] is True, res_far
+
+    # Flush vertical-wall button called with direction="down" auto-switches to forward_pitch_press ("push").
+    st["stall_place"] = False
+    btn_pts = np.array([[0.58, 0.0, 1.53], [0.58, -0.02, 1.52], [0.58, 0.02, 1.54],
+                        [0.58, -0.01, 1.53], [0.58, 0.01, 1.53], [0.58, 0.0, 1.525]])
+    wy, wz = np.meshgrid(np.linspace(-0.08, 0.08, 6), np.linspace(1.48, 1.58, 6))
+    wall_pts = np.column_stack([np.full(wy.size, 0.62), wy.ravel(), wz.ravel()])
+    rt.scene_pts_base = np.vstack([btn_pts, wall_pts])
+    rt.objects[1] = TrackedObj(
+        id=1, label="start button", score=0.9,
+        center=np.mean(btn_pts, axis=0), size=np.array([0.01, 0.04, 0.02]),
+        top_z=1.54, bottom_z=1.52, pts_base=btn_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+    )
+    res_p = rt.press(1, direction="down")
+    assert res_p["ok"] is True and res_p["direction"] == "push" and res_p["mode"] == "forward_pitch_press", res_p

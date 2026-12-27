@@ -231,6 +231,13 @@ def _choose_skill_generic(
         if mobile_base
         else ""
     )
+    if mobile_base:
+        extra_lines.append(
+            "Check state.base_offset_from_start (fwd_m, left_m): when an instruction refers to a relative side "
+            "('left'/'right'), remember that shifting the base left moves the original left target toward the "
+            "center/right of the camera view — do not keep chasing newly revealed objects further past your original target."
+        )
+        extra_block = "\n" + "\n".join(extra_lines)
     sys_p = (
         "You control a tabletop robot arm using ONLY high-level visual skills.\n"
         "Inspect ALL attached images: primary_som (full scene view), any extra camera *_som views, "
