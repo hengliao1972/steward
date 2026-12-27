@@ -499,7 +499,6 @@ class SimulatorSpec:
     hidden_goal_tasks: Tuple[str, ...] = ()
     quirks: Tuple[str, ...] = ()
     vlm_prompt_hints: Tuple[str, ...] = ()
-    skill_overrides: Dict[str, Any] = field(default_factory=dict)
     task_text_file: Optional[str] = None
     launch: Dict[str, Any] = field(default_factory=dict)
 
@@ -530,7 +529,6 @@ class SimulatorSpec:
             hidden_goal_tasks=tuple(str(t) for t in (data.get("hidden_goal_tasks") or [])),
             quirks=tuple(str(q) for q in (data.get("quirks") or [])),
             vlm_prompt_hints=tuple(str(h) for h in (data.get("vlm_prompt_hints") or [])),
-            skill_overrides=dict(data.get("skill_overrides") or {}),
             task_text_file=str(data["task_text_file"]) if data.get("task_text_file") else None,
             launch=dict(data.get("launch") or {}),
         )
