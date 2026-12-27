@@ -3575,6 +3575,9 @@ def test_pick_elevated_side_grasp_fallback_and_horizontal_retract():
     # Jaw opening axis (+X of tool) must be horizontal (|R[2,0]| < 0.25) to straddle upright bottle.
     T_grasp_cmd = st["moves"][1]
     assert abs(float(T_grasp_cmd[2, 0])) < 0.25, T_grasp_cmd[:3, :3]
+    # Inward depth offset steps past front surface (>= 0.60 + 0.015), and near-horizontal (85/75deg) ranks ahead of 60deg (-0.50).
+    assert float(T_grasp_cmd[0, 3]) >= 0.60 + 0.015, T_grasp_cmd[:3, 3]
+    assert float(T_grasp_cmd[2, 2]) > -0.35, T_grasp_cmd[:3, :3]
     # Post-grasp retract pulls horizontally outward along -z_tool (x decreases by ~0.09m) with small +0.03m lift.
     T_lift_cmd = st["moves"][-1]
     assert float(T_lift_cmd[0, 3]) < float(T_grasp_cmd[0, 3]) - 0.06, (T_grasp_cmd[:3, 3], T_lift_cmd[:3, 3])
@@ -3590,7 +3593,7 @@ def test_open_articulated_bottom_hinged_downward_arc_fallback():
     T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
     T_bc[:3, 3] = [0.0, 0.0, 1.55]
 
-    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08, "cmds": []}
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08, "cmds": [], "h_pulls": 0}
     st["T"][:3, :3] = _tool_down()
     st["T"][:3, 3] = [0.35, 0.0, 1.00]
 
@@ -3631,10 +3634,17 @@ def test_open_articulated_bottom_hinged_downward_arc_fallback():
 
         def move_tcp_6dof(self, T_tgt, *a, **kw):
             T_n = T_tgt.copy()
-            # Simulate bottom-hinged oven door: pure horizontal pull stalls (no downward motion),
-            # while outward+downward pull tracks smoothly.
+            # Simulate bottom-hinged oven door: first horizontal pull stalls at 0.025m;
+            # attempting a 2nd horizontal pull (step_d >= 0.10) rips the fingers off (gap -> 0).
             if st["holding"] and float(T_n[2, 3]) >= float(st["T"][2, 3]) - 0.005:
+                st["h_pulls"] += 1
                 st["cmds"].append(T_n.copy())
+                if st["h_pulls"] == 1:
+                    T_stall = st["T"].copy()
+                    T_stall[0, 3] -= 0.025
+                    st["T"] = T_stall
+                    return False, {}
+                st["gap"] = 0.001
                 return False, {}
             st["cmds"].append(T_n.copy())
             st["T"] = T_n
@@ -3664,6 +3674,170 @@ def test_open_articulated_bottom_hinged_downward_arc_fallback():
         )
     }
     res = rt.open_articulated(1)
-    assert res["ok"] is True and res["pulled_m"] >= 0.25, res
-    # Verify downward-outward arc pull actually descended below handle height (z < 0.72).
+    assert res["ok"] is True and res["pulled_m"] >= 0.30, res
+    # Early stall break must transition immediately after the 1st horizontal pull (before ripping fingers off).
+    assert st["h_pulls"] == 1, st["h_pulls"]
+    # Verify downward-outward arc pull descended below handle height (z < 0.72) and rotated wrist pitch.
     assert any(float(c[2, 3]) < 0.72 for c in st["cmds"]), [c[:3, 3].tolist() for c in st["cmds"]]
+    arc_cmds = [c for c in st["cmds"] if float(c[2, 3]) < 0.79]
+    assert len(arc_cmds) >= 2 and not np.allclose(arc_cmds[0][:3, :3], arc_cmds[-1][:3, :3], atol=1e-2)
+
+
+def test_press_down_rejects_large_miss_error():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.55]
+    st = {"T": np.eye(4, dtype=np.float64)}
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.45, 0.25, 1.10]
+
+    class _MissedPressPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return (0.0, 0.0, 0.0)
+
+        def move_base(self, *a, **kw):
+            return False
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed", "fingerQpos": [0.0, 0.0]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            return {"gap_m": 0.0}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            # Descend by 0.06m vertically but stall 0.25m laterally away from target.
+            T_off = T_tgt.copy()
+            T_off[1, 3] += 0.25
+            T_off[2, 3] = float(st["T"][2, 3]) - 0.06
+            st["T"] = T_off
+            return False, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+    rt = GraspNetRuntime(_MissedPressPort(), None, None, embodiment=rc_emb, enable_dual_view=False)
+    rt.T_base_cam_cv = T_bc.copy()
+    pts = np.array([[0.60, 0.0, 1.00], [0.60, 0.01, 1.01], [0.61, 0.0, 1.00], [0.60, -0.01, 0.99]])
+    rt.scene_pts_base = pts.copy()
+    rt.objects = {
+        16: TrackedObj(
+            id=16, label="toaster lever", score=0.9,
+            center=np.array([0.60, 0.0, 1.00]), size=np.array([0.02, 0.03, 0.02]),
+            top_z=1.01, bottom_z=0.99, pts_base=pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+        )
+    }
+    res = rt.press(16, direction="down")
+    assert res["ok"] is False and res["err_m"] >= 0.20, res
+
+
+def test_open_articulated_honors_robocasa_skill_overrides_without_affecting_default():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment, get_simulator
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    rc_sim = get_simulator("robocasa")
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.55]
+
+    class _EmptyCGN:
+        def propose(self, *a, **kw):
+            return []
+
+    def _run_case(sim_spec):
+        st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08, "odom": (0.0, 0.0, 0.0), "base_moves": 0}
+        st["T"][:3, :3] = _tool_down()
+        st["T"][:3, 3] = [0.35, 0.0, 1.00]
+
+        class _Port:
+            step_dt_s = 0.05
+            orientation_controllable = True
+            finger_qpos_mode = "opening_sum"
+            max_width_m = 0.080
+            min_hold_gap_m = 0.008
+
+            def odometry(self):
+                return st["odom"]
+
+            def move_base(self, tx, ty, tyaw, dt_s=0.05):
+                st["odom"] = (tx, ty, tyaw)
+                st["base_moves"] += 1
+                return True
+
+            def proprioception(self):
+                return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
+
+            def tcp_pose(self, header=None):
+                return st["T"].copy()
+
+            def ik_check(self, chains, **kw):
+                return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+            def set_gripper(self, s, **kw):
+                st["holding"] = s == "close"
+                st["gap"] = 0.032 if st["holding"] else 0.08
+                return {"gap_m": st["gap"]}
+
+            def move_tcp_collision_free(self, T_tgt, *a, **kw):
+                st["T"] = T_tgt.copy()
+                return True
+
+            def move_tcp_6dof(self, T_tgt, *a, **kw):
+                T_n = T_tgt.copy()
+                if st["holding"] and float(T_n[0, 3]) < 0.30:
+                    T_n[0, 3] = 0.30
+                    st["T"] = T_n
+                    return False, {}
+                st["T"] = T_n
+                return True, {}
+
+            def step(self, seconds=0.05):
+                return seconds
+
+            @staticmethod
+            def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+                return st["gap"]
+
+        rt = GraspNetRuntime(_Port(), None, _EmptyCGN(), embodiment=rc_emb, sim_spec=sim_spec, enable_dual_view=False)
+        rt.T_base_cam_cv = T_bc.copy()
+        ys = np.linspace(-0.08, 0.08, 8)
+        zs = np.linspace(0.95, 1.15, 6)
+        hy, hz = np.meshgrid(ys, zs)
+        h_pts = np.column_stack([np.full(hy.size, 0.52), hy.ravel(), hz.ravel()])
+        rt.scene_pts_base = h_pts.copy()
+        rt.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+        rt.objects = {
+            1: TrackedObj(
+                id=1, label="microwave handle", score=0.9,
+                center=np.array([0.52, 0.0, 1.05]), size=np.array([0.02, 0.04, 0.20]),
+                top_z=1.15, bottom_z=0.95, pts_base=h_pts,
+                mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 30),
+            )
+        }
+        return rt.open_articulated(1), st["base_moves"]
+
+    res_def, moves_def = _run_case(None)
+    res_rc, moves_rc = _run_case(rc_sim)
+    assert res_def["ok"] is True and moves_def == 2 and res_def["pulled_m"] < 0.55, (res_def, moves_def)
+    assert res_rc["ok"] is True and moves_rc == 3 and res_rc["pulled_m"] >= 0.55, (res_rc, moves_rc)

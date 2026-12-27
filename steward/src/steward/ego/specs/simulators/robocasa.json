@@ -40,6 +40,18 @@
     "summary": "Task spatial words ('front/back/left/right') are defined in the robot/fixture-facing egocentric frame: task-front = +X (into countertop), task-back = -X (toward robot), task-left = +Y (robot's left), task-right = -Y (robot's right), up = +Z."
   },
   "hidden_goal_tasks": [],
+  "vlm_prompt_hints": [
+    "Kitchen articulated doors (microwave, fridge, cabinet, oven) require nearly full opening (~90 deg) or completely flush closing — NEVER call 'done' when a door is only ~60-75 deg open or slightly ajar; keep acting on the door/handle instead.",
+    "Appliance control buttons (microwave start/stop, coffee machine) sit on the front/side panel and require press(..., direction='push') with full retract; if small button icons/labels are unclear at 256px, call 'inspect' on the control panel first.",
+    "Toaster levers require press(..., direction='down') directly on the lever; for sink faucets, target ONLY the small lever/handle (never the entire faucet body).",
+    "For pick-and-place tasks, double-check all camera views so you pick the actual requested food/bottle on the counter/stove/shelf and do NOT confuse it with cookware or items already inside the sink."
+  ],
+  "skill_overrides": {
+    "open_pull_dist_m": 0.65,
+    "mobile_step_back_max_pull_m": 0.58,
+    "mobile_step_back_max_steps": 3,
+    "mobile_step_back_total_m": 0.38
+  },
   "quirks": [
     "mobile_base_navigation_required",
     "hybrid_mobile_base_mutex_base_or_arm",

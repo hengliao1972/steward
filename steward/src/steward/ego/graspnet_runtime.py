@@ -3448,7 +3448,16 @@ class GraspNetRuntime:
                 z_lo_s = float(obj.bottom_z) + 0.025
                 z_hi_s = float(obj.top_z) - 0.020
                 cz_s = float(np.clip(float(obj.center[2]), z_lo_s, z_hi_s)) if z_hi_s >= z_lo_s else float(obj.center[2])
-                p_side = np.array([float(obj.center[0]), float(obj.center[1]), cz_s], dtype=np.float64)
+                # Single-sided depth clouds sit on the front face; step inward by ~half-width to center the pinch.
+                depth_in = float(np.clip(0.5 * w_perp, 0.015, 0.030))
+                p_side = np.array(
+                    [
+                        float(obj.center[0]) + depth_in * float(dir_in[0]),
+                        float(obj.center[1]) + depth_in * float(dir_in[1]),
+                        cz_s,
+                    ],
+                    dtype=np.float64,
+                )
                 w_cand = float(np.clip(w_perp + 0.01, 0.015, float(self.embodiment.max_width_m)))
                 side_cands: List[GraspCandidate] = []
                 vertical_axis = np.array([0.0, 0.0, 1.0], dtype=np.float64)
@@ -3471,10 +3480,11 @@ class GraspNetRuntime:
                                 source="geometric_side",
                             )
                         )
+                R_side_ref = side_cands[0].T_base_tcp[:3, :3].copy()
                 plans, side_stats = plan_6dof_grasps(
                     side_cands,
                     bg_for_col,
-                    R_ref=R_pick_ref,
+                    R_ref=R_side_ref,
                     R_locked=R_locked_pick,
                     floor_clamp_z=floor_clamp,
                     ik_check_fn=self.port.ik_check,
@@ -3483,7 +3493,7 @@ class GraspNetRuntime:
                     ik_retry_backoff_m=0.06,
                     ik_retry_lift_m=0.02,
                     max_tol_pts=10,
-                    target_center=obj.center,
+                    target_center=p_side,
                     embodiment=self.embodiment,
                     diverse_top_k=True,
                     prefer_geometric=True,
@@ -3969,8 +3979,11 @@ class GraspNetRuntime:
             ),
         }
 
-    def open_articulated(self, target_id: int, pull_dist_m: float = 0.50) -> dict:
+    def open_articulated(self, target_id: int, pull_dist_m: Optional[float] = None) -> dict:
         """Grasp handle via GraspNet 6-DoF (or outward-normal fallback) and pull along ``+n_out``."""
+        sim_ov = dict(getattr(self.sim_spec, "skill_overrides", None) or {})
+        if pull_dist_m is None:
+            pull_dist_m = float(sim_ov.get("open_pull_dist_m", 0.50))
         if target_id not in self.objects:
             return {"ok": False, "skill": "open", "message": f"unknown target id {target_id}"}
         if self.is_holding():
@@ -4087,7 +4100,7 @@ class GraspNetRuntime:
         pulled = 0.0
         gripped_during_pull = True
         raw_steps = [
-            float(d) for d in (0.05, 0.10, 0.16, 0.22, 0.29, 0.36, 0.44, 0.50)
+            float(d) for d in (0.05, 0.10, 0.16, 0.22, 0.29, 0.36, 0.44, 0.52, 0.60, 0.65)
             if float(d) < float(pull_dist_m) - 0.02
         ] + [float(pull_dist_m)]
         for step_d in raw_steps:
@@ -4109,6 +4122,15 @@ class GraspNetRuntime:
                 gripped_during_pull = False
                 break
             # Stop immediately on drawer/door end-stops so short slides do not waste steps or over-pull.
+            if (
+                step_d < 0.10
+                and (not reached)
+                and step_prog < 0.038
+                and self.embodiment.orientation_controllable
+                and bar_axis is not None
+                and abs(float(bar_axis[2])) < 0.35
+            ):
+                break
             if step_d >= 0.10 and (step_prog < 0.015 or (not reached and step_prog < 0.025)):
                 break
             # Follow real lateral hinge deflection smoothly on pivoting doors without bending straight drawers.
@@ -4137,7 +4159,7 @@ class GraspNetRuntime:
         if (
             self.embodiment.orientation_controllable
             and gripped_during_pull
-            and pulled < 0.06
+            and pulled < 0.08
             and bar_axis is not None
             and abs(float(bar_axis[2])) < 0.35
         ):
@@ -4145,10 +4167,24 @@ class GraspNetRuntime:
             pd_norm = float(np.linalg.norm(pull_down))
             if pd_norm >= 1e-6:
                 pull_down = pull_down / pd_norm
+                h_ax_raw = np.cross(n_out, np.array([0.0, 0.0, -1.0], dtype=np.float64))
+                h_norm = float(np.linalg.norm(h_ax_raw))
+                R_pitch_step: Optional[np.ndarray] = None
+                if h_norm >= 1e-6:
+                    hx, hy, hz = (h_ax_raw / h_norm).tolist()
+                    K = np.array([[0.0, -hz, hy], [hz, 0.0, -hx], [-hy, hx, 0.0]], dtype=np.float64)
+                    d_pitch = 0.12
+                    R_try = np.eye(3, dtype=np.float64) + math.sin(d_pitch) * K + (1.0 - math.cos(d_pitch)) * (K @ K)
+                    if float((R_try @ n_out)[2]) >= 0.0:
+                        d_pitch = -d_pitch
+                        R_try = np.eye(3, dtype=np.float64) + math.sin(d_pitch) * K + (1.0 - math.cos(d_pitch)) * (K @ K)
+                    R_pitch_step = R_try
                 p_arc_prev = self.port.tcp_pose()[:3, 3].copy()
                 z_floor_safe = float(self.ws_z_range[0]) + 0.04
                 prev_arc_d = 0.0
-                for arc_d in (0.07, 0.14, 0.22, 0.30):
+                for arc_d in (0.07, 0.14, 0.22, 0.32, 0.42, 0.52):
+                    if R_pitch_step is not None:
+                        R_cur_hold = R_pitch_step @ R_cur_hold
                     delta_arc = float(arc_d) - prev_arc_d
                     p_tgt_arc = p_arc_prev + delta_arc * pull_down
                     p_tgt_arc[2] = max(z_floor_safe, float(p_tgt_arc[2]))
@@ -4175,19 +4211,22 @@ class GraspNetRuntime:
                     prev_arc_d = float(arc_d)
 
         # Mobile-base step-back extension when arm hits reach/stall while still firmly gripping handle.
+        sb_max_pull = float(sim_ov.get("mobile_step_back_max_pull_m", 0.40))
+        sb_max_steps = int(sim_ov.get("mobile_step_back_max_steps", 2))
+        sb_max_total = float(sim_ov.get("mobile_step_back_total_m", 0.30))
         if (
             self.embodiment.mobile_base
             and gripped_during_pull
-            and pulled < 0.40
+            and pulled < sb_max_pull
             and pulled >= 0.03
         ):
             total_stepped = 0.0
-            for _ in range(2):
-                if (not gripped_during_pull) or pulled >= 0.40 or total_stepped >= 0.30:
+            for _ in range(sb_max_steps):
+                if (not gripped_during_pull) or pulled >= sb_max_pull or total_stepped >= sb_max_total:
                     break
                 rem = float(np.clip(float(pull_dist_m) - pulled, 0.08, 0.16))
-                if total_stepped + rem > 0.30:
-                    rem = 0.30 - total_stepped
+                if total_stepped + rem > sb_max_total:
+                    rem = sb_max_total - total_stepped
                 if rem < 0.04:
                     break
                 dx_b = float(rem * pull_dir[0])
@@ -4983,7 +5022,7 @@ class GraspNetRuntime:
         pressed_dz = max(0.0, z_start - float(p_bottom[2]))
         err = float(np.linalg.norm(p_bottom - T_press[:3, 3]))
         self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=14)
-        ok = bool(pressed_dz >= 0.02 or err <= 0.04)
+        ok = bool((pressed_dz >= 0.02 and err <= 0.08) or err <= 0.04)
         return {
             "ok": ok,
             "skill": "press",

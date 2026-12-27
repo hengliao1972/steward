@@ -93,6 +93,10 @@ def test_aliases_and_resolve_from_identity():
     assert b_rc.embodiment.id == "robocasa_panda_omron"
     assert b_rc.embodiment.mobile_base is True
     assert b_rc.simulator is not None and b_rc.simulator.id == "robocasa"
+    assert len(b_rc.simulator.vlm_prompt_hints) >= 1
+    assert b_rc.simulator.skill_overrides.get("open_pull_dist_m") == 0.65
+    assert get_simulator("libero").skill_overrides == {}
+    assert get_simulator("metaworld").skill_overrides == {}
 
     b_rt = resolve_from_identity({"body": "robotwin-aloha-agilex"}, benchmark_hint="robotwin")
     assert b_rt.embodiment.id == "robotwin_aloha_agilex"
