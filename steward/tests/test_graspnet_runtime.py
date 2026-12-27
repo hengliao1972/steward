@@ -2634,6 +2634,9 @@ def test_open_articulated_handle_axis_and_flush_miss_guard():
         def odometry(self):
             return (0.0, 0.0, 0.0)
 
+        def move_base(self, *a, **kw):
+            return False
+
         def proprioception(self):
             return {"gripper": {"state": "closed" if st["closed"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
 
@@ -2925,3 +2928,258 @@ def test_place_roofed_shelf_and_press_flush_wall_guards():
     )
     res_p = rt.press(1, direction="down")
     assert res_p["ok"] is True and res_p["direction"] == "push" and res_p["mode"] == "forward_pitch_press", res_p
+
+
+def test_open_holding_guard_and_adaptive_pull_and_hinge_arc():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.50]
+
+    st = {
+        "T": np.eye(4, dtype=np.float64),
+        "closed": True,
+        "gap": 0.035,
+        "mode": "short_drawer",
+        "pull_steps": 0,
+        "pull_positions": [],
+        "opened": False,
+    }
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.40, 0.0, 0.80]
+    p_orig = np.array([0.50, 0.0, 0.80], dtype=np.float64)
+
+    class _EmptyCGN:
+        def propose(self, *a, **kw):
+            return []
+
+    class _MockArticPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return (0.0, 0.0, 0.0)
+
+        def move_base(self, *a, **kw):
+            return False
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["closed"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            if s == "open":
+                st["opened"] = True
+                st["closed"] = False
+                st["gap"] = 0.08
+            else:
+                st["closed"] = True
+                st["gap"] = 0.035
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            T_next = T_tgt.copy()
+            if st["closed"]:
+                st["pull_steps"] += 1
+                if st["mode"] == "short_drawer":
+                    # Hard mechanical end-stop at 0.16m from p_orig (x = 0.50 -> 0.34).
+                    T_next[0, 3] = max(p_orig[0] - 0.16, float(T_tgt[0, 3]))
+                    T_next[1, 3] = 0.0
+                elif st["mode"] == "hinge_door":
+                    # Simulate pivoting door arc deflecting strongly toward +Y.
+                    dx_pull = max(0.0, p_orig[0] - float(T_tgt[0, 3]))
+                    T_next[0, 3] = float(T_tgt[0, 3])
+                    T_next[1, 3] = float(st["T"][1, 3]) + 0.55 * max(0.0, float(st["T"][0, 3] - T_tgt[0, 3]))
+                    _ = dx_pull
+                st["pull_positions"].append(T_next[:3, 3].copy())
+            st["T"] = T_next
+            return True, {}
+
+        def move_base(self, *a, **kw):
+            return True
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return st["gap"]
+
+    rt = GraspNetRuntime(_MockArticPort(), None, _EmptyCGN(), embodiment=rc_emb, enable_dual_view=False)
+    rt.T_base_cam_cv = T_bc.copy()
+    ys = np.linspace(-0.08, 0.08, 10)
+    zs = np.linspace(0.79, 0.81, 3)
+    hy, hz = np.meshgrid(ys, zs)
+    h_pts = np.column_stack([np.full(hy.size, 0.50), hy.ravel(), hz.ravel()])
+    rt.scene_pts_base = h_pts.copy()
+    rt.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+    rt.objects = {
+        0: TrackedObj(
+            id=0, label="drawer handle", score=0.9,
+            center=p_orig.copy(), size=np.array([0.02, 0.16, 0.02]),
+            top_z=0.81, bottom_z=0.79, pts_base=h_pts.copy(),
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 30, 20),
+        )
+    }
+
+    # 1. While holding an object, open_articulated refuses without opening the gripper.
+    res_hold = rt.open_articulated(0)
+    assert res_hold["ok"] is False and st["opened"] is False and st["closed"] is True, res_hold
+
+    # 2. Short drawer hits end-stop at 0.16m and stops early (does NOT march through 0.29/0.36/0.44m).
+    st["closed"] = False
+    st["gap"] = 0.08
+    st["pull_steps"] = 0
+    st["pull_positions"].clear()
+    res_short = rt.open_articulated(0)
+    assert res_short["ok"] is True and 0.14 <= res_short["pulled_m"] <= 0.18, res_short
+    assert st["pull_steps"] <= 4, st["pull_steps"]
+
+    # 3. Hinged door lateral deflection adapts pull direction smoothly (+Y rotation of hold pose).
+    st["mode"] = "hinge_door"
+    st["closed"] = False
+    st["gap"] = 0.08
+    st["pull_steps"] = 0
+    st["pull_positions"].clear()
+    res_hinge = rt.open_articulated(0)
+    assert res_hinge["ok"] is True and res_hinge["pulled_m"] >= 0.30, res_hinge
+    assert len(st["pull_positions"]) >= 4
+    assert float(st["pull_positions"][-1][1]) > 0.08
+
+
+def test_place_forward_pitch_fallback_press_palm_roll_and_distant_toggle():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.55]
+
+    st = {"T": np.eye(4, dtype=np.float64), "holding": True, "cmds": []}
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.46, 0.0, 1.28]
+
+    class _MockKinPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return (0.0, 0.0, 0.0)
+
+        def move_base(self, *a, **kw):
+            return False
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [0.02, -0.02]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            # Reject strictly top-down (R[2,2] < -0.92) for high/distant targets; allow pitched poses.
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    is_high_or_far = float(T_c[2, 3]) >= 1.38 or float(T_c[0, 3]) >= 0.80
+                    ok = (not is_high_or_far) or float(T_c[2, 2]) > -0.90
+                    c_res.append({"reachable": ok})
+                out.append(c_res)
+            return {"results": out}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["cmds"].append(T_tgt.copy())
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["cmds"].append(T_tgt.copy())
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return 0.04 if st["holding"] else 0.08
+
+    rt = GraspNetRuntime(_MockKinPort(), None, None, embodiment=rc_emb, enable_dual_view=False)
+    rt.T_base_cam_cv = T_bc.copy()
+
+    # 1. place() on elevated deep shelf falls back to forward-pitched horizontal insert and succeeds.
+    sx, sy = np.meshgrid(np.linspace(0.68, 0.90, 8), np.linspace(-0.15, 0.15, 6))
+    shelf_pts = np.column_stack([sx.ravel(), sy.ravel(), np.full(sx.size, 1.40)])
+    rt.scene_pts_base = shelf_pts.copy()
+    rt.objects = {
+        0: TrackedObj(
+            id=0, label="cabinet shelf", score=0.9,
+            center=np.array([0.82, 0.0, 1.40]), size=np.array([0.22, 0.30, 0.03]),
+            top_z=1.415, bottom_z=1.385, pts_base=shelf_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 40, 20),
+        )
+    }
+    rt.held_id = 7
+    rt.held_label = "cup"
+    rt.held_size = np.array([0.06, 0.06, 0.08])
+    rt.held_obj_offset_tcp = np.zeros(3)
+    res_pl = rt.place(0, mode="on")
+    assert res_pl["ok"] is True and res_pl["horizontal_insert"] is True, res_pl
+    assert any(float(c[2, 2]) > -0.90 for c in st["cmds"])
+
+    # 2. press() next to protruding microwave door handle picks +-90deg vertical palm roll and retracts 0.18m.
+    st["cmds"].clear()
+    st["holding"] = False
+    by_b, bz_b = np.meshgrid(np.linspace(-0.299, -0.269, 6), np.linspace(1.525, 1.540, 3))
+    btn_pts = np.column_stack([np.full(by_b.size, 0.532), by_b.ravel(), bz_b.ravel()])
+    hy, hz = np.meshgrid(np.linspace(-0.245, -0.220, 4), np.linspace(1.48, 1.62, 8))
+    door_handle = np.column_stack([np.full(hy.size, 0.490), hy.ravel(), hz.ravel()])
+    wy, wz = np.meshgrid(np.linspace(-0.36, -0.24, 6), np.linspace(1.48, 1.60, 6))
+    wall_pts = np.column_stack([np.full(wy.size, 0.560), wy.ravel(), wz.ravel()])
+    rt.scene_pts_base = np.vstack([btn_pts, door_handle, wall_pts])
+    rt.objects[1] = TrackedObj(
+        id=1, label="start button", score=0.9,
+        center=np.array([0.532, -0.284, 1.533]), size=np.array([0.01, 0.03, 0.02]),
+        top_z=1.54, bottom_z=1.525, pts_base=btn_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+    )
+    res_pr = rt.press(1, direction="push")
+    assert res_pr["ok"] is True and res_pr["mode"] == "forward_pitch_press", res_pr
+    assert abs(float(res_pr["roll_deg"])) == 90.0, res_pr
+    # Last command retracts >= 0.17m in front of button (x <= 0.532 - 0.17).
+    assert float(st["cmds"][-1][0, 3]) <= 0.532 - 0.17, st["cmds"][-1][:3, 3]
+
+    # 3. toggle_control() on distant lever (x=0.90m) falls back to forward-pitched pose when R_down fails IK.
+    st["cmds"].clear()
+    st["holding"] = False
+    lv_pts = np.array([[0.90, 0.0, 0.98], [0.90, -0.02, 0.97], [0.90, 0.02, 1.00],
+                       [0.91, 0.0, 0.98], [0.89, 0.0, 0.99], [0.90, 0.01, 0.99]])
+    rt.scene_pts_base = lv_pts.copy()
+    rt.objects[2] = TrackedObj(
+        id=2, label="faucet handle", score=0.9,
+        center=np.array([0.90, 0.0, 0.985]), size=np.array([0.03, 0.04, 0.04]),
+        top_z=1.00, bottom_z=0.97, pts_base=lv_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+    )
+    res_tg = rt.toggle_control(2, state="on")
+    assert res_tg["ok"] is True, res_tg
+    assert any(float(c[2, 2]) > -0.90 for c in st["cmds"])
