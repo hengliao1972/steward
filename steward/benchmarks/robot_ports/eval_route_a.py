@@ -179,6 +179,7 @@ def _propose_prompts_generic(
     rgb: np.ndarray,
     *,
     wrist_rgb: Optional[np.ndarray] = None,
+    extra_rgbs: Optional[Dict[str, np.ndarray]] = None,
     hints: Sequence[str] = (),
 ) -> List[str]:
     hint_block = ("\n" + "\n".join(f"IMPORTANT: {h}" for h in hints)) if hints else ""
@@ -191,6 +192,10 @@ def _propose_prompts_generic(
         'Output STRICT JSON only: {"prompts": ["phrase1", "phrase2", ...]}'
     )
     imgs: List[Tuple[str, np.ndarray]] = [("primary_view", rgb)]
+    if extra_rgbs:
+        for ecam, ergb in extra_rgbs.items():
+            if ergb is not None:
+                imgs.append((f"{ecam}_view", ergb))
     if wrist_rgb is not None:
         imgs.append(("wrist_view", wrist_rgb))
     res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", imgs)
@@ -208,6 +213,8 @@ def _choose_skill_generic(
     calls_left: int,
     *,
     wrist_som_rgb: Optional[np.ndarray] = None,
+    extra_som_rgbs: Optional[Dict[str, np.ndarray]] = None,
+    mobile_base: bool = False,
     sim_hints: Sequence[str] = (),
     semantic_note: str = "",
 ) -> dict:
@@ -217,10 +224,17 @@ def _choose_skill_generic(
     if semantic_note:
         extra_lines.append(semantic_note)
     extra_block = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
+    mobile_skills = (
+        "- approach: {\"target_id\": INT}  (shift mobile base to align arm squarely in front of target)\n"
+        "- move_base: {\"dx_m\": FLOAT, \"dy_m\": FLOAT, \"dyaw_deg\": FLOAT}  "
+        "(move mobile base locally: +dx forward, +dy left, +dyaw CCW)\n"
+        if mobile_base
+        else ""
+    )
     sys_p = (
         "You control a tabletop robot arm using ONLY high-level visual skills.\n"
-        "Inspect ALL attached images: primary_som (full scene view), wrist_view_som (close-up eye-in-hand view "
-        "sharing the exact same [id] labels when present), and zoomed_object_crops. "
+        "Inspect ALL attached images: primary_som (full scene view), any extra camera *_som views, "
+        "wrist_view_som (close-up eye-in-hand view sharing the exact same [id] labels when present), and zoomed_object_crops. "
         "SoM overlays draw compact [id] pills; look up each [id]'s full label in state.objects and zoomed_object_crops."
         f"{extra_block}\n"
         "Do NOT output coordinates, waypoints, or raw actions.\n"
@@ -236,6 +250,7 @@ def _choose_skill_generic(
         "- open: {\"target_id\": INT}  (pull open a closed drawer/door handle)\n"
         "- close: {\"target_id\": INT}  (push closed an open drawer/door/window)\n"
         "- turn_on: {\"target_id\": INT} / turn_off: {\"target_id\": INT}  (rotate dials/faucets/knobs/locks; turn_on rotates on/up/unlock, turn_off rotates off/down/lock)\n"
+        f"{mobile_skills}"
         "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
         "- inspect: {\"target_id\": INT, \"prompts\": [...]} or {\"point_1000\": [u, v], \"prompts\": [...]}  "
         "(fly wrist camera close above a region to inspect details; max 2 per episode)\n"
@@ -253,6 +268,10 @@ def _choose_skill_generic(
         ensure_ascii=False,
     )
     imgs: List[Tuple[str, np.ndarray]] = [("primary_som", som_rgb)]
+    if extra_som_rgbs:
+        for ecam, esom in extra_som_rgbs.items():
+            if esom is not None:
+                imgs.append((f"{ecam}_som", esom))
     if wrist_som_rgb is not None:
         imgs.append(("wrist_view_som", wrist_som_rgb))
     if crop_grid_rgb is not None:
@@ -458,13 +477,25 @@ def run_one_episode(
 
         cap0 = rt.capture_raw()
         cap0_w_rgb: Optional[np.ndarray] = None
+        cap0_extra_rgbs: Dict[str, np.ndarray] = {}
+        if enable_dual_view:
+            for ecam in getattr(rt, "extra_cameras", ()):
+                if ecam and ecam not in (rt.primary_camera, rt.wrist_camera):
+                    try:
+                        cap0_extra_rgbs[ecam] = rt.capture_raw(ecam)["rgb"]
+                    except Exception:
+                        pass
         if enable_dual_view and rt.wrist_camera:
             try:
                 cap0_w_rgb = rt.capture_raw(rt.wrist_camera)["rgb"]
             except Exception:
                 cap0_w_rgb = None
         prompts = _propose_prompts_generic(
-            instruction, cap0["rgb"], wrist_rgb=cap0_w_rgb, hints=sim_spec.vlm_prompt_hints
+            instruction,
+            cap0["rgb"],
+            wrist_rgb=cap0_w_rgb,
+            extra_rgbs=cap0_extra_rgbs or None,
+            hints=sim_spec.vlm_prompt_hints,
         )
         rec["prompts"] = prompts
         obs = rt.observe(prompts)
@@ -496,6 +527,9 @@ def run_one_episode(
 
         if obs.get("som_rgb") is not None:
             Image.fromarray(obs["som_rgb"]).save(ep_dir / "som_0.png")
+        for ecam, esom in (obs.get("extra_som_rgbs") or getattr(rt, "last_extra_som_rgbs", {}) or {}).items():
+            if esom is not None:
+                Image.fromarray(esom).save(ep_dir / f"extra_{ecam}_som_0.png")
         if obs.get("wrist_som_rgb") is not None:
             Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / "wrist_som_0.png")
         if obs.get("crop_grid_rgb") is not None:
@@ -529,6 +563,8 @@ def run_one_episode(
                     history,
                     max_calls - idx,
                     wrist_som_rgb=rt.last_wrist_som_rgb,
+                    extra_som_rgbs=getattr(rt, "last_extra_som_rgbs", None) or None,
+                    mobile_base=bool(rt.embodiment.mobile_base),
                     sim_hints=sim_spec.vlm_prompt_hints,
                     semantic_note=semantic_note,
                 )
@@ -569,6 +605,9 @@ def run_one_episode(
                         pass
                 if obs.get("som_rgb") is not None:
                     Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
+                for ecam, esom in (obs.get("extra_som_rgbs") or getattr(rt, "last_extra_som_rgbs", {}) or {}).items():
+                    if esom is not None:
+                        Image.fromarray(esom).save(ep_dir / f"extra_{ecam}_som_{idx+1}.png")
                 if obs.get("wrist_som_rgb") is not None:
                     Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")
                 entry = {"skill": "observe", "params": {"prompts": new_p}, "objects_found": len(obs["objects"])}
@@ -619,6 +658,14 @@ def run_one_episode(
                     res = rt.toggle_control(int(params["target_id"]), state="on")
                 elif skill == "turn_off":
                     res = rt.toggle_control(int(params["target_id"]), state="off")
+                elif skill == "approach":
+                    res = rt.approach_target(int(params["target_id"]))
+                elif skill == "move_base":
+                    res = rt.move_base_local(
+                        dx_m=float(params.get("dx_m", 0.0)),
+                        dy_m=float(params.get("dy_m", 0.0)),
+                        dyaw_deg=float(params.get("dyaw_deg", 0.0)),
+                    )
                 else:
                     res = {"ok": False, "skill": skill, "message": f"unknown skill {skill}"}
             except Exception as exc:
@@ -672,6 +719,9 @@ def run_one_episode(
             obs = rt.observe(obs_prompts)
             if obs.get("som_rgb") is not None:
                 Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
+            for ecam, esom in (obs.get("extra_som_rgbs") or getattr(rt, "last_extra_som_rgbs", {}) or {}).items():
+                if esom is not None:
+                    Image.fromarray(esom).save(ep_dir / f"extra_{ecam}_som_{idx+1}.png")
             if obs.get("wrist_som_rgb") is not None:
                 Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")
 

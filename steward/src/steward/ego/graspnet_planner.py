@@ -66,6 +66,7 @@ class EmbodimentSpec:
     flange_to_pinch_m: float = 0.0
     pinch_center_z_m: float = 0.0
     wrist_cam_crop_bottom_frac: float = 0.12
+    extra_cameras: Tuple[str, ...] = ()
     ws_inner_radius_m: float = 0.16
     inspect_margin_m: float = 0.12
     push_max_radius_m: Optional[float] = None

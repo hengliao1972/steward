@@ -525,6 +525,7 @@ class TrackedObj:
     wrist_mask: Optional[np.ndarray] = None
     wrist_box_xyxy: Optional[Tuple[int, int, int, int]] = None
     wrist_img_xy: Optional[Tuple[float, float]] = None
+    extra_boxes_xyxy: Dict[str, Tuple[int, int, int, int]] = field(default_factory=dict)
     primary_clipped: bool = False
     wrist_clipped: bool = False
     is_hollow: bool = False
@@ -625,6 +626,7 @@ def render_som_image(
     objs: Sequence[TrackedObj],
     *,
     use_wrist: bool = False,
+    cam_name: Optional[str] = None,
     min_side: int = 0,
 ) -> np.ndarray:
     """Render clean Set-of-Mark overlay with true-color pixels, colored boxes, and ``[id]`` tags."""
@@ -649,7 +651,13 @@ def render_som_image(
         return False
 
     for o in objs:
-        if use_wrist:
+        if cam_name is not None:
+            ebox = o.extra_boxes_xyxy.get(cam_name)
+            if ebox is None:
+                continue
+            x0, y0, x1, y1 = ebox
+            tag = f"[{o.id}]"
+        elif use_wrist:
             if o.wrist_box_xyxy is None:
                 continue
             x0, y0, x1, y1 = o.wrist_box_xyxy
@@ -696,6 +704,7 @@ def render_crop_grid(
     objs: Sequence[TrackedObj],
     *,
     wrist_rgb: Optional[np.ndarray] = None,
+    extra_rgbs: Optional[Dict[str, np.ndarray]] = None,
     cell_px: int = 160,
     max_cols: int = 4,
 ) -> Optional[np.ndarray]:
@@ -706,6 +715,11 @@ def render_crop_grid(
     h, w = arr.shape[:2]
     src = Image.fromarray(arr)
     w_src = Image.fromarray(np.asarray(wrist_rgb, dtype=np.uint8)) if wrist_rgb is not None else None
+    e_srcs = (
+        {k: Image.fromarray(np.asarray(v, dtype=np.uint8)) for k, v in extra_rgbs.items() if v is not None}
+        if extra_rgbs
+        else {}
+    )
     n = len(objs)
     cols = max(1, min(int(max_cols), n))
     rows = int(math.ceil(n / cols))
@@ -726,10 +740,19 @@ def render_crop_grid(
             wb_good = max(12, int(round(0.09 * max(w_src.height, w_src.width))))
             if (not o.has_primary_box) or o.primary_projected or (pb < pb_small and wb >= wb_good):
                 use_w = True
+        extra_pick: Optional[Tuple[Image.Image, Tuple[int, int, int, int]]] = None
+        if (not use_w) and ((not o.has_primary_box) or o.primary_projected) and e_srcs and o.extra_boxes_xyxy:
+            for ecam, ebox in o.extra_boxes_xyxy.items():
+                if ecam in e_srcs:
+                    extra_pick = (e_srcs[ecam], ebox)
+                    break
         if use_w and w_src is not None and o.wrist_box_xyxy is not None:
             img_use = w_src
             ih, iw = img_use.height, img_use.width
             x0, y0, x1, y1 = o.wrist_box_xyxy
+        elif extra_pick is not None:
+            img_use, (x0, y0, x1, y1) = extra_pick
+            ih, iw = img_use.height, img_use.width
         else:
             img_use = src
             ih, iw = h, w
@@ -1217,6 +1240,7 @@ class GraspNetRuntime:
             self.ws_max_radius_m = float(ws_max_radius_m)
             self.ws_z_range = (float(ws_z_range[0]), float(ws_z_range[1]))
         self.enable_dual_view = bool(enable_dual_view)
+        self.extra_cameras: Tuple[str, ...] = tuple(getattr(self.embodiment, "extra_cameras", ()) or ())
 
         self.objects: Dict[int, TrackedObj] = {}
         self._next_obj_id: int = 0
@@ -1225,6 +1249,8 @@ class GraspNetRuntime:
         self.last_som_rgb: Optional[np.ndarray] = None
         self.last_wrist_rgb: Optional[np.ndarray] = None
         self.last_wrist_som_rgb: Optional[np.ndarray] = None
+        self.last_extra_som_rgbs: Dict[str, np.ndarray] = {}
+        self._last_extra_caps: Dict[str, dict] = {}
         self.last_crop_grid_rgb: Optional[np.ndarray] = None
         self.scene_pts_cv: np.ndarray = np.zeros((0, 3))
         self.scene_pts_base: np.ndarray = np.zeros((0, 3))
@@ -1452,6 +1478,17 @@ class GraspNetRuntime:
                 cap_wri = None
         self._last_wrist_cap = cap_wri
 
+        extra_caps: Dict[str, dict] = {}
+        if self.enable_dual_view and self.extra_cameras:
+            kin_views = kin.get("views") or {}
+            for ecam in self.extra_cameras:
+                if ecam and ecam not in (self.primary_camera, self.wrist_camera) and ecam in kin_views:
+                    try:
+                        extra_caps[ecam] = self.capture_raw(ecam, kin=kin)
+                    except Exception:
+                        pass
+        self._last_extra_caps = extra_caps
+
         tcp_T = self.port.tcp_pose(cap_pri["header"])
         if self._home_tcp is None:
             self._home_tcp = tcp_T.copy()
@@ -1476,6 +1513,27 @@ class GraspNetRuntime:
             if filtered_pri.shape[0] >= 50:
                 pts_base_pri = filtered_pri
 
+        scene_chunks: List[np.ndarray] = []
+        if pts_base_pri.shape[0] > 0:
+            scene_chunks.append(pts_base_pri)
+
+        for _ecam, ecap in extra_caps.items():
+            e_rgb, e_depth, e_fovy, e_T_bc = (
+                ecap["rgb"], ecap["depth"], ecap["fovy"], ecap["T_base_cam_cv"]
+            )
+            eh, ew = e_rgb.shape[:2]
+            stride_e = 2 if max(eh, ew) >= 512 else 1
+            _, e_pts_base = _unproject_opencv_cloud(
+                e_depth, e_fovy, e_T_bc, min_depth=0.05, max_depth=4.0, stride=stride_e
+            )
+            if e_pts_base.shape[0] > 0:
+                e_pts_base = _filter_robot_arm_points(
+                    e_pts_base, tcp_T, self.embodiment, holding=currently_holding
+                )
+                e_pts_base = self._clip_points_to_workspace(e_pts_base)
+                if e_pts_base.shape[0] > 0:
+                    scene_chunks.append(e_pts_base)
+
         if cap_wri is not None:
             w_rgb, w_depth, w_fovy, w_T_bc = (
                 cap_wri["rgb"], cap_wri["depth"], cap_wri["fovy"], cap_wri["T_base_cam_cv"]
@@ -1497,22 +1555,20 @@ class GraspNetRuntime:
                     w_pts_base, tcp_T, self.embodiment, holding=currently_holding
                 )
                 w_pts_base = self._clip_points_to_workspace(w_pts_base)
-            if w_pts_base.shape[0] > 0 and pts_base_pri.shape[0] > 0:
-                fused_scene = _voxel_downsample(np.concatenate([pts_base_pri, w_pts_base], axis=0), voxel_m=0.004)
-            elif w_pts_base.shape[0] > 0:
-                fused_scene = _voxel_downsample(w_pts_base, voxel_m=0.004)
+                if w_pts_base.shape[0] > 0:
+                    scene_chunks.append(w_pts_base)
+
+        if scene_chunks:
+            if len(scene_chunks) > 1:
+                fused_scene = _voxel_downsample(np.concatenate(scene_chunks, axis=0), voxel_m=0.004)
             else:
-                fused_scene = pts_base_pri
+                fused_scene = scene_chunks[0]
             self.scene_pts_base = fused_scene
             pts_cv_all = _world_to_opencv(fused_scene, T_bc)
             self.scene_pts_cv = pts_cv_all[pts_cv_all[:, 2] > 0.05] if pts_cv_all.shape[0] > 0 else np.zeros((0, 3))
         else:
             self.scene_pts_base = pts_base_pri
-            if pts_base_pri.shape[0] > 0:
-                pts_cv_all = _world_to_opencv(pts_base_pri, T_bc)
-                self.scene_pts_cv = pts_cv_all[pts_cv_all[:, 2] > 0.05] if pts_cv_all.shape[0] > 0 else np.zeros((0, 3))
-            else:
-                self.scene_pts_cv = pts_cv_pri
+            self.scene_pts_cv = pts_cv_pri
 
         thr = self.sam_threshold if threshold is None else float(threshold)
 
@@ -1529,6 +1585,7 @@ class GraspNetRuntime:
 
         png_pri = _sam_png(rgb)
         png_wri = _sam_png(cap_wri["rgb"]) if cap_wri is not None else None
+        png_extras = {ecam: _sam_png(ecap["rgb"]) for ecam, ecap in extra_caps.items()}
 
         def _segment_image(png_bytes: bytes, prompt_list: Sequence[str], thr_val: float) -> list:
             if not prompt_list:
@@ -1542,17 +1599,25 @@ class GraspNetRuntime:
                     continue
             return out_d
 
-        def _segment_both(prompt_list: Sequence[str], thr_val: float) -> Tuple[list, list]:
+        def _segment_all_views(
+            prompt_list: Sequence[str], thr_val: float
+        ) -> Tuple[list, list, Dict[str, list]]:
             if not prompt_list:
-                return [], []
-            if png_wri is None:
-                return _segment_image(png_pri, prompt_list, thr_val), []
-            with ThreadPoolExecutor(max_workers=2) as pool:
+                return [], [], {ec: [] for ec in png_extras}
+            if png_wri is None and not png_extras:
+                return _segment_image(png_pri, prompt_list, thr_val), [], {}
+            n_workers = min(4, 1 + (1 if png_wri is not None else 0) + len(png_extras))
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
                 f_pri = pool.submit(_segment_image, png_pri, prompt_list, thr_val)
-                f_wri = pool.submit(_segment_image, png_wri, prompt_list, thr_val)
-                return f_pri.result(), f_wri.result()
+                f_wri = pool.submit(_segment_image, png_wri, prompt_list, thr_val) if png_wri is not None else None
+                f_ext = {ec: pool.submit(_segment_image, ep, prompt_list, thr_val) for ec, ep in png_extras.items()}
+                return (
+                    f_pri.result(),
+                    f_wri.result() if f_wri is not None else [],
+                    {ec: fu.result() for ec, fu in f_ext.items()},
+                )
 
-        raw_pri, raw_wri = _segment_both(clean_prompts, thr)
+        raw_pri, raw_wri, raw_extras = _segment_all_views(clean_prompts, thr)
 
         # Sort descending by score and deduplicate overlapping masks (IoU >= 0.65).
         def _merge_dets(
@@ -1593,6 +1658,13 @@ class GraspNetRuntime:
             if cap_wri is not None
             else []
         )
+        merged_extras: Dict[str, list] = {
+            ecam: _merge_dets(
+                raw_extras.get(ecam) or [],
+                (ecap["rgb"].shape[0], ecap["rgb"].shape[1]),
+            )
+            for ecam, ecap in extra_caps.items()
+        }
 
         def _build_objs(
             merged_list: List[Tuple[str, float, np.ndarray, Dict[str, float]]],
@@ -1829,8 +1901,113 @@ class GraspNetRuntime:
                 combined.append(wo)
             return combined
 
+        def _fuse_extra_view_objs(base_list: List[TrackedObj], ext_list: List[TrackedObj], ecam: str) -> List[TrackedObj]:
+            if not ext_list:
+                return list(base_list)
+            pairs: List[Tuple[float, int, int]] = []
+            for ei, eo in enumerate(ext_list):
+                e_bmin = eo.center - 0.5 * eo.size
+                e_bmax = eo.center + 0.5 * eo.size
+                s2 = max(float(eo.size[0]), float(eo.size[1]), 0.02)
+                for bi, bo in enumerate(base_list):
+                    b_bmin = bo.center - 0.5 * bo.size
+                    b_bmax = bo.center + 0.5 * bo.size
+                    d3 = float(np.linalg.norm(bo.center - eo.center))
+                    dxy = float(np.linalg.norm(bo.center[:2] - eo.center[:2]))
+                    z_overlap = (bo.bottom_z <= eo.top_z + 0.03) and (eo.bottom_z <= bo.top_z + 0.03)
+                    s1 = max(float(bo.size[0]), float(bo.size[1]), 0.02)
+                    xy_ratio = max(s1, s2) / min(s1, s2)
+                    iou_3d = _aabb_iou_3d(b_bmin, b_bmax, e_bmin, e_bmax)
+                    matched = (
+                        (((d3 <= 0.065) or (dxy <= 0.065 and z_overlap)) and xy_ratio <= 2.5)
+                        or (iou_3d >= 0.25)
+                    )
+                    if matched:
+                        pairs.append((d3, ei, bi))
+            pairs.sort(key=lambda t: t[0])
+            used_e: set[int] = set()
+            used_b: set[int] = set()
+            combined = list(base_list)
+            for _d3, ei, bi in pairs:
+                if ei in used_e or bi in used_b:
+                    continue
+                used_e.add(ei)
+                used_b.add(bi)
+                bo = combined[bi]
+                eo = ext_list[ei]
+                fused_pts = _merge_two_view_clouds(
+                    bo.pts_base,
+                    eo.pts_base,
+                    pri_clipped=bo.primary_clipped,
+                    wri_clipped=eo.primary_clipped,
+                    voxel_m=0.003,
+                )
+                center, size, bmin = _robust_bbox(fused_pts)
+                bmax = bmin + size
+                bo.pts_base = fused_pts
+                bo.center = center
+                bo.size = size
+                bo.bottom_z = float(bmin[2])
+                bo.top_z = float(bmax[2])
+                bo.is_hollow = is_truly_hollow(fused_pts, center[:2], size[:2], float(bmin[2]), float(bmax[2]))
+                for k_lbl, v_sc in eo.labels.items():
+                    bo.labels[k_lbl] = max(bo.labels.get(k_lbl, 0.0), float(v_sc))
+                if eo.score > bo.score + 0.10:
+                    bo.label = eo.label
+                bo.score = max(bo.score, eo.score)
+                if ecam not in bo.views:
+                    bo.views = tuple(bo.views) + (ecam,)
+                bo.extra_boxes_xyxy[ecam] = eo.box_xyxy
+
+            for ei, eo in enumerate(ext_list):
+                if ei in used_e:
+                    continue
+                eo.extra_boxes_xyxy[ecam] = eo.box_xyxy
+                uv, pz = _project_base_to_opencv(eo.pts_base, T_bc, fovy, w, h)
+                valid_p = (
+                    np.isfinite(pz)
+                    & (pz > 0.05)
+                    & (uv[:, 0] >= 0.0)
+                    & (uv[:, 0] < float(w))
+                    & (uv[:, 1] >= 0.0)
+                    & (uv[:, 1] < float(h))
+                )
+                if int(np.count_nonzero(valid_p)) >= 6:
+                    u_in = uv[valid_p, 0]
+                    v_in = uv[valid_p, 1]
+                    x0 = int(max(0, math.floor(float(np.percentile(u_in, 3)))))
+                    y0 = int(max(0, math.floor(float(np.percentile(v_in, 3)))))
+                    x1 = int(min(w - 1, math.ceil(float(np.percentile(u_in, 97)))))
+                    y1 = int(min(h - 1, math.ceil(float(np.percentile(v_in, 97)))))
+                    eo.box_xyxy = (x0, y0, max(x0 + 1, x1), max(y0 + 1, y1))
+                    eo.has_primary_box = True
+                    eo.primary_projected = True
+                    eo.img_xy = (
+                        float(0.5 * (eo.box_xyxy[0] + eo.box_xyxy[2]) / max(w, 1)),
+                        float(0.5 * (eo.box_xyxy[1] + eo.box_xyxy[3]) / max(h, 1)),
+                    )
+                else:
+                    eo.box_xyxy = (0, 0, 0, 0)
+                    eo.has_primary_box = False
+                    eo.primary_projected = False
+                eo.views = (ecam,)
+                combined.append(eo)
+            return combined
+
         def _build_and_fuse() -> List[TrackedObj]:
             pri_objs = _build_objs(merged_pri, self.primary_camera, depth, fovy, T_bc, h, w, is_wrist=False)
+            for ecam, ecap in extra_caps.items():
+                ext_objs = _build_objs(
+                    merged_extras.get(ecam) or [],
+                    ecam,
+                    ecap["depth"],
+                    ecap["fovy"],
+                    ecap["T_base_cam_cv"],
+                    ecap["rgb"].shape[0],
+                    ecap["rgb"].shape[1],
+                    is_wrist=False,
+                )
+                pri_objs = _fuse_extra_view_objs(pri_objs, ext_objs, ecam)
             if cap_wri is not None:
                 wri_objs = _build_objs(
                     merged_wri,
@@ -1848,15 +2025,21 @@ class GraspNetRuntime:
 
         new_list = _build_and_fuse()
 
-        # Low-recall open-vocab fallback across both views when specific phrases miss tabletop items.
+        # Low-recall open-vocab fallback across all views when specific phrases miss tabletop items.
         if len(new_list) < 3:
             seen_l = {p.lower() for p in clean_prompts}
             fb_prompts = [p for p in _FALLBACK_OPEN_PROMPTS if p not in seen_l]
             if fb_prompts:
-                fb_pri, fb_wri = _segment_both(fb_prompts, min(thr, 0.25))
-                if fb_pri or fb_wri:
+                fb_pri, fb_wri, fb_extras = _segment_all_views(fb_prompts, min(thr, 0.25))
+                if fb_pri or fb_wri or any(fb_extras.values()):
                     if fb_pri:
                         merged_pri = _merge_dets(fb_pri, (h, w), merged_pri)
+                    for ecam, e_dets in fb_extras.items():
+                        if e_dets:
+                            ecap = extra_caps[ecam]
+                            merged_extras[ecam] = _merge_dets(
+                                e_dets, (ecap["rgb"].shape[0], ecap["rgb"].shape[1]), merged_extras.get(ecam)
+                            )
                     if fb_wri and cap_wri is not None:
                         merged_wri = _merge_dets(
                             fb_wri, (cap_wri["rgb"].shape[0], cap_wri["rgb"].shape[1]), merged_wri
@@ -1947,21 +2130,29 @@ class GraspNetRuntime:
         self.objects = dict(sorted(tracked.items(), key=lambda kv: kv[0]))
         obj_list = list(self.objects.values())
         self.last_som_rgb = render_som_image(rgb, obj_list, use_wrist=False, min_side=self.som_min_px)
+        self.last_extra_som_rgbs = {
+            ecam: render_som_image(ecap["rgb"], obj_list, cam_name=ecam, min_side=self.som_min_px)
+            for ecam, ecap in extra_caps.items()
+        }
         self.last_wrist_som_rgb = (
             render_som_image(cap_wri["rgb"], obj_list, use_wrist=True, min_side=self.som_min_px)
             if cap_wri is not None
             else None
         )
         self.last_crop_grid_rgb = render_crop_grid(
-            rgb, obj_list, wrist_rgb=cap_wri["rgb"] if cap_wri is not None else None
+            rgb,
+            obj_list,
+            wrist_rgb=cap_wri["rgb"] if cap_wri is not None else None,
+            extra_rgbs={ecam: ecap["rgb"] for ecam, ecap in extra_caps.items()} if extra_caps else None,
         )
         return {
             "objects": [o.to_summary() for o in obj_list],
             "n_scene_pts": int(self.scene_pts_base.shape[0]),
             "som_rgb": self.last_som_rgb,
+            "extra_som_rgbs": dict(self.last_extra_som_rgbs),
             "wrist_som_rgb": self.last_wrist_som_rgb,
             "crop_grid_rgb": self.last_crop_grid_rgb,
-            "dual_view": bool(cap_wri is not None),
+            "dual_view": bool(cap_wri is not None or extra_caps),
         }
 
     def _sam_png_with_scale(self, arr: np.ndarray) -> Tuple[bytes, float]:
@@ -2436,7 +2627,7 @@ class GraspNetRuntime:
             else T_tcp_now[:3, :3].copy()
         )
         cam_off_base = R_scan @ p_cam_in_tcp
-        z_scan = float(np.clip(p_tgt[2] + float(height_m), 0.24, min(0.46, self.embodiment.z_ceiling_m - 0.05)))
+        z_scan = float(np.clip(p_tgt[2] + float(height_m), self.ws_z_range[0] + 0.10, self.embodiment.z_ceiling_m - 0.05))
         margin = max(0.0, float(self.embodiment.inspect_margin_m))
         x_lo = self.ws_x_range[0] + margin
         x_hi = self.ws_x_range[1] - margin
@@ -2814,11 +3005,136 @@ class GraspNetRuntime:
         delta_mm = 1000.0 * float(np.linalg.norm(T_ref[:3, 3] - T_c[:3, 3]))
         return T_ref, updated_cxy, delta_mm
 
+    # ------------------------------------------------------------------ mobile base helpers
+    def _rigid_transform_scene_after_base_move(
+        self,
+        odom_before: Optional[Tuple[float, float, float]],
+        odom_after: Optional[Tuple[float, float, float]],
+    ) -> None:
+        """Transform tracked base-frame clouds, objects, and home TCP after mobile-base motion."""
+        if odom_before is None or odom_after is None:
+            return
+        x0, y0, yaw0 = odom_before
+        x1, y1, yaw1 = odom_after
+        if math.hypot(x1 - x0, y1 - y0) < 1e-4 and abs((yaw1 - yaw0 + math.pi) % (2.0 * math.pi) - math.pi) < 1e-4:
+            return
+        d_yaw = yaw0 - yaw1
+        c_d, s_d = math.cos(d_yaw), math.sin(d_yaw)
+        R_no = np.array([[c_d, -s_d, 0.0], [s_d, c_d, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        c1, s1 = math.cos(-yaw1), math.sin(-yaw1)
+        dx_w, dy_w = x0 - x1, y0 - y1
+        t_no = np.array([c1 * dx_w - s1 * dy_w, s1 * dx_w + c1 * dy_w, 0.0], dtype=np.float64)
+
+        def _xform_pts(pts: np.ndarray) -> np.ndarray:
+            if pts is None or pts.shape[0] == 0:
+                return pts
+            return (pts @ R_no.T) + t_no
+
+        if self.scene_pts_base is not None and self.scene_pts_base.shape[0] > 0:
+            self.scene_pts_base = _xform_pts(self.scene_pts_base)
+        if self._home_tcp is not None:
+            T_no = np.eye(4, dtype=np.float64)
+            T_no[:3, :3] = R_no
+            T_no[:3, 3] = t_no
+            self._home_tcp = T_no @ self._home_tcp
+        for obj in self.objects.values():
+            obj.center = R_no @ obj.center + t_no
+            if obj.pts_base is not None and obj.pts_base.shape[0] > 0:
+                obj.pts_base = _xform_pts(obj.pts_base)
+            obj.sticky_grounded = False
+
+    def move_base_local(
+        self,
+        dx_m: float = 0.0,
+        dy_m: float = 0.0,
+        dyaw_deg: float = 0.0,
+    ) -> dict:
+        """Move a mobile manipulator base by local ``(dx_m, dy_m, dyaw_deg)`` in its current frame."""
+        if not self.embodiment.mobile_base:
+            return {"ok": False, "skill": "move_base", "message": "embodiment has no mobile base"}
+        odom0 = self.port.odometry()
+        if odom0 is None:
+            return {"ok": False, "skill": "move_base", "message": "port did not expose mobile-base odometry"}
+        dx = float(np.clip(dx_m, -0.80, 0.80))
+        dy = float(np.clip(dy_m, -0.80, 0.80))
+        dyaw = float(np.clip(dyaw_deg, -90.0, 90.0))
+        x0, y0, yaw0 = odom0
+        c0, s0 = math.cos(yaw0), math.sin(yaw0)
+        tx = x0 + c0 * dx - s0 * dy
+        ty = y0 + s0 * dx + c0 * dy
+        tyaw = yaw0 + math.radians(dyaw)
+        ok = bool(self.port.move_base(tx, ty, tyaw, dt_s=self.port.step_dt_s))
+        odom1 = self.port.odometry()
+        self._rigid_transform_scene_after_base_move(odom0, odom1)
+        moved_m = math.hypot(odom1[0] - x0, odom1[1] - y0) if odom1 is not None else 0.0
+        actual_dyaw_deg = (
+            math.degrees((odom1[2] - yaw0 + math.pi) % (2.0 * math.pi) - math.pi)
+            if odom1 is not None
+            else 0.0
+        )
+        return {
+            "ok": ok or moved_m >= 0.03 or abs(actual_dyaw_deg) >= 3.0,
+            "skill": "move_base",
+            "moved_m": round(moved_m, 4),
+            "dyaw_deg": round(actual_dyaw_deg, 2),
+            "message": f"move_base dx={dx:+.2f}m dy={dy:+.2f}m dyaw={dyaw:+.1f}deg (moved={moved_m:.3f}m)",
+        }
+
+    def approach_target(
+        self,
+        target_id: int,
+        *,
+        ideal_x: float = 0.56,
+        ideal_y: float = 0.0,
+    ) -> dict:
+        """Shift mobile base to align the manipulator sweet-spot squarely in front of ``target_id``."""
+        if not self.embodiment.mobile_base:
+            return {"ok": False, "skill": "approach", "message": "embodiment has no mobile base"}
+        if target_id not in self.objects:
+            return {"ok": False, "skill": "approach", "message": f"unknown target id {target_id}"}
+        obj = self.objects[target_id]
+        dy = float(np.clip(float(obj.center[1]) - ideal_y, -0.75, 0.75))
+        cx = float(obj.center[0])
+        if cx > 0.76:
+            dx = float(np.clip(cx - ideal_x, 0.0, 0.35))
+        elif cx < 0.30:
+            dx = float(np.clip(cx - 0.45, -0.25, 0.0))
+        else:
+            dx = 0.0
+        if abs(dx) < 0.03 and abs(dy) < 0.03:
+            return {
+                "ok": True,
+                "skill": "approach",
+                "target_id": target_id,
+                "moved_m": 0.0,
+                "message": f"approach [{target_id}] {obj.label} already aligned (x={cx:.2f}, y={obj.center[1]:.2f})",
+            }
+        res = self.move_base_local(dx, dy, 0.0)
+        res["skill"] = "approach"
+        res["target_id"] = target_id
+        res["message"] = f"approach [{target_id}] {obj.label} ({res['message']})"
+        return res
+
+    def _maybe_shift_base_for_target(self, obj: TrackedObj) -> bool:
+        """Auto-shift mobile base laterally/forward when ``obj`` sits outside the arm sweet-spot."""
+        if not self.embodiment.mobile_base:
+            return False
+        cx, cy = float(obj.center[0]), float(obj.center[1])
+        if abs(cy) <= 0.25 and 0.28 <= cx <= 0.76:
+            return False
+        dy = float(np.clip(cy, -0.65, 0.65))
+        dx = 0.0
+        if cx > 0.76 or cx < 0.28:
+            dx = float(np.clip(cx - 0.58, -0.25, 0.30))
+        res = self.move_base_local(dx, dy, 0.0)
+        return bool(res.get("ok"))
+
     # ------------------------------------------------------------------ 6-DoF skills
     def pick(self, target_id: int) -> dict:
         if target_id not in self.objects:
             return {"ok": False, "skill": "pick", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
+        self._maybe_shift_base_for_target(obj)
         obj_pts = self._augment_with_wrist_view(obj)
         obj_pts_cv = _world_to_opencv(obj_pts, self.T_base_cam_cv)
         bg_pts = extract_background_cloud(self.scene_pts_base, obj_pts, exclude_radius_m=0.015)
@@ -3018,6 +3334,7 @@ class GraspNetRuntime:
             norm_mode = "on"
 
         dest = self.objects[dest_id]
+        self._maybe_shift_base_for_target(dest)
         # Guard against accidentally targeting a small handle as an enclosure cavity.
         if norm_mode == "into" and float(np.max(dest.size)) <= 0.11 and "handle" in dest.label.lower():
             return {
@@ -3216,6 +3533,7 @@ class GraspNetRuntime:
         if target_id not in self.objects:
             return {"ok": False, "skill": "open", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
+        self._maybe_shift_base_for_target(obj)
         obj_pts = self._augment_with_wrist_view(obj)
         n_out = _estimate_outward_normal_xy(
             obj_pts, obj.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
@@ -3485,6 +3803,7 @@ class GraspNetRuntime:
         if target_id not in self.objects:
             return {"ok": False, "skill": "close", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
+        self._maybe_shift_base_for_target(obj)
         n_out = _estimate_outward_normal_xy(
             obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
         )
@@ -3511,6 +3830,7 @@ class GraspNetRuntime:
         if target_id not in self.objects:
             return {"ok": False, "skill": skill_name, "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
+        self._maybe_shift_base_for_target(obj)
         max_xy_span = float(max(obj.size[0], obj.size[1]))
         if max_xy_span > 0.15:
             return {
@@ -3786,6 +4106,7 @@ class GraspNetRuntime:
         if target_id not in self.objects:
             return {"ok": False, "skill": "press", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
+        self._maybe_shift_base_for_target(obj)
         raw_dir = str(direction or "auto").strip().lower()
         dir_aliases = {
             "top": "down",
@@ -3808,19 +4129,84 @@ class GraspNetRuntime:
         n_out = _estimate_outward_normal_xy(
             obj.pts_base, obj.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
         )
+        n_xy_norm = float(np.linalg.norm(n_out[:2]))
+        n_out_u = np.array([n_out[0] / max(1e-6, n_xy_norm), n_out[1] / max(1e-6, n_xy_norm), 0.0], dtype=np.float64)
+        has_back_wall = False
+        if bg_obs.shape[0] > 0 and float(obj.bottom_z) > float(self.ws_z_range[0]) + 0.08:
+            rel_xy = bg_obs[:, :2] - obj.center[:2]
+            proj_back = rel_xy @ (-n_out_u[:2])
+            perp = np.abs(rel_xy @ np.array([-n_out_u[1], n_out_u[0]], dtype=np.float64))
+            in_z = (bg_obs[:, 2] >= float(obj.bottom_z) - 0.03) & (bg_obs[:, 2] <= float(obj.top_z) + 0.04)
+            back_pts = int(np.count_nonzero((proj_back >= 0.01) & (proj_back <= 0.12) & (perp <= 0.08) & in_z))
+            has_back_wall = back_pts >= 10
         if norm_dir == "auto":
-            has_back_wall = False
-            if bg_obs.shape[0] > 0 and float(obj.bottom_z) > 0.08:
-                rel_xy = bg_obs[:, :2] - obj.center[:2]
-                proj_back = rel_xy @ (-n_out[:2])
-                perp = np.abs(rel_xy @ np.array([-n_out[1], n_out[0]], dtype=np.float64))
-                in_z = (bg_obs[:, 2] >= float(obj.bottom_z)) & (bg_obs[:, 2] <= float(obj.top_z) + 0.04)
-                back_pts = int(np.count_nonzero((proj_back >= 0.01) & (proj_back <= 0.10) & (perp <= 0.06) & in_z))
-                has_back_wall = back_pts >= 10
             norm_dir = "push" if has_back_wall else "down"
 
         if norm_dir == "push":
-            res = self.push_object(obj, -n_out[:2], distance_m=0.10, clearance_m=0.045)
+            # 6-DoF forward-pitched button/panel push so the palm clears door handles and pushes along -n_out.
+            if self.embodiment.orientation_controllable and (
+                has_back_wall or raw_dir in ("push", "side", "forward", "horizontal", "in")
+            ):
+                push_xy = -n_out_u[:2]
+                yaw = math.atan2(float(push_xy[1]), float(push_xy[0]))
+                cy, sy = math.cos(yaw), math.sin(yaw)
+                Rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+                R_base_down = self._default_down_rotation()
+                chosen: Optional[Tuple[np.ndarray, np.ndarray, float]] = None
+                for pitch_deg in (80.0, 70.0):
+                    rad = math.radians(pitch_deg)
+                    cp, sp = math.cos(-rad), math.sin(-rad)
+                    Ry = np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]], dtype=np.float64)
+                    R_fwd = Rz @ Ry @ R_base_down
+                    T_pre_f = np.eye(4, dtype=np.float64)
+                    T_pre_f[:3, :3] = R_fwd
+                    T_pre_f[:3, 3] = np.asarray(obj.center, dtype=np.float64) + 0.12 * n_out_u
+                    T_prs_f = T_pre_f.copy()
+                    T_prs_f[:3, 3] = np.asarray(obj.center, dtype=np.float64) - 0.03 * n_out_u
+                    ik_resp = self.port.ik_check([[T_pre_f.tolist(), T_prs_f.tolist()]])
+                    res_l = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
+                    if (
+                        isinstance(res_l, list)
+                        and res_l
+                        and len(res_l[0]) >= 2
+                        and bool(res_l[0][0].get("reachable"))
+                        and bool(res_l[0][1].get("reachable"))
+                    ):
+                        chosen = (T_pre_f, T_prs_f, pitch_deg)
+                        break
+                if chosen is not None:
+                    T_pre_f, T_prs_f, pitch_deg = chosen
+                    self.port.set_gripper("close")
+                    self.port.move_tcp_collision_free(
+                        T_pre_f,
+                        bg_obs,
+                        prefer_high_transit=False,
+                        z_ceiling_m=self.embodiment.z_ceiling_m,
+                        step_m=0.09,
+                        tol_pos=0.018,
+                    )
+                    p_start = self.port.tcp_pose()[:3, 3].copy()
+                    self.port.move_tcp_6dof(
+                        T_prs_f, tol_pos=0.010, tol_rot_rad=0.18, step_m=0.06, max_steps_per_wp=22
+                    )
+                    for _ in range(2):
+                        self.port.step()
+                    p_end = self.port.tcp_pose()[:3, 3].copy()
+                    pushed_m = max(0.0, float(np.dot(p_end - p_start, -n_out_u)))
+                    self.port.move_tcp_6dof(
+                        T_pre_f, tol_pos=0.022, tol_rot_rad=0.22, step_m=0.08, max_steps_per_wp=14
+                    )
+                    return {
+                        "ok": True,
+                        "skill": "press",
+                        "target_id": target_id,
+                        "direction": "push",
+                        "mode": "forward_pitch_press",
+                        "pitch_deg": pitch_deg,
+                        "pushed_m": round(pushed_m, 4),
+                        "message": f"press [{target_id}] {obj.label} (push, forward_pitch={pitch_deg:.0f}deg) pushed={pushed_m:.3f}m",
+                    }
+            res = self.push_object(obj, -n_out_u[:2], distance_m=0.10, clearance_m=0.045)
             return {
                 "ok": bool(res["ok"]),
                 "skill": "press",

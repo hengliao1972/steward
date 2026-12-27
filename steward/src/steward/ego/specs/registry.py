@@ -351,6 +351,7 @@ class EmbodimentProfile:
             flange_to_pinch_m=self.gripper.flange_to_pinch_m,
             pinch_center_z_m=self.gripper.pinch_center_z_m,
             wrist_cam_crop_bottom_frac=self.wrist_cam_crop_bottom_frac,
+            extra_cameras=self.extra_cameras,
             ws_inner_radius_m=self.ws_inner_radius_m,
             inspect_margin_m=self.inspect_margin_m,
             push_max_radius_m=self.push_max_radius_m,

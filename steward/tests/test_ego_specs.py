@@ -487,6 +487,13 @@ def test_spec_driven_no_hardcodes_runtime_and_launcher(tmp_path):
     assert "--seed" in cmd_rc and "--split" in cmd_rc and "target" in cmd_rc
     assert env_rc["RC_CAMERA_SIZE"] == "256"
 
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    assert rc_emb.ws_z_range == (0.30, 1.95)
+    assert rc_emb.z_ceiling_m == 1.85
+    assert rc_emb.shoulder_z_m == 1.05
+    assert rc_emb.extra_cameras == ("robot0_agentview_right",)
+    assert rc_emb.mobile_base is True
+
 
 def test_sawyer_tool_frame_pinch_mapping_and_3dof_cgn_filtering():
     sawyer = get_embodiment("metaworld_sawyer").to_planner_spec()

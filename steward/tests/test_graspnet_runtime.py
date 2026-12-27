@@ -2332,3 +2332,161 @@ def test_toggle_control_vertical_face_arc_sweep_vs_horizontal_knob():
     finally:
         bot_srv2.shutdown()
         cgn_srv2.shutdown()
+
+
+def test_robocasa_extra_cam_fusion_mobile_base_and_forward_press():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    # Mock multi-cam server with left (primary), right (extra), wrist, and odometry.
+    T_bc_left = np.eye(4, dtype=np.float64)
+    T_bc_left[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc_left[:3, 3] = [0.0, 0.35, 1.50]
+
+    T_bc_right = np.eye(4, dtype=np.float64)
+    T_bc_right[:3, :3] = T_bc_left[:3, :3].copy()
+    T_bc_right[:3, 3] = [0.0, -0.35, 1.50]
+
+    depth_left = np.full((64, 64), 2000, dtype=np.uint16)
+    depth_right = np.full((64, 64), 2000, dtype=np.uint16)
+    # Button patch visible ONLY in right shoulder camera at depth 0.70m -> base ~ [0.70, -0.35, 1.50].
+    m_btn_right = np.zeros((64, 64), dtype=bool)
+    m_btn_right[26:38, 26:38] = True
+    depth_right[m_btn_right] = 700
+
+    T_init = np.eye(4, dtype=np.float64)
+    T_init[:3, :3] = _tool_down()
+    T_init[:3, 3] = [0.47, 0.0, 1.28]
+
+    odom = {"x": 1.0, "y": 2.0, "yaw": 0.0}
+    cmds: list[dict] = []
+
+    class _MockMobileCamPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+        width_grasp_check_reliable = True
+
+        def identity(self):
+            return {"embodiment": "robocasa-panda-omron"}
+
+        def kinematics(self):
+            return {
+                "views": {
+                    "robot0_agentview_left": {"camera_to_base": T_bc_left.tolist(), "fovy": 60.0, "width": 64, "height": 64},
+                    "robot0_agentview_right": {"camera_to_base": T_bc_right.tolist(), "fovy": 60.0, "width": 64, "height": 64},
+                }
+            }
+
+        def rgbd(self, cam):
+            d = depth_right if cam == "robot0_agentview_right" else depth_left
+            return {"rgb": np.zeros((64, 64, 3), dtype=np.uint8), "depth": d / 1000.0, "fovy": 60.0, "header": {}}
+
+        def proprioception(self):
+            return {"odometry": dict(odom), "gripper": {"state": "open", "fingerQpos": [0.04, -0.04]}}
+
+        def tcp_pose(self, header=None):
+            return T_init.copy()
+
+        def odometry(self, prop=None):
+            return (odom["x"], odom["y"], odom["yaw"])
+
+        def move_base(self, x, y, yaw, **kw):
+            cmds.append({"move_base": (x, y, yaw)})
+            odom["x"], odom["y"], odom["yaw"] = float(x), float(y), float(yaw)
+            return True
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, state, **kw):
+            cmds.append({"gripper": state})
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            cmds.append({"tcp_cf": T_tgt.copy()})
+            T_init[:] = T_tgt
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            cmds.append({"tcp": T_tgt.copy()})
+            T_init[:] = T_tgt
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return 0.08
+
+    class _MockCamSam:
+        def segment(self, png_bytes, prompts, thr):
+            # Return button only for right camera by checking call order via counter.
+            _MockCamSam.calls += 1
+            if _MockCamSam.calls == 2:
+                return [("start button", 0.94, m_btn_right)]
+            return []
+
+    _MockCamSam.calls = 0
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    port = _MockMobileCamPort()
+    rt = GraspNetRuntime(
+        port,
+        _MockCamSam(),
+        None,
+        embodiment=rc_emb,
+        primary_camera="robot0_agentview_left",
+        wrist_camera="robot0_eye_in_hand",
+        enable_dual_view=True,
+    )
+    rt.capture_raw = lambda cam, kin=None: {
+        **port.rgbd(cam),
+        "T_base_cam_cv": T_bc_right.copy() if cam == "robot0_agentview_right" else T_bc_left.copy(),
+    }
+
+    obs = rt.observe(["start button"])
+    assert len(obs["objects"]) == 1, obs["objects"]
+    btn_id = obs["objects"][0]["id"]
+    assert obs["objects"][0]["views"] == ["robot0_agentview_right"]
+    assert "robot0_agentview_right" in obs["extra_som_rgbs"]
+    btn = rt.objects[btn_id]
+    old_x, old_y = float(btn.center[0]), float(btn.center[1])
+    assert abs(old_y - (-0.35)) < 0.05
+
+    # Mobile-base approach aligns lateral y~0 and rigidly updates obj.center.
+    res_app = rt.approach_target(btn_id)
+    assert res_app["ok"] is True
+    assert abs(float(rt.objects[btn_id].center[1])) < 0.02
+    assert abs(float(rt.objects[btn_id].center[0]) - old_x) < 0.02
+    assert abs(odom["y"] - (2.0 + old_y)) < 0.02
+
+    # 6-DoF press(direction="push") pitches tool +Z horizontally forward into the button (+X).
+    rt.T_base_cam_cv = T_bc_right.copy()
+    rt.scene_pts_base = np.vstack([
+        rt.objects[btn_id].pts_base,
+        np.column_stack([np.full(20, old_x + 0.05), np.linspace(-0.04, 0.04, 20), np.linspace(1.45, 1.56, 20)]),
+    ])
+    cmds.clear()
+    res_prs = rt.press(btn_id, direction="push")
+    assert res_prs["ok"] is True and res_prs["mode"] == "forward_pitch_press", res_prs
+    # Verify tool +Z points forward into +X (> 0.9).
+    tcp_moves = [c["tcp"] for c in cmds if "tcp" in c]
+    assert tcp_moves and float(tcp_moves[0][0, 2]) > 0.9
+
+    # 3-DoF Sawyer press(direction="push") still falls back cleanly (never forward_pitch_press).
+    sawyer = get_embodiment("metaworld_sawyer").to_planner_spec()
+    port.orientation_controllable = False
+    rt_s = GraspNetRuntime(port, _MockCamSam(), None, embodiment=sawyer, enable_dual_view=False)
+    rt_s.T_base_cam_cv = np.eye(4); rt_s.T_base_cam_cv[:3, 3] = [0.0, 0.2, 0.35]
+    rt_s.scene_pts_base = np.array([[0.0, 0.60, 0.12], [0.02, 0.62, 0.14], [-0.02, 0.58, 0.10]])
+    rt_s.objects = {
+        0: TrackedObj(
+            id=0, label="button", score=0.9,
+            center=np.array([0.0, 0.60, 0.12]), size=np.array([0.04, 0.04, 0.04]),
+            top_z=0.14, bottom_z=0.10, pts_base=rt_s.scene_pts_base.copy(),
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+        )
+    }
+    res_ps = rt_s.press(0, direction="push")
+    assert res_ps.get("mode") != "forward_pitch_press"
