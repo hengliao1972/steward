@@ -3321,3 +3321,164 @@ def test_libero_drawer_not_roofed_mw_lock_vertical_arc_and_base_stepback():
     st["base_moves"] = 0
     res_op = rt_rc.open_articulated(0)
     assert res_op["ok"] is True and st["base_moves"] >= 1 and res_op["pulled_m"] >= 0.35, (res_op, st["base_moves"])
+
+
+def test_inspect_sideways_normal_multi_stepback_and_distant_vertical_sweep():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_tcp0 = np.eye(4, dtype=np.float64)
+    T_tcp0[:3, :3] = _tool_down()
+    T_tcp0[:3, 3] = [0.46, 0.0, 1.28]
+    p_cam_in_tcp = np.array([0.0, 0.05, -0.097], dtype=np.float64)
+    T_bc_wri0 = np.eye(4, dtype=np.float64)
+    T_bc_wri0[:3, :3] = T_tcp0[:3, :3]
+    T_bc_wri0[:3, 3] = T_tcp0[:3, 3] + T_tcp0[:3, :3] @ p_cam_in_tcp
+    T_tcp_cam = np.linalg.inv(T_tcp0) @ T_bc_wri0
+
+    st = {"T": T_tcp0.copy(), "holding": False, "gap": 0.08, "odom": (0.0, 0.0, 0.0), "base_moves": 0, "cmds": [], "block_base": False}
+    depth = np.full((64, 64), 0.30, dtype=np.float32)
+    rgb = np.full((64, 64, 3), 128, dtype=np.uint8)
+
+    class _MockV5Port:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return st["odom"]
+
+        def move_base(self, tx, ty, tyaw, dt_s=0.05):
+            if st["block_base"]:
+                return False
+            st["odom"] = (tx, ty, tyaw)
+            st["base_moves"] += 1
+            return True
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def kinematics(self):
+            T_w = st["T"] @ T_tcp_cam
+            return {"views": {"robot0_eye_in_hand": {"camera_to_base": T_w.tolist(), "fovy": 55.0, "width": 64, "height": 64}}}
+
+        def rgbd(self, cam):
+            return {"rgb": rgb, "depth": depth, "fovy": 55.0, "header": {}}
+
+        def ik_check(self, chains, **kw):
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    # For inspect: only accept robot-facing camera pointing roughly along +X (not sideways).
+                    # For distant vertical_arc_sweep (x >= 0.85): require pitched R[2,2] > -0.90.
+                    if float(T_c[0, 3]) >= 0.85:
+                        ok = float(T_c[2, 2]) > -0.90
+                    elif float(T_c[2, 3]) >= 1.45:
+                        T_cam_c = T_c @ T_tcp_cam
+                        ok = float(T_cam_c[0, 2]) > 0.70
+                    else:
+                        ok = True
+                    c_res.append({"reachable": ok})
+                out.append(c_res)
+            return {"results": out}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.035 if st["holding"] else 0.08
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["cmds"].append(T_tgt.copy())
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            T_n = T_tgt.copy()
+            if st["holding"] and T_n[0, 3] < 0.34:
+                T_n[0, 3] = 0.34
+                st["cmds"].append(T_n.copy())
+                st["T"] = T_n
+                return False, {}
+            st["cmds"].append(T_n.copy())
+            st["T"] = T_n
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return st["gap"]
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.55]
+
+    # 1. Elevated corner keypad with sideways normal still succeeds via robot-facing normal fallback.
+    rt = GraspNetRuntime(_MockV5Port(), _MockSam3([]), None, embodiment=rc_emb, enable_dual_view=True)
+    rt.T_base_cam_cv = T_bc.copy()
+    kx, kz = np.meshgrid(np.linspace(0.50, 0.56, 4), np.linspace(1.50, 1.66, 5))
+    side_pts = np.column_stack([kx.ravel(), np.full(kx.size, -0.32), kz.ravel()])
+    rt.scene_pts_base = side_pts.copy()
+    rt.objects = {
+        0: TrackedObj(
+            id=0, label="microwave control panel", score=0.9,
+            center=np.array([0.53, -0.32, 1.58]), size=np.array([0.06, 0.02, 0.16]),
+            top_z=1.66, bottom_z=1.50, pts_base=side_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(20, 10, 35, 30),
+        )
+    }
+    res_ins = rt.inspect_wrist(target_id=0, prompts=["start button"])
+    assert res_ins["ok"] is True, res_ins
+    T_cam_end = st["T"] @ T_tcp_cam
+    assert float(T_cam_end[0, 2]) > 0.70
+
+    # 2. Multi-step mobile-base pull extension runs 2 steps when arm stalls at 0.16m while holding handle.
+    class _EmptyCGN:
+        def propose(self, *a, **kw):
+            return []
+
+    rt.graspnet = _EmptyCGN()
+    ys = np.linspace(-0.08, 0.08, 10)
+    zs = np.linspace(0.79, 0.81, 3)
+    hy, hz = np.meshgrid(ys, zs)
+    h_pts = np.column_stack([np.full(hy.size, 0.50), hy.ravel(), hz.ravel()])
+    rt.scene_pts_base = h_pts.copy()
+    rt.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+    rt.objects[1] = TrackedObj(
+        id=1, label="cabinet handle", score=0.9,
+        center=np.array([0.50, 0.0, 0.80]), size=np.array([0.02, 0.16, 0.02]),
+        top_z=0.81, bottom_z=0.79, pts_base=h_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 30, 20),
+    )
+    st["holding"] = False
+    st["gap"] = 0.08
+    st["odom"] = (0.0, 0.0, 0.0)
+    st["base_moves"] = 0
+    res_op = rt.open_articulated(1)
+    assert res_op["ok"] is True and st["base_moves"] == 2 and res_op["pulled_m"] >= 0.40, (res_op, st["base_moves"])
+
+    # 3. Distant compact vertical faucet lever (x=0.93m, size[2]=0.04m) falls back to forward-pitched vertical_arc_sweep.
+    st["cmds"].clear()
+    st["holding"] = False
+    st["block_base"] = True
+    wy, wz = np.meshgrid(np.linspace(-0.10, 0.10, 6), np.linspace(0.92, 1.10, 6))
+    wall_pts = np.column_stack([np.full(wy.size, 0.96), wy.ravel(), wz.ravel()])
+    lv_pts = np.array([[0.93, 0.0, 0.96], [0.93, -0.01, 0.98], [0.93, 0.01, 1.00], [0.93, 0.0, 0.98]])
+    rt.scene_pts_base = np.vstack([wall_pts, lv_pts])
+    rt.objects[2] = TrackedObj(
+        id=2, label="faucet lever", score=0.9,
+        center=np.array([0.93, 0.0, 0.98]), size=np.array([0.02, 0.02, 0.04]),
+        top_z=1.00, bottom_z=0.96, pts_base=lv_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+    )
+    res_fv = rt.toggle_control(2, state="on")
+    assert res_fv["ok"] is True and res_fv["mode"] == "vertical_arc_sweep", res_fv
+    assert any(float(c[2, 2]) > -0.90 for c in st["cmds"])

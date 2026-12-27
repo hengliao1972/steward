@@ -2808,39 +2808,58 @@ class GraspNetRuntime:
             world_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
             z_lo_f = float(self.ws_z_range[0]) + 0.05
             z_hi_f = float(self.embodiment.z_ceiling_m) - 0.02
-            for d_standoff in (0.24, 0.20, 0.28):
-                for tilt_deg in (0.0, 12.0):
-                    rad = math.radians(tilt_deg)
-                    cam_z = -n_out_u * math.cos(rad) + np.array([0.0, 0.0, -math.sin(rad)], dtype=np.float64)
-                    cam_z = cam_z / max(float(np.linalg.norm(cam_z)), 1e-12)
-                    cam_x = np.cross(cam_z, world_up)
-                    cx_n = float(np.linalg.norm(cam_x))
-                    if cx_n < 1e-6:
-                        continue
-                    cam_x = cam_x / cx_n
-                    cam_y = np.cross(cam_z, cam_x)
-                    cam_y = cam_y / max(float(np.linalg.norm(cam_y)), 1e-12)
-                    T_base_cam_des = np.eye(4, dtype=np.float64)
-                    T_base_cam_des[:3, :3] = np.column_stack([cam_x, cam_y, cam_z])
-                    T_base_cam_des[:3, 3] = (
-                        p_focus
-                        + d_standoff * n_out_u
-                        + np.array([0.0, 0.0, d_standoff * math.sin(rad)], dtype=np.float64)
-                    )
-                    T_tcp_des = T_base_cam_des @ T_cam_tcp
-                    pt_d = T_tcp_des[:3, 3]
-                    if (
-                        self.ws_x_range[0] <= float(pt_d[0]) <= self.ws_x_range[1]
-                        and self.ws_y_range[0] <= float(pt_d[1]) <= self.ws_y_range[1]
-                        and z_lo_f <= float(pt_d[2]) <= z_hi_f
-                    ):
-                        front_cands.append((True, T_tcp_des))
+            tb_raw = np.array([-float(p_focus[0]), -float(p_focus[1]), 0.0], dtype=np.float64)
+            tb_n = float(np.linalg.norm(tb_raw))
+            to_base_u = (tb_raw / tb_n) if tb_n >= 1e-4 else np.array([-1.0, 0.0, 0.0], dtype=np.float64)
+            tc_raw = np.array(
+                [float(self.T_base_cam_cv[0, 3]) - float(p_focus[0]), float(self.T_base_cam_cv[1, 3]) - float(p_focus[1]), 0.0],
+                dtype=np.float64,
+            )
+            tc_n = float(np.linalg.norm(tc_raw))
+            to_cam_u = (tc_raw / tc_n) if tc_n >= 1e-4 else to_base_u.copy()
 
-        ordered_cands = (
-            front_cands + top_cands
-            if (has_back_wall and self.embodiment.orientation_controllable)
-            else top_cands + front_cands
+            view_normals: List[np.ndarray] = []
+            cos_15 = math.cos(math.radians(15.0))
+            if float(np.dot(n_out_u[:2], to_base_u[:2])) >= 0.35:
+                view_normals.append(n_out_u)
+            for cand_n in (to_base_u, to_cam_u):
+                if all(float(np.dot(cand_n[:2], ex[:2])) < cos_15 for ex in view_normals):
+                    view_normals.append(cand_n)
+
+            for vn in view_normals:
+                for d_standoff in (0.24, 0.28, 0.20, 0.34):
+                    for tilt_deg in (0.0, 12.0, -10.0):
+                        rad = math.radians(tilt_deg)
+                        cam_z = -vn * math.cos(rad) + np.array([0.0, 0.0, -math.sin(rad)], dtype=np.float64)
+                        cam_z = cam_z / max(float(np.linalg.norm(cam_z)), 1e-12)
+                        cam_x = np.cross(cam_z, world_up)
+                        cx_n = float(np.linalg.norm(cam_x))
+                        if cx_n < 1e-6:
+                            continue
+                        cam_x = cam_x / cx_n
+                        cam_y = np.cross(cam_z, cam_x)
+                        cam_y = cam_y / max(float(np.linalg.norm(cam_y)), 1e-12)
+                        T_base_cam_des = np.eye(4, dtype=np.float64)
+                        T_base_cam_des[:3, :3] = np.column_stack([cam_x, cam_y, cam_z])
+                        T_base_cam_des[:3, 3] = (
+                            p_focus
+                            + d_standoff * vn
+                            + np.array([0.0, 0.0, d_standoff * math.sin(rad)], dtype=np.float64)
+                        )
+                        T_tcp_des = T_base_cam_des @ T_cam_tcp
+                        pt_d = T_tcp_des[:3, 3]
+                        if (
+                            self.ws_x_range[0] <= float(pt_d[0]) <= self.ws_x_range[1]
+                            and self.ws_y_range[0] <= float(pt_d[1]) <= self.ws_y_range[1]
+                            and z_lo_f <= float(pt_d[2]) <= z_hi_f
+                        ):
+                            front_cands.append((True, T_tcp_des))
+
+        prefer_front = (
+            self.embodiment.orientation_controllable
+            and (has_back_wall or float(p_focus[2]) >= float(self.embodiment.shoulder_z_m) + 0.25)
         )
+        ordered_cands = (front_cands + top_cands) if prefer_front else (top_cands + front_cands)
         T_scan: Optional[np.ndarray] = None
         used_front_facing = False
         if ordered_cands:
@@ -3876,7 +3895,7 @@ class GraspNetRuntime:
             ),
         }
 
-    def open_articulated(self, target_id: int, pull_dist_m: float = 0.44) -> dict:
+    def open_articulated(self, target_id: int, pull_dist_m: float = 0.50) -> dict:
         """Grasp handle via GraspNet 6-DoF (or outward-normal fallback) and pull along ``+n_out``."""
         if target_id not in self.objects:
             return {"ok": False, "skill": "open", "message": f"unknown target id {target_id}"}
@@ -3994,7 +4013,7 @@ class GraspNetRuntime:
         pulled = 0.0
         gripped_during_pull = True
         raw_steps = [
-            float(d) for d in (0.05, 0.10, 0.16, 0.22, 0.29, 0.36, 0.44)
+            float(d) for d in (0.05, 0.10, 0.16, 0.22, 0.29, 0.36, 0.44, 0.50)
             if float(d) < float(pull_dist_m) - 0.02
         ] + [float(pull_dist_m)]
         for step_d in raw_steps:
@@ -4044,21 +4063,34 @@ class GraspNetRuntime:
         if (
             self.embodiment.mobile_base
             and gripped_during_pull
-            and pulled < 0.34
+            and pulled < 0.40
             and pulled >= 0.03
         ):
-            rem = float(np.clip(float(pull_dist_m) - pulled, 0.12, 0.22))
-            dx_b = float(rem * pull_dir[0])
-            dy_b = float(rem * pull_dir[1])
-            mv = self.move_base_local(dx_b, dy_b, 0.0)
-            pulled += float(mv.get("moved_m", 0.0))
-            gap_after_mv = self.port.finger_gap(
-                self.port.proprioception(),
-                mode=self.embodiment.finger_qpos_mode,
-                max_width_m=self.embodiment.max_width_m,
-            )
-            if bool(self.embodiment.width_grasp_check_reliable) and gap_after_mv <= float(self.embodiment.hold_flush_gap_m):
-                gripped_during_pull = False
+            total_stepped = 0.0
+            for _ in range(2):
+                if (not gripped_during_pull) or pulled >= 0.40 or total_stepped >= 0.30:
+                    break
+                rem = float(np.clip(float(pull_dist_m) - pulled, 0.08, 0.16))
+                if total_stepped + rem > 0.30:
+                    rem = 0.30 - total_stepped
+                if rem < 0.04:
+                    break
+                dx_b = float(rem * pull_dir[0])
+                dy_b = float(rem * pull_dir[1])
+                mv = self.move_base_local(dx_b, dy_b, 0.0)
+                moved_m = float(mv.get("moved_m", 0.0))
+                total_stepped += moved_m
+                pulled += moved_m
+                gap_after_mv = self.port.finger_gap(
+                    self.port.proprioception(),
+                    mode=self.embodiment.finger_qpos_mode,
+                    max_width_m=self.embodiment.max_width_m,
+                )
+                if bool(self.embodiment.width_grasp_check_reliable) and gap_after_mv <= float(self.embodiment.hold_flush_gap_m):
+                    gripped_during_pull = False
+                    break
+                if moved_m < 0.02:
+                    break
 
         self.port.set_gripper("open")
         T_back = np.eye(4, dtype=np.float64)
@@ -4447,29 +4479,76 @@ class GraspNetRuntime:
                 finger_len = abs(float(self.embodiment.finger_z_min_m))
                 lever_xy_up = obj.center[:2] + front_off * n_out_xy
                 z_lo_up = max(0.025, float(self.ws_z_range[0]) + 0.04)
-                z_start = float(np.clip(obj.bottom_z + 0.015 - finger_len, z_lo_up, obj.bottom_z - 0.015))
-                z_mid = float(np.clip(z_start + 0.030, z_lo_up, z_hi))
-                z_end = float(np.clip(obj.top_z - 0.040, z_mid + 0.04, z_hi))
-                p_start = np.array(
-                    [lever_xy_up[0] - 0.055 * t_right_xy[0], lever_xy_up[1] - 0.055 * t_right_xy[1], z_start],
-                    dtype=np.float64,
-                )
-                p_mid = np.array(
-                    [lever_xy_up[0] + 0.060 * t_right_xy[0], lever_xy_up[1] + 0.060 * t_right_xy[1], z_mid],
-                    dtype=np.float64,
-                )
-                p_end = np.array(
-                    [lever_xy_up[0] + 0.105 * t_right_xy[0], lever_xy_up[1] + 0.105 * t_right_xy[1], z_end],
-                    dtype=np.float64,
-                )
+                if self.embodiment.orientation_controllable and float(obj.size[2]) < 0.065:
+                    # Compact side-mounted lever on 6-DoF arms (e.g. faucet handle): sweep tightly centered through lever.
+                    z_start = float(np.clip(obj.bottom_z - 0.015, z_lo_up, obj.center[2]))
+                    z_mid = float(np.clip(obj.center[2], z_lo_up, z_hi))
+                    z_end = float(np.clip(obj.top_z + 0.035, z_mid, z_hi))
+                    p_start = np.array(
+                        [lever_xy_up[0] - 0.035 * t_right_xy[0], lever_xy_up[1] - 0.035 * t_right_xy[1], z_start],
+                        dtype=np.float64,
+                    )
+                    p_mid = np.array(
+                        [lever_xy_up[0] + 0.035 * t_right_xy[0], lever_xy_up[1] + 0.035 * t_right_xy[1], z_mid],
+                        dtype=np.float64,
+                    )
+                    p_end = np.array(
+                        [lever_xy_up[0] + 0.065 * t_right_xy[0], lever_xy_up[1] + 0.065 * t_right_xy[1], z_end],
+                        dtype=np.float64,
+                    )
+                else:
+                    z_start = float(np.clip(obj.bottom_z + 0.015 - finger_len, z_lo_up, obj.bottom_z - 0.015))
+                    z_mid = float(np.clip(z_start + 0.030, z_lo_up, z_hi))
+                    z_end = float(np.clip(obj.top_z - 0.040, z_mid + 0.04, z_hi))
+                    p_start = np.array(
+                        [lever_xy_up[0] - 0.055 * t_right_xy[0], lever_xy_up[1] - 0.055 * t_right_xy[1], z_start],
+                        dtype=np.float64,
+                    )
+                    p_mid = np.array(
+                        [lever_xy_up[0] + 0.060 * t_right_xy[0], lever_xy_up[1] + 0.060 * t_right_xy[1], z_mid],
+                        dtype=np.float64,
+                    )
+                    p_end = np.array(
+                        [lever_xy_up[0] + 0.105 * t_right_xy[0], lever_xy_up[1] + 0.105 * t_right_xy[1], z_end],
+                        dtype=np.float64,
+                    )
             p_pre = p_start + np.array([0.085 * n_out_xy[0], 0.085 * n_out_xy[1], 0.0], dtype=np.float64)
             p_ret = p_end + np.array([0.085 * n_out_xy[0], 0.085 * n_out_xy[1], 0.0], dtype=np.float64)
 
-            def _pose(p: np.ndarray) -> np.ndarray:
+            def _pose(p: np.ndarray, R_use: Optional[np.ndarray] = None) -> np.ndarray:
                 T_p = np.eye(4, dtype=np.float64)
-                T_p[:3, :3] = R0
+                T_p[:3, :3] = R0 if R_use is None else R_use
                 T_p[:3, 3] = p
                 return T_p
+
+            if self.embodiment.orientation_controllable:
+                ik_v = self.port.ik_check([[_pose(p_pre).tolist(), _pose(p_start).tolist(), _pose(p_end).tolist()]])
+                rv = (ik_v or {}).get("results") if isinstance(ik_v, dict) else None
+                v_ok = True
+                if isinstance(rv, list) and rv and len(rv[0]) >= 3:
+                    v_ok = all(bool(item.get("reachable")) for item in rv[0][:3])
+                if not v_ok:
+                    dir_in = -n_out_xy
+                    yaw_in = math.atan2(float(dir_in[1]), float(dir_in[0]))
+                    ci, si = math.cos(yaw_in), math.sin(yaw_in)
+                    Rz_in = np.array([[ci, -si, 0.0], [si, ci, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+                    R_down_base = self._default_down_rotation()
+                    fb_R: List[np.ndarray] = []
+                    fb_chains_v: List[list] = []
+                    for pitch_deg in (35.0, 50.0, 65.0):
+                        rad_p = math.radians(pitch_deg)
+                        cp_p, sp_p = math.cos(-rad_p), math.sin(-rad_p)
+                        Ry_p = np.array([[cp_p, 0.0, sp_p], [0.0, 1.0, 0.0], [-sp_p, 0.0, cp_p]], dtype=np.float64)
+                        R_try = Rz_in @ Ry_p @ R_down_base
+                        fb_R.append(R_try)
+                        fb_chains_v.append([_pose(p_pre, R_try).tolist(), _pose(p_start, R_try).tolist(), _pose(p_end, R_try).tolist()])
+                    fb_ik_v = self.port.ik_check(fb_chains_v)
+                    fb_rv = (fb_ik_v or {}).get("results") if isinstance(fb_ik_v, dict) else None
+                    if isinstance(fb_rv, list) and len(fb_rv) == len(fb_R):
+                        for R_try, ch_v in zip(fb_R, fb_rv):
+                            if len(ch_v) >= 3 and all(bool(item.get("reachable")) for item in ch_v[:3]):
+                                R0 = R_try
+                                break
 
             self.port.move_tcp_collision_free(
                 _pose(p_pre), bg_pts, prefer_high_transit=True, z_ceiling_m=z_hi, step_m=0.09, tol_pos=0.018,

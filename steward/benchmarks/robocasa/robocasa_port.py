@@ -571,6 +571,7 @@ class RoboCasaPort:
         self.telemetry_frames = 0
         self.dt = 1.0 / float(self.env.control_freq)
         self.steps, self.sim_steps = 0, 0  # steps: counted against the horizon; sim_steps: every env.step
+        self._init_qpos = self.d.qpos.copy()
         from robocasa.utils.dataset_registry_utils import get_task_horizon
         self.horizon_steps = int(get_task_horizon(task))
         self.success_now, self.success_step = False, None
@@ -614,7 +615,9 @@ class RoboCasaPort:
                 if hasattr(ctrl, "goal_pos") and getattr(ctrl, "input_ref_frame", None) == "base":
                     ctrl.goal_pos = None
                     ctrl.goal_ori = None
-        return env._get_observations(force_update=True)
+        obs = env._get_observations(force_update=True)
+        self._init_qpos = env.sim.data._data.qpos.copy()
+        return obs
 
     # ---- robot-side state (official proprioception, re-expressed in Steward's planar / dual-arm terms) ----------
     def _base_frame(self):
@@ -1243,9 +1246,8 @@ class RoboCasaPort:
         jacp = np.zeros((3, m.nv), dtype=np.float64)
         jacr = np.zeros((3, m.nv), dtype=np.float64)
 
-        def _solve_one(p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> dict:
-            pos_err = float("inf")
-            rot_err_deg = float("inf")
+        def _run_dls(q_seed: np.ndarray, p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> tuple[dict, np.ndarray]:
+            scratch.qpos[qpos_adrs] = q_seed
             J_arm = np.zeros((6, len(dof_adrs)), dtype=np.float64)
             for _ in range(max_iters):
                 mujoco.mj_kinematics(m, scratch)
@@ -1279,17 +1281,32 @@ class RoboCasaPort:
             J_arm[:3, :] = jacp[:, dof_adrs]
             J_arm[3:, :] = jacr[:, dof_adrs]
             manip = math.sqrt(max(0.0, float(np.linalg.det(J_arm @ J_arm.T))))
-            q_sol = scratch.qpos[qpos_adrs]
+            q_sol = scratch.qpos[qpos_adrs].copy()
             d_low = (q_sol - jnt_low) / jnt_span
             d_high = (jnt_high - q_sol) / jnt_span
             j_margin = float(np.min(np.minimum(d_low, d_high)))
-            return {
-                "reachable": bool(pos_err <= pos_tol and rot_err_deg <= rot_tol_deg),
-                "pos_err_m": round(pos_err, 5),
-                "rot_err_deg": round(rot_err_deg, 2),
-                "manipulability": round(manip, 5),
-                "joint_margin": round(max(0.0, min(0.5, j_margin)), 4),
-            }
+            return (
+                {
+                    "reachable": bool(pos_err <= pos_tol and rot_err_deg <= rot_tol_deg),
+                    "pos_err_m": round(pos_err, 5),
+                    "rot_err_deg": round(rot_err_deg, 2),
+                    "manipulability": round(manip, 5),
+                    "joint_margin": round(max(0.0, min(0.5, j_margin)), 4),
+                },
+                q_sol,
+            )
+
+        def _solve_one(p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> dict:
+            res, q_sol = _run_dls(scratch.qpos[qpos_adrs].copy(), p_tgt_w, R_tgt_w)
+            init_q = getattr(self, "_init_qpos", None)
+            if (not res["reachable"]) and init_q is not None:
+                res2, q_sol2 = _run_dls(init_q[qpos_adrs].copy(), p_tgt_w, R_tgt_w)
+                err1 = res["pos_err_m"] + 0.005 * res["rot_err_deg"]
+                err2 = res2["pos_err_m"] + 0.005 * res2["rot_err_deg"]
+                if res2["reachable"] or err2 < err1:
+                    res, q_sol = res2, q_sol2
+            scratch.qpos[qpos_adrs] = q_sol
+            return res
 
         out_chains = []
         for chain in chains:
