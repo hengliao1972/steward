@@ -20,7 +20,10 @@
     "variant_flag": "--seed",
     "split_flag": "--split",
     "default_split": "target",
-    "default_renderer": "tex_lit"
+    "default_renderer": "tex_lit",
+    "env": {
+      "NUMBA_DISABLE_JIT": "1"
+    }
   },
   "cameras": {
     "primary": "robot0_agentview_left",
