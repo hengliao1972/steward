@@ -3433,6 +3433,69 @@ class GraspNetRuntime:
                 max_cgn_tilt_deg=48.0,
             )
             stats = {**rel_stats, "cgn_raw": len(cgn_cands), "geo_raw": len(geo_cands), "relaxed_collision_retry": True}
+        # Elevated/horizontal side-grasp fallback when top-down/CGN grasps have zero feasible plans.
+        if not plans and self.embodiment.orientation_controllable:
+            c_xy = np.asarray(obj.center[:2], dtype=np.float64)
+            c_norm = float(np.linalg.norm(c_xy))
+            dir_in = c_xy / max(c_norm, 1e-6) if c_norm >= 1e-4 else np.array([1.0, 0.0], dtype=np.float64)
+            perp_xy = np.array([-dir_in[1], dir_in[0]], dtype=np.float64)
+            if obj_pts is not None and obj_pts.shape[0] >= 4:
+                proj_perp = (obj_pts[:, :2] - c_xy) @ perp_xy
+                w_perp = float(np.percentile(proj_perp, 95) - np.percentile(proj_perp, 5))
+            else:
+                w_perp = float(min(obj.size[0], obj.size[1]))
+            if w_perp <= float(self.embodiment.max_width_m):
+                z_lo_s = float(obj.bottom_z) + 0.025
+                z_hi_s = float(obj.top_z) - 0.020
+                cz_s = float(np.clip(float(obj.center[2]), z_lo_s, z_hi_s)) if z_hi_s >= z_lo_s else float(obj.center[2])
+                p_side = np.array([float(obj.center[0]), float(obj.center[1]), cz_s], dtype=np.float64)
+                w_cand = float(np.clip(w_perp + 0.01, 0.015, float(self.embodiment.max_width_m)))
+                side_cands: List[GraspCandidate] = []
+                vertical_axis = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+                for pitch_deg in (85.0, 75.0, 60.0):
+                    rad_p = math.radians(pitch_deg)
+                    app_s = np.array(
+                        [math.sin(rad_p) * dir_in[0], math.sin(rad_p) * dir_in[1], -math.cos(rad_p)],
+                        dtype=np.float64,
+                    )
+                    # Keep jaw opening axis horizontal (perpendicular to dir_in) to straddle upright objects.
+                    for R_cand in _make_handle_tool_frames(app_s, vertical_axis, self.embodiment.R_hand_to_tool):
+                        T_cand = np.eye(4, dtype=np.float64)
+                        T_cand[:3, :3] = R_cand
+                        T_cand[:3, 3] = p_side
+                        side_cands.append(
+                            GraspCandidate(
+                                T_base_tcp=T_cand,
+                                score=0.55,
+                                width_m=w_cand,
+                                source="geometric_side",
+                            )
+                        )
+                plans, side_stats = plan_6dof_grasps(
+                    side_cands,
+                    bg_for_col,
+                    R_ref=R_pick_ref,
+                    R_locked=R_locked_pick,
+                    floor_clamp_z=floor_clamp,
+                    ik_check_fn=self.port.ik_check,
+                    pre_backoff_m=0.09,
+                    lift_m=0.03,
+                    ik_retry_backoff_m=0.06,
+                    ik_retry_lift_m=0.02,
+                    max_tol_pts=10,
+                    target_center=obj.center,
+                    embodiment=self.embodiment,
+                    diverse_top_k=True,
+                    prefer_geometric=True,
+                    max_cgn_tilt_deg=95.0,
+                )
+                stats = {
+                    **side_stats,
+                    "cgn_raw": len(cgn_cands),
+                    "geo_raw": len(geo_cands),
+                    "side_raw": len(side_cands),
+                    "side_grasp_fallback": True,
+                }
         if not plans:
             diag = (
                 f"raw={stats.get('raw', 0)} (cgn={len(cgn_cands)}, geo={len(geo_cands)}), "
@@ -3452,9 +3515,10 @@ class GraspNetRuntime:
         max_off_xy = max(0.015, obj_xy_rad + 0.010)
         attempts_log: List[dict] = []
         for idx, gp in enumerate(plans, start=1):
+            is_side_grasp = float(gp.T_grasp[2, 2]) > -0.50
             self.port.set_gripper("open")
             self.port.move_tcp_collision_free(
-                gp.T_pre, transit_obs, prefer_high_transit=True,
+                gp.T_pre, transit_obs, prefer_high_transit=not is_side_grasp,
                 z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.11, tol_pos=0.018,
             )
             T_grasp_exec, updated_cxy, eih_mm = self._refine_grasp_with_wrist(
@@ -3481,8 +3545,18 @@ class GraspNetRuntime:
                 raw_off[:2] *= max_off_xy / off_xy_n
             raw_off[2] = float(np.clip(raw_off[2], -0.05, 0.03))
             cand_off = raw_off.copy()
-            T_lift = gp.T_lift.copy()
-            T_lift[:2, 3] = T_grasp_exec[:2, 3]
+            if is_side_grasp:
+                T_lift = T_grasp_exec.copy()
+                p_lift = (
+                    T_grasp_exec[:3, 3]
+                    - 0.09 * T_grasp_exec[:3, 2]
+                    + np.array([0.0, 0.0, 0.03], dtype=np.float64)
+                )
+                p_lift[2] = min(float(self.embodiment.z_ceiling_m), float(p_lift[2]))
+                T_lift[:3, 3] = p_lift
+            else:
+                T_lift = gp.T_lift.copy()
+                T_lift[:2, 3] = T_grasp_exec[:2, 3]
             self.port.move_tcp_6dof(T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.11, max_steps_per_wp=18)
             prop_lift = self.port.proprioception()
             lift_gap = self.port.finger_gap(
@@ -4058,6 +4132,47 @@ class GraspNetRuntime:
                             R_cur_hold = Rz_a @ R_cur_hold
             p_prev = p_now
             prev_step_d = float(step_d)
+
+        # Bottom-hinged door fallback: pull outward & downward when horizontal pull stalls while gripping horizontal bar.
+        if (
+            self.embodiment.orientation_controllable
+            and gripped_during_pull
+            and pulled < 0.06
+            and bar_axis is not None
+            and abs(float(bar_axis[2])) < 0.35
+        ):
+            pull_down = 0.65 * n_out + np.array([0.0, 0.0, -0.76], dtype=np.float64)
+            pd_norm = float(np.linalg.norm(pull_down))
+            if pd_norm >= 1e-6:
+                pull_down = pull_down / pd_norm
+                p_arc_prev = self.port.tcp_pose()[:3, 3].copy()
+                z_floor_safe = float(self.ws_z_range[0]) + 0.04
+                prev_arc_d = 0.0
+                for arc_d in (0.07, 0.14, 0.22, 0.30):
+                    delta_arc = float(arc_d) - prev_arc_d
+                    p_tgt_arc = p_arc_prev + delta_arc * pull_down
+                    p_tgt_arc[2] = max(z_floor_safe, float(p_tgt_arc[2]))
+                    T_arc = np.eye(4, dtype=np.float64)
+                    T_arc[:3, :3] = R_cur_hold
+                    T_arc[:3, 3] = p_tgt_arc
+                    self.port.move_tcp_6dof(
+                        T_arc, tol_pos=0.020, tol_rot_rad=0.28, step_m=0.06, max_steps_per_wp=14
+                    )
+                    p_arc_now = self.port.tcp_pose()[:3, 3].copy()
+                    step_prog_3d = float(np.linalg.norm(p_arc_now - p_arc_prev))
+                    pulled = max(pulled, float(np.linalg.norm(p_arc_now - p_start)))
+                    gap_arc = self.port.finger_gap(
+                        self.port.proprioception(),
+                        mode=self.embodiment.finger_qpos_mode,
+                        max_width_m=self.embodiment.max_width_m,
+                    )
+                    if bool(self.embodiment.width_grasp_check_reliable) and gap_arc <= float(self.embodiment.hold_flush_gap_m):
+                        gripped_during_pull = False
+                        break
+                    if step_prog_3d < 0.015:
+                        break
+                    p_arc_prev = p_arc_now
+                    prev_arc_d = float(arc_d)
 
         # Mobile-base step-back extension when arm hits reach/stall while still firmly gripping handle.
         if (
@@ -4730,20 +4845,14 @@ class GraspNetRuntime:
             proj_back = rel_xy @ (-n_out_u[:2])
             perp = np.abs(rel_xy @ np.array([-n_out_u[1], n_out_u[0]], dtype=np.float64))
             in_z = (bg_obs[:, 2] >= float(obj.bottom_z) - 0.03) & (bg_obs[:, 2] <= float(obj.top_z) + 0.04)
-            back_pts = int(np.count_nonzero((proj_back >= 0.01) & (proj_back <= 0.12) & (perp <= 0.08) & in_z))
-            has_back_wall = back_pts >= 10
+            mask_back = (proj_back >= -0.01) & (proj_back <= 0.12) & (perp <= 0.08) & in_z
+            back_pts = int(np.count_nonzero(mask_back))
+            if back_pts >= 10:
+                bz = bg_obs[mask_back, 2]
+                z_span_back = float(np.percentile(bz, 95) - np.percentile(bz, 5))
+                has_back_wall = z_span_back >= 0.06
         if norm_dir == "auto":
             norm_dir = "push" if has_back_wall else "down"
-        elif norm_dir == "down" and has_back_wall and self.embodiment.orientation_controllable:
-            # Flush button on a vertical wall has no horizontal top surface to press downward.
-            pts_o = np.asarray(obj.pts_base, dtype=np.float64).reshape(-1, 3) if obj.pts_base is not None else np.zeros((0, 3))
-            if pts_o.shape[0] >= 6:
-                proj_n = (pts_o[:, :2] - obj.center[:2]) @ n_out_u[:2]
-                depth_n = float(np.percentile(proj_n, 95) - np.percentile(proj_n, 5))
-            else:
-                depth_n = float(min(obj.size[0], obj.size[1]))
-            if depth_n < 0.045:
-                norm_dir = "push"
 
         if norm_dir == "push":
             # 6-DoF forward-pitched button/panel push so the palm clears door handles and pushes along -n_out.

@@ -262,6 +262,10 @@ def _choose_skill_generic(
         "- inspect: {\"target_id\": INT, \"prompts\": [...]} or {\"point_1000\": [u, v], \"prompts\": [...]}  "
         "(fly wrist camera close above a region to inspect details; max 2 per episode)\n"
         "- done: {\"reason\": \"...\"}\n"
+        "NEVER call 'done' just because a skill returned ok=True: first visually verify the goal is FULLY achieved "
+        "in the latest images (e.g., door/drawer fully opened ~90deg or closed completely flush, object cleanly inside "
+        "the target receptacle, lever depressed or appliance activated). If a door/drawer is only partially open/closed "
+        "or a press missed, continue acting instead of calling 'done'.\n"
         "Choose the skill matching the task verb directly. Never invent target IDs not listed in state.objects. "
         "If a previous skill call had no visible effect, inspect or target a different candidate object instead of repeating the same target_id."
     )
