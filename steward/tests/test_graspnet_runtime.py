@@ -3183,3 +3183,141 @@ def test_place_forward_pitch_fallback_press_palm_roll_and_distant_toggle():
     res_tg = rt.toggle_control(2, state="on")
     assert res_tg["ok"] is True, res_tg
     assert any(float(c[2, 2]) > -0.90 for c in st["cmds"])
+
+
+def test_libero_drawer_not_roofed_mw_lock_vertical_arc_and_base_stepback():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    # 1. Open-top drawer (size[2]=0.11m) with stray points overhead must NOT trigger horizontal_insert (libero_90_29).
+    panda = get_embodiment("franka_panda").to_planner_spec()
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 0.70]
+    st = {"T": np.eye(4, dtype=np.float64), "holding": True, "odom": (0.0, 0.0, 0.0), "base_moves": 0, "gap": 0.035}
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.40, 0.0, 0.35]
+
+    class _Port:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return st["odom"]
+
+        def move_base(self, tx, ty, tyaw, dt_s=0.05):
+            st["odom"] = (tx, ty, tyaw)
+            st["base_moves"] += 1
+            return True
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.035 if st["holding"] else 0.08
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            T_n = T_tgt.copy()
+            # Stall drawer arm pull at 0.20m to test mobile-base step-back extension.
+            if st["holding"] and T_n[0, 3] < 0.30:
+                T_n[0, 3] = 0.30
+                st["T"] = T_n
+                return False, {}
+            st["T"] = T_n
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return st["gap"]
+
+    rt_p = GraspNetRuntime(_Port(), None, None, embodiment=panda, enable_dual_view=False)
+    rt_p.T_base_cam_cv = T_bc.copy()
+    dx, dy = np.meshgrid(np.linspace(0.42, 0.58, 6), np.linspace(0.05, 0.25, 6))
+    drawer_pts = np.column_stack([dx.ravel(), dy.ravel(), np.full(dx.size, 0.14)])
+    # Stray narrow vertical arm cluster above drawer (xy_span=0.03, z_spread=0.20).
+    stray_z = np.linspace(0.32, 0.55, 20)
+    stray_pts = np.column_stack([np.full(20, 0.50), np.full(20, 0.15) + np.linspace(-0.01, 0.01, 20), stray_z])
+    rt_p.scene_pts_base = np.vstack([drawer_pts, stray_pts])
+    rt_p.objects = {
+        0: TrackedObj(
+            id=0, label="drawer", score=0.9,
+            center=np.array([0.50, 0.15, 0.14]), size=np.array([0.16, 0.20, 0.11]),
+            top_z=0.195, bottom_z=0.085, pts_base=drawer_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 30, 30),
+        )
+    }
+    rt_p.held_id = 5
+    rt_p.held_label = "bowl"
+    rt_p.held_size = np.array([0.08, 0.08, 0.05])
+    rt_p.held_obj_offset_tcp = np.zeros(3)
+    res_dr = rt_p.place(0, mode="into")
+    assert res_dr["ok"] is True and res_dr["horizontal_insert"] is False, res_dr
+
+    # 2. Tall vertical door lock (size[2]=0.09m) near table still runs vertical_arc_sweep (door-unlock-v3).
+    sawyer = get_embodiment("metaworld_sawyer").to_planner_spec()
+    port_s = _Port()
+    port_s.orientation_controllable = False
+    rt_mw = GraspNetRuntime(port_s, None, None, embodiment=sawyer, enable_dual_view=False)
+    rt_mw.T_base_cam_cv = np.eye(4); rt_mw.T_base_cam_cv[:3, 3] = [0.0, 0.2, 0.35]
+    tx, ty = np.meshgrid(np.linspace(-0.15, 0.15, 6), np.linspace(0.55, 0.72, 5))
+    table_pts = np.column_stack([tx.ravel(), ty.ravel(), np.full(tx.size, 0.02)])
+    bx, bz = np.meshgrid(np.linspace(-0.12, 0.12, 6), np.linspace(0.02, 0.20, 6))
+    door_wall = np.column_stack([bx.ravel(), np.full(bx.size, 0.74), bz.ravel()])
+    lock_pts = np.array([[0.0, 0.70, 0.03], [0.01, 0.70, 0.07], [-0.01, 0.70, 0.12], [0.0, 0.70, 0.09]])
+    rt_mw.scene_pts_base = np.vstack([table_pts, door_wall, lock_pts])
+    rt_mw.objects = {
+        0: TrackedObj(
+            id=0, label="grey lock handle", score=0.9,
+            center=np.array([0.0, 0.70, 0.075]), size=np.array([0.02, 0.03, 0.09]),
+            top_z=0.12, bottom_z=0.03, pts_base=lock_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 30),
+        )
+    }
+    st["holding"] = False
+    res_lk = rt_mw.toggle_control(0, state="on")
+    assert res_lk["ok"] is True and res_lk["mode"] == "vertical_arc_sweep", res_lk
+
+    # 3. Mobile-base open_articulated steps base back when arm stalls at ~0.20m while gripping handle.
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    class _EmptyCGN:
+        def propose(self, *a, **kw):
+            return []
+    rt_rc = GraspNetRuntime(_Port(), None, _EmptyCGN(), embodiment=rc_emb, enable_dual_view=False)
+    rt_rc.T_base_cam_cv = T_bc.copy()
+    ys = np.linspace(-0.08, 0.08, 10)
+    zs = np.linspace(0.79, 0.81, 3)
+    hy, hz = np.meshgrid(ys, zs)
+    h_pts = np.column_stack([np.full(hy.size, 0.50), hy.ravel(), hz.ravel()])
+    rt_rc.scene_pts_base = h_pts.copy()
+    rt_rc.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+    rt_rc.objects = {
+        0: TrackedObj(
+            id=0, label="drawer handle", score=0.9,
+            center=np.array([0.50, 0.0, 0.80]), size=np.array([0.02, 0.16, 0.02]),
+            top_z=0.81, bottom_z=0.79, pts_base=h_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 30, 20),
+        )
+    }
+    st["holding"] = False
+    st["gap"] = 0.08
+    st["odom"] = (0.0, 0.0, 0.0)
+    st["base_moves"] = 0
+    res_op = rt_rc.open_articulated(0)
+    assert res_op["ok"] is True and st["base_moves"] >= 1 and res_op["pulled_m"] >= 0.35, (res_op, st["base_moves"])

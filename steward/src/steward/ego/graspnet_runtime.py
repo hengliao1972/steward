@@ -875,29 +875,29 @@ class Direct6DoFPort:
             return json.loads(r.read().decode("utf-8"))
 
     def identity(self) -> dict:
-        return json.loads(self._get("/identity", timeout=10.0).decode("utf-8"))
+        return json.loads(self._get("/identity", timeout=20.0).decode("utf-8"))
 
     def proprioception(self) -> dict:
-        return json.loads(self._get("/sensors/proprioception", timeout=10.0).decode("utf-8"))
+        return json.loads(self._get("/sensors/proprioception", timeout=25.0).decode("utf-8"))
 
     def kinematics(self) -> dict:
-        return json.loads(self._get("/sensors/kinematics", timeout=10.0).decode("utf-8"))
+        return json.loads(self._get("/sensors/kinematics", timeout=25.0).decode("utf-8"))
 
     def rgbd(self, camera: str = "agentview") -> dict:
         return _decode_rgbd_npz(self._get(f"/sensors/rgbd?camera={camera}", timeout=self.timeout_s))
 
     def command(self, cmd: dict) -> dict:
-        return self._post("/command", cmd, timeout=15.0)
+        return self._post("/command", cmd, timeout=60.0)
 
     def step(self, seconds: Optional[float] = None) -> float:
         dt = self.step_dt_s if seconds is None else float(seconds)
-        res = self._post("/clock/wait", {"seconds": float(dt), "timeoutS": 30.0}, timeout=35.0)
+        res = self._post("/clock/wait", {"seconds": float(dt), "timeoutS": 55.0}, timeout=60.0)
         return float(res["t"])
 
     def ik_check(self, chains: list, **kwargs) -> Optional[dict]:
         payload = {"chains": chains, **kwargs}
         try:
-            return self._post("/ik", payload, timeout=20.0)
+            return self._post("/ik", payload, timeout=45.0)
         except Exception:
             return None
 
@@ -3628,9 +3628,9 @@ class GraspNetRuntime:
             if bg_for_roof.shape[0] > 0:
                 bg_for_roof = extract_background_cloud(bg_for_roof, dest.pts_base, exclude_radius_m=0.015)
 
-            if norm_mode == "into" and float(dest.size[2]) >= 0.16 and self.scene_pts_base is not None and self.scene_pts_base.shape[0] >= 30:
-                near_c = np.linalg.norm(self.scene_pts_base[:, :2] - dest.center[:2], axis=1) <= 0.06
-                ceil_pts = self.scene_pts_base[near_c & (self.scene_pts_base[:, 2] >= float(dest.bottom_z) + 0.14)]
+            if norm_mode == "into" and float(dest.size[2]) >= 0.16 and bg_for_roof.shape[0] >= 30:
+                near_c = np.linalg.norm(bg_for_roof[:, :2] - dest.center[:2], axis=1) <= 0.06
+                ceil_pts = bg_for_roof[near_c & (bg_for_roof[:, 2] >= float(dest.bottom_z) + 0.14)]
                 if ceil_pts.shape[0] >= 12:
                     is_roofed = True
                     ceil_z = float(np.percentile(ceil_pts[:, 2], 15))
@@ -3641,22 +3641,25 @@ class GraspNetRuntime:
                         proj_n = (dest.pts_base[:, :2] - dest.center[:2]) @ n_out[:2]
                         front_d = float(np.clip(np.percentile(proj_n, 95), 0.04, 0.25))
 
-            if (not is_roofed) and norm_mode in ("into", "on") and bg_for_roof.shape[0] >= 30:
+            if (not is_roofed) and norm_mode in ("into", "on") and float(dest.size[2]) < 0.08 and bg_for_roof.shape[0] >= 30:
                 d_xy_r = np.linalg.norm(bg_for_roof[:, :2] - np.array([ox, oy]), axis=1)
                 roof_pts = bg_for_roof[
-                    (d_xy_r <= 0.10)
+                    (d_xy_r <= 0.12)
                     & (bg_for_roof[:, 2] >= float(dest.top_z) + 0.12)
                     & (bg_for_roof[:, 2] <= float(dest.top_z) + 0.45)
                 ]
-                if roof_pts.shape[0] >= 12:
-                    is_roofed = True
-                    ceil_z = float(np.percentile(roof_pts[:, 2], 15))
-                    n_out = _estimate_outward_normal_xy(
-                        dest.pts_base, dest.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
-                    )
-                    if dest.pts_base is not None and dest.pts_base.shape[0] >= 10:
-                        proj_n = (dest.pts_base[:, :2] - dest.center[:2]) @ n_out[:2]
-                        front_d = float(np.clip(np.percentile(proj_n, 95), 0.04, 0.25))
+                if roof_pts.shape[0] >= 16:
+                    xy_span = float(max(np.ptp(roof_pts[:, 0]), np.ptp(roof_pts[:, 1])))
+                    z_spread = float(np.percentile(roof_pts[:, 2], 85) - np.percentile(roof_pts[:, 2], 15))
+                    if xy_span >= 0.12 and z_spread <= 0.06:
+                        is_roofed = True
+                        ceil_z = float(np.percentile(roof_pts[:, 2], 15))
+                        n_out = _estimate_outward_normal_xy(
+                            dest.pts_base, dest.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
+                        )
+                        if dest.pts_base is not None and dest.pts_base.shape[0] >= 10:
+                            proj_n = (dest.pts_base[:, :2] - dest.center[:2]) @ n_out[:2]
+                            front_d = float(np.clip(np.percentile(proj_n, 95), 0.04, 0.25))
 
             if norm_mode == "on" or (norm_mode == "into" and float(dest.size[2]) < 0.10):
                 ox, oy, free_spot_shifted = _find_free_place_xy(
@@ -3747,10 +3750,19 @@ class GraspNetRuntime:
                 proj_front = float(
                     np.percentile((dest.pts_base[:, :2] - np.array([ox, oy])) @ n_out_p[:2], 95)
                 )
-                max_shift = max(0.0, proj_front - max(0.04, 0.5 * held_xy))
+                front_margin = (
+                    max(0.06, 0.5 * held_xy)
+                    if float(max(dest.size[0], dest.size[1])) >= 0.18
+                    else max(0.04, 0.5 * held_xy)
+                )
+                max_shift = max(0.0, proj_front - front_margin)
             else:
                 max_shift = 0.0
-            shifts = [0.0] + ([0.5 * max_shift, 0.85 * max_shift] if max_shift >= 0.03 else [])
+            shifts = [0.0] + (
+                [0.25 * max_shift, 0.50 * max_shift, 0.72 * max_shift, 0.90 * max_shift]
+                if max_shift >= 0.03
+                else []
+            )
 
             R_down = self._default_down_rotation()
             yaw_in = math.atan2(float(-n_out_p[1]), float(-n_out_p[0]))
@@ -4028,6 +4040,26 @@ class GraspNetRuntime:
             p_prev = p_now
             prev_step_d = float(step_d)
 
+        # Mobile-base step-back extension when arm hits reach/stall while still firmly gripping handle.
+        if (
+            self.embodiment.mobile_base
+            and gripped_during_pull
+            and pulled < 0.34
+            and pulled >= 0.03
+        ):
+            rem = float(np.clip(float(pull_dist_m) - pulled, 0.12, 0.22))
+            dx_b = float(rem * pull_dir[0])
+            dy_b = float(rem * pull_dir[1])
+            mv = self.move_base_local(dx_b, dy_b, 0.0)
+            pulled += float(mv.get("moved_m", 0.0))
+            gap_after_mv = self.port.finger_gap(
+                self.port.proprioception(),
+                mode=self.embodiment.finger_qpos_mode,
+                max_width_m=self.embodiment.max_width_m,
+            )
+            if bool(self.embodiment.width_grasp_check_reliable) and gap_after_mv <= float(self.embodiment.hold_flush_gap_m):
+                gripped_during_pull = False
+
         self.port.set_gripper("open")
         T_back = np.eye(4, dtype=np.float64)
         T_back[:3, :3] = R_cur_hold
@@ -4304,7 +4336,12 @@ class GraspNetRuntime:
                     & (perp <= 0.10)
                     & (np.abs(bg_pts[:, 2] - float(obj.bottom_z)) <= 0.025)
                 )
-                has_front_table = int(np.count_nonzero(front_horiz_mask)) >= 8
+                # Only flat/short countertop knobs (<5.5cm tall) are suppressed by a front tabletop;
+                # taller door-mounted latches/locks keep vertical_arc_sweep even when low above a table.
+                has_front_table = (
+                    float(obj.size[2]) < 0.055
+                    and int(np.count_nonzero(front_horiz_mask)) >= 8
+                )
                 is_vertical_face = (z_span_back >= 0.06) and (not has_front_table)
 
         # Phase A: pinch & rotary twist around world +Z for vertical-axis knobs/dials (6-DoF arms only).
