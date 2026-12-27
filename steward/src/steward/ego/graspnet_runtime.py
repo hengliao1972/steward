@@ -1831,7 +1831,8 @@ class GraspNetRuntime:
                 if wo.score > po.score + 0.10:
                     po.label = wo.label
                 po.score = max(po.score, wo.score)
-                po.views = (self.primary_camera, self.wrist_camera)
+                if self.wrist_camera not in po.views:
+                    po.views = tuple(po.views) + (self.wrist_camera,)
                 po.wrist_mask = wo.wrist_mask
                 po.wrist_box_xyxy = wo.wrist_box_xyxy
                 po.wrist_img_xy = wo.wrist_img_xy
@@ -2746,7 +2747,16 @@ class GraspNetRuntime:
             obj_list = list(self.objects.values())
             self.last_wrist_som_rgb = render_som_image(cap_w["rgb"], obj_list, use_wrist=True, min_side=self.som_min_px)
             if self.last_rgb is not None:
-                self.last_crop_grid_rgb = render_crop_grid(self.last_rgb, obj_list, wrist_rgb=cap_w["rgb"])
+                self.last_crop_grid_rgb = render_crop_grid(
+                    self.last_rgb,
+                    obj_list,
+                    wrist_rgb=cap_w["rgb"],
+                    extra_rgbs=(
+                        {ec: ec_cap["rgb"] for ec, ec_cap in self._last_extra_caps.items()}
+                        if self._last_extra_caps
+                        else None
+                    ),
+                )
 
         return {
             "ok": True,
@@ -2766,7 +2776,7 @@ class GraspNetRuntime:
             obj.pts_base.shape[0] < 220
             or float(obj.size[2]) >= 0.11
             or float(min(obj.size[0], obj.size[1])) <= 0.055
-            or float(obj.bottom_z) >= 0.20
+            or float(obj.bottom_z) >= max(0.20, float(self.embodiment.base_exclusion_z_min_m) + 0.25)
         )
         if not need_wrist:
             return obj.pts_base
@@ -3032,6 +3042,8 @@ class GraspNetRuntime:
 
         if self.scene_pts_base is not None and self.scene_pts_base.shape[0] > 0:
             self.scene_pts_base = _xform_pts(self.scene_pts_base)
+            pts_cv_all = _world_to_opencv(self.scene_pts_base, self.T_base_cam_cv)
+            self.scene_pts_cv = pts_cv_all[pts_cv_all[:, 2] > 0.05] if pts_cv_all.shape[0] > 0 else np.zeros((0, 3))
         if self._home_tcp is not None:
             T_no = np.eye(4, dtype=np.float64)
             T_no[:3, :3] = R_no
@@ -3042,6 +3054,8 @@ class GraspNetRuntime:
             if obj.pts_base is not None and obj.pts_base.shape[0] > 0:
                 obj.pts_base = _xform_pts(obj.pts_base)
             obj.sticky_grounded = False
+        self._last_wrist_cap = None
+        self._last_extra_caps = {}
 
     def move_base_local(
         self,
@@ -3358,11 +3372,18 @@ class GraspNetRuntime:
         n_out = np.array([-1.0, 0.0, 0.0], dtype=np.float64)
         front_d = 0.10
 
-        is_floating_goal = norm_mode == "at" or (
-            norm_mode == "on"
-            and float(np.max(dest.size)) <= 0.07
-            and float(dest.bottom_z) >= 0.08
-        )
+        is_floating_goal = norm_mode == "at"
+        if (not is_floating_goal) and norm_mode == "on" and float(np.max(dest.size)) <= 0.07:
+            bg_dest = (
+                extract_background_cloud(self.scene_pts_base, dest.pts_base, exclude_radius_m=0.015)
+                if (self.scene_pts_base is not None and self.scene_pts_base.shape[0] > 0)
+                else np.zeros((0, 3), dtype=np.float64)
+            )
+            sup_z_dest = estimate_local_support_z(bg_dest, dest.center, dest.size, dest.bottom_z)
+            is_floating_goal = bool(
+                (sup_z_dest is None and float(dest.bottom_z) >= float(self.ws_z_range[0]) + 0.08)
+                or (sup_z_dest is not None and float(dest.bottom_z) - float(sup_z_dest) >= 0.08)
+            )
         if norm_mode in ("front", "back", "left", "right"):
             right_xy, away_xy = self._horizontal_axes()
             dir_map = {
@@ -3861,7 +3882,7 @@ class GraspNetRuntime:
         n_out_xy = (n_out[:2] / n_out_norm) if n_out_norm > 1e-6 else np.array([0.0, -1.0], dtype=np.float64)
         t_right_xy = np.array([-n_out_xy[1], n_out_xy[0]], dtype=np.float64)
         is_vertical_face = False
-        if bg_pts.shape[0] > 0 and float(obj.bottom_z) > 0.08:
+        if bg_pts.shape[0] > 0:
             rel_xy = bg_pts[:, :2] - obj.center[:2]
             proj_back = rel_xy @ (-n_out_xy)
             perp = np.abs(rel_xy @ t_right_xy)
@@ -3871,7 +3892,16 @@ class GraspNetRuntime:
                 z_span_back = float(
                     np.percentile(bg_pts[back_mask, 2], 95) - np.percentile(bg_pts[back_mask, 2], 5)
                 )
-                is_vertical_face = z_span_back >= 0.06
+                # Distinguish vertical-face latches (air in front at bottom_z) from countertop knobs
+                # (flat horizontal surface extending forward in front of bottom_z even near a backsplash).
+                front_horiz_mask = (
+                    (proj_back >= -0.12)
+                    & (proj_back <= 0.005)
+                    & (perp <= 0.10)
+                    & (np.abs(bg_pts[:, 2] - float(obj.bottom_z)) <= 0.025)
+                )
+                has_front_table = int(np.count_nonzero(front_horiz_mask)) >= 8
+                is_vertical_face = (z_span_back >= 0.06) and (not has_front_table)
 
         # Phase A: pinch & rotary twist around world +Z for vertical-axis knobs/dials (6-DoF arms only).
         if self.embodiment.orientation_controllable and not is_vertical_face:

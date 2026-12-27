@@ -2490,3 +2490,97 @@ def test_robocasa_extra_cam_fusion_mobile_base_and_forward_press():
     }
     res_ps = rt_s.press(0, direction="push")
     assert res_ps.get("mode") != "forward_pitch_press"
+
+
+def test_robocasa_floor_frame_regressions_after_audit():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.50]
+
+    tcp_state = {"T": np.eye(4, dtype=np.float64), "release_z": None, "holding": True}
+    tcp_state["T"][:3, :3] = _tool_down()
+    tcp_state["T"][:3, 3] = [0.47, 0.0, 1.28]
+
+    class _MockRCRegPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+        width_grasp_check_reliable = True
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if tcp_state["holding"] else "open", "fingerQpos": [0.02, -0.02]}}
+
+        def tcp_pose(self, header=None):
+            return tcp_state["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, state, **kw):
+            if state == "open":
+                tcp_state["release_z"] = float(tcp_state["T"][2, 3])
+                tcp_state["holding"] = False
+            elif state == "close":
+                tcp_state["holding"] = True
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            tcp_state["T"] = T_tgt.copy()
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            tcp_state["T"] = T_tgt.copy()
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return 0.04
+
+    rt = GraspNetRuntime(_MockRCRegPort(), None, None, embodiment=rc_emb, enable_dual_view=False)
+    rt.T_base_cam_cv = T_bc.copy()
+    rt._last_wrist_cap = {"rgb": np.zeros((4, 4, 3), dtype=np.uint8)}
+    rt._last_extra_caps = {"robot0_agentview_right": {"rgb": np.zeros((4, 4, 3), dtype=np.uint8)}}
+
+    # Bug 1 regression: _rigid_transform_scene_after_base_move recomputes scene_pts_cv and clears stale caps.
+    rt.scene_pts_base = np.array([[0.60, 0.30, 0.92], [0.62, 0.32, 0.92]])
+    rt.scene_pts_cv = np.array([[0.0, 0.0, 0.1]])  # stale sentinel
+    rt._rigid_transform_scene_after_base_move((0.0, 0.0, 0.0), (0.0, 0.30, 0.0))
+    assert rt._last_wrist_cap is None and rt._last_extra_caps == {}
+    assert np.allclose(rt.scene_pts_base[:, 1], [0.0, 0.02], atol=1e-6)
+    # In T_bc (x_cv = -y_base, y_cv = -z_base, z_cv = +x_base), updated y_base~0 -> x_cv~0 (not stale 0.1).
+    assert rt.scene_pts_cv.shape == (2, 3) and abs(float(rt.scene_pts_cv[0, 0])) < 0.05
+
+    # Bug 2 regression: small 5 cm coaster on countertop z=0.90m must NOT trigger is_floating_goal in place(mode="on").
+    gx, gy = np.meshgrid(np.linspace(0.45, 0.65, 10), np.linspace(-0.10, 0.10, 10))
+    counter = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, 0.90)])
+    coaster_pts = np.array([[0.55, 0.0, 0.90], [0.57, 0.02, 0.94], [0.53, -0.02, 0.92]])
+    rt.scene_pts_base = np.vstack([counter, coaster_pts])
+    rt.objects = {
+        0: TrackedObj(
+            id=0, label="coaster", score=0.95,
+            center=np.array([0.55, 0.0, 0.92]), size=np.array([0.05, 0.05, 0.04]),
+            top_z=0.94, bottom_z=0.90, pts_base=coaster_pts,
+            mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+        )
+    }
+    rt.held_id = 99
+    rt.held_label = "mug"
+    rt.held_size = np.array([0.06, 0.06, 0.08])
+    rt.held_obj_offset_tcp = np.zeros(3)
+    res_pl = rt.place(0, mode="on")
+    assert res_pl["ok"] is True
+    assert tcp_state["release_z"] is not None and tcp_state["release_z"] > 0.94 + 0.02
+
+    # Bug 4 regression: countertop stove knob at z=0.92m with backsplash behind it must run pinch_rotate, not vertical_arc_sweep.
+    bz, by = np.meshgrid(np.linspace(0.90, 1.15, 10), np.linspace(-0.08, 0.08, 8))
+    backsplash = np.column_stack([np.full(bz.size, 0.62), by.ravel(), bz.ravel()])
+    rt.scene_pts_base = np.vstack([counter, backsplash, coaster_pts])
+    tcp_state["holding"] = True
+    res_kn = rt.toggle_control(0, state="on")
+    assert res_kn["ok"] is True and res_kn["mode"] == "pinch_rotate", res_kn
