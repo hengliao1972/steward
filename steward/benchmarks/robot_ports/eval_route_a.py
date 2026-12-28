@@ -137,7 +137,13 @@ def _build_port_launch(
     cmd.extend(["--port", str(port), "--out", str(out_dir)])
 
     env = os.environ.copy()
-    py_paths = [str(HERE), str(SRC_DIR), *(str(x) for x in (launch.get("extra_pythonpath") or []))]
+    npu_src_dir = HERE.parents[1] / "npu" / "src"
+    t4_vendor = HERE.parents[1] / "npu" / "ascendsim" / "common" / "npu_ascriptor_t2" / "build" / "custom_op" / "vendors" / "customize"
+    if (t4_vendor / "op_api" / "lib" / "libcust_opapi.so").is_file():
+        v_lib = str(t4_vendor / "op_api" / "lib")
+        if v_lib not in side_ld.split(os.pathsep):
+            side_ld = f"{v_lib}{os.pathsep}{side_ld}" if side_ld else v_lib
+    py_paths = [str(HERE), str(SRC_DIR), str(npu_src_dir), *(str(x) for x in (launch.get("extra_pythonpath") or []))]
     if env.get("PYTHONPATH"):
         py_paths.append(env["PYTHONPATH"])
     env.update({
@@ -145,6 +151,8 @@ def _build_port_launch(
         "PYTHONPATH": ":".join(p for p in py_paths if p),
         "TORCH_DEVICE_BACKEND_AUTOLOAD": "0",
         "STEWARD_BENCH_RENDERER": renderer,
+        "STEWARD_RENDER_REQUESTED": renderer,
+        "NPU_DEVICE": str(npu_card),
         "LB_FRAME_DT": str(frame_dt) if save_video else "0",
         "LB_SIDE_PY": DEFAULT_SIDE_PY,
         "LB_SIDE_LD_LIBRARY_PATH": side_ld,
@@ -157,6 +165,12 @@ def _build_port_launch(
         "MUJOCO_GL": "osmesa",
         "PYOPENGL_PLATFORM": "osmesa",
     })
+    if (t4_vendor / "op_api" / "lib" / "libcust_opapi.so").is_file():
+        v_str = str(t4_vendor)
+        env.setdefault("STEWARD_NPU_TEX_VENDOR", v_str)
+        cur_opp = env.get("ASCEND_CUSTOM_OPP_PATH", "")
+        if v_str not in cur_opp.split(os.pathsep):
+            env["ASCEND_CUSTOM_OPP_PATH"] = f"{v_str}{os.pathsep}{cur_opp}" if cur_opp else v_str
     for k, v in (launch.get("env") or {}).items():
         env[str(k)] = str(v)
     ld_prefix = [str(p) for p in (launch.get("ld_library_path_prefix") or []) if Path(p).exists()]
