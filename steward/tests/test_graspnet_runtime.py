@@ -4197,3 +4197,144 @@ def test_open_articulated_reports_ok_on_end_stop_pull_slip():
     )
     res = rt.open_articulated(1)
     assert res["ok"] is True and res["pulled_m"] >= 0.10, res
+
+
+def test_clipped_extra_camera_skipped_and_open_cgn_flush_miss_retries_geo():
+    from steward.ego.graspnet_planner import GraspCandidate
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.55]
+
+    # 1. Near-wall clipped extra camera (>=55% depth < 0.22m) is excluded from observe() fusion.
+    rgb = np.full((32, 32, 3), 120, dtype=np.uint8)
+    d_pri = np.full((32, 32), 1.0, dtype=np.float32)
+    d_clipped = np.full((32, 32), 0.10, dtype=np.float32)
+    d_ok = np.full((32, 32), 1.2, dtype=np.float32)
+
+    class _MultiCamPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def kinematics(self):
+            return {
+                "views": {
+                    "robot0_agentview_left": {"camera_to_base": T_bc.tolist(), "fovy": 55.0, "width": 32, "height": 32},
+                    "robot0_agentview_right": {"camera_to_base": T_bc.tolist(), "fovy": 55.0, "width": 32, "height": 32},
+                    "robot0_eye_in_hand": {"camera_to_base": T_bc.tolist(), "fovy": 55.0, "width": 32, "height": 32},
+                }
+            }
+
+        def rgbd(self, cam):
+            if cam == "robot0_agentview_right":
+                return {"rgb": rgb, "depth": d_clipped, "fovy": 55.0, "header": {}}
+            return {"rgb": rgb, "depth": d_pri, "fovy": 55.0, "header": {}}
+
+        def proprioception(self):
+            return {"gripper": {"state": "open", "fingerQpos": [0.04, -0.04]}}
+
+        def tcp_pose(self, header=None):
+            T_t = np.eye(4, dtype=np.float64)
+            T_t[:3, :3] = _tool_down()
+            T_t[:3, 3] = [0.35, 0.0, 1.05]
+            return T_t
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return 0.08
+
+    rt = GraspNetRuntime(
+        _MultiCamPort(), _MockSam3([]), None,
+        embodiment=rc_emb, enable_dual_view=True,
+        primary_camera="robot0_agentview_left", wrist_camera="robot0_eye_in_hand",
+    )
+    rt.observe(["handle"])
+    assert "robot0_agentview_right" not in rt._last_extra_caps
+    assert "robot0_agentview_right" not in rt.last_extra_som_rgbs
+
+    # Unclipped extra camera (depth=1.2m) is retained.
+    d_clipped[:] = d_ok
+    rt.observe(["handle"])
+    assert "robot0_agentview_right" in rt._last_extra_caps
+
+    # 2. open_articulated() retries with geometric_handle_retry nudged 0.015m inward after CGN closes flush.
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08, "closes": 0}
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.35, 0.0, 1.05]
+
+    class _FlushThenGrabPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return (0.0, 0.0, 0.0)
+
+        def move_base(self, *a, **kw):
+            return False
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            if st["holding"]:
+                st["closes"] += 1
+                st["gap"] = 0.001 if st["closes"] == 1 else 0.032
+            else:
+                st["gap"] = 0.08
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return st["gap"]
+
+    class _OneBadCGN:
+        def propose(self, *a, **kw):
+            T_c = np.eye(4, dtype=np.float64)
+            # col0=[0,1,0] (perpendicular to vertical bar_axis), col1=[0,0,1], col2=[1,0,0] (along -n_out), det=+1
+            T_c[:3, :3] = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+            T_c[:3, 3] = [0.51, 0.0, 1.05]
+            return [GraspCandidate(T_base_tcp=T_c, score=0.7, width_m=0.04)]
+
+    rt2 = GraspNetRuntime(_FlushThenGrabPort(), None, _OneBadCGN(), embodiment=rc_emb, enable_dual_view=False)
+    rt2.T_base_cam_cv = T_bc.copy()
+    ys = np.linspace(-0.02, 0.02, 3)
+    zs = np.linspace(0.95, 1.15, 6)
+    hy, hz = np.meshgrid(ys, zs)
+    h_pts = np.column_stack([np.full(hy.size, 0.52), hy.ravel(), hz.ravel()])
+    rt2.scene_pts_base = h_pts.copy()
+    rt2.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+    rt2.objects[1] = TrackedObj(
+        id=1, label="cabinet handle", score=0.9,
+        center=np.array([0.52, 0.0, 1.05]), size=np.array([0.02, 0.04, 0.20]),
+        top_z=1.15, bottom_z=0.95, pts_base=h_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 30),
+    )
+    res2 = rt2.open_articulated(1)
+    assert res2["ok"] is True and res2["mode"] == "geometric_handle_retry" and st["closes"] == 2, (res2, st["closes"])

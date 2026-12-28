@@ -1612,7 +1612,13 @@ class GraspNetRuntime:
             for ecam in self.extra_cameras:
                 if ecam and ecam not in (self.primary_camera, self.wrist_camera) and ecam in kin_views:
                     try:
-                        extra_caps[ecam] = self.capture_raw(ecam, kin=kin)
+                        ecap = self.capture_raw(ecam, kin=kin)
+                        ed = np.asarray(ecap.get("depth"), dtype=np.float64)
+                        valid_ed = ed[np.isfinite(ed) & (ed > 0.01)]
+                        # Skip side cameras clipped inside open doors/walls (>=55% pixels closer than 22cm).
+                        if valid_ed.size > 0 and float(np.mean(valid_ed < 0.22)) >= 0.55:
+                            continue
+                        extra_caps[ecam] = ecap
                     except Exception:
                         pass
         self._last_extra_caps = extra_caps
@@ -3533,7 +3539,7 @@ class GraspNetRuntime:
             if w_perp <= float(self.embodiment.max_width_m):
                 # Single-sided depth clouds sit on the front face; inward depth derived from object width & finger length.
                 finger_len = max(0.02, float(self.embodiment.finger_z_max_m - self.embodiment.finger_z_min_m))
-                depth_in = float(min(0.5 * w_perp, 0.55 * finger_len))
+                depth_in = float(min(0.38 * w_perp, 0.42 * finger_len))
                 h_span = float(obj.top_z) - float(obj.bottom_z)
                 if h_span > 0.04:
                     z_min_s = float(obj.bottom_z) + 0.015
@@ -3651,6 +3657,8 @@ class GraspNetRuntime:
                 z_cap = max(z_lo, min(float(obj.top_z) - 0.005, ref_floor + 0.009))
                 T_grasp_exec[2, 3] = max(z_lo, min(float(T_grasp_exec[2, 3]), z_cap))
                 desc_tol_p, desc_tol_r, desc_step = 0.004, 0.08, 0.035
+            elif is_side_grasp:
+                desc_tol_p, desc_tol_r, desc_step = 0.008, 0.10, 0.025
             else:
                 desc_tol_p, desc_tol_r, desc_step = 0.005, 0.09, 0.040
             self.port.move_tcp_6dof(
@@ -4188,12 +4196,7 @@ class GraspNetRuntime:
         )
         stats["aligned_candidates"] = len(aligned_cands)
 
-        # Pick approach pose: best aligned CGN grasp, or IK-verified geometric handle grasp perpendicular to bar_axis.
-        if plans:
-            T_grasp = plans[0].T_grasp.copy()
-            T_pre = plans[0].T_pre.copy()
-            mode = "graspnet_6dof"
-        else:
+        def _pick_geo_handle_pair(inward_nudge_m: float = 0.0) -> Optional[Tuple[np.ndarray, np.ndarray]]:
             cand_pairs: List[Tuple[np.ndarray, np.ndarray]] = []
             app_tilt = -n_out + np.array([0.0, 0.0, -0.35], dtype=np.float64)
             for app_ax in (-n_out, app_tilt):
@@ -4201,41 +4204,67 @@ class GraspNetRuntime:
                 for R_cand in _make_handle_tool_frames(app_u, bar_axis, self.embodiment.R_hand_to_tool):
                     Tg = np.eye(4, dtype=np.float64)
                     Tg[:3, :3] = R_cand
-                    Tg[:3, 3] = obj.center.copy()
+                    Tg[:3, 3] = obj.center.copy() - float(inward_nudge_m) * n_out
                     Tp = Tg.copy()
                     Tp[:3, 3] = Tg[:3, 3] - 0.08 * app_u
                     cand_pairs.append((Tp, Tg))
             chains = [[tp.tolist(), tg.tolist()] for tp, tg in cand_pairs]
             ik_resp = self.port.ik_check(chains)
             res_ch = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
-            chosen_pair: Optional[Tuple[np.ndarray, np.ndarray]] = None
             if isinstance(res_ch, list) and len(res_ch) == len(cand_pairs):
                 for pair, cr in zip(cand_pairs, res_ch):
                     if len(cr) >= 2 and bool(cr[0].get("reachable")) and bool(cr[1].get("reachable")):
-                        chosen_pair = pair
-                        break
-            T_pre, T_grasp = chosen_pair if chosen_pair is not None else cand_pairs[0]
-            mode = "geometric_handle"
+                        return pair
+                return None
+            return cand_pairs[0]
 
-        self.port.set_gripper("open")
-        self.port.move_tcp_collision_free(
-            T_pre, bg_pts, prefer_high_transit=True,
-            z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.09, tol_pos=0.020,
-        )
-        self.port.move_tcp_6dof(T_grasp, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.045, max_steps_per_wp=18)
-        self.port.set_gripper("close")
-        gap_close = self.port.finger_gap(
-            self.port.proprioception(),
-            mode=self.embodiment.finger_qpos_mode,
-            max_width_m=self.embodiment.max_width_m,
-        )
-        if bool(self.embodiment.width_grasp_check_reliable) and gap_close <= float(self.embodiment.hold_flush_gap_m):
+        # Build grasp attempts: CGN first (+ one geometric inward-nudged retry on flush miss), or pure geometric handle.
+        grasp_attempts: List[Tuple[str, np.ndarray, np.ndarray]] = []
+        if plans:
+            grasp_attempts.append(("graspnet_6dof", plans[0].T_pre.copy(), plans[0].T_grasp.copy()))
+            geo_retry = _pick_geo_handle_pair(inward_nudge_m=0.015)
+            if geo_retry is not None:
+                grasp_attempts.append(("geometric_handle_retry", geo_retry[0], geo_retry[1]))
+        else:
+            geo_pair = _pick_geo_handle_pair(inward_nudge_m=0.0)
+            if geo_pair is None:
+                app_u0 = -n_out / max(float(np.linalg.norm(n_out)), 1e-12)
+                R0 = _make_handle_tool_frames(app_u0, bar_axis, self.embodiment.R_hand_to_tool)[0]
+                Tg0 = np.eye(4, dtype=np.float64)
+                Tg0[:3, :3] = R0
+                Tg0[:3, 3] = obj.center.copy()
+                Tp0 = Tg0.copy()
+                Tp0[:3, 3] = Tg0[:3, 3] - 0.08 * app_u0
+                geo_pair = (Tp0, Tg0)
+            grasp_attempts.append(("geometric_handle", geo_pair[0], geo_pair[1]))
+
+        mode = grasp_attempts[0][0]
+        grasped = False
+        gap_close = 0.0
+        for att_idx, (att_mode, T_pre, T_grasp) in enumerate(grasp_attempts):
+            mode = att_mode
+            self.port.set_gripper("open")
+            self.port.move_tcp_collision_free(
+                T_pre, bg_pts, prefer_high_transit=True,
+                z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.09, tol_pos=0.020,
+            )
+            self.port.move_tcp_6dof(T_grasp, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.045, max_steps_per_wp=18)
+            self.port.set_gripper("close")
+            gap_close = self.port.finger_gap(
+                self.port.proprioception(),
+                mode=self.embodiment.finger_qpos_mode,
+                max_width_m=self.embodiment.max_width_m,
+            )
+            if (not bool(self.embodiment.width_grasp_check_reliable)) or gap_close > float(self.embodiment.hold_flush_gap_m):
+                grasped = True
+                break
             R_miss = self.port.tcp_pose()[:3, :3].copy()
             self.port.set_gripper("open")
             T_back = np.eye(4, dtype=np.float64)
             T_back[:3, :3] = R_miss
             T_back[:3, 3] = self.port.tcp_pose()[:3, 3] + 0.08 * n_out
             self.port.move_tcp_6dof(T_back, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
+        if not grasped:
             self._invalidated_sticky_ids.add(target_id)
             obj.sticky_grounded = False
             return {
@@ -4618,7 +4647,7 @@ class GraspNetRuntime:
             "message": f"push [{obj.id}] {obj.label} via {chosen_mode} pushed={pushed:.3f}m",
         }
 
-    def close_articulated(self, target_id: int, push_dist_m: float = 0.26) -> dict:
+    def close_articulated(self, target_id: int, push_dist_m: float = 0.34) -> dict:
         if target_id not in self.objects:
             return {"ok": False, "skill": "close", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
