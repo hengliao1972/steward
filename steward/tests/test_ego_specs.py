@@ -669,5 +669,30 @@ def test_primary_view_filters_gripper_mask_and_coord_grid_tags():
     assert np.any(grid_native[138:150, 140:160] != 120)
 
 
+def test_build_spatial_frame_note_includes_all_views_and_mobile_base_heading():
+    from types import SimpleNamespace
+    import eval_route_a
+
+    rc_sim = get_simulator("robocasa")
+    T_left = np.eye(4, dtype=np.float64)
+    T_left[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_right = np.eye(4, dtype=np.float64)
+    T_right[:3, :3] = np.array([[0.15, 0.0, 0.99], [-0.99, 0.0, 0.15], [0.0, -1.0, 0.0]], dtype=np.float64)
+
+    mock_rt = SimpleNamespace(
+        primary_camera="robot0_agentview_left",
+        T_base_cam_cv=T_left,
+        _last_extra_caps={"robot0_agentview_right": {"T_base_cam_cv": T_right}},
+        last_wrist_som_rgb=np.zeros((32, 32, 3), dtype=np.uint8),
+        embodiment=SimpleNamespace(mobile_base=True),
+    )
+    note = eval_route_a._build_spatial_frame_note(rc_sim, mock_rt)
+    assert "pos=[x,y,z]" in note
+    assert "robot0_agentview_left" in note
+    assert "robot0_agentview_right" in note
+    assert "wrist_view_som" in note
+    assert "dyaw_deg" in note
+
+
 
 

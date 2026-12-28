@@ -204,6 +204,58 @@ def _propose_prompts_generic(
     return list(dict.fromkeys(out))[:14]
 
 
+def _build_spatial_frame_note(sim_spec: SimulatorSpec, rt: Any) -> str:
+    """Build live coordinate-frame and multi-camera orientation guidance for DeepSeek."""
+    parts: List[str] = []
+    sf = sim_spec.semantic_frame
+    summary = str(getattr(sf, "summary", "") or "").strip()
+    frame_line = (
+        "COORDINATE FRAME & ORIENTATION: Every object's pos=[x,y,z], top_z, bottom_z in state.objects "
+        "is in the robot's current base frame."
+    )
+    if summary:
+        frame_line += f" {summary}"
+    frame_line += (
+        " Trust 3D pos coordinates (not raw oblique image pixels) to compare left/right, "
+        "front/back, near/far, and upper/lower height."
+    )
+    parts.append(frame_line)
+
+    pri_note = sf.camera_prompt_note(
+        getattr(rt, "T_base_cam_cv", None),
+        camera_name=str(getattr(rt, "primary_camera", sim_spec.primary_camera)),
+        always_include=True,
+    )
+    if pri_note:
+        parts.append(pri_note)
+
+    for ecam, ecap in (getattr(rt, "_last_extra_caps", None) or {}).items():
+        if not isinstance(ecap, dict):
+            continue
+        enote = sf.camera_prompt_note(
+            ecap.get("T_base_cam_cv"),
+            camera_name=str(ecam),
+            always_include=True,
+        )
+        if enote:
+            parts.append(enote)
+
+    if getattr(rt, "last_wrist_som_rgb", None) is not None:
+        parts.append(
+            "Note: wrist_view_som is mounted on the moving gripper and rotates with the wrist; "
+            "use it for close-up identification only, never assume raw wrist screen directions equal base-frame left/right."
+        )
+
+    if bool(getattr(getattr(rt, "embodiment", None), "mobile_base", False)):
+        parts.append(
+            "Mobile base orientation: shoulder cameras and state.objects[*].pos rotate WITH the mobile base. "
+            "move_base(dx_m, dy_m, dyaw_deg) moves in the CURRENT base frame (+dx forward along +X, +dy left along +Y, "
+            "+dyaw_deg>0 turns CCW/left, <0 turns CW/right). Check state.base_offset_from_start "
+            "{fwd_m, left_m, dyaw_deg} to track cumulative heading/displacement from start."
+        )
+    return "\n".join(parts)
+
+
 def _choose_skill_generic(
     instruction: str,
     som_rgb: np.ndarray,
@@ -556,9 +608,6 @@ def run_one_episode(
             flush=True,
         )
 
-        semantic_note = sim_spec.semantic_frame.camera_prompt_note(
-            rt.T_base_cam_cv, camera_name=rt.primary_camera
-        )
         history: List[dict] = []
         eff_max_calls = int(max_calls) if max_calls is not None else int(max(15, min(28, ep_max_steps // 60)))
         max_iters = eff_max_calls + 10
@@ -576,6 +625,7 @@ def run_one_episode(
                 rec["failure_reason"] = f"horizon_reached_{ep_max_steps}"
                 break
 
+            semantic_note = _build_spatial_frame_note(sim_spec, rt)
             try:
                 action = _choose_skill_generic(
                     instruction,
