@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from . import carry
+from . import carry, stroke
 from .device import check, dump, mm, world
 from .motion import action, pose, preview
 from .recovery import AttemptFailed
@@ -16,7 +16,7 @@ def local_frame(m, g):
     return R.T @ (m["center"] + m["eye"] - g["points"][1]), R.T @ np.r_[m["handle_dir"], 0]
 
 
-def adjusted(P, k, eye):
+def adjusted(P, k, eye, standoff=29, depth=23):
     u = k["axis"] / np.linalg.norm(k["axis"])
 
     def at(xyz):
@@ -25,10 +25,10 @@ def adjusted(P, k, eye):
         return T
 
     align = k["tip"] - P[:3, :3] @ eye
-    seat = align - 23 * u
+    seat = align - depth * u
     clear = seat - 48 * P[:3, 0]
     return [
-        ("center", at(align + 29 * u)),
+        ("center", at(align + standoff * u)),
         ("feed", at(align + 4 * u)),
         ("thread", at(seat)),
         ("clear", at(clear)),
@@ -74,6 +74,17 @@ def withdrawal(b, a, trajectory, env):
 
 
 def execute(b, a, m, g, k, path, hooks):
+    """Run the original single-receipt hang with its existing cleanup behavior."""
+    execution = stages(b, a, m, g, k, path, hooks, separate=False)
+    try:
+        next(execution)
+    except StopIteration as finished:
+        return finished.value
+    raise RuntimeError("unexpected instruction pause")
+
+
+def stages(b, a, m, g, k, path, hooks, *, separate=True):
+    """Yield only at instruction boundaries. Closing a paused stream never commands motion."""
     from .clearance import shaft_samples
 
     env = shaft_samples(hooks)
@@ -95,15 +106,18 @@ def execute(b, a, m, g, k, path, hooks):
         if engine.parked:
             margin = check_cooperation(b, a, P)
             event("cooperative-path", stage=name, minLinkMM=margin)
-        recovery = action(b, a, name, P)
+        recovery = action(b, a, "guarded-tip" if separate and name == "at-tip" else name, P)
         if name != "thread" and not 1.5 < b.gap[a] < 32:
             raise AttemptFailed("grip lost at " + name, "contact-lost")
         check(1.5 < b.gap[a] < 32, "contact lost at " + name)
         return recovery
 
-    engine = Engine(b, a, m, k, prior, h, env, event)
+    engine = Engine(b, a, m, k, prior, h, env, event, confirm_plane=separate)
     early = None
     engine.scan("grasp")
+    alignment = dict(standoffMM=29, maxTurnDeg=8)
+    if separate:
+        alignment = yield dict(phase="observed", readOnly=True)
     move(*path[0])
     entry_pose, screen = carry.staging(b, a, m, g, k, path[1][1], env)
     dump(b.out / f"carry-{b.step:04}.json", screen)
@@ -172,34 +186,69 @@ def execute(b, a, m, g, k, path, hooks):
             if pivoted:
                 return z
             start = b.step
-            ref = engine.pivot(ref, adjusted, verify, move)
+            ref = engine.pivot(ref, plan, verify, move, alignment["maxTurnDeg"])
             pivoted = b.step != start
             return engine.read("after-pivot") if pivoted else z
 
-        entry = correct(entry)
+        def plan(P, hook, eye, depth=23):
+            return adjusted(P, hook, eye, alignment["standoffMM"], depth)
 
-        def plan(eye):
-            return adjusted(ref, engine.track.hook, eye)
+        while True:
+            b.tip_feedback = None
+            entry = correct(entry)
+            z, retries = approach(
+                b,
+                a,
+                engine.track.hook,
+                env,
+                engine.read,
+                move,
+                verify,
+                lambda eye: plan(ref, engine.track.hook, eye),
+                event,
+                entry,
+                correct=correct,
+                standoff=alignment["standoffMM"],
+            )
+            if not separate:
+                trajectory = plan(ref, engine.track.hook, z.eye)
+                verify(trajectory[2:])
+                recovery = move(*trajectory[2])
+                break
 
-        z, retries = approach(
-            b,
-            a,
-            engine.track.hook,
-            env,
-            engine.read,
-            move,
-            verify,
-            plan,
-            event,
-            entry,
-            correct=correct,
-        )
-        trajectory = plan(z.eye)
-        trajectory[2:] = verify(trajectory[2:])
-        recovery = move(*trajectory[2])
-        # Insertion feedback is recorded only. No optical hanging verdict before release.
+            check(z.travel < 0, "aperture already at or past the tip")
+            cmd = yield dict(
+                phase="aligned",
+                retries=retries,
+                crossMM=float(z.cross),
+                travelMM=float(z.travel),
+                partialApproach=b.tip_feedback,
+            )
+            event("move-request", direction=cmd["direction"], depthMM=cmd["depthMM"])
+            if cmd["direction"] == "inward":
+                trajectory, report = stroke.insert(
+                    b,
+                    a,
+                    engine,
+                    z,
+                    cmd,
+                    alignment["maxTurnDeg"],
+                    lambda P, hook, eye: plan(P, hook, eye, cmd["depthMM"]),
+                    move,
+                    verify,
+                    event,
+                    90 if early else 60,
+                    reference=ref,
+                )
+                recovery = report["shortfall"]
+                break
+            entry = stroke.withdraw(b, a, engine, move, z, cmd["depthMM"])
+            ref = b.tcp[a].copy()
+            pivoted = False
+            alignment = yield dict(phase="observed", backedOff=True, outsideMM=-entry.travel)
+
         event("thread-complete", gapMM=b.gap[a])
-        exit_path = plan(z.eye)[3:]
+        exit_path = trajectory[3:]
         if recovery is not None:
             event("insertion-shortfall", **recovery)
             # Preserve the planned outward displacement in the measured TCP frame.
@@ -209,11 +258,13 @@ def execute(b, a, m, g, k, path, hooks):
         trajectory[3:] = verify(exit_path)
         if early:
             screened_sequence(b, a, [P for _, P in trajectory[3:]] + [early["stage"]], env)
+        if separate:
+            yield dict(phase="through", support="unknown", stroke=report)
         action(b, a, "release", grip=0.52)
         check(b.gap[a] > 30, "gripper did not open")
         event("released", gapMM=b.gap[a])
     except AttemptFailed as exc:
-        if not early:
+        if separate or not early:
             raise
         # The observer stays out until the carrying arm is back at its staging point.
         if exc.mode != "unseen" or not 1.5 < b.gap[a] < 32:
@@ -227,6 +278,10 @@ def execute(b, a, m, g, k, path, hooks):
         engine.return_observer()
         raise AttemptFailed(str(exc), "lift-uncertain") from exc
     finally:
+        if not separate and not early:
+            engine.return_observer()
+    if separate:
+        yield dict(phase="released", jawOpened=True, support="unknown")
         if not early:
             engine.return_observer()
     for name, P in trajectory[3:]:

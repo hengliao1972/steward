@@ -110,6 +110,8 @@ class Device:
     def send(self, targets, system=False):
         self.ready()
         if not system:
+            if hasattr(self, "check_stage"):
+                self.check_stage(targets)
             s = self.state()
             check(
                 not s["done"] and s["steps"] == self.step, "unexpected movement or terminal episode"

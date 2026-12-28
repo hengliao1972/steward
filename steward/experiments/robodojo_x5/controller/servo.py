@@ -89,7 +89,9 @@ def restage(b, a, k, env, z, measure, move, event):
     raise AttemptFailed("no verified staging path", "unseen")
 
 
-def approach(b, a, k, env, measure, move, verify, plan, event, entry=None, *, correct=None):
+def approach(
+    b, a, k, env, measure, move, verify, plan, event, entry=None, *, correct=None, standoff=29
+):
     """Read both handle edges after every correction and replan from that reading.
 
     Corrections can move sideways only in front of the hook. Inside the
@@ -112,12 +114,12 @@ def approach(b, a, k, env, measure, move, verify, plan, event, entry=None, *, co
                     guard(b, a, z)
                     if z.travel > -14:
                         raise AttemptFailed("lost standoff after rotation", "unseen")
-            # Keep the target 29 mm outside the rod until alignment settles.
+            # Keep the requested standoff outside the rod until alignment settles.
             # First observation of each attempt is always used for centering.
             if cycle and z.cross > 10 and (prior_cross is None or z.cross > prior_cross - 3):
                 fault = "drift"
                 break
-            if cycle and z.cross <= 4 and abs(z.travel + 29) < 5:
+            if cycle and z.cross <= 4 and abs(z.travel + standoff) < 5:
                 if correct and b.spatial.get("normalAgeSteps") is not None:
                     updated = correct(z)
                     if updated.step != z.step:
@@ -154,8 +156,15 @@ def approach(b, a, k, env, measure, move, verify, plan, event, entry=None, *, co
                 except RuntimeError as exc:
                     fault = str(exc)
                     break
-                move(phase, P)
+                partial = move(phase, P)
                 z = measure(phase)
+                if partial is not None:
+                    from .feedback import qualify
+
+                    event("tip-feedback", xr=partial, crossMM=z.cross, outsideMM=-z.travel)
+                    margin = qualify(b.spatial, b.step)
+                    b.tip_feedback = dict(partial, marginMM=margin, outsideMM=-z.travel)
+                    event("tip-replanned", marginMM=margin)
                 if z.cross > 6 or abs(z.travel + offset) > 8:
                     fault = "tip alignment uncertain"
                     break

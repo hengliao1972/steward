@@ -222,7 +222,7 @@ def place(b, a, m, grasp, hook, q=None, hooks=None, *, screen=None, preferred=No
 def action(b, a, name, P=None, grip=None):
     old = b.step
     is_thread = name == "thread" and P is not None and grip is None
-    if is_thread:
+    if is_thread or name == "guarded-tip":
         start, gap = b.tcp[a].copy(), b.gap[a]
     if P is not None:
         route(b, a, b.q[a], P)
@@ -253,6 +253,10 @@ def action(b, a, name, P=None, grip=None):
         raise AttemptFailed("rim contact lost or jaw obstructed during " + name, "contact-lost")
     if name == "align" and not r.get("ok"):
         raise carry.miss(b, a, r, old, P)
+    if name == "guarded-tip" and not r.get("ok"):
+        from .feedback import partial_tip
+
+        return partial_tip(b, a, r, old, start, gap, P)
     if is_thread and not r.get("ok"):
         from .insertion import completed_stroke
 

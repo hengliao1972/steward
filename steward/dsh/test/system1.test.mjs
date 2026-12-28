@@ -133,3 +133,32 @@ test('hang binds a held object to a specific hook and checks fresh suspension ev
   assert.equal(await check(), 'contradicted')
   await assert.rejects(run('s1_check', { target, on: hook, hook }))
 })
+
+test('X5 stages are body-specific and forward grasp-bound motion limits without executing', async () => {
+  const skills = ['pick', 'observe', 'align', 'move', 'release', 'retreat']
+  const other = await setup({ body: { skills } })
+  assert.deepEqual((await other.run('s1_catalog')).instructions.map(i => i.skill), ['pick'])
+  const { run, definitions, calls } = await setup({ body: { embodiment: 'RoboDojo-ARX-X5', arms: ['left', 'right'], skills } })
+  const catalog = await run('s1_catalog')
+  assert.deepEqual(catalog.instructions.map(i => i.skill), skills)
+  assert.ok(catalog.instructions.every(i => i.parameters.arm.required))
+  const sdk = renderToolsSdk(definitions.map(d => ({ ...d, output: d.output.schema })))
+  assert.match(sdk, /maxLateralErrorMM/)
+  assert.doesNotMatch(sdk, /s1_hang|s1_check/)
+  assert.equal(catalog.check, undefined)
+  const binding = { arm: 'left', target: 'mug-1', hook: 'hook-2', graspId: 'r1', epoch: 3 }
+  const move = { ...binding, direction: 'inward', depthMM: 23, preserveGrasp: true }
+  const constraints = { maintain: 'coaxial', maxLateralErrorMM: 3, allowBackoff: true, allowRotation: true, maxRetries: 2 }
+  await assert.rejects(run('s1_pick', { target: 'rim-1' }))
+  await assert.rejects(run('s1_move', { ...move, epoch: 3.5 }))
+  await assert.rejects(run('s1_move', { ...move, allowRelease: true }))
+  await assert.rejects(run('s1_move', { ...move, constraints: { ...constraints, unknown: true } }))
+  await assert.rejects(run('s1_move', { ...move, preserveGrasp: false }))
+  await assert.rejects(run('s1_release', { ...binding, allowRelease: false }))
+  assert.deepEqual(calls, [])
+  for (const params of [move, { ...move, constraints }]) {
+    assert.equal((await run('s1_move', params)).status, 'ready')
+    assert.deepEqual(calls.at(-1), { skill: 'move', params })
+  }
+  assert.equal((await run('s1_release', { ...binding, allowRelease: true })).status, 'ready')
+})

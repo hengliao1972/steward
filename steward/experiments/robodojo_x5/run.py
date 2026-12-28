@@ -16,7 +16,7 @@ def freeze(out, config):
     snapshot = out / "controller"
     snapshot.mkdir()
     manifest = {}
-    for path in [*sorted(source.glob("*.py")), source / "task.txt"]:
+    for path in [*sorted(source.glob("*.py")), *sorted(source.glob("*.txt"))]:
         dest = snapshot / path.name
         shutil.copyfile(path, dest)
         manifest[path.name] = hashlib.sha256(dest.read_bytes()).hexdigest()
@@ -36,6 +36,11 @@ def main():
     parser.add_argument("--group", required=True, type=int, help="Expected RoboDojo eval_seed")
     parser.add_argument("--seed", required=True, type=int, help="New layout seed")
     parser.add_argument("--output", required=True, type=Path, help="New output directory")
+    parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="Expose separate observe, align, move, release and retreat instructions after pick",
+    )
     args = parser.parse_args()
     if not 0 <= args.step <= 800 or min(args.group, args.seed) < 0:
         parser.error("Invalid step, group or seed")
@@ -52,7 +57,12 @@ def main():
             parser.error(f"Missing Steward dependency {p}")
     os.umask(0o077)
     out = args.output.resolve()
-    freeze(out, dict(seed=args.seed, step=args.step, prev=args.episode, group=args.group))
+    freeze(
+        out,
+        dict(
+            seed=args.seed, step=args.step, prev=args.episode, group=args.group, staged=args.staged
+        ),
+    )
     with (out / "batch.log").open("x") as log:
         subprocess.run(
             [sys.executable, "-u", "-m", "controller.batch"],

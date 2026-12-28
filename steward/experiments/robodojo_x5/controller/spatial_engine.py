@@ -8,7 +8,7 @@ from rap.adapters.robodojo import pyrua_planner as planner
 from scipy.spatial.transform import Rotation
 
 from . import witness
-from .device import dump, kin, world
+from .device import check, dump, kin, world
 from .features3d import (
     Sample,
     corroborate,
@@ -48,7 +48,8 @@ def grasp_cost(b, a, m, g):
 
 
 class Engine:
-    def __init__(self, b, a, m, k, prior, h, env, event):
+    def __init__(self, b, a, m, k, prior, h, env, event, *, confirm_plane=False):
+        self.confirm_plane = confirm_plane
         self.b, self.a, self.m, self.prior, self.h, self.env, self.log = (
             b,
             a,
@@ -130,7 +131,11 @@ class Engine:
                     b.tcp[self.a].copy(),
                     b.gap[self.a],
                 )
+        from .feedback import plane_evidence
+
+        planes = plane_evidence(self, phase) if self.confirm_plane else {}
         state = t.state(b)
+        state.update(planeEvidence=planes, shaftRadiusMM=float(t.hook["radius"]))
         state.update(
             phase=phase,
             captureNS=getattr(b, "capture", None),
@@ -223,13 +228,15 @@ class Engine:
             b.step, t.x[:3].copy(), -state["outside_mm"], state["lateral_mm"], b.gap[self.a]
         )
 
-    def pivot(self, ref, plan, verify, move):
+    def pivot(self, ref, plan, verify, move, limit_deg=8):
         """At the outer staging pose only. Rotate about the tracked feature."""
         b = self.b
         t = self.track
         z = b.spatial
         if (
-            b.step >= 660
+            not limit_deg
+            or (self.confirm_plane and not z["planeEvidence"].get("confirmed"))
+            or b.step >= 660
             or t.mode != "observed"
             or z["normalAgeSteps"] is None
             or z["normalAgeSteps"] > 12
@@ -252,7 +259,7 @@ class Engine:
         delta = Rotation.from_matrix(goal.R @ H.R.T).as_rotvec()
         d = np.linalg.norm(delta)
         candidates = []
-        for limit in [8, 5, 3]:
+        for limit in sorted({limit_deg, min(limit_deg, 5), min(limit_deg, 3)}, reverse=True):
             applied = min(d, np.deg2rad(limit))
             R = Rotation.from_rotvec(delta * (applied / d)).as_matrix() @ H.R
             P = b.tcp[self.a].copy()
@@ -271,6 +278,23 @@ class Engine:
         self.log(
             "pivot-plan", correctionDeg=float(np.degrees(applied)), predictedAngleDeg=angle_after
         )
+        before = t.x[:3].copy()
+        gap = b.gap[self.a]
         move("pivot", P)
-        self.read("centered")
+        q = self.read("centered")
+        self.log(
+            "pivot-result",
+            beforeDeg=z["axisAngleDeg"],
+            estimateDeg=b.spatial["axisAngleDeg"],
+            centerShiftMM=float(np.linalg.norm(q.eye - before)),
+            normalAge=b.spatial["normalAgeSteps"],
+        )
+        if self.confirm_plane:
+            check(
+                self.track.mode == "observed"
+                and abs(gap - q.gap) < 1.5
+                and np.linalg.norm(q.eye - before) < 7
+                and q.travel < -14,
+                "grip or center uncertain after pivot",
+            )
         return b.tcp[self.a].copy()

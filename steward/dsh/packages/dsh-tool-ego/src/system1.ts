@@ -44,6 +44,42 @@ const instructions: Instruction[] = [
     parameters: { x: { type: 'number', required: true }, y: { type: 'number', required: true }, yaw: { type: 'number' } } },
 ]
 
+// X5 keeps the same grasp across separate observations, motion and release receipts.
+const binding = {
+  target, hook,
+  graspId: { type: 'string', required: true, description: 'Current graspId from ego_state.stageArgs.' },
+  epoch: { type: 'integer', required: true, description: 'Copy the latest stageArgs epoch even if the step did not change.' },
+} as const
+const x5Stages: Instruction[] = [
+  { skill: 'observe', purpose: 'Measure the held aperture and selected shaft without moving.', parameters: binding },
+  { skill: 'align', purpose: 'Align the held aperture and approach the tip without opening the gripper.',
+    parameters: {
+      ...binding,
+      relation: { type: 'string', required: true, enum: ['coaxial', 'center_on_axis'] },
+      standoffMM: { type: 'number', required: true, description: 'Outer alignment distance in mm, 25 to 35.' },
+      maxTurnDeg: { type: 'number', required: true, description: 'Wrist turn limit, 0 to 8 degrees. Use 0 for center_on_axis.' },
+    } },
+  { skill: 'move', purpose: 'Move along the selected axis while retaining the grasp. Recovery requires explicit permission.',
+    parameters: {
+      ...binding,
+      direction: { type: 'string', required: true, enum: ['inward', 'outward'] },
+      depthMM: { type: 'number', required: true, description: 'Depth inside the tip, 18 to 25 mm, or outward travel, 12 to 24 mm.' },
+      preserveGrasp: { type: 'boolean', required: true, const: true },
+      constraints: { type: 'object', additionalProperties: false,
+        description: 'Inward only. Omitting this disables retries and rotation during recovery.',
+        properties: {
+          maintain: { type: 'string', enum: ['coaxial'] },
+          maxLateralErrorMM: { type: 'number', description: '0.5 to 5 mm at stroke boundaries. Default 3.' },
+          allowRotation: { type: 'boolean' },
+          allowBackoff: { type: 'boolean' },
+          maxRetries: { type: 'integer', enum: [0, 1, 2], description: 'Positive counts require allowBackoff.' },
+        } },
+    } },
+  { skill: 'release', purpose: 'Authorize opening only after through and releasePermitted. This does not assess support.',
+    parameters: { ...binding, allowRelease: { type: 'boolean', required: true, const: true } } },
+  { skill: 'retreat', purpose: 'Withdraw and return home after release.', parameters: binding },
+]
+
 function checkIds(args: JsonObject, fields: ParameterSchemaSpec): void {
   for (const key of Object.keys(args)) {
     if (!Object.hasOwn(fields, key)) throw new EgoError('Unexpected instruction argument: ' + key)
@@ -101,28 +137,37 @@ export async function system1Tools(ego: EgoService, view: (r: PredictionReceipt)
   if (!Array.isArray(skills) || !skills.every(id) || !Array.isArray(arms) || !arms.every(id)) {
     throw new EgoError('Missing Ego skill or arm list')
   }
-  const verbs = instructions.filter(i => body.prediction === true && skills.includes(i.skill)
+  const staged = body.embodiment === 'RoboDojo-ARX-X5' && skills.includes('move')
+  const catalog = staged ? [...instructions.filter(i => i.skill === 'pick'), ...x5Stages] : instructions
+  const verbs = catalog.filter(i => body.prediction === true && skills.includes(i.skill)
     && !(body.fixedBase && i.skill === 'navigate'))
   const available = verbs.map(({ skill, purpose, parameters }) => {
     const fields: ParameterSchemaSpec = skill === 'navigate' || !arms.length ? parameters
-      : { ...parameters, arm: { type: 'string', enum: arms, description: 'Optional working arm.' } }
+      : { ...parameters, arm: staged
+        ? { type: 'string', enum: arms, required: true, description: 'Copy the arm from pickOptions or stageArgs.' }
+        : { type: 'string', enum: arms, description: 'Optional working arm.' } }
     return { name: 's1_' + skill, skill, purpose, parameters: fields }
   })
-  return [
+  const tools: ToolDefinition[] = [
     defineTool({
       name: 's1_catalog',
       description: 'Read the System 1 instructions and parameters supported by this robot. Use ego_state for object IDs.',
       parameters: {}, output,
       async execute() {
         return json({ version: 1, robot: body.robotId, embodiment: body.embodiment, instance: body.instance,
-          instructions: available, execute: 'skill_run', status: 'skill_status', stop: 'body_stop', check: 's1_check' })
+          instructions: available, execute: 'skill_run', status: 'skill_status', stop: 'body_stop', ...(staged ? {} : { check: 's1_check' }) })
       },
     }),
     ...available.map(({ name, skill, purpose, parameters }) => defineTool({
       name, parameters, output,
-      description: purpose + ' Predict only. Inspect the receipt, then call skill_run once if allowed. Verify with ego_state or s1_check.',
+      description: purpose + ' Predict only. Inspect the receipt, then call skill_run once if allowed.'
+        + (staged ? ' Refresh ego_state for the next stage.' : ' Verify with ego_state or s1_check.'),
       async execute(args, exec) {
         checkIds(args, parameters)
+        if (staged && (!id(args.arm) || !arms.includes(args.arm)
+          || (skill !== 'pick' && (!id(args.graspId) || !Number.isInteger(args.epoch))))) {
+          throw new EgoError('Use the bound arm and current stageArgs from ego_state')
+        }
         if (skill === 'hang' && (!id(args.hook) || !id(args.target) || args.target === args.hook)) {
           throw new EgoError('Hang requires a held target and a distinct hook')
         }
@@ -143,6 +188,10 @@ export async function system1Tools(ego: EgoService, view: (r: PredictionReceipt)
           requested: args, next: ready ? 'skill_run' : 'ego_state' })
       },
     })),
+  ]
+  if (staged) return tools
+  return [
+    ...tools,
     defineTool({
       name: 's1_check',
       description: skills.includes('hang')

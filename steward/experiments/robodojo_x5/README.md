@@ -34,3 +34,21 @@ Use the current episode ID, step and evaluation group. The seed selects the new 
 The launcher enables `STEWARD_SYSTEM1_TOOLS=1` for the child process. Select an `ego_state.pickOptions` entry, use its `pickTarget` and `arm` with `s1_pick`, and execute a ready receipt once with `skill_run`. Read the new state. For `s1_hang`, use `selected.mug`, `selected.arm` and `selected.hook`. The controller rechecks the entry against the measured joints and updates the approach using fresh depth. A release records a gripper action. The simulator determines whether the cup stays suspended.
 
 The search has time and candidate limits. Predicted camera coverage can disagree with the views accepted by the tracker. A small lateral error gives no guarantee of angular alignment. The collision checks use sampled geometry and are suitable only for simulation.
+
+## Separate motion instructions
+
+Add `--staged` to the run command to use six X5 instructions. Rebuild Steward DSH after changing the instruction catalog. The default command keeps the combined `s1_hang` workflow. Both modes use the same camera data, XR motion dispatcher and RoboDojo terminal score.
+
+Select a published `s1_pick` option. For each subsequent instruction, refresh `ego_state`, copy `stageArgs` for `nextOp`, predict and execute one ready receipt. The arguments bind the target, arm, hook, grasp and stage epoch. Even a stationary observation invalidates earlier receipts. Stop when `nextOp` is null.
+
+| Instruction | Effect |
+| --- | --- |
+| `s1_observe` | Measure the held aperture without moving. |
+| `s1_align` | Approach the shaft tip. Use `coaxial` with a wrist turn limit of 0–8° or `center_on_axis` with zero turn. The outer standoff is 25–35 mm. |
+| `s1_move` | Keep `preserveGrasp=true`. Move inward to a depth of 18–25 mm or move outward by 12–24 mm once and repeat alignment. |
+| `s1_release` | Add `allowRelease=true` only for phase `through` with `releasePermitted=true`. |
+| `s1_retreat` | Withdraw the open hand and return home. |
+
+An inward move normally sends one continuous insertion target. Its optional `constraints` accept `maintain="coaxial"`, `maxLateralErrorMM` (0.5–5, default 3), `allowBackoff`, `allowRotation` and `maxRetries` (0–2). The controller checks lateral offset at the stroke boundaries using the tracked center and measured tool pose. It does not measure offset continuously. A confirmed shortfall can trigger reobservation, axial withdrawal and replanning only with explicit backoff permission, remaining retries, a shallow position, fresh tracking, stable grip, clearance and sufficient steps. A recovery turn also requires rotation permission, a nonzero alignment limit and confirmed plane evidence. Omission disables both recovery motions. Omit constraints for outward moves. A completed stroke records motion only. Release requires a separate receipt.
+
+With `X5_ARCHIVES` set, the staged replay tests use `isa-02-fix/layout-05`, `isa-02/layout-21` and `isa-02-repeat/layout-09` when present. They fix recorded grasp choices, compare each command before using its saved feedback and preserve failed action receipts independently of the final score.

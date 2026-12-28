@@ -1,6 +1,6 @@
 """Narrow recovery of a fully dispatched X5 insertion in RoboDojo only.
 
-No repeat push or hanging verdict. The caller must still preview the entire
+Only a fully measured shortfall can enter staged recovery. Preview the entire
 exit trajectory from measured joints before it is allowed to open the hand.
 """
 
@@ -70,6 +70,14 @@ def checked_feedback(b, arm, reply, old_step):
     return f
 
 
+class StrokeBlocked(RuntimeError):
+    """A dispatched stroke fell short with valid XR feedback and a stable grip."""
+
+    def __init__(self, report):
+        super().__init__("insertion outside recovery limits")
+        self.report = report
+
+
 def completed_stroke(b, arm, reply, old_step, start, gap, goal):
     f = checked_feedback(b, arm, reply, old_step)
     actual = b.tcp[arm]
@@ -83,17 +91,14 @@ def completed_stroke(b, arm, reply, old_step, start, gap, goal):
     angle = float(kin.rotation_error(goal[:3, :3], actual[:3, :3]))
     # Simulation guardrails for a compliant terminal stroke, not for free-space moves.
     check(
-        2 * length / 3 <= progress <= length + 1
-        and lateral <= length / 3
-        and error <= 12
-        and angle < 3
+        angle < 3
         and abs(error - 1000 * f["position_error_m"]) < 0.1
         and abs(angle - np.degrees(f["orientation_error_rad"])) < 0.1
         and 1.5 < b.gap[arm] < 32
         and abs(b.gap[arm] - gap) < 3,
         "insertion outside recovery limits",
     )
-    return dict(
+    report = dict(
         request=reply["request_id"],
         plannedMM=length,
         advanceMM=progress,
@@ -103,3 +108,10 @@ def completed_stroke(b, arm, reply, old_step, start, gap, goal):
         gapMM=b.gap[arm],
         xrTargetReached=False,
     )
+    if progress < 2 * length / 3:
+        raise StrokeBlocked(report)
+    check(
+        progress <= length + 1 and lateral <= length / 3 and error <= 12,
+        "insertion outside recovery limits",
+    )
+    return report

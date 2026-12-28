@@ -7,7 +7,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import ego, horizon
+from . import ego, horizon, stages
 from .device import check, dump
 from .launch import archive, decision, runner
 from .sense import X5
@@ -117,11 +117,12 @@ def status(out, phase, **details):
         print(json.dumps(record), file=f)
 
 
-def trial(seed, prev, step, group):
+def trial(seed, prev, step, group, *, staged=False):
     integrity()
     out = base / ("layout-%02d" % seed)
     out.mkdir()
-    shutil.copyfile(here / "task.txt", out / "task.txt")
+    task = "staged.txt" if staged else "task.txt"
+    shutil.copyfile(here / task, out / "task.txt")
     status(out, "reset", layout=seed)
     b = Evaluation(out)
     b.group = group
@@ -138,7 +139,7 @@ def trial(seed, prev, step, group):
             if init["official_layout_unstable"]:
                 status(out, "unstable")
             else:
-                runtime = ego.Runtime(b)
+                runtime = stages.Runtime(b) if staged else ego.Runtime(b)
                 phase = "setup"
                 server = ego.start(runtime)
                 home, env = runner(out, "http://127.0.0.1:" + str(server.server_port))
