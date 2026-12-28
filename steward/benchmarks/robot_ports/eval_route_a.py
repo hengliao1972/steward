@@ -829,7 +829,12 @@ def run_one_episode(
                     ]
                     if filtered:
                         obs_prompts = filtered
-            obs = rt.observe(obs_prompts)
+            need_recenter = bool(
+                rt.held_id is None
+                and rt.embodiment.orientation_controllable
+                and skill in ("pick", "place", "pour", "push_to")
+            )
+            obs = rt.observe(obs_prompts, active_recenter=need_recenter)
             if obs.get("som_rgb") is not None:
                 Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
             for ecam, esom in (obs.get("extra_som_rgbs") or getattr(rt, "last_extra_som_rgbs", {}) or {}).items():

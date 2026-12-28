@@ -400,6 +400,17 @@ class LiberoPort:
         jnt_low = np.array([m.jnt_range[j, 0] for j in arm_jids], dtype=np.float64)
         jnt_high = np.array([m.jnt_range[j, 1] for j in arm_jids], dtype=np.float64)
         jnt_span = np.maximum(jnt_high - jnt_low, 1e-6)
+        q_mid = 0.5 * (jnt_low + jnt_high)
+        home_q_raw = getattr(self, "_arm_home_qpos", None)
+        init_q_arm = (
+            np.asarray(home_q_raw, dtype=np.float64).copy()
+            if home_q_raw is not None
+            else None
+        )
+        q_cur_arm = np.asarray(self.d.qpos[qpos_adrs], dtype=np.float64).copy()
+        q_pref = (0.75 * init_q_arm + 0.25 * q_mid) if init_q_arm is not None else q_mid
+        q_ref_posture = init_q_arm if init_q_arm is not None else q_mid
+        n_arm_dof = len(dof_adrs)
 
         p0, R0 = self._root()
         scratch = mujoco.MjData(m)
@@ -409,7 +420,8 @@ class LiberoPort:
         def _solve_one(p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> dict:
             pos_err = float("inf")
             rot_err_deg = float("inf")
-            J_arm = np.zeros((6, len(dof_adrs)), dtype=np.float64)
+            J_arm = np.zeros((6, n_arm_dof), dtype=np.float64)
+            eye_arm = np.eye(n_arm_dof, dtype=np.float64)
             for _ in range(max_iters):
                 mujoco.mj_kinematics(m, scratch)
                 mujoco.mj_comPos(m, scratch)
@@ -426,7 +438,16 @@ class LiberoPort:
                 J_arm[3:, :] = jacr[:, dof_adrs]
                 err = np.concatenate([e_pos, e_rot])
                 A = J_arm @ J_arm.T + (damping * damping) * np.eye(6, dtype=np.float64)
-                dq = J_arm.T @ np.linalg.solve(A, err)
+                dq_task = J_arm.T @ np.linalg.solve(A, err)
+                if n_arm_dof > 6:
+                    J_pinv_J = J_arm.T @ np.linalg.solve(A, J_arm)
+                    dq_null = 0.15 * ((eye_arm - J_pinv_J) @ (q_pref - scratch.qpos[qpos_adrs]))
+                    null_norm = float(np.linalg.norm(dq_null))
+                    if null_norm > 0.10:
+                        dq_null *= 0.10 / null_norm
+                    dq = dq_task + dq_null
+                else:
+                    dq = dq_task
                 step_norm = float(np.linalg.norm(dq))
                 if step_norm > max_dq:
                     dq *= max_dq / step_norm
@@ -444,12 +465,16 @@ class LiberoPort:
             manip = math.sqrt(max(0.0, float(np.linalg.det(J_arm @ J_arm.T))))
             q_sol = scratch.qpos[qpos_adrs]
             joint_margin = float(np.min(np.minimum((q_sol - jnt_low) / jnt_span, (jnt_high - q_sol) / jnt_span)))
+            posture_cost = float(np.sqrt(np.mean(((q_sol - q_ref_posture) / jnt_span) ** 2)))
+            joint_jump = float(np.sqrt(np.mean((q_sol - q_cur_arm) ** 2)))
             return {
                 "reachable": bool(pos_err <= pos_tol and rot_err_deg <= rot_tol_deg),
                 "pos_err_m": pos_err,
                 "rot_err_deg": rot_err_deg,
                 "manipulability": manip,
                 "joint_margin": max(0.0, min(0.5, joint_margin)),
+                "posture_cost": round(posture_cost, 4),
+                "joint_jump": round(joint_jump, 4),
             }
 
         def _eval_chain(chain_in, seed_qpos_arm) -> list:
@@ -469,11 +494,24 @@ class LiberoPort:
             pose_res = _eval_chain(chain, None)
             used_home_seed = False
             n_ok = sum(1 for r in pose_res if r["reachable"])
-            if n_ok < len(pose_res) and getattr(self, "_arm_home_qpos", None) is not None:
-                home_res = _eval_chain(chain, self._arm_home_qpos)
-                if sum(1 for r in home_res if r["reachable"]) > n_ok:
+            all_ok = n_ok == len(pose_res) and len(pose_res) > 0
+            poor_posture = all_ok and any(
+                r["joint_margin"] < 0.06 or r["posture_cost"] > 0.26 for r in pose_res
+            )
+            if (n_ok < len(pose_res) or poor_posture) and init_q_arm is not None:
+                home_res = _eval_chain(chain, init_q_arm)
+                n_home_ok = sum(1 for r in home_res if r["reachable"])
+                if n_home_ok > n_ok:
                     pose_res = home_res
                     used_home_seed = True
+                elif all_ok and n_home_ok == len(pose_res):
+                    pc_cur = max(r["posture_cost"] for r in pose_res)
+                    pc_home = max(r["posture_cost"] for r in home_res)
+                    jm_cur = min(r["joint_margin"] for r in pose_res)
+                    jm_home = min(r["joint_margin"] for r in home_res)
+                    if pc_home + 0.04 < pc_cur and jm_home >= jm_cur - 0.01:
+                        pose_res = home_res
+                        used_home_seed = True
             for r in pose_res:
                 r["needs_unwind"] = used_home_seed
             results.append(pose_res)

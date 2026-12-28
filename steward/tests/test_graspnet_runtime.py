@@ -4831,3 +4831,93 @@ def test_move_path_6dof_respects_small_step_m_for_gentle_holding_transit():
     pts = [T0[:3, 3], *cmds]
     max_jump = max(float(np.linalg.norm(pts[i + 1] - pts[i])) for i in range(len(pts) - 1))
     assert max_jump <= 0.055, max_jump
+
+
+def test_filter_robot_body_for_object_strips_wrist_and_forearm_but_keeps_fingertip_target():
+    from steward.ego.graspnet_planner import DEFAULT_EMBODIMENT
+    from steward.ego.graspnet_runtime import _filter_robot_body_for_object
+
+    T_tcp = np.eye(4, dtype=np.float64)
+    T_tcp[:3, :3] = _tool_down()
+    T_tcp[:3, 3] = [0.45, 0.0, 0.30]
+    pts = np.array([
+        [0.45, 0.0, 0.38],   # wrist cylinder behind palm -> drop
+        [0.45, 0.0, 0.50],   # upper wrist/Link6 -> drop
+        [0.20, 0.0, 0.45],   # forearm capsule -> drop
+        [0.02, 0.01, 0.25],  # pedestal -> drop
+        [0.45, 0.0, 0.18],   # tabletop target 12cm below open fingertips -> keep
+        [0.48, 0.04, 0.14],  # nearby target point -> keep
+    ], dtype=np.float64)
+    kept = _filter_robot_body_for_object(pts, T_tcp, DEFAULT_EMBODIMENT, holding=False)
+    assert kept.shape[0] == 2
+    assert np.allclose(kept[:, 2], [0.18, 0.14])
+
+
+def test_is_in_container_cavity_detects_bowl_not_flat_table_or_back_wall():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    cube = TrackedObj(
+        id=1,
+        label="ice cube",
+        score=0.9,
+        center=np.array([0.50, 0.0, 0.90]),
+        size=np.array([0.03, 0.03, 0.03]),
+        top_z=0.915,
+        bottom_z=0.885,
+        pts_base=np.zeros((12, 3)),
+        mask=np.zeros((4, 4), dtype=bool),
+        box_xyxy=(0, 0, 2, 2),
+    )
+    # Full circular bowl wall around the cube
+    thetas = np.linspace(-math.pi, math.pi, 64, endpoint=False)
+    bowl_wall = np.column_stack([
+        0.50 + 0.08 * np.cos(thetas),
+        0.0 + 0.08 * np.sin(thetas),
+        np.full(thetas.size, 0.96),
+    ])
+    assert GraspNetRuntime._is_in_container_cavity(cube, bowl_wall) is True
+    # Flat tabletop below cube
+    table_pts = np.column_stack([
+        0.50 + 0.10 * np.cos(thetas),
+        0.0 + 0.10 * np.sin(thetas),
+        np.full(thetas.size, 0.88),
+    ])
+    assert GraspNetRuntime._is_in_container_cavity(cube, table_pts) is False
+    # Single flat back wall (< 180 deg)
+    ys = np.linspace(-0.12, 0.12, 30)
+    back_wall = np.column_stack([np.full(ys.size, 0.62), ys, np.full(ys.size, 1.00)])
+    assert GraspNetRuntime._is_in_container_cavity(cube, back_wall) is False
+
+
+def test_solve_base_shifted_ik_picks_best_posture_and_respects_improvement_threshold():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.35, 0.0, 1.00]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08}
+    port = _make_simple_port(st)
+
+    def _ik_posture(chains, **kw):
+        res = []
+        for ch in chains:
+            # Target x after base shift = 0.50 - dx; dx=-0.26 -> x_shifted=0.76 (cleanest posture).
+            tx = ch[0][0][3]
+            if tx > 0.72:
+                pc, jm = 0.10, 0.22
+            elif tx > 0.65:
+                pc, jm = 0.18, 0.15
+            else:
+                pc, jm = 0.29, 0.05
+            res.append([{"reachable": True, "manipulability": 0.06, "joint_margin": jm, "posture_cost": pc} for _ in ch])
+        return {"results": res}
+
+    port.ik_check = _ik_posture
+    rt = GraspNetRuntime(port, None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt.scene_pts_base = np.zeros((0, 3))
+    Tg = T0.copy()
+    Tg[:3, 3] = [0.50, 0.0, 0.80]
+    # Current posture is already 0.12 -> no shift beats it by >= 0.05 -> returns None.
+    assert rt._solve_base_shifted_ik([[Tg]], current_best_posture=0.12) is None
+    # Current posture is ugly (0.30) -> picks (-0.26, 0.0) cleanly.
+    res = rt._solve_base_shifted_ik([[Tg]], current_best_posture=0.30)
+    assert res is not None
+    assert abs(res[1][0] - (-0.26)) < 1e-3

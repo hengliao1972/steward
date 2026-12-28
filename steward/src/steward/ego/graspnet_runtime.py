@@ -252,6 +252,52 @@ def _filter_robot_arm_points(
     return pts[not_base & not_tcp]
 
 
+def _filter_robot_body_for_object(
+    pts_base: np.ndarray,
+    T_tcp: np.ndarray,
+    embodiment: EmbodimentSpec = DEFAULT_EMBODIMENT,
+    *,
+    holding: bool = False,
+) -> np.ndarray:
+    """Strip gripper, wrist/Link6-7 cylinder, pedestal, and forearm capsule without erasing fingertip targets."""
+    pts = _filter_gripper_points(
+        pts_base,
+        T_tcp,
+        holding=holding,
+        R_hand_to_tool=embodiment.R_hand_to_tool,
+        embodiment=embodiment,
+    )
+    if pts.shape[0] == 0:
+        return pts
+    T = np.asarray(T_tcp, dtype=np.float64).reshape(4, 4)
+    tcp_pos = T[:3, 3]
+    R_tool = _tool_rotation_from_tcp(T[:3, :3], embodiment.R_hand_to_tool)
+    p_loc = (pts - tcp_pos) @ R_tool
+
+    r_base = np.linalg.norm(pts[:, :2], axis=1)
+    not_base = ~(
+        (r_base < float(embodiment.base_exclusion_radius_m))
+        & (pts[:, 2] > float(embodiment.base_exclusion_z_min_m))
+    )
+    not_wrist_cyl = ~(
+        (p_loc[:, 2] <= -0.02)
+        & (p_loc[:, 2] >= -0.35)
+        & (np.hypot(p_loc[:, 0], p_loc[:, 1]) < 0.11)
+    )
+    p0 = np.array([0.0, 0.0, float(embodiment.shoulder_z_m)], dtype=np.float64)
+    p1 = tcp_pos - 0.10 * R_tool[:, 2]
+    seg = p1 - p0
+    seg_len2 = float(np.dot(seg, seg))
+    if seg_len2 > 1e-6:
+        t = np.clip(((pts - p0) @ seg) / seg_len2, 0.0, 1.0)
+        closest = p0 + t[:, None] * seg[None, :]
+        dist_cap = np.linalg.norm(pts - closest, axis=1)
+        cap_r = max(0.11, float(embodiment.forearm_capsule_radius_m))
+        not_forearm = dist_cap >= cap_r
+        return pts[not_base & not_wrist_cyl & not_forearm]
+    return pts[not_base & not_wrist_cyl]
+
+
 def _aabb_iou_3d(
     bmin1: np.ndarray,
     bmax1: np.ndarray,
@@ -1613,9 +1659,30 @@ class GraspNetRuntime:
         if active_recenter and self.held_id is None and self._home_tcp is not None:
             try:
                 T_now = self.port.tcp_pose()
-                if float(np.linalg.norm(T_now[:3, 3] - self._home_tcp[:3, 3])) > 0.08:
+                if float(np.linalg.norm(T_now[:3, 3] - self._home_tcp[:3, 3])) > 0.10:
+                    home_z = float(self._home_tcp[2, 3])
+                    if float(T_now[2, 3]) < home_z - 0.08:
+                        has_roof = False
+                        if self.scene_pts_base is not None and self.scene_pts_base.shape[0] > 0:
+                            bg_rc = _filter_robot_arm_points(
+                                self.scene_pts_base, T_now, self.embodiment, holding=False
+                            )
+                            if bg_rc.shape[0] > 0:
+                                d_xy_rc = np.linalg.norm(bg_rc[:, :2] - T_now[:2, 3], axis=1)
+                                in_z_rc = (
+                                    (bg_rc[:, 2] >= float(T_now[2, 3]) + 0.05)
+                                    & (bg_rc[:, 2] <= float(T_now[2, 3]) + 0.30)
+                                )
+                                has_roof = int(np.count_nonzero((d_xy_rc <= 0.14) & in_z_rc)) >= 15
+                        if not has_roof:
+                            T_lift_rc = T_now.copy()
+                            T_lift_rc[2, 3] = min(float(self.embodiment.z_ceiling_m) - 0.03, home_z)
+                            if float(T_lift_rc[2, 3]) > float(T_now[2, 3]) + 0.02:
+                                self.port.move_tcp_6dof(
+                                    T_lift_rc, tol_pos=0.030, tol_rot_rad=0.25, step_m=0.10, max_steps_per_wp=12
+                                )
                     self.port.move_tcp_6dof(
-                        self._home_tcp, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.10, max_steps_per_wp=14
+                        self._home_tcp, tol_pos=0.030, tol_rot_rad=0.25, step_m=0.10, max_steps_per_wp=14
                     )
             except Exception:
                 pass
@@ -1861,12 +1928,11 @@ class GraspNetRuntime:
                 if o_pts.shape[0] < 12:
                     continue
                 n_raw_pts = o_pts.shape[0]
-                o_pts = _filter_gripper_points(
+                o_pts = _filter_robot_body_for_object(
                     o_pts,
                     tcp_T,
+                    self.embodiment,
                     holding=currently_holding,
-                    R_hand_to_tool=self.embodiment.R_hand_to_tool,
-                    embodiment=self.embodiment,
                 )
                 if o_pts.shape[0] < 12 or o_pts.shape[0] < int(math.ceil(0.35 * n_raw_pts)):
                     continue
@@ -2626,12 +2692,11 @@ class GraspNetRuntime:
             if o_pts.shape[0] < 12:
                 continue
             n_raw_pts = o_pts.shape[0]
-            o_pts = _filter_gripper_points(
+            o_pts = _filter_robot_body_for_object(
                 o_pts,
                 tcp_T,
+                self.embodiment,
                 holding=currently_holding,
-                R_hand_to_tool=self.embodiment.R_hand_to_tool,
-                embodiment=self.embodiment,
             )
             if o_pts.shape[0] < 12 or o_pts.shape[0] < int(math.ceil(0.35 * n_raw_pts)):
                 continue
@@ -3215,7 +3280,7 @@ class GraspNetRuntime:
     ) -> Tuple[np.ndarray, Optional[np.ndarray], float]:
         """Fast depth-only pre-grasp wrist refinement (no SAM3 call)."""
         T_c = np.asarray(T_grasp, dtype=np.float64).reshape(4, 4)
-        if (not self.enable_dual_view) or (not self.wrist_camera) or float(T_c[2, 2]) >= -0.75:
+        if (not self.enable_dual_view) or (not self.wrist_camera) or float(T_c[2, 2]) >= -0.60:
             return T_c.copy(), None, 0.0
         try:
             cap_w = self.capture_raw(self.wrist_camera)
@@ -3505,20 +3570,22 @@ class GraspNetRuntime:
         self,
         chains_4x4: Sequence[Sequence[np.ndarray]],
         max_attempts: int = 3,
+        current_best_posture: Optional[float] = None,
     ) -> Optional[Tuple[int, Tuple[float, float]]]:
-        """Whole-body SE(2) base + arm co-IK: search small local base shifts when arm-only IK fails."""
+        """Whole-body SE(2) base + arm co-IK: rank feasible local base shifts by posture quality."""
         if (not self.embodiment.mobile_base) or (not chains_4x4):
             return None
         shifts: Tuple[Tuple[float, float], ...] = (
+            (-0.18, 0.0),
+            (-0.26, 0.0),
             (0.16, 0.0),
             (0.0, 0.18),
             (0.0, -0.18),
-            (-0.16, 0.0),
+            (-0.16, 0.20),
+            (-0.16, -0.20),
             (0.26, 0.0),
             (0.16, 0.20),
             (0.16, -0.20),
-            (-0.16, 0.20),
-            (-0.16, -0.20),
             (0.0, 0.32),
             (0.0, -0.32),
         )
@@ -3528,29 +3595,47 @@ class GraspNetRuntime:
         ]
         batch_chains: List[list] = []
         meta: List[Tuple[float, float, int]] = []
+        front_x = self._front_obstacle_x()
+        min_standoff = float(self.embodiment.base_exclusion_radius_m) + 0.18
         for dx, dy in shifts:
+            dx_eff = float(dx)
+            if dx_eff > 0.03 and front_x is not None:
+                dx_eff = min(dx_eff, max(0.0, float(front_x) - min_standoff))
+                if dx_eff < 0.03:
+                    continue
             for c_idx, ch in enumerate(base_chains):
                 shifted_ch = []
                 for T_src in ch:
                     T_s = T_src.copy()
-                    T_s[0, 3] -= float(dx)
+                    T_s[0, 3] -= dx_eff
                     T_s[1, 3] -= float(dy)
                     shifted_ch.append(T_s.tolist())
                 batch_chains.append(shifted_ch)
-                meta.append((dx, dy, c_idx))
+                meta.append((dx_eff, float(dy), c_idx))
+        if not batch_chains:
+            return None
         ik_resp = self.port.ik_check(batch_chains)
         res_list = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
         if not isinstance(res_list, list) or len(res_list) != len(meta):
             return None
-        feasible: List[Tuple[float, float, int]] = []
-        seen_shifts = set()
+        best_by_shift: Dict[Tuple[float, float], Tuple[float, float, int]] = {}
         for (dx, dy, c_idx), ch_res in zip(meta, res_list):
-            if (dx, dy) in seen_shifts:
+            if not (ch_res and all(bool(p.get("reachable")) for p in ch_res)):
                 continue
-            if ch_res and all(bool(p.get("reachable")) for p in ch_res):
-                seen_shifts.add((dx, dy))
-                feasible.append((dx, dy, c_idx))
-        for dx, dy, c_idx in feasible[:max_attempts]:
+            has_p = any("posture_cost" in p for p in ch_res)
+            max_pc = max(float(p.get("posture_cost", 0.0)) for p in ch_res) if has_p else 0.0
+            min_jm = min(float(p.get("joint_margin", 0.0)) for p in ch_res)
+            if current_best_posture is not None and has_p and max_pc > float(current_best_posture) - 0.05:
+                continue
+            rank_score = max_pc - 0.40 * min_jm + 0.15 * math.hypot(dx, dy)
+            key = (round(dx, 3), round(dy, 3))
+            if key not in best_by_shift or rank_score < best_by_shift[key][0]:
+                best_by_shift[key] = (rank_score, max_pc, c_idx)
+        feasible = sorted(
+            ((score, key[0], key[1], c_idx) for key, (score, _pc, c_idx) in best_by_shift.items()),
+            key=lambda item: item[0],
+        )
+        for _score, dx, dy, c_idx in feasible[:max_attempts]:
             mv = self.move_base_local(dx, dy, 0.0)
             if float(mv.get("moved_m", 0.0)) >= 0.03:
                 return c_idx, (dx, dy)
@@ -3648,6 +3733,33 @@ class GraspNetRuntime:
             return None
         return float(np.percentile(ring_pts[:, 2], 92))
 
+    @staticmethod
+    def _is_in_container_cavity(obj: TrackedObj, bg_pts: Optional[np.ndarray]) -> bool:
+        """Return True when ``obj`` is surrounded >=180deg by higher container walls in ``bg_pts``."""
+        if bg_pts is None or bg_pts.shape[0] < 16:
+            return False
+        pts = np.asarray(bg_pts, dtype=np.float64).reshape(-1, 3)
+        c_xy = np.asarray(obj.center[:2], dtype=np.float64)
+        r_lo = max(0.025, 0.5 * float(max(obj.size[0], obj.size[1])) + 0.005)
+        rel_xy = pts[:, :2] - c_xy
+        d_xy = np.linalg.norm(rel_xy, axis=1)
+        wall = pts[
+            (d_xy >= r_lo)
+            & (d_xy <= 0.18)
+            & (pts[:, 2] >= float(obj.top_z) + 0.020)
+            & (pts[:, 2] <= float(obj.top_z) + 0.25)
+        ]
+        if wall.shape[0] < 12:
+            return False
+        angles = np.arctan2(wall[:, 1] - c_xy[1], wall[:, 0] - c_xy[0])
+        edges = np.linspace(-math.pi, math.pi, 9)
+        occupied_sectors = 0
+        for s_idx in range(8):
+            cnt = int(np.count_nonzero((angles >= edges[s_idx]) & (angles < edges[s_idx + 1])))
+            if cnt >= 3:
+                occupied_sectors += 1
+        return occupied_sectors >= 4
+
     # ------------------------------------------------------------------ 6-DoF skills
     def pick(self, target_id: int, _allow_base_ik: bool = True) -> dict:
         if target_id not in self.objects:
@@ -3690,7 +3802,9 @@ class GraspNetRuntime:
         side_cands: List[GraspCandidate] = []
 
         low_res = bool(self.last_rgb is not None and max(self.last_rgb.shape[:2]) <= 256)
-        prefer_geo = bool(obj.is_hollow or (low_res and len(geo_cands) > 0))
+        in_cavity = self._is_in_container_cavity(obj, bg_pts)
+        prefer_geo = bool(obj.is_hollow or ((low_res or in_cavity) and len(geo_cands) > 0))
+        cgn_tilt_cap = 26.0 if (in_cavity and len(geo_cands) > 0) else 48.0
         floor_clamp = ref_floor + 0.004
         plans, stats = plan_6dof_grasps(
             raw_cands,
@@ -3703,10 +3817,12 @@ class GraspNetRuntime:
             embodiment=self.embodiment,
             diverse_top_k=True,
             prefer_geometric=prefer_geo,
-            max_cgn_tilt_deg=48.0,
+            max_cgn_tilt_deg=cgn_tilt_cap,
+            eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
         )
         stats["cgn_raw"] = len(cgn_cands)
         stats["geo_raw"] = len(geo_cands)
+        stats["in_cavity"] = bool(in_cavity)
         # Relaxed clearance/backoff retry when strict filtering drops all candidates.
         if not plans and raw_cands:
             plans, rel_stats = plan_6dof_grasps(
@@ -3724,9 +3840,16 @@ class GraspNetRuntime:
                 embodiment=self.embodiment,
                 diverse_top_k=True,
                 prefer_geometric=prefer_geo,
-                max_cgn_tilt_deg=48.0,
+                max_cgn_tilt_deg=cgn_tilt_cap,
+                eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
             )
-            stats = {**rel_stats, "cgn_raw": len(cgn_cands), "geo_raw": len(geo_cands), "relaxed_collision_retry": True}
+            stats = {
+                **rel_stats,
+                "cgn_raw": len(cgn_cands),
+                "geo_raw": len(geo_cands),
+                "in_cavity": bool(in_cavity),
+                "relaxed_collision_retry": True,
+            }
         # Elevated/horizontal side-grasp fallback when top-down/CGN grasps have zero feasible plans.
         if not plans and self.embodiment.orientation_controllable:
             c_xy = np.asarray(obj.center[:2], dtype=np.float64)
@@ -3836,6 +3959,15 @@ class GraspNetRuntime:
                 "message": f"no feasible 6-DoF grasps for [{target_id}] {obj.label} ({diag})",
                 "stats": stats,
             }
+
+        if _allow_base_ik and self.embodiment.mobile_base and plans:
+            lead_meta = plans[0].meta or {}
+            lead_pc = float(lead_meta.get("posture_cost", 0.0))
+            lead_jm = float(lead_meta.get("joint_margin", 0.0))
+            if lead_pc > 0.26 or (0.0 < lead_jm < 0.06):
+                ik_chains_p = [[gp.T_pre, gp.T_grasp] for gp in plans[:3]]
+                if self._solve_base_shifted_ik(ik_chains_p, current_best_posture=lead_pc if lead_pc > 0.0 else None) is not None:
+                    return self.pick(target_id, _allow_base_ik=False)
 
         transit_obs = _filter_robot_arm_points(bg_pts, T_cur, self.embodiment, holding=False)
 
@@ -4691,7 +4823,12 @@ class GraspNetRuntime:
             "message": msg,
         }
 
-    def open_articulated(self, target_id: int, pull_dist_m: Optional[float] = None) -> dict:
+    def open_articulated(
+        self,
+        target_id: int,
+        pull_dist_m: Optional[float] = None,
+        _allow_base_ik: bool = True,
+    ) -> dict:
         """Grasp handle via GraspNet 6-DoF (or outward-normal fallback) and pull with closed-loop 3D compliance."""
         if pull_dist_m is None:
             pull_dist_m = float(np.clip(0.55 * float(self.ws_max_radius_m), 0.45, 0.72))
@@ -4739,10 +4876,13 @@ class GraspNetRuntime:
             aligned_cands, bg_pts, R_ref=R_cur_tool, R_locked=R_locked_open, ik_check_fn=self.port.ik_check,
             pre_backoff_m=0.06, lift_m=0.0, ik_retry_backoff_m=0.04, ik_retry_lift_m=0.0,
             target_center=obj.center, max_plans=2, embodiment=self.embodiment,
+            eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
         )
         stats["aligned_candidates"] = len(aligned_cands)
 
-        def _pick_geo_handle_pair(inward_nudge_m: float = 0.0) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        def _pick_geo_handle_pair(
+            inward_nudge_m: float = 0.0,
+        ) -> Optional[Tuple[np.ndarray, np.ndarray, dict]]:
             cand_pairs: List[Tuple[np.ndarray, np.ndarray]] = []
             app_tilt = -n_out + np.array([0.0, 0.0, -0.35], dtype=np.float64)
             for app_ax in (-n_out, app_tilt):
@@ -4758,24 +4898,59 @@ class GraspNetRuntime:
             ik_resp = self.port.ik_check(chains)
             res_ch = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
             if isinstance(res_ch, list) and len(res_ch) == len(cand_pairs):
+                best_item: Optional[Tuple[float, np.ndarray, np.ndarray, dict]] = None
                 for pair, cr in zip(cand_pairs, res_ch):
                     if len(cr) >= 2 and bool(cr[0].get("reachable")) and bool(cr[1].get("reachable")):
-                        return pair
+                        has_p = any("posture_cost" in r for r in cr[:2])
+                        p_cost = max(float(r.get("posture_cost", 0.0)) for r in cr[:2]) if has_p else 0.0
+                        j_margin = min(float(r.get("joint_margin", 0.0)) for r in cr[:2])
+                        manip = min(float(r.get("manipulability", 0.0)) for r in cr[:2])
+                        needs_u = any(bool(r.get("needs_unwind")) for r in cr[:2])
+                        rank = p_cost - 0.45 * j_margin - 0.25 * min(1.0, manip / 0.06)
+                        if best_item is None or rank < best_item[0]:
+                            best_item = (
+                                rank,
+                                pair[0],
+                                pair[1],
+                                {"posture_cost": p_cost, "joint_margin": j_margin, "needs_unwind": needs_u},
+                            )
+                if best_item is not None:
+                    return best_item[1], best_item[2], best_item[3]
                 return None
-            return cand_pairs[0]
+            return cand_pairs[0][0], cand_pairs[0][1], {"posture_cost": 0.0, "joint_margin": 0.0, "needs_unwind": False}
 
         # Build grasp attempts: CGN first (+ one geometric inward-nudged retry on flush miss), or pure geometric handle.
-        grasp_attempts: List[Tuple[str, np.ndarray, np.ndarray, bool]] = []
+        grasp_attempts: List[Tuple[str, np.ndarray, np.ndarray, bool, dict]] = []
         if plans:
             grasp_attempts.append(
-                ("graspnet_6dof", plans[0].T_pre.copy(), plans[0].T_grasp.copy(), bool(plans[0].meta.get("needs_unwind")))
+                (
+                    "graspnet_6dof",
+                    plans[0].T_pre.copy(),
+                    plans[0].T_grasp.copy(),
+                    bool(plans[0].meta.get("needs_unwind")),
+                    dict(plans[0].meta or {}),
+                )
             )
             geo_retry = _pick_geo_handle_pair(inward_nudge_m=0.015)
             if geo_retry is not None:
-                grasp_attempts.append(("geometric_handle_retry", geo_retry[0], geo_retry[1], False))
+                grasp_attempts.append(
+                    ("geometric_handle_retry", geo_retry[0], geo_retry[1], bool(geo_retry[2].get("needs_unwind")), geo_retry[2])
+                )
         else:
             geo_pair = _pick_geo_handle_pair(inward_nudge_m=0.0)
             if geo_pair is None:
+                if _allow_base_ik and self.embodiment.mobile_base:
+                    app_u0 = -n_out / max(float(np.linalg.norm(n_out)), 1e-12)
+                    fb_chains = []
+                    for R_fb in _make_handle_tool_frames(app_u0, bar_axis, self.embodiment.R_hand_to_tool)[:2]:
+                        Tg_fb = np.eye(4, dtype=np.float64)
+                        Tg_fb[:3, :3] = R_fb
+                        Tg_fb[:3, 3] = obj.center.copy()
+                        Tp_fb = Tg_fb.copy()
+                        Tp_fb[:3, 3] = Tg_fb[:3, 3] - 0.08 * app_u0
+                        fb_chains.append([Tp_fb, Tg_fb])
+                    if fb_chains and self._solve_base_shifted_ik(fb_chains) is not None:
+                        return self.open_articulated(target_id, pull_dist_m=pull_dist_m, _allow_base_ik=False)
                 app_u0 = -n_out / max(float(np.linalg.norm(n_out)), 1e-12)
                 R0 = _make_handle_tool_frames(app_u0, bar_axis, self.embodiment.R_hand_to_tool)[0]
                 Tg0 = np.eye(4, dtype=np.float64)
@@ -4783,13 +4958,26 @@ class GraspNetRuntime:
                 Tg0[:3, 3] = obj.center.copy()
                 Tp0 = Tg0.copy()
                 Tp0[:3, 3] = Tg0[:3, 3] - 0.08 * app_u0
-                geo_pair = (Tp0, Tg0)
-            grasp_attempts.append(("geometric_handle", geo_pair[0], geo_pair[1], False))
+                geo_pair = (Tp0, Tg0, {"posture_cost": 0.0, "joint_margin": 0.0, "needs_unwind": False})
+            grasp_attempts.append(
+                ("geometric_handle", geo_pair[0], geo_pair[1], bool(geo_pair[2].get("needs_unwind")), geo_pair[2])
+            )
+
+        if _allow_base_ik and self.embodiment.mobile_base and grasp_attempts:
+            _m0, lead_pre, lead_grasp, lead_nu, lead_meta = grasp_attempts[0]
+            lead_pc = float(lead_meta.get("posture_cost", 0.0))
+            lead_jm = float(lead_meta.get("joint_margin", 0.0))
+            if lead_pc > 0.24 or (0.0 < lead_jm < 0.07) or lead_nu:
+                if self._solve_base_shifted_ik(
+                    [[lead_pre, lead_grasp]],
+                    current_best_posture=lead_pc if lead_pc > 0.0 else None,
+                ) is not None:
+                    return self.open_articulated(target_id, pull_dist_m=pull_dist_m, _allow_base_ik=False)
 
         mode = grasp_attempts[0][0]
         grasped = False
         gap_close = 0.0
-        for att_idx, (att_mode, T_pre, T_grasp, att_needs_unwind) in enumerate(grasp_attempts):
+        for att_idx, (att_mode, T_pre, T_grasp, att_needs_unwind, _att_meta) in enumerate(grasp_attempts):
             mode = att_mode
             if self._is_arm_knotted()[0] or att_needs_unwind:
                 self.unwind_arm(allow_base_backoff=False)

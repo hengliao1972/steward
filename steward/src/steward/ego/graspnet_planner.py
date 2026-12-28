@@ -874,6 +874,7 @@ def plan_6dof_grasps(
     max_cgn_tilt_deg: Optional[float] = None,
     R_locked: Optional[np.ndarray] = None,
     floor_clamp_z: Optional[float] = None,
+    eval_symmetric_roll: bool = False,
 ) -> Tuple[List[GraspPlan], dict]:
     """Canonicalize, adapt to target gripper, collision-filter, NMS, IK-verify, and rank 6-DoF grasp plans."""
     spec = embodiment or DEFAULT_EMBODIMENT
@@ -1001,11 +1002,18 @@ def plan_6dof_grasps(
 
     final_entries: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
     needs_unwind_map: Dict[int, bool] = {}
+    posture_cost_map: Dict[int, float] = {}
+    joint_margin_map: Dict[int, float] = {}
     if ik_check_fn is not None and nms_cands:
         def _eval_ik(backoff_val: float, lift_val: float, *, rot_tol_deg: Optional[float] = None):
             local_poses = {}
             local_unwind: Dict[int, bool] = {}
-            chains = []
+            local_posture: Dict[int, float] = {}
+            local_margin: Dict[int, float] = {}
+            chains_orig = []
+            chains_flip = []
+            flip_poses = {}
+            use_sym = bool(eval_symmetric_roll and spec.orientation_controllable)
             for c in nms_cands:
                 tp, tl = _make_pre_and_lift(c.T_base_tcp, backoff_val, lift_val)
                 local_poses[id(c)] = (tp, tl)
@@ -1016,43 +1024,110 @@ def plan_6dof_grasps(
                     T_post[:3, :3] = level_approach_rotation(c.T_base_tcp[:3, :3], max_tilt_deg=40.0)
                     T_post[:3, 3] = plc + np.array([0.0, 0.0, 0.055], dtype=np.float64)
                     chain.append(T_post.tolist())
-                chains.append(chain)
+                chains_orig.append(chain)
+                if use_sym:
+                    T_flip = c.T_base_tcp.copy()
+                    T_flip[:3, :3] = T_flip[:3, :3] @ _R_FLIP_Z
+                    tp_f, tl_f = _make_pre_and_lift(T_flip, backoff_val, lift_val)
+                    flip_poses[id(c)] = (T_flip, tp_f, tl_f)
+                    chain_f = [tp_f.tolist(), T_flip.tolist(), tl_f.tolist()]
+                    if post_place_center is not None:
+                        plc = np.asarray(post_place_center, dtype=np.float64).reshape(3)
+                        T_post_f = np.eye(4, dtype=np.float64)
+                        T_post_f[:3, :3] = level_approach_rotation(T_flip[:3, :3], max_tilt_deg=40.0)
+                        T_post_f[:3, 3] = plc + np.array([0.0, 0.0, 0.055], dtype=np.float64)
+                        chain_f.append(T_post_f.tolist())
+                    chains_flip.append(chain_f)
+
+            submit_chains = (chains_orig + chains_flip) if use_sym else chains_orig
             if rot_tol_deg is not None:
                 try:
-                    ik_resp = ik_check_fn(chains, rot_tol_deg=rot_tol_deg)
+                    ik_resp = ik_check_fn(submit_chains, rot_tol_deg=rot_tol_deg)
                 except TypeError:
-                    ik_resp = ik_check_fn(chains)
+                    ik_resp = ik_check_fn(submit_chains)
             else:
-                ik_resp = ik_check_fn(chains)
+                ik_resp = ik_check_fn(submit_chains)
             results = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
-            if not (isinstance(results, list) and len(results) == len(nms_cands)):
-                return None, local_poses, local_unwind
-            full_ok: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
-            part_ok: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
-            for c, chain_res in zip(nms_cands, results):
+            n_cand = len(nms_cands)
+            has_flip_results = bool(use_sym and isinstance(results, list) and len(results) == 2 * n_cand)
+            if not (isinstance(results, list) and (len(results) == n_cand or has_flip_results)):
+                return None, local_poses, local_unwind, local_posture, local_margin
+
+            def _score_chain(chain_res):
                 if len(chain_res) < 3:
-                    continue
+                    return None
                 ok_pre = bool(chain_res[0].get("reachable"))
                 ok_grasp = bool(chain_res[1].get("reachable"))
                 ok_lift = bool(chain_res[2].get("reachable"))
                 if not (ok_pre and ok_grasp):
-                    continue
-                local_unwind[id(c)] = any(bool(r.get("needs_unwind")) for r in chain_res[:3])
-                post_bonus = 0.08 if (post_place_center is not None and len(chain_res) >= 4 and bool(chain_res[3].get("reachable"))) else 0.0
+                    return None
+                unwind_f = any(bool(r.get("needs_unwind")) for r in chain_res[:3])
+                post_bonus = (
+                    0.08
+                    if (post_place_center is not None and len(chain_res) >= 4 and bool(chain_res[3].get("reachable")))
+                    else 0.0
+                )
                 manip = min(float(r.get("manipulability", 0.0)) for r in chain_res[:2])
                 j_margin = min(float(r.get("joint_margin", 0.0)) for r in chain_res[:2])
-                ik_q = min(1.0, 0.5 * min(1.0, manip / 0.06) + 0.5 * min(1.0, j_margin / 0.15))
+                has_posture = any("posture_cost" in r for r in chain_res[:2])
+                p_cost = max(float(r.get("posture_cost", 0.0)) for r in chain_res[:2]) if has_posture else 0.0
+                if has_posture:
+                    posture_q = max(0.0, 1.0 - max(0.0, p_cost - 0.10) / 0.28)
+                    ik_q = min(1.0, 0.30 * min(1.0, manip / 0.06) + 0.35 * min(1.0, j_margin / 0.15) + 0.35 * posture_q)
+                else:
+                    ik_q = min(1.0, 0.5 * min(1.0, manip / 0.06) + 0.5 * min(1.0, j_margin / 0.15))
+                return (ok_lift, ik_q, post_bonus, unwind_f, has_posture, p_cost, j_margin)
+
+            full_ok: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
+            part_ok: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
+            for idx_c, c in enumerate(nms_cands):
+                s_orig = _score_chain(results[idx_c])
+                s_flip = _score_chain(results[n_cand + idx_c]) if has_flip_results else None
+                chose_flip = False
+                chosen_s = s_orig
+                if s_flip is not None:
+                    if s_orig is None:
+                        chosen_s = s_flip
+                        chose_flip = True
+                    else:
+                        key_o = (int(s_orig[0]), s_orig[1], -s_orig[5], s_orig[6])
+                        key_f = (int(s_flip[0]), s_flip[1], -s_flip[5], s_flip[6])
+                        if key_f > key_o:
+                            chosen_s = s_flip
+                            chose_flip = True
+                if chosen_s is None:
+                    continue
+                ok_lift, ik_q, post_bonus, unwind_f, has_posture, p_cost, j_margin = chosen_s
+                if chose_flip:
+                    T_f, tp_f, tl_f = flip_poses[id(c)]
+                    c.T_base_tcp = T_f
+                    local_poses[id(c)] = (tp_f, tl_f)
+                    if R_ref is not None:
+                        c.rot_delta_deg = grasp_rot_diff_deg(T_f[:3, :3], R_ref, symmetric_z=False)
+                local_unwind[id(c)] = unwind_f
+                local_posture[id(c)] = p_cost
+                local_margin[id(c)] = j_margin
                 down_align = max(0.0, float(np.dot(c.T_base_tcp[:3, 2], np.array([0.0, 0.0, -1.0]))))
                 c.ik_ok = ok_lift
                 c.ik_score = ik_q
-                c.total_score = (
-                    0.45 * c.score
-                    + 0.20 * min(1.0, c.clearance_m / 0.05)
-                    + 0.15 * ik_q
-                    + 0.10 * down_align
-                    + post_bonus
-                    - 0.10 * (c.rot_delta_deg / 180.0)
-                )
+                if has_posture:
+                    c.total_score = (
+                        0.40 * c.score
+                        + 0.20 * min(1.0, c.clearance_m / 0.05)
+                        + 0.22 * ik_q
+                        + 0.10 * down_align
+                        + post_bonus
+                        - 0.08 * (c.rot_delta_deg / 180.0)
+                    )
+                else:
+                    c.total_score = (
+                        0.45 * c.score
+                        + 0.20 * min(1.0, c.clearance_m / 0.05)
+                        + 0.15 * ik_q
+                        + 0.10 * down_align
+                        + post_bonus
+                        - 0.10 * (c.rot_delta_deg / 180.0)
+                    )
                 tp, tl = local_poses[id(c)]
                 if ok_lift:
                     full_ok.append((c, tp, tl))
@@ -1060,17 +1135,23 @@ def plan_6dof_grasps(
                     tl_low = c.T_base_tcp.copy()
                     tl_low[2, 3] = float(tl_low[2, 3]) + 0.5 * float(lift_val)
                     part_ok.append((c, tp, tl_low))
-            return (full_ok if full_ok else part_ok), local_poses, local_unwind
+            return (full_ok if full_ok else part_ok), local_poses, local_unwind, local_posture, local_margin
 
-        entries, _, unwind_first = _eval_ik(pre_backoff_m, lift_m)
+        entries, _, unwind_first, posture_first, margin_first = _eval_ik(pre_backoff_m, lift_m)
         if entries is not None:
             stats["ik_checked"] = len(nms_cands)
             needs_unwind_map = unwind_first
+            posture_cost_map = posture_first
+            joint_margin_map = margin_first
             if not entries:
-                entries_retry, _, unwind_retry = _eval_ik(ik_retry_backoff_m, ik_retry_lift_m, rot_tol_deg=15.0)
+                entries_retry, _, unwind_retry, posture_retry, margin_retry = _eval_ik(
+                    ik_retry_backoff_m, ik_retry_lift_m, rot_tol_deg=15.0
+                )
                 if entries_retry:
                     entries = entries_retry
                     needs_unwind_map = unwind_retry
+                    posture_cost_map = posture_retry
+                    joint_margin_map = margin_retry
                     stats["ik_relaxed"] = True
             final_entries = entries
             stats["ik_ok"] = len(final_entries)
@@ -1085,7 +1166,7 @@ def plan_6dof_grasps(
         selected: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
         if prefer_geometric:
             geo_lead = next(
-                (it for it in final_entries if it[0].source != "cgn" and float(it[0].total_score) >= 0.42),
+                (it for it in final_entries if it[0].source != "cgn" and float(it[0].total_score) >= 0.34),
                 None,
             )
             if geo_lead is not None:
@@ -1143,6 +1224,8 @@ def plan_6dof_grasps(
                 "ik_score": round(c.ik_score, 4),
                 "rot_delta_deg": round(c.rot_delta_deg, 1),
                 "needs_unwind": bool(needs_unwind_map.get(id(c), False)),
+                "posture_cost": round(float(posture_cost_map.get(id(c), 0.0)), 4),
+                "joint_margin": round(float(joint_margin_map.get(id(c), 0.0)), 4),
             },
         )
         for c, tp, tl in selected

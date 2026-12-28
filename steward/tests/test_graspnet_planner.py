@@ -723,3 +723,50 @@ def test_tall_hollow_mug_and_hybrid_source_quota():
     sources = {p.meta["source"] for p in plans}
     assert "cgn" in sources
     assert any(s.startswith("geometric_") for s in sources)
+
+
+def test_plan_6dof_grasps_prefers_lower_posture_cost_and_symmetric_roll():
+    T_a = np.eye(4, dtype=np.float64)
+    T_a[:3, :3] = _tool_down(0.2)
+    T_a[:3, 3] = [0.50, -0.05, 0.08]
+    T_b = np.eye(4, dtype=np.float64)
+    T_b[:3, :3] = _tool_down(0.2)
+    T_b[:3, 3] = [0.50, 0.05, 0.08]
+    cands = [
+        GraspCandidate(T_base_tcp=T_a, score=0.52, width_m=0.04, source="cgn"),
+        GraspCandidate(T_base_tcp=T_b, score=0.50, width_m=0.04, source="cgn"),
+    ]
+    R_orig_ref = _tool_down(0.2)
+
+    def _ik_mock(chains, **kw):
+        n = len(chains) // 2
+        res = []
+        for i, ch in enumerate(chains):
+            is_flip = i >= n
+            # Candidate A (y < 0) has ugly posture; candidate B (y > 0) is clean.
+            # Flipped roll has much better posture_cost for both.
+            y_val = ch[1][1][3]
+            base_pc = 0.34 if y_val < 0 else 0.11
+            pc = max(0.05, base_pc - (0.14 if is_flip else 0.0))
+            jm = 0.04 if (y_val < 0 and not is_flip) else 0.18
+            res.append([
+                {"reachable": True, "manipulability": 0.06, "joint_margin": jm, "posture_cost": pc}
+                for _ in ch
+            ])
+        return {"results": res}
+
+    plans, _ = plan_6dof_grasps(
+        cands,
+        np.zeros((0, 3)),
+        R_ref=R_orig_ref,
+        ik_check_fn=_ik_mock,
+        max_plans=2,
+        diverse_top_k=False,
+        eval_symmetric_roll=True,
+    )
+    assert len(plans) == 2
+    # Candidate B (y=+0.05) should outrank A despite slightly lower raw score because posture_cost is much lower.
+    assert plans[0].T_grasp[1, 3] > 0.0
+    # And the 180-deg flipped roll must have been selected.
+    assert grasp_rot_diff_deg(plans[0].T_grasp[:3, :3], R_orig_ref, symmetric_z=False) > 170.0
+    assert plans[0].meta["posture_cost"] < 0.10

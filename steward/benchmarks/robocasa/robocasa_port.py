@@ -1260,6 +1260,17 @@ class RoboCasaPort:
         jnt_low = np.array([m.jnt_range[j, 0] for j in arm_jids], dtype=np.float64)
         jnt_high = np.array([m.jnt_range[j, 1] for j in arm_jids], dtype=np.float64)
         jnt_span = np.maximum(jnt_high - jnt_low, 1e-6)
+        q_mid = 0.5 * (jnt_low + jnt_high)
+        init_q_full = getattr(self, "_init_qpos", None)
+        init_q_arm = (
+            np.asarray(init_q_full[qpos_adrs], dtype=np.float64).copy()
+            if init_q_full is not None
+            else None
+        )
+        q_cur_arm = np.asarray(self.d.qpos[qpos_adrs], dtype=np.float64).copy()
+        q_pref = (0.75 * init_q_arm + 0.25 * q_mid) if init_q_arm is not None else q_mid
+        q_ref_posture = init_q_arm if init_q_arm is not None else q_mid
+        n_arm_dof = len(dof_adrs)
         p0, R0 = self._tcp_base_frame()
         scratch = mujoco.MjData(m)
         jacp = np.zeros((3, m.nv), dtype=np.float64)
@@ -1267,7 +1278,8 @@ class RoboCasaPort:
 
         def _run_dls(q_seed: np.ndarray, p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> tuple[dict, np.ndarray]:
             scratch.qpos[qpos_adrs] = q_seed
-            J_arm = np.zeros((6, len(dof_adrs)), dtype=np.float64)
+            J_arm = np.zeros((6, n_arm_dof), dtype=np.float64)
+            eye_arm = np.eye(n_arm_dof, dtype=np.float64)
             for _ in range(max_iters):
                 mujoco.mj_kinematics(m, scratch)
                 mujoco.mj_comPos(m, scratch)
@@ -1284,7 +1296,16 @@ class RoboCasaPort:
                 J_arm[3:, :] = jacr[:, dof_adrs]
                 err = np.concatenate([e_pos, e_rot])
                 A = J_arm @ J_arm.T + (damping * damping) * np.eye(6, dtype=np.float64)
-                dq = J_arm.T @ np.linalg.solve(A, err)
+                dq_task = J_arm.T @ np.linalg.solve(A, err)
+                if n_arm_dof > 6:
+                    J_pinv_J = J_arm.T @ np.linalg.solve(A, J_arm)
+                    dq_null = 0.15 * ((eye_arm - J_pinv_J) @ (q_pref - scratch.qpos[qpos_adrs]))
+                    null_norm = float(np.linalg.norm(dq_null))
+                    if null_norm > 0.10:
+                        dq_null *= 0.10 / null_norm
+                    dq = dq_task + dq_null
+                else:
+                    dq = dq_task
                 step_norm = float(np.linalg.norm(dq))
                 if step_norm > max_dq:
                     dq *= max_dq / step_norm
@@ -1304,6 +1325,8 @@ class RoboCasaPort:
             d_low = (q_sol - jnt_low) / jnt_span
             d_high = (jnt_high - q_sol) / jnt_span
             j_margin = float(np.min(np.minimum(d_low, d_high)))
+            posture_cost = float(np.sqrt(np.mean(((q_sol - q_ref_posture) / jnt_span) ** 2)))
+            joint_jump = float(np.sqrt(np.mean((q_sol - q_cur_arm) ** 2)))
             return (
                 {
                     "reachable": bool(pos_err <= pos_tol and rot_err_deg <= rot_tol_deg),
@@ -1311,6 +1334,8 @@ class RoboCasaPort:
                     "rot_err_deg": round(rot_err_deg, 2),
                     "manipulability": round(manip, 5),
                     "joint_margin": round(max(0.0, min(0.5, j_margin)), 4),
+                    "posture_cost": round(posture_cost, 4),
+                    "joint_jump": round(joint_jump, 4),
                 },
                 q_sol,
             )
@@ -1318,14 +1343,22 @@ class RoboCasaPort:
         def _solve_one(p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> dict:
             res, q_sol = _run_dls(scratch.qpos[qpos_adrs].copy(), p_tgt_w, R_tgt_w)
             used_home_seed = False
-            init_q = getattr(self, "_init_qpos", None)
-            if (not res["reachable"]) and init_q is not None:
-                res2, q_sol2 = _run_dls(init_q[qpos_adrs].copy(), p_tgt_w, R_tgt_w)
-                err1 = res["pos_err_m"] + 0.005 * res["rot_err_deg"]
-                err2 = res2["pos_err_m"] + 0.005 * res2["rot_err_deg"]
-                if res2["reachable"] or err2 < err1:
+            poor_posture = res["reachable"] and (res["joint_margin"] < 0.06 or res["posture_cost"] > 0.26)
+            if ((not res["reachable"]) or poor_posture) and init_q_arm is not None:
+                res2, q_sol2 = _run_dls(init_q_arm.copy(), p_tgt_w, R_tgt_w)
+                if not res["reachable"]:
+                    err1 = res["pos_err_m"] + 0.005 * res["rot_err_deg"]
+                    err2 = res2["pos_err_m"] + 0.005 * res2["rot_err_deg"]
+                    if res2["reachable"] or err2 < err1:
+                        res, q_sol = res2, q_sol2
+                        used_home_seed = bool(res2["reachable"])
+                elif (
+                    res2["reachable"]
+                    and res2["posture_cost"] + 0.04 < res["posture_cost"]
+                    and res2["joint_margin"] >= res["joint_margin"] - 0.01
+                ):
                     res, q_sol = res2, q_sol2
-                    used_home_seed = bool(res2["reachable"])
+                    used_home_seed = True
             res["needs_unwind"] = used_home_seed
             scratch.qpos[qpos_adrs] = q_sol
             return res
