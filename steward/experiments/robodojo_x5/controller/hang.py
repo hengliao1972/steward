@@ -1,0 +1,243 @@
+"""Feedback-controlled hook insertion for a previously grasped mug. X5 simulation only."""
+
+import numpy as np
+
+from . import carry
+from .device import check, dump, mm, world
+from .motion import action, pose, preview
+from .recovery import AttemptFailed
+from .servo import approach
+from .spatial_engine import Engine
+from .witness import check_cooperation, park_early, screened_sequence, staging_plan
+
+
+def local_frame(m, g):
+    R = pose(g["points"][1], g["yaw"])[:3, :3]
+    return R.T @ (m["center"] + m["eye"] - g["points"][1]), R.T @ np.r_[m["handle_dir"], 0]
+
+
+def adjusted(P, k, eye):
+    u = k["axis"] / np.linalg.norm(k["axis"])
+
+    def at(xyz):
+        T = P.copy()
+        T[:3, 3] = world(xyz)
+        return T
+
+    align = k["tip"] - P[:3, :3] @ eye
+    seat = align - 23 * u
+    clear = seat - 48 * P[:3, 0]
+    return [
+        ("center", at(align + 29 * u)),
+        ("feed", at(align + 4 * u)),
+        ("thread", at(seat)),
+        ("clear", at(clear)),
+        ("withdraw", at(clear + np.r_[70 * k["axis"][:2], 0])),
+    ]
+
+
+def clearance(T, k, eye):
+    actual = mm(T[:3, 3]) + T[:3, :3] @ eye
+    u = k["axis"] / np.linalg.norm(k["axis"])
+    delta = k["tip"] - actual
+    return dict(
+        travelMM=round(float(delta @ u), 2),
+        crossMM=round(float(np.linalg.norm(np.cross(delta, u))), 2),
+    )
+
+
+def withdrawal(b, a, trajectory, env):
+    """Keep insertion fixed and search small wrist rotations only after release."""
+    from rap.adapters.robodojo import pyrua_planner as planner
+    from scipy.spatial.transform import Rotation
+
+    from .clearance import swept
+
+    check(trajectory[-2][0] == "clear", "missing clearance phase")
+    errors = []
+    for angle in (0, -5, 5, -9, 9):
+        proposal = trajectory.copy()
+        T = trajectory[-2][1].copy()
+        T[:3, :3] = T[:3, :3] @ Rotation.from_euler("y", angle, degrees=True).as_matrix()
+        proposal[-2] = ("clear", T)
+        margin = float(min(swept([b.tcp[a]] + [P for _, P in proposal], env)))
+        if margin < 2:
+            errors.append("insufficient wrist clearance")
+            continue
+        try:
+            preview(b, a, proposal)
+        except (planner.PlanningError, RuntimeError) as exc:
+            errors.append(str(exc)[:180])
+            continue
+        return proposal, angle, margin
+    raise RuntimeError("no verified insertion and withdrawal path: " + errors[0])
+
+
+def execute(b, a, m, g, k, path, hooks):
+    from .clearance import shaft_samples
+
+    env = shaft_samples(hooks)
+
+    def verify(trajectory):
+        plan, angle, margin = withdrawal(b, a, trajectory, env)
+        event("clearance", minMM=round(margin, 2), exitRotationDeg=angle)
+        return plan
+
+    prior, h = local_frame(m, g)
+    log = []
+
+    def event(name, **data):
+        log.append(dict(phase=name, step=b.step, **data))
+        dump(b.out / ("hang-" + str(log[0]["step"]) + ".json"), log)
+
+    def move(name, P):
+        check(1.5 < b.gap[a] < 32, "contact lost before " + name)
+        if engine.parked:
+            margin = check_cooperation(b, a, P)
+            event("cooperative-path", stage=name, minLinkMM=margin)
+        recovery = action(b, a, name, P)
+        if name != "thread" and not 1.5 < b.gap[a] < 32:
+            raise AttemptFailed("grip lost at " + name, "contact-lost")
+        check(1.5 < b.gap[a] < 32, "contact lost at " + name)
+        return recovery
+
+    engine = Engine(b, a, m, k, prior, h, env, event)
+    early = None
+    engine.scan("grasp")
+    move(*path[0])
+    entry_pose, screen = carry.staging(b, a, m, g, k, path[1][1], env)
+    dump(b.out / f"carry-{b.step:04}.json", screen)
+    if 1.5 < b.gap[a] < 32:
+        early = staging_plan(
+            b,
+            a,
+            k,
+            prior,
+            np.cross(h, [1.0, 0.0, 0.0]),
+            entry_pose,
+            [P for _, P in adjusted(entry_pose, k, prior)],
+            env,
+            radial=h,
+        )
+    if not early and np.linalg.norm(entry_pose[:3, 3] - b.tcp[engine.other][:3, 3]) < 0.23:
+        # No safe camera placement. Do not enter if there is no verified way back.
+        from rap.adapters.robodojo import pyrua_planner as planner
+
+        back = entry_pose.copy()
+        back[:3, 3] += 0.03 * k["axis"] / np.linalg.norm(k["axis"])
+        try:
+            from .clearance import swept
+
+            check(min(swept([entry_pose, back, b.tcp[a]], env)) >= 3, "rack on retreat")
+            preview(b, a, [("align", entry_pose), ("retreat", back), ("carry-back", b.tcp[a])])
+        except (RuntimeError, planner.PlanningError) as exc:
+            raise AttemptFailed("no view or preflight return path", "lift-uncertain") from exc
+    if early:
+        engine.parked = park_early(b, a, early, env, event)
+        engine.surveyed = True
+    try:
+        contact = b.gap[a]
+        report = None
+        try:
+            move("align", entry_pose)
+        except carry.AlignmentMiss as exc:
+            report = exc.report
+        if report is not None or abs(contact - b.gap[a]) >= 3:
+            state = engine.scan("alignment-feedback")
+            decision = carry.decide(report, contact, b.gap[a], state)
+            event(
+                "alignment-feedback",
+                xr=report,
+                beforeMM=contact,
+                afterMM=b.gap[a],
+                decision=decision,
+                mode=state["mode"],
+                outsideMM=state["outside_mm"],
+            )
+            if decision != "replan":
+                raise AttemptFailed("grip or aperture uncertain after alignment", "unseen")
+            entry_pose = b.tcp[a].copy()
+
+        if early:
+            event("observer-frame", arm=engine.other)
+            if engine.track.last != b.step:
+                engine.scan("observer")
+            event("observer-hold", arm=engine.other)
+        entry = engine.read("entry")
+        ref = entry_pose
+        pivoted = False
+
+        def correct(z):
+            nonlocal ref, pivoted
+            if pivoted:
+                return z
+            start = b.step
+            ref = engine.pivot(ref, adjusted, verify, move)
+            pivoted = b.step != start
+            return engine.read("after-pivot") if pivoted else z
+
+        entry = correct(entry)
+
+        def plan(eye):
+            return adjusted(ref, engine.track.hook, eye)
+
+        z, retries = approach(
+            b,
+            a,
+            engine.track.hook,
+            env,
+            engine.read,
+            move,
+            verify,
+            plan,
+            event,
+            entry,
+            correct=correct,
+        )
+        trajectory = plan(z.eye)
+        trajectory[2:] = verify(trajectory[2:])
+        recovery = move(*trajectory[2])
+        # Insertion feedback is recorded only. No optical hanging verdict before release.
+        event("thread-complete", gapMM=b.gap[a])
+        exit_path = plan(z.eye)[3:]
+        if recovery is not None:
+            event("insertion-shortfall", **recovery)
+            # Preserve the planned outward displacement in the measured TCP frame.
+            # Never push toward the missed endpoint again.
+            delta = b.tcp[a] @ np.linalg.inv(trajectory[2][1])
+            exit_path = [(name, delta @ P) for name, P in exit_path]
+        trajectory[3:] = verify(exit_path)
+        if early:
+            screened_sequence(b, a, [P for _, P in trajectory[3:]] + [early["stage"]], env)
+        action(b, a, "release", grip=0.52)
+        check(b.gap[a] > 30, "gripper did not open")
+        event("released", gapMM=b.gap[a])
+    except AttemptFailed as exc:
+        if not early:
+            raise
+        # The observer stays out until the carrying arm is back at its staging point.
+        if exc.mode != "unseen" or not 1.5 < b.gap[a] < 32:
+            raise RuntimeError("grip changed during joint observation") from exc
+        retreat = b.tcp[a].copy()
+        retreat[:3, 3] += 0.03 * k["axis"] / np.linalg.norm(k["axis"])
+        _, cost, _ = screened_sequence(b, a, [retreat, early["stage"]], env)
+        check(b.step + cost + 100 < 800, "insufficient coordinated return budget")
+        move("retreat", retreat)
+        move("carry-back", early["stage"])
+        engine.return_observer()
+        raise AttemptFailed(str(exc), "lift-uncertain") from exc
+    finally:
+        if not early:
+            engine.return_observer()
+    for name, P in trajectory[3:]:
+        if early:
+            check_cooperation(b, a, P)
+        action(b, a, name, P)
+    if early:
+        check_cooperation(b, a, early["stage"])
+        action(b, a, "clear-observer", early["stage"])
+        engine.return_observer()
+    action(b, a, "open", grip=1.0)
+    action(b, a, "home")
+    check(b.gap[a] > 70, "failed to reopen after withdrawal")
+    return dict(released=True, recoveries=retries, step=b.step)

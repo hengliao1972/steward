@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write steward/experiments/robodojo_x5/README.md
+/joint-grasp-and-hanging-planning-for-robodojo-x5:
+  en: bb7718fa0bc6e42d
+  zh: 31fe6fddb7fac48b
+/joint-grasp-and-hanging-planning-for-robodojo-x5/offline-checks:
+  en: 1cae81edb058f5ad
+  zh: cc5d953673df9167
+/joint-grasp-and-hanging-planning-for-robodojo-x5/simulation:
+  en: e6b25e92b0f19eab
+  zh: 9a1d807dbbf28355
+/joint-grasp-and-hanging-planning-for-robodojo-x5/instruction-flow:
+  en: b2ccc6998d93551a
+  zh: 8d5c3826656ebbeb
