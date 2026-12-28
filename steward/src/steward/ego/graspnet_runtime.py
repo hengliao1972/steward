@@ -3385,8 +3385,63 @@ class GraspNetRuntime:
         res = self.move_base_local(dx, dy, 0.0)
         return bool(res.get("ok"))
 
+    def _solve_base_shifted_ik(
+        self,
+        chains_4x4: Sequence[Sequence[np.ndarray]],
+        max_attempts: int = 3,
+    ) -> Optional[Tuple[int, Tuple[float, float]]]:
+        """Whole-body SE(2) base + arm co-IK: search small local base shifts when arm-only IK fails."""
+        if (not self.embodiment.mobile_base) or (not chains_4x4):
+            return None
+        shifts: Tuple[Tuple[float, float], ...] = (
+            (0.16, 0.0),
+            (0.0, 0.18),
+            (0.0, -0.18),
+            (-0.16, 0.0),
+            (0.26, 0.0),
+            (0.16, 0.20),
+            (0.16, -0.20),
+            (-0.16, 0.20),
+            (-0.16, -0.20),
+            (0.0, 0.32),
+            (0.0, -0.32),
+        )
+        base_chains = [
+            [np.asarray(T, dtype=np.float64).reshape(4, 4).copy() for T in ch]
+            for ch in list(chains_4x4)[:4]
+        ]
+        batch_chains: List[list] = []
+        meta: List[Tuple[float, float, int]] = []
+        for dx, dy in shifts:
+            for c_idx, ch in enumerate(base_chains):
+                shifted_ch = []
+                for T_src in ch:
+                    T_s = T_src.copy()
+                    T_s[0, 3] -= float(dx)
+                    T_s[1, 3] -= float(dy)
+                    shifted_ch.append(T_s.tolist())
+                batch_chains.append(shifted_ch)
+                meta.append((dx, dy, c_idx))
+        ik_resp = self.port.ik_check(batch_chains)
+        res_list = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
+        if not isinstance(res_list, list) or len(res_list) != len(meta):
+            return None
+        feasible: List[Tuple[float, float, int]] = []
+        seen_shifts = set()
+        for (dx, dy, c_idx), ch_res in zip(meta, res_list):
+            if (dx, dy) in seen_shifts:
+                continue
+            if ch_res and all(bool(p.get("reachable")) for p in ch_res):
+                seen_shifts.add((dx, dy))
+                feasible.append((dx, dy, c_idx))
+        for dx, dy, c_idx in feasible[:max_attempts]:
+            mv = self.move_base_local(dx, dy, 0.0)
+            if float(mv.get("moved_m", 0.0)) >= 0.03:
+                return c_idx, (dx, dy)
+        return None
+
     # ------------------------------------------------------------------ 6-DoF skills
-    def pick(self, target_id: int) -> dict:
+    def pick(self, target_id: int, _allow_base_ik: bool = True) -> dict:
         if target_id not in self.objects:
             return {"ok": False, "skill": "pick", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
@@ -3417,7 +3472,14 @@ class GraspNetRuntime:
         geo_cands = propose_geometric_grasps(
             obj_pts, support_z=support_z, embodiment=self.embodiment, R_locked=R_locked_pick
         )
-        raw_cands = list(cgn_cands) + list(geo_cands)
+        # Drop ultra-flimsy CGN guesses when reliable geometric grasps exist.
+        if len(geo_cands) > 0:
+            cgn_filtered = [c for c in cgn_cands if float(c.score) >= 0.18]
+            cgn_use = cgn_filtered if cgn_filtered else cgn_cands
+        else:
+            cgn_use = cgn_cands
+        raw_cands = list(cgn_use) + list(geo_cands)
+        side_cands: List[GraspCandidate] = []
 
         low_res = bool(self.last_rgb is not None and max(self.last_rgb.shape[:2]) <= 256)
         prefer_geo = bool(obj.is_hollow or (low_res and len(geo_cands) > 0))
@@ -3546,6 +3608,16 @@ class GraspNetRuntime:
                     "side_grasp_fallback": True,
                 }
         if not plans:
+            if _allow_base_ik and self.embodiment.mobile_base:
+                fb_pool = side_cands[:4] if side_cands else (list(geo_cands) + list(cgn_use))[:4]
+                ik_chains: List[List[np.ndarray]] = []
+                for c in fb_pool:
+                    T_g = np.asarray(c.T_base_tcp, dtype=np.float64).reshape(4, 4).copy()
+                    T_p = T_g.copy()
+                    T_p[:3, 3] = T_g[:3, 3] - 0.08 * T_g[:3, 2]
+                    ik_chains.append([T_p, T_g])
+                if ik_chains and self._solve_base_shifted_ik(ik_chains) is not None:
+                    return self.pick(target_id, _allow_base_ik=False)
             diag = (
                 f"raw={stats.get('raw', 0)} (cgn={len(cgn_cands)}, geo={len(geo_cands)}), "
                 f"cf={stats.get('collision_free', 0)}, ik={stats.get('ik_ok', 0)}"
@@ -3664,7 +3736,7 @@ class GraspNetRuntime:
             "attempts": attempts_log,
         }
 
-    def place(self, dest_id: int, mode: str = "on") -> dict:
+    def place(self, dest_id: int, mode: str = "on", _allow_base_ik: bool = True) -> dict:
         held_ok, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=True)
         if not held_ok:
             self.held_id = None
@@ -3689,6 +3761,21 @@ class GraspNetRuntime:
             norm_mode = "on"
 
         dest = self.objects[dest_id]
+        if self.embodiment.mobile_base:
+            cx_d, cy_d = float(dest.center[0]), float(dest.center[1])
+            if abs(cy_d) > 0.34 or cx_d > 0.78 or cx_d < 0.24:
+                T_pre_mv = self.port.tcp_pose()
+                bg_mv = _filter_robot_arm_points(self.scene_pts_base, T_pre_mv, self.embodiment, holding=True)
+                roof_above = False
+                if bg_mv.shape[0] > 0:
+                    d_xy_mv = np.linalg.norm(bg_mv[:, :2] - T_pre_mv[:2, 3], axis=1)
+                    in_z_mv = (bg_mv[:, 2] >= float(T_pre_mv[2, 3]) + 0.04) & (bg_mv[:, 2] <= float(T_pre_mv[2, 3]) + 0.35)
+                    roof_above = int(np.count_nonzero((d_xy_mv <= 0.14) & in_z_mv)) >= 15
+                if not roof_above:
+                    T_up_mv = T_pre_mv.copy()
+                    T_up_mv[2, 3] = min(float(self.embodiment.z_ceiling_m) - 0.04, float(T_pre_mv[2, 3]) + 0.12)
+                    if float(T_up_mv[2, 3]) > float(T_pre_mv[2, 3]) + 0.02:
+                        self.port.move_tcp_6dof(T_up_mv, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.07, max_steps_per_wp=14)
         self._maybe_shift_base_for_target(dest)
         # Guard against accidentally targeting a small handle as an enclosure cavity.
         if norm_mode == "into" and float(np.max(dest.size)) <= 0.11 and "handle" in dest.label.lower():
@@ -3874,6 +3961,7 @@ class GraspNetRuntime:
         else:
             ik_found = True
 
+        place_ik_ok = ik_found
         # Elevated/deep-shelf fallback: only when all top-down yaws fail IK on a 6-DoF arm.
         if (not ik_found) and self.embodiment.orientation_controllable and norm_mode in ("on", "into"):
             n_out_raw = (
@@ -3942,7 +4030,14 @@ class GraspNetRuntime:
                         if len(ch_res) >= 2 and bool(ch_res[0].get("reachable")) and bool(ch_res[1].get("reachable")):
                             T_approach, T_place, applied_off = th, tp, wo
                             is_roofed = bool(is_roofed or use_h)
+                            if use_h:
+                                n_out = n_out_p.copy()
+                            place_ik_ok = True
                             break
+
+        if (not place_ik_ok) and _allow_base_ik and self.embodiment.mobile_base:
+            if self._solve_base_shifted_ik([[T_approach, T_place]]) is not None:
+                return self.place(dest_id, mode=mode, _allow_base_ik=False)
 
         obs_pts = _filter_robot_arm_points(self.scene_pts_base, T_cur, self.embodiment, holding=True)
         if obs_pts.shape[0] > 0:
@@ -3953,10 +4048,11 @@ class GraspNetRuntime:
             d_xy_st = np.linalg.norm(obs_pts[:, :2] - T_cur[:2, 3], axis=1)
             in_z_st = (obs_pts[:, 2] >= float(T_cur[2, 3]) + 0.04) & (obs_pts[:, 2] <= float(T_cur[2, 3]) + 0.35)
             has_start_roof = int(np.count_nonzero((d_xy_st <= 0.14) & in_z_st)) >= 15
-        horiz_r = max(0.06, 0.5 * held_xy + 0.02)
+        horiz_r = max(0.07, 0.5 * held_xy + 0.03)
+        z_below_hold = max(0.06, min(0.18, held_h + 0.02))
         self.port.move_tcp_collision_free(
-            T_approach, obs_pts, horiz_radius_m=horiz_r, z_below_m=0.05, z_above_m=0.14,
-            z_ceiling_m=self.embodiment.z_ceiling_m, prefer_high_transit=not (is_roofed or has_start_roof), step_m=0.11, tol_pos=0.018,
+            T_approach, obs_pts, horiz_radius_m=horiz_r, z_below_m=z_below_hold, z_above_m=0.14,
+            z_ceiling_m=self.embodiment.z_ceiling_m, prefer_high_transit=not (is_roofed or has_start_roof), step_m=0.075, tol_pos=0.018,
         )
         held_ok, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=True)
         if not held_ok:
@@ -3998,6 +4094,24 @@ class GraspNetRuntime:
             T_approach, tol_pos=0.022, tol_rot_rad=0.20,
             step_m=0.07 if is_roofed else 0.08, max_steps_per_wp=16,
         )
+        # Ensure post-release clearance >= 0.30m (satisfies gripper_obj_far(0.25) and unoccludes cameras).
+        p_after = self.port.tcp_pose()[:3, 3]
+        if float(np.linalg.norm(p_after - T_place[:3, 3])) < 0.28:
+            T_far = T_approach.copy()
+            if is_roofed:
+                n_out_u_r = n_out / max(float(np.linalg.norm(n_out[:2])), 1e-6)
+                p_far = T_place[:3, 3] + 0.30 * np.array([n_out_u_r[0], n_out_u_r[1], 0.0], dtype=np.float64)
+                r_far = float(np.linalg.norm(p_far[:2]))
+                if r_far > float(self.ws_max_radius_m) - 0.04:
+                    p_far[:2] *= (float(self.ws_max_radius_m) - 0.04) / r_far
+                p_far[2] = float(np.clip(T_approach[2, 3], float(self.ws_z_range[0]) + 0.04, float(self.embodiment.z_ceiling_m) - 0.02))
+                T_far[:3, 3] = p_far
+            else:
+                T_far[2, 3] = min(float(self.embodiment.z_ceiling_m) - 0.02, float(T_place[2, 3]) + 0.32)
+                xy_norm = float(np.linalg.norm(T_far[:2, 3]))
+                if xy_norm > 0.32:
+                    T_far[:2, 3] *= (xy_norm - 0.06) / xy_norm
+            self.port.move_tcp_6dof(T_far, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.09, max_steps_per_wp=14)
 
         prev_lbl = self.held_label
         self.held_id = None
@@ -4142,6 +4256,7 @@ class GraspNetRuntime:
         pulled = 0.0
         gripped_during_pull = True
         probed_axis = False
+        hit_end_stop = False
         z_lo_pull = min(float(self.ws_z_range[0]) + 0.04, float(p_start[2]))
         z_hi_pull = max(float(self.embodiment.z_ceiling_m) - 0.02, float(p_start[2]))
         pull_step_m = 0.06
@@ -4174,7 +4289,7 @@ class GraspNetRuntime:
                 (not probed_axis)
                 and step_idx <= 2
                 and pulled < 0.12
-                and (step_prog < 0.025 or (not reached and step_prog < 0.048))
+                and (step_prog < 0.025 or (step_idx == 0 and step_prog < 0.048))
                 and gripped_during_pull
                 and self.embodiment.orientation_controllable
             ):
@@ -4229,6 +4344,7 @@ class GraspNetRuntime:
                     break
             # Stop immediately on drawer/door end-stops so short slides do not waste steps or over-pull.
             if step_idx >= 1 and (step_prog < 0.015 or (not reached and step_prog < 0.025)):
+                hit_end_stop = True
                 break
             # Unified 3D compliant tangent tracking for pivoting doors (horizontal or vertical hinge axes).
             if step_prog >= 0.018:
@@ -4290,14 +4406,15 @@ class GraspNetRuntime:
         self.port.move_tcp_6dof(T_back, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
         self._invalidated_sticky_ids.add(target_id)
         obj.sticky_grounded = False
+        end_tag = " (reached end-stop)" if hit_end_stop else ""
         return {
-            "ok": bool(pulled >= 0.04 and (gripped_during_pull or pulled >= 0.22)),
+            "ok": bool(pulled >= 0.04 and (gripped_during_pull or pulled >= 0.10)),
             "skill": "open",
             "target_id": target_id,
             "mode": mode,
             "pulled_m": round(pulled, 3),
             "stats": stats,
-            "message": f"open [{target_id}] {obj.label} via {mode} pulled={pulled:.3f}m",
+            "message": f"open [{target_id}] {obj.label} via {mode} pulled={pulled:.3f}m{end_tag}",
         }
 
     def push_object(
@@ -4309,6 +4426,7 @@ class GraspNetRuntime:
         contact_z: Optional[float] = None,
         clearance_m: float = 0.045,
         stop_on_stall: bool = True,
+        _allow_base_ik: bool = True,
     ) -> dict:
         """General non-prehensile push primitive (upright paddle + overhead-block tilted fallback + IK check)."""
         d_raw = np.asarray(push_dir_xy, dtype=np.float64).ravel()[:2]
@@ -4441,6 +4559,18 @@ class GraspNetRuntime:
                         chosen = (m_name, tp, ts, te_s)
                         break
             if chosen is None:
+                if _allow_base_ik and self.embodiment.mobile_base:
+                    push_chains = [[tp, ts, te] for _m, tp, ts, te in built_cands]
+                    if self._solve_base_shifted_ik(push_chains) is not None:
+                        return self.push_object(
+                            obj,
+                            push_dir_xy,
+                            distance_m=distance_m,
+                            contact_z=contact_z,
+                            clearance_m=clearance_m,
+                            stop_on_stall=stop_on_stall,
+                            _allow_base_ik=False,
+                        )
                 return {"ok": False, "mode": "none", "pushed_m": 0.0, "message": "push start pose unreachable by IK"}
         else:
             chosen = built_cands[0]

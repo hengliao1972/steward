@@ -3675,9 +3675,9 @@ def test_open_articulated_bottom_hinged_downward_arc_fallback():
                 st["cmds"].append(T_n.copy())
                 if st["h_pulls"] == 1:
                     T_stall = st["T"].copy()
-                    T_stall[0, 3] -= 0.042  # matches OpenOven 0.043m initial flex before stalling
+                    T_stall[0, 3] -= 0.045  # matches OpenOven 0.045m initial flex (reached=True inside tol_pos=0.018)
                     st["T"] = T_stall
-                    return False, {}
+                    return True, {}
                 st["gap"] = 0.001
                 return False, {}
             st["cmds"].append(T_n.copy())
@@ -3948,3 +3948,252 @@ def test_close_articulated_steps_base_back_and_falls_back_to_forward_15():
     res = rt.close_articulated(3, push_dist_m=0.20)
     assert res["ok"] is True and res["mode"] == "forward_15", res
     assert len(st["base_dx"]) >= 1 and st["base_dx"][0] < -0.05, st["base_dx"]
+
+
+def test_whole_body_base_ik_rescues_pick_and_close():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.55]
+
+    class _EmptyCGN:
+        def propose(self, *a, **kw):
+            return []
+
+    st = {"T": np.eye(4, dtype=np.float64), "odom": (0.0, 0.0, 0.0), "base_moves": 0, "holding": False, "gap": 0.08}
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.40, 0.0, 1.15]
+
+    class _CoIkPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return st["odom"]
+
+        def move_base(self, tx, ty, tyaw, dt_s=0.05):
+            st["odom"] = (tx, ty, tyaw)
+            st["base_moves"] += 1
+            return True
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            # Reachable ONLY when target x <= 0.62 in the current base frame.
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    c_res.append({"reachable": float(T_c[0, 3]) <= 0.62})
+                out.append(c_res)
+            return {"results": out}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.04 if st["holding"] else 0.08
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return st["gap"]
+
+    # 1. pick() rescues arm-only ik=0 target at x=0.72 by shifting mobile base forward via _solve_base_shifted_ik.
+    rt = GraspNetRuntime(_CoIkPort(), None, _EmptyCGN(), embodiment=rc_emb, enable_dual_view=False)
+    rt.T_base_cam_cv = T_bc.copy()
+    bx, by, bz = np.meshgrid(np.linspace(0.70, 0.74, 3), np.linspace(-0.02, 0.02, 3), np.linspace(0.92, 0.99, 4))
+    obj_pts = np.column_stack([bx.ravel(), by.ravel(), bz.ravel()])
+    tx, ty = np.meshgrid(np.linspace(0.55, 0.85, 6), np.linspace(-0.20, 0.20, 6))
+    tbl_pts = np.column_stack([tx.ravel(), ty.ravel(), np.full(tx.size, 0.915)])
+    rt.scene_pts_base = np.vstack([obj_pts, tbl_pts])
+    rt.objects[5] = TrackedObj(
+        id=5, label="bread", score=0.9,
+        center=np.array([0.72, 0.0, 0.955]), size=np.array([0.04, 0.04, 0.07]),
+        top_z=0.99, bottom_z=0.92, pts_base=obj_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 20),
+    )
+    res_pk = rt.pick(5)
+    assert res_pk["ok"] is True and st["base_moves"] >= 1, (res_pk, st["base_moves"])
+
+    # 2. close_articulated() rescues push start unreachable by IK via base-shifted co-IK.
+    st["holding"] = False
+    st["gap"] = 0.08
+    st["base_moves"] = 0
+    st["odom"] = (0.0, 0.0, 0.0)
+    dx, dy, dz = np.meshgrid(np.linspace(0.70, 0.76, 3), np.linspace(-0.10, 0.10, 5), np.linspace(0.85, 0.98, 4))
+    door_pts = np.column_stack([dx.ravel(), dy.ravel(), dz.ravel()])
+    cx, cy, cz = np.meshgrid(np.linspace(0.82, 0.92, 4), np.linspace(-0.15, 0.15, 5), np.linspace(0.82, 1.02, 4))
+    cab_pts = np.column_stack([cx.ravel(), cy.ravel(), cz.ravel()])
+    rt.scene_pts_base = np.vstack([door_pts, cab_pts])
+    rt.objects[6] = TrackedObj(
+        id=6, label="open door", score=0.9,
+        center=np.mean(door_pts, axis=0), size=np.array([0.06, 0.20, 0.13]),
+        top_z=0.98, bottom_z=0.85, pts_base=door_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 25, 25),
+    )
+    res_cl = rt.close_articulated(6, push_dist_m=0.14)
+    assert res_cl["ok"] is True and st["base_moves"] >= 1, (res_cl, st["base_moves"])
+
+
+def test_place_post_release_clearance_exceeds_gripper_far():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    st = {"T": np.eye(4, dtype=np.float64), "holding": True, "gap": 0.04}
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.45, 0.0, 1.15]
+
+    class _RetractPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.04 if st["holding"] else 0.08
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return st["gap"]
+
+    rt = GraspNetRuntime(_RetractPort(), None, None, embodiment=rc_emb, enable_dual_view=False)
+    cx, cy = np.meshgrid(np.linspace(0.45, 0.65, 5), np.linspace(-0.10, 0.10, 5))
+    board_pts = np.column_stack([cx.ravel(), cy.ravel(), np.full(cx.size, 0.92)])
+    rt.scene_pts_base = board_pts.copy()
+    rt.objects[0] = TrackedObj(
+        id=0, label="cutting board", score=0.9,
+        center=np.array([0.55, 0.0, 0.91]), size=np.array([0.20, 0.20, 0.02]),
+        top_z=0.92, bottom_z=0.90, pts_base=board_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 30, 30),
+    )
+    rt.held_id = 1
+    rt.held_label = "bread"
+    rt.held_size = np.array([0.05, 0.05, 0.05])
+    rt.held_obj_offset_tcp = np.zeros(3)
+    res = rt.place(0, mode="on")
+    assert res["ok"] is True, res
+    end_dist = float(np.linalg.norm(st["T"][:3, 3] - np.array([0.55, 0.0, 0.95])))
+    assert end_dist >= 0.28, (end_dist, st["T"][:3, 3].tolist())
+
+
+def test_open_articulated_reports_ok_on_end_stop_pull_slip():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.55]
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08}
+    st["T"][:3, :3] = _tool_down()
+    st["T"][:3, 3] = [0.35, 0.0, 1.05]
+
+    class _EmptyCGN:
+        def propose(self, *a, **kw):
+            return []
+
+    class _SlipAt13Port:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return (0.0, 0.0, 0.0)
+
+        def move_base(self, *a, **kw):
+            return False
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.032 if st["holding"] else 0.08
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            if st["holding"] and float(T_tgt[0, 3]) <= 0.40:
+                st["gap"] = 0.001  # slip after pulling ~0.13m
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return st["gap"]
+
+    rt = GraspNetRuntime(_SlipAt13Port(), None, _EmptyCGN(), embodiment=rc_emb, enable_dual_view=False)
+    rt.T_base_cam_cv = T_bc.copy()
+    ys = np.linspace(-0.02, 0.02, 3)
+    zs = np.linspace(0.95, 1.15, 6)
+    hy, hz = np.meshgrid(ys, zs)
+    h_pts = np.column_stack([np.full(hy.size, 0.52), hy.ravel(), hz.ravel()])
+    rt.scene_pts_base = h_pts.copy()
+    rt.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+    rt.objects[1] = TrackedObj(
+        id=1, label="cabinet handle", score=0.9,
+        center=np.array([0.52, 0.0, 1.05]), size=np.array([0.02, 0.04, 0.20]),
+        top_z=1.15, bottom_z=0.95, pts_base=h_pts,
+        mask=np.zeros((64, 64), dtype=bool), box_xyxy=(10, 10, 20, 30),
+    )
+    res = rt.open_articulated(1)
+    assert res["ok"] is True and res["pulled_m"] >= 0.10, res

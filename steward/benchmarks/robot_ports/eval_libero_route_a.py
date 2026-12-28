@@ -279,21 +279,21 @@ def _call_deepseek_vision_json(
         )
         last_exc: Optional[BaseException] = None
         data: dict[str, Any] = {}
-        for attempt, delay in enumerate((0.0, 1.5, 3.0)):
+        for attempt, delay in enumerate((0.0, 2.0, 5.0, 10.0)):
             if delay > 0.0:
                 time.sleep(delay)
             try:
-                with urllib.request.urlopen(req, timeout=60.0) as resp:
+                with urllib.request.urlopen(req, timeout=90.0) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 last_exc = None
                 break
             except urllib.error.HTTPError as exc:
-                if exc.code in (502, 503, 504) and attempt < 2:
+                if exc.code in (429, 502, 503, 504) and attempt < 3:
                     last_exc = exc
                     continue
                 raise
             except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
-                if attempt < 2:
+                if attempt < 3:
                     last_exc = exc
                     continue
                 raise

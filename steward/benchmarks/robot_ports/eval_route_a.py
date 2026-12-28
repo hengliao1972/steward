@@ -237,6 +237,11 @@ def _choose_skill_generic(
             "('left'/'right'), remember that shifting the base left moves the original left target toward the "
             "center/right of the camera view — do not keep chasing newly revealed objects further past your original target."
         )
+        extra_lines.append(
+            "If the target object or destination surface is NOT visible in any of the attached camera views "
+            "(e.g. at another counter behind or beside you), use move_base(dyaw_deg=90 or -90) to rotate and scan "
+            "the room instead of placing on the wrong surface."
+        )
         extra_block = "\n" + "\n".join(extra_lines)
     sys_p = (
         "You control a tabletop robot arm using ONLY high-level visual skills.\n"
@@ -266,7 +271,7 @@ def _choose_skill_generic(
         "in the latest images (e.g., door/drawer fully opened ~90deg or closed completely flush, object cleanly inside "
         "the target receptacle, lever depressed or appliance activated). If a door/drawer is only partially open/closed "
         "or a press missed, continue acting instead of calling 'done'.\n"
-        "Choose the skill matching the task verb directly. Never invent target IDs not listed in state.objects. "
+        "Choose the skill matching the task verb directly. ALWAYS pick target_id/dest_id strictly from the CURRENT state.objects list (never reuse stale IDs from recent_history). "
         "If a previous skill call had no visible effect, inspect or target a different candidate object instead of repeating the same target_id."
     )
     user_text = json.dumps(
@@ -386,7 +391,7 @@ def run_one_episode(
     graspnet_url: str,
     sam3_url: str,
     img_size: int,
-    max_calls: int,
+    max_calls: Optional[int],
     max_steps: int,
     out_root: Path,
     side_ld: str,
@@ -555,7 +560,13 @@ def run_one_episode(
             rt.T_base_cam_cv, camera_name=rt.primary_camera
         )
         history: List[dict] = []
-        for idx in range(max_calls):
+        eff_max_calls = int(max_calls) if max_calls is not None else int(max(15, min(28, ep_max_steps // 60)))
+        max_iters = eff_max_calls + 10
+        action_calls = 0
+        observe_calls = 0
+        for idx in range(max_iters):
+            if action_calls >= eff_max_calls:
+                break
             ev = _read_eval_json(ep_dir / "eval.json")
             if ev.get("success"):
                 rec["success"] = True
@@ -572,7 +583,7 @@ def run_one_episode(
                     rt.last_crop_grid_rgb,
                     rt.state_summary(),
                     history,
-                    max_calls - idx,
+                    eff_max_calls - action_calls,
                     wrist_som_rgb=rt.last_wrist_som_rgb,
                     extra_som_rgbs=getattr(rt, "last_extra_som_rgbs", None) or None,
                     mobile_base=bool(rt.embodiment.mobile_base),
@@ -589,6 +600,10 @@ def run_one_episode(
                 break
 
             if skill == "observe":
+                observe_calls += 1
+                if observe_calls > 6:
+                    history.append({"skill": "observe", "ok": False, "message": "observe limit reached; act on current state.objects"})
+                    continue
                 new_p = params.get("prompts") or []
                 merged_p = list(dict.fromkeys([*rt.last_prompts, *(str(x).strip() for x in new_p if str(x).strip())]))
                 obs = rt.observe(merged_p, active_recenter=True)
@@ -703,6 +718,9 @@ def run_one_episode(
                 "ok": bool(res.get("ok")),
                 "message": str(res.get("message") or "")[:220],
             }
+            msg_lo = entry["message"].lower()
+            if "unknown target id" not in msg_lo and "unknown destination id" not in msg_lo:
+                action_calls += 1
             history.append(entry)
             trace_entry = dict(entry)
             if isinstance(res.get("stats"), dict):
@@ -742,6 +760,9 @@ def run_one_episode(
         rec["steps"] = int(ev_final.get("steps", 0))
         rec["rot_ignored_deg"] = ev_final.get("rot_ignored_deg", 0.0)
         return rec
+    except Exception as exc:
+        rec["failure_reason"] = f"episode_error: {type(exc).__name__}: {str(exc)[:140]}"
+        return rec
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -775,7 +796,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
     ap.add_argument("--variant", type=int, default=0)
     ap.add_argument("--img-size", type=int, default=None)
     ap.add_argument("--max-steps", type=int, default=None)
-    ap.add_argument("--max-calls", type=int, default=10)
+    ap.add_argument("--max-calls", type=int, default=None, help="Override adaptive action-call budget")
     ap.add_argument("--renderer", default=None)
     ap.add_argument("--npu-card", type=int, default=2)
     ap.add_argument("--npu-cards", default=None, help="Optional comma-separated NPU card list")
@@ -857,8 +878,10 @@ def main(default_benchmark: Optional[str] = None) -> None:
                 loaded
                 and "task" in loaded
                 and "success" in loaded
+                and (int(loaded.get("steps") or 0) > 0 or len(loaded.get("skill_trace") or []) > 0)
                 and "port_exit_" not in fr
                 and "port_start_timeout" not in fr
+                and "episode_error" not in fr
             ):
                 results.append(loaded)
             else:
