@@ -452,6 +452,61 @@ def _vlm_verify_holding(
     return verdict
 
 
+def _vlm_verify_pour(
+    before_wrist_rgb: Optional[np.ndarray],
+    after_wrist_rgb: Optional[np.ndarray],
+    before_pri_rgb: Optional[np.ndarray],
+    after_pri_rgb: Optional[np.ndarray],
+    held_label: str = "container",
+    dest_label: str = "target container",
+) -> Optional[dict]:
+    """Compare BEFORE vs AFTER pour images via VLM to verify whether contents poured into ``dest_label``."""
+    def _upscale_img(img: np.ndarray) -> np.ndarray:
+        arr = np.asarray(img, dtype=np.uint8)
+        if max(arr.shape[:2]) < 384:
+            sc = 384.0 / float(max(arr.shape[:2]))
+            return np.asarray(
+                Image.fromarray(arr).resize(
+                    (max(1, int(round(arr.shape[1] * sc))), max(1, int(round(arr.shape[0] * sc)))),
+                    Image.Resampling.BILINEAR,
+                )
+            )
+        return arr
+
+    imgs: List[Tuple[str, np.ndarray]] = []
+    for name, im in (
+        ("wrist_BEFORE_pour", before_wrist_rgb),
+        ("wrist_AFTER_pour", after_wrist_rgb),
+        ("primary_BEFORE_pour", before_pri_rgb),
+        ("primary_AFTER_pour", after_pri_rgb),
+    ):
+        if im is not None:
+            imgs.append((name, _upscale_img(im)))
+    if len(imgs) < 2:
+        return None
+    sys_p = (
+        "You verify whether a robot successfully POURED contents from a held source container into a target container.\n"
+        "Compare the BEFORE_pour and AFTER_pour images carefully (both wrist close-up and primary view when provided).\n"
+        "Classify the outcome strictly as one of:\n"
+        "- \"poured\": the source container is clearly emptied or noticeably has fewer contents than BEFORE, and items did NOT spill outside onto the counter/floor.\n"
+        "- \"still_inside\": the contents clearly remain inside the held source container (pour angle or shake was insufficient).\n"
+        "- \"spilled_outside\": contents visibly fell outside the target container onto the counter or floor.\n"
+        "Output STRICT JSON only: {\"status\": \"poured\"|\"still_inside\"|\"spilled_outside\", \"reason\": \"short phrase\"}"
+    )
+    user_p = (
+        f"Source container held by gripper: {held_label or 'container'}.\n"
+        f"Target destination container: {dest_label or 'target container'}.\n"
+        "Compare BEFORE_pour vs AFTER_pour. Did the contents pour into the target container, stay inside, or spill outside?"
+    )
+    res = _call_deepseek_vision_json(sys_p, user_p, imgs)
+    raw_st = str(res.get("status") or "").strip().lower()
+    if raw_st not in ("poured", "still_inside", "spilled_outside"):
+        return None
+    reason = str(res.get("reason") or "")[:120]
+    print(f"  [route_a] vlm_pour({held_label or 'container'} -> {dest_label or 'target'}) -> {raw_st} ({reason})", flush=True)
+    return {"status": raw_st, "reason": reason}
+
+
 def _vlm_ground_missing_objects(
     instruction: str,
     rgb: np.ndarray,

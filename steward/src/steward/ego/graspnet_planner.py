@@ -1000,9 +1000,11 @@ def plan_6dof_grasps(
     stats["nms"] = len(nms_cands)
 
     final_entries: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
+    needs_unwind_map: Dict[int, bool] = {}
     if ik_check_fn is not None and nms_cands:
         def _eval_ik(backoff_val: float, lift_val: float, *, rot_tol_deg: Optional[float] = None):
             local_poses = {}
+            local_unwind: Dict[int, bool] = {}
             chains = []
             for c in nms_cands:
                 tp, tl = _make_pre_and_lift(c.T_base_tcp, backoff_val, lift_val)
@@ -1024,7 +1026,7 @@ def plan_6dof_grasps(
                 ik_resp = ik_check_fn(chains)
             results = (ik_resp or {}).get("results") if isinstance(ik_resp, dict) else None
             if not (isinstance(results, list) and len(results) == len(nms_cands)):
-                return None, local_poses
+                return None, local_poses, local_unwind
             full_ok: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
             part_ok: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
             for c, chain_res in zip(nms_cands, results):
@@ -1035,6 +1037,7 @@ def plan_6dof_grasps(
                 ok_lift = bool(chain_res[2].get("reachable"))
                 if not (ok_pre and ok_grasp):
                     continue
+                local_unwind[id(c)] = any(bool(r.get("needs_unwind")) for r in chain_res[:3])
                 post_bonus = 0.08 if (post_place_center is not None and len(chain_res) >= 4 and bool(chain_res[3].get("reachable"))) else 0.0
                 manip = min(float(r.get("manipulability", 0.0)) for r in chain_res[:2])
                 j_margin = min(float(r.get("joint_margin", 0.0)) for r in chain_res[:2])
@@ -1057,15 +1060,17 @@ def plan_6dof_grasps(
                     tl_low = c.T_base_tcp.copy()
                     tl_low[2, 3] = float(tl_low[2, 3]) + 0.5 * float(lift_val)
                     part_ok.append((c, tp, tl_low))
-            return (full_ok if full_ok else part_ok), local_poses
+            return (full_ok if full_ok else part_ok), local_poses, local_unwind
 
-        entries, _ = _eval_ik(pre_backoff_m, lift_m)
+        entries, _, unwind_first = _eval_ik(pre_backoff_m, lift_m)
         if entries is not None:
             stats["ik_checked"] = len(nms_cands)
+            needs_unwind_map = unwind_first
             if not entries:
-                entries_retry, _ = _eval_ik(ik_retry_backoff_m, ik_retry_lift_m, rot_tol_deg=15.0)
+                entries_retry, _, unwind_retry = _eval_ik(ik_retry_backoff_m, ik_retry_lift_m, rot_tol_deg=15.0)
                 if entries_retry:
                     entries = entries_retry
+                    needs_unwind_map = unwind_retry
                     stats["ik_relaxed"] = True
             final_entries = entries
             stats["ik_ok"] = len(final_entries)
@@ -1137,6 +1142,7 @@ def plan_6dof_grasps(
                 "cgn_score": round(c.score, 4),
                 "ik_score": round(c.ik_score, 4),
                 "rot_delta_deg": round(c.rot_delta_deg, 1),
+                "needs_unwind": bool(needs_unwind_map.get(id(c), False)),
             },
         )
         for c, tp, tl in selected

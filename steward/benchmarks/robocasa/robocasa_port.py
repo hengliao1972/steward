@@ -889,8 +889,27 @@ class RoboCasaPort:
             poses[c] = pose
         ref = next(iter(self.cameras))
         inv = np.linalg.inv(poses[ref])
+        joint_limits = {}
+        initial_joints = {}
+        joint_names = (
+            list(self.real_joints)
+            if self.is_gr1
+            else list(getattr(self.arm_ctrls.get("right"), "joint_names", None) or self.real_joints)
+        )
+        init_q = getattr(self, "_init_qpos", None)
+        for name in joint_names:
+            try:
+                jid = self.m.joint(name).id
+            except Exception:
+                continue
+            if self.m.jnt_limited[jid]:
+                joint_limits[name] = [float(self.m.jnt_range[jid, 0]), float(self.m.jnt_range[jid, 1])]
+            if init_q is not None:
+                initial_joints[name] = float(init_q[self.m.jnt_qposadr[jid]])
         return {"stamp": float(self.d.time), "reference_camera": ref, "calibration_source": "rig_calibration",
                 "camera_axes": "opencv_x_right_y_down_z_forward", "joint_encoders": self.joints(),
+                "joint_limits": joint_limits,
+                "initial_joints": initial_joints,
                 "views": {c: {"camera_to_reference": np.round(inv @ poses[c], 12).tolist(),
                               "camera_to_base": np.round(T_base_world @ poses[c], 12).tolist(),
                               "fovy": self.camera_fovy(c),
@@ -1298,6 +1317,7 @@ class RoboCasaPort:
 
         def _solve_one(p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> dict:
             res, q_sol = _run_dls(scratch.qpos[qpos_adrs].copy(), p_tgt_w, R_tgt_w)
+            used_home_seed = False
             init_q = getattr(self, "_init_qpos", None)
             if (not res["reachable"]) and init_q is not None:
                 res2, q_sol2 = _run_dls(init_q[qpos_adrs].copy(), p_tgt_w, R_tgt_w)
@@ -1305,6 +1325,8 @@ class RoboCasaPort:
                 err2 = res2["pos_err_m"] + 0.005 * res2["rot_err_deg"]
                 if res2["reachable"] or err2 < err1:
                     res, q_sol = res2, q_sol2
+                    used_home_seed = bool(res2["reachable"])
+            res["needs_unwind"] = used_home_seed
             scratch.qpos[qpos_adrs] = q_sol
             return res
 

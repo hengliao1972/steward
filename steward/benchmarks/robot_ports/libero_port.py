@@ -467,11 +467,15 @@ class LiberoPort:
         results = []
         for chain in chains:
             pose_res = _eval_chain(chain, None)
+            used_home_seed = False
             n_ok = sum(1 for r in pose_res if r["reachable"])
             if n_ok < len(pose_res) and getattr(self, "_arm_home_qpos", None) is not None:
                 home_res = _eval_chain(chain, self._arm_home_qpos)
                 if sum(1 for r in home_res if r["reachable"]) > n_ok:
                     pose_res = home_res
+                    used_home_seed = True
+            for r in pose_res:
+                r["needs_unwind"] = used_home_seed
             results.append(pose_res)
         return {"results": results}
 

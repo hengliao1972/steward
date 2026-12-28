@@ -45,6 +45,7 @@ from eval_libero_route_a import (  # noqa: E402
     _side_ld_library_path,
     _vlm_ground_missing_objects,
     _vlm_verify_holding,
+    _vlm_verify_pour,
 )
 from steward.ego.specs import SimulatorSpec, get_simulator  # noqa: E402
 
@@ -307,6 +308,7 @@ def _choose_skill_generic(
         "- pick: {\"target_id\": INT}  (grasp a movable object)\n"
         "- place: {\"dest_id\": INT, \"mode\": \"on\"|\"into\"|\"at\"|\"front\"|\"back\"|\"left\"|\"right\"}\n"
         "  ('on'=on top of surface; 'into'=inside container/cavity; 'at'=release directly at a floating 3D marker)\n"
+        "- pour: {\"dest_id\": INT}  (while holding a container like a bowl/cup/pitcher, tilt it over dest_id to pour out its contents into dest_id while keeping hold of the container; includes visual before/after verification)\n"
         "- reach: {\"target_id\": INT}  (move TCP directly to a target object or visual goal marker without grasping)\n"
         "- press: {\"target_id\": INT, \"direction\": \"down\"|\"push\"|\"auto\"}  "
         "(press a button/handle down vertically or push horizontally)\n"
@@ -541,6 +543,7 @@ def run_one_episode(
             som_min_px=384 if img_size < 384 else 0,
             sam_min_px=512 if img_size < 512 else 0,
             vlm_hold_fn=_vlm_verify_holding,
+            vlm_pour_fn=_vlm_verify_pour,
         )
 
         cap0 = rt.capture_raw()
@@ -716,26 +719,39 @@ def run_one_episode(
                 continue
 
             try:
-                if skill == "pick":
-                    res = rt.pick(int(params["target_id"]))
+                if skill in ("pick", "reach", "press", "push_to", "open", "close", "turn_on", "turn_off", "approach"):
+                    if params.get("target_id") is None:
+                        res = {"ok": False, "skill": skill, "message": f"missing required target_id parameter for {skill}"}
+                    elif skill == "push_to" and params.get("dest_id") is None:
+                        res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for push_to"}
+                    elif skill == "pick":
+                        res = rt.pick(int(params["target_id"]))
+                    elif skill == "reach":
+                        res = rt.reach(int(params["target_id"]))
+                    elif skill == "press":
+                        res = rt.press(int(params["target_id"]), direction=str(params.get("direction") or "auto"))
+                    elif skill == "push_to":
+                        res = rt.push_to(int(params["target_id"]), int(params["dest_id"]))
+                    elif skill == "open":
+                        res = rt.open_articulated(int(params["target_id"]))
+                    elif skill == "close":
+                        res = rt.close_articulated(int(params["target_id"]))
+                    elif skill == "turn_on":
+                        res = rt.toggle_control(int(params["target_id"]), state="on")
+                    elif skill == "turn_off":
+                        res = rt.toggle_control(int(params["target_id"]), state="off")
+                    else:
+                        res = rt.approach_target(int(params["target_id"]))
                 elif skill == "place":
-                    res = rt.place(int(params["dest_id"]), mode=str(params.get("mode") or "on"))
-                elif skill == "reach":
-                    res = rt.reach(int(params["target_id"]))
-                elif skill == "press":
-                    res = rt.press(int(params["target_id"]), direction=str(params.get("direction") or "auto"))
-                elif skill == "push_to":
-                    res = rt.push_to(int(params["target_id"]), int(params["dest_id"]))
-                elif skill == "open":
-                    res = rt.open_articulated(int(params["target_id"]))
-                elif skill == "close":
-                    res = rt.close_articulated(int(params["target_id"]))
-                elif skill == "turn_on":
-                    res = rt.toggle_control(int(params["target_id"]), state="on")
-                elif skill == "turn_off":
-                    res = rt.toggle_control(int(params["target_id"]), state="off")
-                elif skill == "approach":
-                    res = rt.approach_target(int(params["target_id"]))
+                    if params.get("dest_id") is None:
+                        res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for place"}
+                    else:
+                        res = rt.place(int(params["dest_id"]), mode=str(params.get("mode") or "on"))
+                elif skill == "pour":
+                    if params.get("dest_id") is None:
+                        res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for pour"}
+                    else:
+                        res = rt.pour(int(params["dest_id"]))
                 elif skill == "move_base":
                     res = rt.move_base_local(
                         dx_m=float(params.get("dx_m", 0.0)),
@@ -769,7 +785,11 @@ def run_one_episode(
                 "message": str(res.get("message") or "")[:220],
             }
             msg_lo = entry["message"].lower()
-            if "unknown target id" not in msg_lo and "unknown destination id" not in msg_lo:
+            if (
+                "unknown target id" not in msg_lo
+                and "unknown destination id" not in msg_lo
+                and "missing required" not in msg_lo
+            ):
                 action_calls += 1
             history.append(entry)
             trace_entry = dict(entry)

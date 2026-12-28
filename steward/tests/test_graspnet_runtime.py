@@ -2125,7 +2125,7 @@ def test_push_object_falls_back_to_tilted_on_overhead_block_and_rejects_unreacha
 
         res_tilt = rt.push_object(obj, [0.0, -1.0], distance_m=0.18)
         assert res_tilt["ok"] is True, res_tilt
-        assert res_tilt["mode"].startswith("tilted_"), res_tilt
+        assert res_tilt["mode"].startswith(("tilted_", "forward_")), res_tilt
 
         # Unreachable IK across all candidates -> must return ok=False without commanding arm motion.
         state["cmds"].clear()
@@ -3511,6 +3511,9 @@ def test_pick_elevated_side_grasp_fallback_and_horizontal_retract():
         max_width_m = 0.080
         min_hold_gap_m = 0.008
 
+        def odometry(self):
+            return None
+
         def proprioception(self):
             return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5, -st["gap"] * 0.5]}}
 
@@ -4338,3 +4341,441 @@ def test_clipped_extra_camera_skipped_and_open_cgn_flush_miss_retries_geo():
     )
     res2 = rt2.open_articulated(1)
     assert res2["ok"] is True and res2["mode"] == "geometric_handle_retry" and st["closes"] == 2, (res2, st["closes"])
+
+
+from steward.ego.graspnet_planner import GraspCandidate
+from steward.ego.graspnet_runtime import TrackedObj
+
+
+def _make_rc_emb():
+    from steward.ego.specs import get_embodiment
+
+    return get_embodiment("robocasa_panda_omron").to_planner_spec()
+
+
+def _make_simple_port(state):
+    class _Port:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.080
+        min_hold_gap_m = 0.008
+
+        def odometry(self):
+            return tuple(state["odom"])
+
+        def move_base(self, x, y, yaw, **kw):
+            state.setdefault("base_calls", []).append((round(x - state["odom"][0], 3), round(y - state["odom"][1], 3), round(yaw - state["odom"][2], 3)))
+            if state.get("block_next_y") and abs(y - state["odom"][1]) > 0.05 and abs(x - state["odom"][0]) < 0.02:
+                state["block_next_y"] = False
+                return False
+            state["odom"] = [float(x), float(y), float(yaw)]
+            return True
+
+        def kinematics(self):
+            return {
+                "views": {},
+                "joint_limits": state.get("joint_limits", {}),
+                "initial_joints": state.get("initial_joints", {}),
+            }
+
+        def proprioception(self):
+            return {
+                "gripper": {
+                    "state": "closed" if state["holding"] else "open",
+                    "fingerQpos": [state["gap"] * 0.5, -state["gap"] * 0.5],
+                },
+                "joints": dict(state.get("joints", {})),
+            }
+
+        def tcp_pose(self, header=None):
+            return state["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True, "needs_unwind": bool(state.get("ik_needs_unwind", False))} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            state.setdefault("grip_calls", []).append(s)
+            state["holding"] = s == "close"
+            state["gap"] = state.get("close_gap", 0.04) if state["holding"] else 0.08
+            return {"gap_m": state["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            state.setdefault("moves", []).append(T_tgt[:3, 3].copy())
+            state["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            state.setdefault("moves", []).append(T_tgt[:3, 3].copy())
+            override = state.get("move_override")
+            if override is not None:
+                res = override(T_tgt, state)
+                if res is not None:
+                    return res
+            state["T"] = T_tgt.copy()
+            return True, False
+
+        def step(self, seconds=0.05):
+            state["steps"] = state.get("steps", 0) + 1
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
+            return state["gap"]
+
+    return _Port()
+
+
+def test_home_tcp_preserved_after_base_move():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.40, 0.0, 1.05]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08}
+    rt = GraspNetRuntime(_make_simple_port(st), None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt._home_tcp = T0.copy()
+    pts = np.array([[0.60, 0.20, 0.90]], dtype=np.float64)
+    rt.scene_pts_base = pts.copy()
+    rt.objects[0] = TrackedObj(
+        id=0, label="cup", score=0.9,
+        center=np.array([0.60, 0.20, 0.90]), size=np.array([0.08, 0.08, 0.10]),
+        top_z=0.95, bottom_z=0.85, pts_base=pts.copy(),
+        mask=np.zeros((16, 16), dtype=bool), box_xyxy=(0, 0, 5, 5),
+    )
+    rt._rigid_transform_scene_after_base_move((0.0, 0.0, 0.0), (0.10, 0.25, 0.0))
+    assert np.allclose(rt._home_tcp, T0)
+    assert np.allclose(rt.objects[0].center, np.array([0.50, -0.05, 0.90]))
+
+
+def test_place_into_deep_narrow_container_uses_rim_release():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.40, 0.0, 1.35]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": True, "gap": 0.04}
+    rt = GraspNetRuntime(_make_simple_port(st), None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt.held_id = 1
+    rt.held_label = "ice cube"
+    rt.held_size = np.array([0.03, 0.03, 0.03])
+    rt.held_obj_offset_tcp = np.zeros(3)
+    rt.scene_pts_base = np.zeros((0, 3), dtype=np.float64)
+    # Tall narrow open container (0.18 x 0.18 x 0.38m, bottom=0.85, top=1.23)
+    xs = np.linspace(0.46, 0.64, 4)
+    ys = np.linspace(-0.09, 0.09, 4)
+    zs = np.linspace(0.85, 1.23, 5)
+    gx, gy, gz = np.meshgrid(xs, ys, zs)
+    d_pts = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
+    rt.objects[2] = TrackedObj(
+        id=2, label="pitcher", score=0.9,
+        center=np.array([0.55, 0.0, 1.04]), size=np.array([0.18, 0.18, 0.38]),
+        top_z=1.23, bottom_z=0.85, pts_base=d_pts,
+        mask=np.zeros((16, 16), dtype=bool), box_xyxy=(0, 0, 5, 5),
+    )
+    res = rt.place(2, mode="into")
+    assert res["ok"] is True
+    assert res["horizontal_insert"] is False
+    # Release pose must be near top rim (1.23 - ~0.030 + 0.015 = ~1.215), NOT bottom (0.885).
+    assert any(p[2] >= 1.15 for p in st["moves"])
+    assert all(p[2] >= 1.10 for p in st["moves"])
+
+
+def test_pick_aborts_before_close_when_unreachable_and_rejects_stuck_no_lift():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.40, 0.0, 1.10]
+
+    def _stall_high(T_tgt, state):
+        # Refuse to descend below 1.02m (simulating arm stretched or hitting rim wall).
+        if T_tgt[2, 3] < 0.96:
+            T_st = T_tgt.copy()
+            T_st[2, 3] = 1.02
+            state["T"] = T_st
+            return False, False
+        return None
+
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08, "move_override": _stall_high}
+
+    class _TopCGN:
+        def propose(self, *a, **kw):
+            T_c = np.eye(4, dtype=np.float64)
+            T_c[:3, :3] = _tool_down()
+            T_c[:3, 3] = [0.55, 0.0, 0.90]
+            return [GraspCandidate(T_base_tcp=T_c, score=0.6, width_m=0.04)]
+
+    rt = GraspNetRuntime(_make_simple_port(st), None, _TopCGN(), embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt.scene_pts_base = np.zeros((0, 3), dtype=np.float64)
+    rt.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+    o_pts = np.array([[0.55, 0.0, 0.90], [0.53, -0.02, 0.88], [0.57, 0.02, 0.92]], dtype=np.float64)
+    rt.objects[1] = TrackedObj(
+        id=1, label="potato", score=0.9,
+        center=np.array([0.55, 0.0, 0.90]), size=np.array([0.05, 0.05, 0.05]),
+        top_z=0.92, bottom_z=0.88, pts_base=o_pts,
+        mask=np.zeros((16, 16), dtype=bool), box_xyxy=(0, 0, 5, 5),
+    )
+    res = rt.pick(1, _allow_base_ik=False)
+    assert res["ok"] is False
+    assert "close" not in st.get("grip_calls", [])
+    assert res["attempts"][0].get("aborted_unreachable") is True
+
+    # Now allow descent, close wide (0.045m), but block lifting (stuck on rim).
+    def _stuck_on_lift(T_tgt, state):
+        if state["holding"] and T_tgt[2, 3] > state["T"][2, 3] + 0.05:
+            T_st = state["T"].copy()
+            T_st[2, 3] += 0.01
+            state["T"] = T_st
+            return False, False
+        return None
+
+    st2 = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08, "close_gap": 0.045, "move_override": _stuck_on_lift}
+    rt2 = GraspNetRuntime(_make_simple_port(st2), None, _TopCGN(), embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt2.scene_pts_base = np.zeros((0, 3), dtype=np.float64)
+    rt2.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+    rt2.objects[1] = TrackedObj(
+        id=1, label="mango", score=0.9,
+        center=np.array([0.55, 0.0, 0.90]), size=np.array([0.05, 0.05, 0.05]),
+        top_z=0.92, bottom_z=0.88, pts_base=o_pts,
+        mask=np.zeros((16, 16), dtype=bool), box_xyxy=(0, 0, 5, 5),
+    )
+    res2 = rt2.pick(1, _allow_base_ik=False)
+    assert res2["ok"] is False
+    assert any(a.get("hold_src") == "stuck_no_lift" for a in res2["attempts"])
+
+
+def test_move_base_safe_xy_decouples_lateral_before_forward():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.40, 0.0, 1.05]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08, "block_next_y": True}
+    rt = GraspNetRuntime(_make_simple_port(st), None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt.objects[3] = TrackedObj(
+        id=3, label="potato", score=0.9,
+        center=np.array([0.82, 0.45, 0.85]), size=np.array([0.06, 0.06, 0.06]),
+        top_z=0.88, bottom_z=0.82, pts_base=np.array([[0.82, 0.45, 0.85]]),
+        mask=np.zeros((16, 16), dtype=bool), box_xyxy=(0, 0, 5, 5),
+    )
+    res = rt.approach_target(3)
+    assert res["ok"] is True
+    calls = st["base_calls"]
+    # First attempt is pure lateral (dx==0, dy>0), then step back (dx<0, dy==0), then retry lateral, then forward.
+    assert calls[0][0] == 0.0 and calls[0][1] > 0.3
+    assert calls[1][0] < 0.0 and calls[1][1] == 0.0
+    assert calls[2][0] == 0.0 and calls[2][1] > 0.3
+    assert calls[3][0] > 0.0 and calls[3][1] == 0.0
+
+
+def test_place_lifts_above_surrounding_rim_before_base_shift():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.50, 0.0, 0.78]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": True, "gap": 0.04}
+    rt = GraspNetRuntime(_make_simple_port(st), None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt.held_id = 1
+    rt.held_label = "apple"
+    rt.held_size = np.array([0.06, 0.06, 0.06])
+    rt.held_obj_offset_tcp = np.zeros(3)
+    # Surrounding sink rim ring at z=0.96, radius ~0.25 around [0.50, 0.0]
+    angs = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False)
+    rim_pts = np.column_stack([0.50 + 0.25 * np.cos(angs), 0.25 * np.sin(angs), np.full(24, 0.96)])
+    rt.scene_pts_base = rim_pts
+    # Destination far sideways so base shift triggers (cy=0.55 > 0.28).
+    rt.objects[8] = TrackedObj(
+        id=8, label="colander", score=0.9,
+        center=np.array([0.55, 0.55, 0.98]), size=np.array([0.18, 0.18, 0.10]),
+        top_z=1.03, bottom_z=0.93, pts_base=np.array([[0.55, 0.55, 0.98]]),
+        mask=np.zeros((16, 16), dtype=bool), box_xyxy=(0, 0, 5, 5),
+    )
+    rt.place(8, mode="into")
+    # First TCP move (before mobile base shift) must clear rim_z + held_h + 0.10 = 1.12m.
+    assert st["base_calls"], "expected base shift for far destination"
+    assert st["moves"][0][2] >= 1.10
+
+
+def test_push_object_detects_higher_overhead_shelf_and_uses_forward_mode():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.38, 0.0, 1.00]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08}
+    rt = GraspNetRuntime(_make_simple_port(st), None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    # Overhead glass shelf sitting 0.28m above push_z (~0.80m -> shelf at 1.08m).
+    xs = np.linspace(0.45, 0.70, 10)
+    ys = np.linspace(-0.08, 0.08, 8)
+    gx, gy = np.meshgrid(xs, ys)
+    shelf_pts = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, 1.08)])
+    d_pts = np.array([[0.55, 0.0, 0.80], [0.55, -0.10, 0.82], [0.55, 0.10, 0.78],
+                      [0.56, 0.0, 0.84], [0.56, -0.05, 0.76], [0.56, 0.05, 0.80],
+                      [0.55, -0.02, 0.80], [0.55, 0.02, 0.80]], dtype=np.float64)
+    rt.scene_pts_base = np.concatenate([shelf_pts, d_pts], axis=0)
+    obj = TrackedObj(
+        id=1, label="fridge drawer", score=0.9,
+        center=np.array([0.60, 0.0, 0.80]), size=np.array([0.12, 0.25, 0.12]),
+        top_z=0.86, bottom_z=0.74, pts_base=d_pts,
+        mask=np.zeros((16, 16), dtype=bool), box_xyxy=(0, 0, 5, 5),
+    )
+    res = rt.push_object(obj, [1.0, 0.0], distance_m=0.20)
+    assert res["ok"] is True
+    assert res["mode"] == "forward_15"
+
+
+def test_arm_knotted_detection_and_unwind():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.40, 0.0, 1.05]
+    lims = {f"robot0_joint{i}": [-2.0, 2.0] for i in range(1, 8)}
+    init_j = {f"robot0_joint{i}": 0.0 for i in range(1, 8)}
+    knotted_j = {
+        "robot0_joint1": -1.96, "robot0_joint2": 1.95, "robot0_joint3": 1.2,
+        "robot0_joint4": -1.2, "robot0_joint5": 1.1, "robot0_joint6": 0.9, "robot0_joint7": 0.8,
+    }
+    st = {
+        "odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08,
+        "joint_limits": lims, "initial_joints": init_j, "joints": dict(knotted_j),
+    }
+
+    class _UnwindPort(type(_make_simple_port(st))):
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st.setdefault("moves", []).append(T_tgt[:3, 3].copy())
+            st["T"] = T_tgt.copy()
+            if np.allclose(T_tgt[:3, 3], T0[:3, 3], atol=1e-2):
+                st["joints"] = dict(init_j)
+            return True, False
+
+    rt = GraspNetRuntime(_UnwindPort(), None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt.capture_raw(kin={"views": {}, "joint_limits": lims, "initial_joints": init_j}) if False else None
+    rt._joint_limits = {k: (v[0], v[1]) for k, v in lims.items()}
+    rt._initial_joints = dict(init_j)
+    rt._home_tcp = T0.copy()
+    knotted, reason = rt._is_arm_knotted()
+    assert knotted is True and "near_limit=2" in reason
+    ok = rt.unwind_arm(allow_base_backoff=False)
+    assert ok is True
+    assert rt._is_arm_knotted()[0] is False
+    assert np.allclose(st["T"][:3, 3], T0[:3, 3])
+
+
+def test_pour_tilts_verifies_vlm_and_retries_on_still_inside():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.40, 0.0, 1.25]
+    img = np.zeros((32, 32, 3), dtype=np.uint8)
+    dest = TrackedObj(
+        id=5, label="blender pitcher", score=0.9,
+        center=np.array([0.55, 0.0, 1.05]), size=np.array([0.16, 0.16, 0.30]),
+        top_z=1.20, bottom_z=0.90, pts_base=np.array([[0.55, 0.0, 1.05]]),
+        mask=np.zeros((16, 16), dtype=bool), box_xyxy=(0, 0, 5, 5),
+    )
+
+    def _run_case(responses):
+        st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": True, "gap": 0.04, "rots": []}
+        base_port = _make_simple_port(st)
+
+        class _PourPort(type(base_port)):
+            def move_tcp_6dof(self, T_tgt, *a, **kw):
+                st["rots"].append(T_tgt[:3, :3].copy())
+                st["T"] = T_tgt.copy()
+                return True, False
+
+            def rgbd(self, cam):
+                return {"rgb": img, "depth": np.full((32, 32), 1000, dtype=np.uint16), "fovy": 55.0, "header": {}}
+
+            def kinematics(self):
+                return {"views": {cam: {"camera_to_base": np.eye(4).tolist(), "fovy": 55.0} for cam in ("robot0_agentview_left", "robot0_eye_in_hand")}}
+
+        calls = []
+
+        def _vlm(bw, aw, bp, ap, hl, dl):
+            idx = len(calls)
+            calls.append((hl, dl))
+            return responses[min(idx, len(responses) - 1)]
+
+        rt = GraspNetRuntime(
+            _PourPort(), None, None,
+            embodiment=_make_rc_emb(), enable_dual_view=True,
+            primary_camera="robot0_agentview_left", wrist_camera="robot0_eye_in_hand",
+            vlm_pour_fn=_vlm,
+        )
+        rt.held_id = 1
+        rt.held_label = "bowl"
+        rt.held_size = np.array([0.12, 0.12, 0.06])
+        rt.held_obj_offset_tcp = np.zeros(3)
+        rt.scene_pts_base = np.zeros((0, 3), dtype=np.float64)
+        rt.objects[5] = dest
+        res = rt.pour(5)
+        return res, rt, st, calls
+
+    # Case 1: still_inside -> automatic deeper-tilt + shake retry -> poured (still holding bowl)
+    res1, rt1, st1, calls1 = _run_case([
+        {"status": "still_inside", "reason": "ice cubes still in bowl"},
+        {"status": "poured", "reason": "bowl emptied into pitcher"},
+    ])
+    assert res1["ok"] is True and res1["status"] == "poured" and res1["retried"] is True
+    assert len(calls1) == 2
+    assert rt1.held_id == 1
+    # Verify actual tilt pitched > 90 deg (tool Z rotated past horizontal: R[2,2] > 0)
+    assert any(float(R[2, 2]) > 0.0 for R in st1["rots"])
+
+    # Case 2: spilled_outside -> ok=False with status="spilled_outside"
+    res2, rt2, _st2, calls2 = _run_case([
+        {"status": "spilled_outside", "reason": "cubes fell on counter"},
+    ])
+    assert res2["ok"] is False and res2["status"] == "spilled_outside" and res2["retried"] is False
+    assert len(calls2) == 1
+    assert rt2.held_id == 1
+
+
+def test_pick_caps_unwind_to_once_per_call():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.40, 0.0, 1.05]
+    lims = {f"robot0_joint{i}": [-2.0, 2.0] for i in range(1, 8)}
+    init_j = {f"robot0_joint{i}": 0.0 for i in range(1, 8)}
+    knotted_j = {
+        "robot0_joint1": -1.96, "robot0_joint2": 1.95, "robot0_joint3": 1.2,
+        "robot0_joint4": -1.2, "robot0_joint5": 1.1, "robot0_joint6": 0.9, "robot0_joint7": 0.8,
+    }
+
+    def _always_far(T_tgt, state):
+        if T_tgt[2, 3] < 0.96:
+            T_st = T_tgt.copy()
+            T_st[2, 3] = 1.04
+            state["T"] = T_st
+            return False, False
+        return None
+
+    st = {
+        "odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08,
+        "joint_limits": lims, "initial_joints": init_j, "joints": dict(knotted_j),
+        "move_override": _always_far,
+    }
+
+    class _ThreeCGN:
+        def propose(self, *a, **kw):
+            cands = []
+            for dy in (-0.04, 0.0, 0.04):
+                T_c = np.eye(4, dtype=np.float64)
+                T_c[:3, :3] = _tool_down()
+                T_c[:3, 3] = [0.55, dy, 0.90]
+                cands.append(GraspCandidate(T_base_tcp=T_c, score=0.6, width_m=0.04))
+            return cands
+
+    rt = GraspNetRuntime(_make_simple_port(st), None, _ThreeCGN(), embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt._joint_limits = {k: (v[0], v[1]) for k, v in lims.items()}
+    rt._initial_joints = dict(init_j)
+    rt._home_tcp = T0.copy()
+    rt.scene_pts_base = np.zeros((0, 3), dtype=np.float64)
+    rt.scene_pts_cv = np.zeros((0, 3), dtype=np.float64)
+    o_pts = np.array([[0.55, 0.0, 0.90], [0.53, -0.02, 0.88], [0.57, 0.02, 0.92]], dtype=np.float64)
+    rt.objects[1] = TrackedObj(
+        id=1, label="cup", score=0.9,
+        center=np.array([0.55, 0.0, 0.90]), size=np.array([0.05, 0.05, 0.05]),
+        top_z=0.92, bottom_z=0.88, pts_base=o_pts,
+        mask=np.zeros((16, 16), dtype=bool), box_xyxy=(0, 0, 5, 5),
+    )
+    unwind_calls = []
+    orig_unwind = rt.unwind_arm
+
+    def _spy_unwind(*a, **kw):
+        unwind_calls.append(1)
+        return orig_unwind(*a, **kw)
+
+    rt.unwind_arm = _spy_unwind
+    res = rt.pick(1)
+    assert res["ok"] is False
+    assert len(unwind_calls) == 1
