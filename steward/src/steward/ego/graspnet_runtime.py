@@ -1165,9 +1165,16 @@ class Direct6DoFPort:
         # Subdivide large position/orientation jumps with linear + SLERP interpolation
         # to keep OSC_POSE from twisting violently while leaving short fly-through hops untouched.
         expanded: List[np.ndarray] = []
-        pos_lim = max(float(step_m), 0.18)
-        pos_step = max(float(step_m), 0.12)
-        rot_lim_deg = 25.0
+        if float(step_m) < 0.08:
+            pos_lim = max(0.03, float(step_m))
+            pos_step = max(0.03, float(step_m))
+            rot_lim_deg = 12.0
+            eff_pass_tol = min(float(pass_tol), max(0.025, 0.75 * float(step_m)))
+        else:
+            pos_lim = max(float(step_m), 0.18)
+            pos_step = max(float(step_m), 0.12)
+            rot_lim_deg = 25.0
+            eff_pass_tol = float(pass_tol)
         cur_p = prev_T
         for wp in wp_list:
             dp = float(np.linalg.norm(wp[:3, 3] - cur_p[:3, 3]))
@@ -1200,7 +1207,7 @@ class Direct6DoFPort:
                     return True
             else:
                 dp_wp = float(np.linalg.norm(T_now[:3, 3] - wp_list[idx][:3, 3]))
-                if dp_wp <= pass_tol:
+                if dp_wp <= eff_pass_tol:
                     idx += 1
                     self.command({"tcp": np.round(wp_list[idx], 5).tolist()})
                     stall = 0
@@ -3364,8 +3371,30 @@ class GraspNetRuntime:
             "message": f"move_base dx={dx:+.2f}m dy={dy:+.2f}m dyaw={dyaw:+.1f}deg (moved={moved_m:.3f}m)",
         }
 
+    def _front_obstacle_x(self, *, y_half: float = 0.35, z_hi: float = 1.15) -> Optional[float]:
+        """Return leading X distance of front corridor obstacles (open drawers/doors/cabinets)."""
+        if self.scene_pts_base is None or self.scene_pts_base.shape[0] < 15:
+            return None
+        pts = _filter_robot_arm_points(
+            self.scene_pts_base, self.port.tcp_pose(), self.embodiment, holding=self.held_id is not None
+        )
+        if pts.shape[0] < 15:
+            return None
+        x_lo = max(0.10, float(self.embodiment.base_exclusion_radius_m) - 0.05)
+        z_lo = float(self.ws_z_range[0]) + 0.06
+        keep = (
+            (pts[:, 0] >= x_lo)
+            & (np.abs(pts[:, 1]) <= float(y_half))
+            & (pts[:, 2] >= z_lo)
+            & (pts[:, 2] <= float(z_hi))
+        )
+        corridor = pts[keep]
+        if corridor.shape[0] < 15:
+            return None
+        return float(np.percentile(corridor[:, 0], 5))
+
     def _move_base_safe_xy(self, dx: float, dy: float) -> dict:
-        """Decoupled counter-safe base motion: slide laterally first, step back if snagged, then adjust forward."""
+        """Decoupled counter-safe base motion: slide laterally first, step back if snagged, then clamp forward."""
         dx_f = float(np.clip(dx, -0.80, 0.80))
         dy_f = float(np.clip(dy, -0.80, 0.80))
         total_moved = 0.0
@@ -3387,6 +3416,30 @@ class GraspNetRuntime:
                         any_ok = any_ok or bool(r_y2.get("ok"))
                     if dx_f >= 0.0:
                         dx_f = float(np.clip(dx_f + 0.12, -0.80, 0.80))
+        if dx_f > 0.03:
+            front_x = self._front_obstacle_x()
+            if front_x is not None:
+                min_standoff = float(self.embodiment.base_exclusion_radius_m) + 0.18
+                dx_f = min(dx_f, max(0.0, float(front_x) - min_standoff))
+            if dx_f >= 0.03 and self.held_id is None and self._home_tcp is not None:
+                T_now = self.port.tcp_pose()
+                if float(T_now[2, 3]) < float(self._home_tcp[2, 3]) - 0.08 and float(T_now[0, 3]) > 0.25:
+                    has_roof = False
+                    if self.scene_pts_base is not None and self.scene_pts_base.shape[0] > 0:
+                        bg_r = _filter_robot_arm_points(self.scene_pts_base, T_now, self.embodiment, holding=False)
+                        if bg_r.shape[0] > 0:
+                            d_xy_r = np.linalg.norm(bg_r[:, :2] - T_now[:2, 3], axis=1)
+                            in_z_r = (bg_r[:, 2] >= float(T_now[2, 3]) + 0.05) & (bg_r[:, 2] <= float(T_now[2, 3]) + 0.25)
+                            has_roof = int(np.count_nonzero((d_xy_r <= 0.14) & in_z_r)) >= 15
+                    if not has_roof:
+                        T_up = T_now.copy()
+                        T_up[2, 3] = min(
+                            float(self.embodiment.z_ceiling_m) - 0.03,
+                            float(self._home_tcp[2, 3]),
+                            float(T_now[2, 3]) + 0.15,
+                        )
+                        if float(T_up[2, 3]) > float(T_now[2, 3]) + 0.02:
+                            self.port.move_tcp_6dof(T_up, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
         if abs(dx_f) >= 0.03:
             r_x = self.move_base_local(dx_f, 0.0, 0.0)
             total_moved += float(r_x.get("moved_m", 0.0))
@@ -3875,7 +3928,11 @@ class GraspNetRuntime:
                         float(self.embodiment.z_ceiling_m) - 0.03,
                         max(float(T_lift[2, 3]), float(rim_z_pick) + 0.08),
                     )
-            self.port.move_tcp_6dof(T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.11, max_steps_per_wp=18)
+                if float(T_lift[2, 3]) > float(T_grasp_exec[2, 3]) + 0.05:
+                    T_soft = T_grasp_exec.copy()
+                    T_soft[2, 3] = float(T_grasp_exec[2, 3]) + 0.045
+                    self.port.move_tcp_6dof(T_soft, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.035, max_steps_per_wp=12)
+            self.port.move_tcp_6dof(T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.055, max_steps_per_wp=20)
             actual_lift_d = float(np.linalg.norm(self.port.tcp_pose()[:3, 3] - T_close[:3, 3]))
             prop_lift = self.port.proprioception()
             lift_gap = self.port.finger_gap(
@@ -4293,7 +4350,7 @@ class GraspNetRuntime:
         z_below_hold = max(0.06, min(0.18, held_h + 0.02))
         self.port.move_tcp_collision_free(
             T_approach, obs_pts, horiz_radius_m=horiz_r, z_below_m=z_below_hold, z_above_m=0.14,
-            z_ceiling_m=self.embodiment.z_ceiling_m, prefer_high_transit=not (is_roofed or has_start_roof), step_m=0.075, tol_pos=0.018,
+            z_ceiling_m=self.embodiment.z_ceiling_m, prefer_high_transit=not (is_roofed or has_start_roof), step_m=0.045, tol_pos=0.018,
         )
         held_ok, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=True)
         if not held_ok:
@@ -4519,7 +4576,7 @@ class GraspNetRuntime:
         z_below_hold = max(0.06, min(0.18, held_h + 0.02))
         self.port.move_tcp_collision_free(
             T_hover, obs_pts, horiz_radius_m=horiz_r, z_below_m=z_below_hold, z_above_m=0.14,
-            z_ceiling_m=self.embodiment.z_ceiling_m, prefer_high_transit=True, step_m=0.075, tol_pos=0.020,
+            z_ceiling_m=self.embodiment.z_ceiling_m, prefer_high_transit=True, step_m=0.045, tol_pos=0.020,
         )
         held_ok, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=True)
         if not held_ok:

@@ -4517,7 +4517,7 @@ def test_pick_aborts_before_close_when_unreachable_and_rejects_stuck_no_lift():
 
     # Now allow descent, close wide (0.045m), but block lifting (stuck on rim).
     def _stuck_on_lift(T_tgt, state):
-        if state["holding"] and T_tgt[2, 3] > state["T"][2, 3] + 0.05:
+        if state["holding"] and T_tgt[2, 3] > state["T"][2, 3] + 0.015:
             T_st = state["T"].copy()
             T_st[2, 3] += 0.01
             state["T"] = T_st
@@ -4779,3 +4779,55 @@ def test_pick_caps_unwind_to_once_per_call():
     res = rt.pick(1)
     assert res["ok"] is False
     assert len(unwind_calls) == 1
+
+
+def test_move_base_safe_xy_clamps_forward_motion_before_open_drawer():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.35, 0.0, 1.05]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08}
+    rt = GraspNetRuntime(_make_simple_port(st), None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    # Open drawer front at x=0.45m, |y|<=0.20m, z=0.80m
+    ys, zs = np.meshgrid(np.linspace(-0.20, 0.20, 6), np.linspace(0.75, 0.85, 4))
+    rt.scene_pts_base = np.column_stack([np.full(ys.size, 0.45), ys.ravel(), zs.ravel()])
+    rt._move_base_safe_xy(0.30, 0.0)
+    calls = st.get("base_calls", [])
+    if calls:
+        assert max(c[0] for c in calls) <= 0.06, calls
+
+
+def test_move_path_6dof_respects_small_step_m_for_gentle_holding_transit():
+    from steward.ego.graspnet_runtime import Direct6DoFPort
+
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.35, 0.0, 1.00]
+    cmds = []
+    cur = {"T": T0.copy()}
+
+    class _FakePort(Direct6DoFPort):
+        def __init__(self):
+            self.orientation_controllable = True
+            self.step_dt_s = 0.05
+
+        def tcp_pose(self, header=None):
+            return cur["T"].copy()
+
+        def command(self, body):
+            T_c = np.asarray(body["tcp"], dtype=np.float64).reshape(4, 4)
+            cmds.append(T_c[:3, 3].copy())
+            cur["T"] = T_c
+
+        def step(self, seconds=0.05):
+            return seconds
+
+    fp = _FakePort()
+    T1 = T0.copy()
+    T1[:3, 3] = [0.35, 0.15, 1.00]
+    T2 = T0.copy()
+    T2[:3, 3] = [0.35, 0.30, 1.00]
+    assert fp.move_path_6dof([T1, T2], step_m=0.045) is True
+    assert len(cmds) >= 6, len(cmds)
+    pts = [T0[:3, 3], *cmds]
+    max_jump = max(float(np.linalg.norm(pts[i + 1] - pts[i])) for i in range(len(pts) - 1))
+    assert max_jump <= 0.055, max_jump
