@@ -460,6 +460,7 @@ class GraspNetClient:
 
         # Crop local region around segmented object BEFORE subsampling so small
         # targets retain 100% dense surface geometry inside the crop cube.
+        # Keep obj separate from scene; sidecar places obj_keep at the front cleanly.
         if local_region and obj is not None and obj.shape[0] >= 10:
             lo = np.percentile(obj, 3, axis=0)
             hi = np.percentile(obj, 97, axis=0)
@@ -469,22 +470,11 @@ class GraspNetClient:
             in_box = np.all((scene >= center - half) & (scene <= center + half), axis=1)
             region = scene[in_box]
             if region.shape[0] >= 200:
-                scene = np.concatenate([region, obj], axis=0)
-            else:
-                scene = np.concatenate([scene, obj], axis=0)
+                scene = region
 
         if scene.shape[0] > self.max_scene_pts:
-            # Always keep segmented object points intact when capping the local crop.
-            if obj is not None and obj.shape[0] > 0 and obj.shape[0] < self.max_scene_pts:
-                n_bg = self.max_scene_pts - obj.shape[0]
-                bg_pool = scene[:-obj.shape[0]] if local_region and obj.shape[0] >= 10 else scene
-                if bg_pool.shape[0] > n_bg:
-                    idx = self._rng.choice(bg_pool.shape[0], size=n_bg, replace=False)
-                    bg_pool = bg_pool[idx]
-                scene = np.concatenate([bg_pool, obj], axis=0)
-            else:
-                idx = self._rng.choice(scene.shape[0], size=self.max_scene_pts, replace=False)
-                scene = scene[idx]
+            idx = self._rng.choice(scene.shape[0], size=self.max_scene_pts, replace=False)
+            scene = scene[idx]
 
         T_bc_list = np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4)
 
@@ -920,9 +910,9 @@ def check_gripper_collision(
 
 def nms_grasps(
     cands: Sequence[GraspCandidate],
-    pos_thresh_m: float = 0.02,
-    rot_thresh_deg: float = 20.0,
-    max_keep: int = 24,
+    pos_thresh_m: float = 0.012,
+    rot_thresh_deg: float = 12.0,
+    max_keep: int = 40,
 ) -> List[GraspCandidate]:
     """Greedy 6-DoF non-maximum suppression keeping diverse high-scoring candidates."""
     ordered = sorted(cands, key=lambda c: c.total_score, reverse=True)
@@ -964,7 +954,7 @@ def plan_6dof_grasps(
     ik_retry_backoff_m: float = 0.05,
     ik_retry_lift_m: float = 0.07,
     max_tol_pts: int = 2,
-    max_ik_candidates: int = 24,
+    max_ik_candidates: int = 40,
     max_plans: int = 3,
     target_center: Optional[np.ndarray] = None,
     post_place_center: Optional[np.ndarray] = None,
@@ -1009,7 +999,8 @@ def plan_6dof_grasps(
         mapped_cands: List[GraspCandidate] = []
         for c in work_cands:
             T_tcp = pinch_pose_to_tcp(c.T_base_tcp, spec)
-            if floor_clamp_z is not None and float(T_tcp[2, 2]) < -0.5:
+            c_src = str(getattr(c, "source", "cgn") or "cgn")
+            if floor_clamp_z is not None and float(T_tcp[2, 2]) < -0.5 and c_src != "cgn":
                 tip_below = max(0.0, f_zmax * float(-T_tcp[2, 2]))
                 eff_floor_z = max(float(floor_clamp_z), float(floor_clamp_z) - 0.004 + tip_below + 0.002)
                 T_tcp[2, 3] = max(eff_floor_z, float(T_tcp[2, 3]))
@@ -1024,7 +1015,7 @@ def plan_6dof_grasps(
                     ik_score=float(c.ik_score),
                     rot_delta_deg=float(c.rot_delta_deg),
                     total_score=float(c.total_score),
-                    source=str(getattr(c, "source", "cgn") or "cgn"),
+                    source=c_src,
                 )
             )
         work_cands = mapped_cands
@@ -1104,7 +1095,24 @@ def plan_6dof_grasps(
 
     # Preserve pose map across NMS by keying on candidate identity.
     pose_map = {id(c): (tp, tl) for c, tp, tl in filtered}
-    nms_cands = nms_grasps([c for c, _, _ in filtered], max_keep=max_ik_candidates)
+    cand_pool = [c for c, _, _ in filtered]
+    if len(cand_pool) > max_ik_candidates and spec.orientation_controllable:
+        mod_pool = [c for c in cand_pool if float(c.T_base_tcp[2, 2]) <= -0.57]
+        if mod_pool:
+            mod_keep = nms_grasps(mod_pool, max_keep=max(1, max_ik_candidates // 2))
+            used_ids = {id(c) for c in mod_keep}
+            rest_keep = nms_grasps(cand_pool, max_keep=max_ik_candidates)
+            nms_cands = list(mod_keep)
+            for c in rest_keep:
+                if id(c) not in used_ids:
+                    nms_cands.append(c)
+                    used_ids.add(id(c))
+                    if len(nms_cands) >= max_ik_candidates:
+                        break
+        else:
+            nms_cands = nms_grasps(cand_pool, max_keep=max_ik_candidates)
+    else:
+        nms_cands = nms_grasps(cand_pool, max_keep=max_ik_candidates)
     stats["nms"] = len(nms_cands)
 
     final_entries: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []

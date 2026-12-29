@@ -643,14 +643,37 @@ class ContinuousCartesianIKWrapper:
         max_nfev_step: int = 70,
         max_nfev_last: int = 130,
         max_nfev_polish: int = 200,
+        pos_tol_m: Optional[float] = None,
+        rot_tol_rad: Optional[float] = None,
+        allow_single_shot_fallback: bool = False,
     ) -> dict:
         """Fast feasibility IK using Cartesian path continuation without trajectory building."""
+        eff_pos_tol = self.pos_tol_m if pos_tol_m is None else float(pos_tol_m)
+        eff_rot_tol = self.rot_tol_rad if rot_tol_rad is None else float(rot_tol_rad)
         q0 = np.asarray(curr_joint_pos, dtype=np.float64).copy()
         target = _to_mat4(target_gripper_pose)
         if not np.isfinite(q0).all() or not np.isfinite(target).all():
             return {"status": "Fail", "reason": "nonfinite input", "pos_err_m": float("inf"), "rot_err_rad": float("inf")}
 
         T_root = self._read_root_pose()
+
+        def _try_single_shot() -> Optional[dict]:
+            q_cur_ind = q0[self.indices].copy()
+            q_mid = np.clip(0.5 * (self.lower + self.upper), self.lower + 0.05, self.upper - 0.05)
+            for q_seed_try in (q_cur_ind, q_mid):
+                x_s, pe_s, re_s, _md_s, _ = self._solve_substep(
+                    q0, q_seed_try, target, 0.0, max_nfev_polish, T_root=T_root
+                )
+                if pe_s <= eff_pos_tol and re_s <= eff_rot_tol:
+                    return {
+                        "status": "Success",
+                        "reason": "",
+                        "q_end": x_s.copy(),
+                        "pos_err_m": pe_s,
+                        "rot_err_rad": re_s,
+                    }
+            return None
+
         T0 = self._fk_fast(T_root, q0[self.indices]) if T_root is not None else self.fk(q0)
         d_pos = float(np.linalg.norm(target[:3, 3] - T0[:3, 3]))
         d_rot = _geodesic_rad(T0[:3, :3], target[:3, :3])
@@ -668,6 +691,7 @@ class ContinuousCartesianIKWrapper:
         q_prev = q0[self.indices].copy()
         final_pos_err = float("inf")
         final_rot_err = float("inf")
+        fail_reason = ""
         for k in range(1, n_sub + 1):
             u = float(k) / float(n_sub)
             is_last = k == n_sub
@@ -688,10 +712,14 @@ class ContinuousCartesianIKWrapper:
                     x_sol, pos_err, rot_err, max_d = x_r, pe_r, re_r, md_r
             if not is_last:
                 if max_d > self.branch_hard_jump_rad:
-                    return {"status": "Fail", "reason": "branch_jump_exceeded", "pos_err_m": pos_err, "rot_err_rad": rot_err}
+                    fail_reason = "branch_jump_exceeded"
+                    final_pos_err, final_rot_err = pos_err, rot_err
+                    break
                 if pos_err > 0.04 or rot_err > 0.5:
-                    return {"status": "Fail", "reason": "substep_unreachable", "pos_err_m": pos_err, "rot_err_rad": rot_err}
-            if is_last and (pos_err > self.pos_tol_m or rot_err > self.rot_tol_rad) and pos_err <= 0.12:
+                    fail_reason = "substep_unreachable"
+                    final_pos_err, final_rot_err = pos_err, rot_err
+                    break
+            if is_last and (pos_err > eff_pos_tol or rot_err > eff_rot_tol) and pos_err <= 0.12:
                 x_p, pe_p, re_p, md_p, _ = self._solve_substep(
                     q0, q_prev, target, 0.0, max_nfev_polish, T_root=T_root
                 )
@@ -701,13 +729,25 @@ class ContinuousCartesianIKWrapper:
                 final_pos_err = pos_err
                 final_rot_err = rot_err
                 if max_d > self.branch_hard_jump_rad:
-                    return {"status": "Fail", "reason": "branch_jump_exceeded", "pos_err_m": pos_err, "rot_err_rad": rot_err}
+                    fail_reason = "branch_jump_exceeded"
+                    break
             q_prev = x_sol
 
-        ok = bool(final_pos_err <= self.pos_tol_m and final_rot_err <= self.rot_tol_rad)
+        if not fail_reason and final_pos_err <= eff_pos_tol and final_rot_err <= eff_rot_tol:
+            return {
+                "status": "Success",
+                "reason": "",
+                "q_end": q_prev.copy(),
+                "pos_err_m": final_pos_err,
+                "rot_err_rad": final_rot_err,
+            }
+        if allow_single_shot_fallback:
+            fb = _try_single_shot()
+            if fb is not None:
+                return fb
         return {
-            "status": "Success" if ok else "Fail",
-            "reason": "" if ok else "IK residual above tolerance",
+            "status": "Fail",
+            "reason": fail_reason or "IK residual above tolerance",
             "q_end": q_prev.copy(),
             "pos_err_m": final_pos_err,
             "rot_err_rad": final_rot_err,

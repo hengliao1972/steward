@@ -4832,12 +4832,17 @@ class GraspNetRuntime:
                 gp.T_pre, transit_obs, prefer_high_transit=not is_side_grasp,
                 z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.11, tol_pos=0.018,
             )
-            T_grasp_exec, updated_cxy, eih_mm = self._refine_grasp_with_wrist(
-                gp.T_grasp, obj, is_hollow_obj, support_z, bg_pts=bg_for_col
-            )
+            is_cgn_plan = str((gp.meta or {}).get("source", "")) == "cgn"
+            if is_cgn_plan:
+                # Trust CGN's local 6-DoF contact pose instead of shifting toward unsegmented wrist depth median.
+                T_grasp_exec, updated_cxy, eih_mm = gp.T_grasp.copy(), None, 0.0
+            else:
+                T_grasp_exec, updated_cxy, eih_mm = self._refine_grasp_with_wrist(
+                    gp.T_grasp, obj, is_hollow_obj, support_z, bg_pts=bg_for_col
+                )
             is_flat_top = float(T_grasp_exec[2, 2]) < -0.70 and eff_h < 0.038
             pinch_off_pick = float(self.embodiment.pinch_center_z_m)
-            if is_flat_top:
+            if is_flat_top and (not is_cgn_plan):
                 if abs(pinch_off_pick) > 1e-6:
                     tip_below = max(0.0, float(self.embodiment.finger_z_max_m) * float(-T_grasp_exec[2, 2]))
                     z_lo = ref_floor + max(0.004, tip_below + 0.002)

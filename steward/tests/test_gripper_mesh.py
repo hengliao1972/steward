@@ -477,4 +477,154 @@ def test_cgn_layer1_obj_seeded_fps_and_vanilla_parity(monkeypatch):
     assert not torch.allclose(l1_pt, l1_pt_v, atol=1e-6)
 
 
+def test_cgn_skips_eih_flat_clamp_and_floor_mutation_and_keeps_moderate_tilts():
+    from steward.ego.graspnet_planner import GraspCandidate, plan_6dof_grasps
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    # ALOHA static_boxes should no longer include oversized 'wrist'.
+    assert all(b[0] != "wrist" for b in spec.static_boxes)
+
+    # 1. plan_6dof_grasps does NOT mutate CGN T_base_tcp[2,3] with floor_clamp_z.
+    R_down = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T_cgn_low = np.eye(4, dtype=np.float64)
+    T_cgn_low[:3, :3] = R_down
+    T_cgn_low[:3, 3] = [0.50, 0.0, 0.748]
+    # pinch_pose_to_tcp shifts z up by +pinch_center_z_m (0.016) -> 0.764; floor_clamp_z=0.744 would
+    # have pushed TCP to 0.744-0.004+0.036+0.002 = 0.778 for non-CGN.
+    plans_cgn, _ = plan_6dof_grasps(
+        [GraspCandidate(T_base_tcp=T_cgn_low, score=0.6, width_m=0.04, source="cgn")],
+        np.zeros((0, 3)),
+        R_ref=R_down,
+        floor_clamp_z=0.744,
+        embodiment=spec,
+    )
+    assert len(plans_cgn) == 1
+    assert plans_cgn[0].T_grasp[2, 3] == pytest.approx(0.748 + float(spec.pinch_center_z_m), abs=1e-6)
+
+    # 2. Moderate-tilt CGN candidates survive NMS even when steep high-score candidates exceed max_ik_candidates.
+    steep_cands = []
+    mod_cands = []
+    for i in range(10):
+        # 80 deg steep tilt
+        ang = np.radians(80.0)
+        Rz = np.array([[np.cos(i * 0.4), -np.sin(i * 0.4), 0.0], [np.sin(i * 0.4), np.cos(i * 0.4), 0.0], [0.0, 0.0, 1.0]])
+        app = Rz @ np.array([np.sin(ang), 0.0, -np.cos(ang)])
+        x_ax = Rz @ np.array([0.0, 1.0, 0.0])
+        y_ax = np.cross(app, x_ax)
+        R_s = np.column_stack([x_ax, y_ax, app])
+        Ts = np.eye(4)
+        Ts[:3, :3] = R_s
+        Ts[:3, 3] = [0.50 + 0.02 * i, 0.0, 0.85]
+        steep_cands.append(GraspCandidate(T_base_tcp=Ts, score=0.95, width_m=0.03, source="cgn"))
+    for j in range(6):
+        ang = np.radians(20.0)
+        app = np.array([np.sin(ang), 0.0, -np.cos(ang)])
+        x_ax = np.array([0.0, 1.0, 0.0])
+        y_ax = np.cross(app, x_ax)
+        R_m = np.column_stack([x_ax, y_ax, app])
+        Tm = np.eye(4)
+        Tm[:3, :3] = R_m
+        Tm[:3, 3] = [0.50 + 0.03 * j, 0.05, 0.85]
+        mod_cands.append(GraspCandidate(T_base_tcp=Tm, score=0.30, width_m=0.03, source="cgn"))
+
+    plans_mix, st_mix = plan_6dof_grasps(
+        steep_cands + mod_cands,
+        np.zeros((0, 3)),
+        R_ref=R_down,
+        embodiment=spec,
+        max_ik_candidates=8,
+        max_plans=8,
+    )
+    assert st_mix["nms"] == 8
+    assert any(float(gp.T_grasp[2, 2]) <= -0.57 for gp in plans_mix)
+
+    # 3. Runtime pick() with CGN plan skips _refine_grasp_with_wrist and is_flat_top Z overwrite.
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08, "grasp_cmd": None}
+    st["T"][:3, :3] = R_down
+    st["T"][:3, 3] = [0.50, 0.0, 0.98]
+    T_cgn_flat = np.eye(4, dtype=np.float64)
+    T_cgn_flat[:3, :3] = R_down
+    T_cgn_flat[:3, 3] = [0.50, 0.0, 0.760]
+
+    class _OnlyCGN:
+        def propose(self, *a, **kw):
+            return [GraspCandidate(T_base_tcp=T_cgn_flat, score=0.45, width_m=0.025, source="cgn")]
+
+    class _RecPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5] * 2}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.025 if st["holding"] else 0.085
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["grasp_cmd"] = T_tgt.copy()
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.090, arm=None):
+            return st["gap"]
+
+    rt = GraspNetRuntime(_RecPort(), None, _OnlyCGN(), embodiment=spec, enable_dual_view=True, wrist_camera="left_camera")
+    rt.T_base_cam_cv = np.eye(4, dtype=np.float64)
+    rt.last_rgb = np.zeros((320, 320, 3), dtype=np.uint8)
+    eih_called = {"n": 0}
+
+    def _boom_eih(*a, **kw):
+        eih_called["n"] += 1
+        raise AssertionError("_refine_grasp_with_wrist must not run on CGN plans")
+
+    rt._refine_grasp_with_wrist = _boom_eih
+    bx, by, bz = np.meshgrid(np.linspace(0.47, 0.53, 4), np.linspace(-0.03, 0.03, 4), np.linspace(0.750, 0.772, 3))
+    obj_pts = np.column_stack([bx.ravel(), by.ravel(), bz.ravel()])
+    rt.scene_pts_base = obj_pts.copy()
+    rt.objects = {
+        1: TrackedObj(
+            id=1,
+            label="flat block",
+            score=0.9,
+            center=np.array([0.50, 0.0, 0.761]),
+            size=np.array([0.06, 0.06, 0.022]),
+            top_z=0.772,
+            bottom_z=0.750,
+            pts_base=obj_pts,
+            mask=np.zeros((320, 320), dtype=bool),
+            box_xyxy=(140, 140, 180, 180),
+        )
+    }
+    res = rt.pick(1, lift=False)
+    assert res["ok"] is True, res
+    assert eih_called["n"] == 0
+    assert res["attempts"][0]["source"] == "cgn"
+    assert res["attempts"][0]["eih_delta_mm"] == 0.0
+    assert st["grasp_cmd"][2, 3] == pytest.approx(0.760 + float(spec.pinch_center_z_m), abs=1e-6)
+
+
+
 

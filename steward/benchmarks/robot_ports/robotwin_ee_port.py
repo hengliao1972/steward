@@ -400,7 +400,13 @@ class RoboTwinEEPort:
             if use_hi is not None:
                 pl.upper = np.minimum(hi, np.asarray(use_hi, dtype=np.float64))
             if hasattr(pl, "indices") and hasattr(pl, "revolute") and hasattr(pl, "fk"):
-                wrapped = ContinuousCartesianIKWrapper(pl, joint_lower=use_lo, joint_upper=use_hi)
+                wrapped = ContinuousCartesianIKWrapper(
+                    pl,
+                    joint_lower=use_lo,
+                    joint_upper=use_hi,
+                    pos_tol_m=0.008,
+                    rot_tol_rad=0.14,
+                )
                 setattr(self.env.robot, f"{side}_planner", wrapped)
 
     def _joint_limits_dict(self) -> Dict[str, List[float]]:
@@ -1002,9 +1008,20 @@ class RoboTwinEEPort:
                 "needs_unwind": False,
             }
 
-        def _eval_one(q_seed: np.ndarray, T_ee_w: np.ndarray) -> Tuple[bool, Optional[np.ndarray]]:
+        def _eval_one(
+            q_seed: np.ndarray,
+            T_ee_w: np.ndarray,
+            *,
+            allow_single_shot: bool = False,
+        ) -> Tuple[bool, Optional[np.ndarray]]:
             if use_fast_ik:
-                r = planner.check_pose_ik(q_seed, T_ee_w)
+                r = planner.check_pose_ik(
+                    q_seed,
+                    T_ee_w,
+                    pos_tol_m=pos_tol,
+                    rot_tol_rad=math.radians(rot_tol_deg),
+                    allow_single_shot_fallback=allow_single_shot,
+                )
                 if str(r.get("status", "")) == "Success" and r.get("q_end") is not None:
                     return True, np.asarray(r["q_end"], dtype=np.float64)
                 return False, None
@@ -1025,11 +1042,12 @@ class RoboTwinEEPort:
             for i_pose, T_raw in enumerate(chain):
                 T_b = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
                 T_ee_w = self._ee_link_pose_world_from_tcp_base(arm, T_b)
-                ok_plan, q_last = _eval_one(q_seed, T_ee_w)
+                allow_ss = i_pose == 0
+                ok_plan, q_last = _eval_one(q_seed, T_ee_w, allow_single_shot=allow_ss)
                 if (not ok_plan) and (not skip_sym):
                     T_sym = T_b @ _Z_FLIP_180_4X4
                     T_ee_sym = self._ee_link_pose_world_from_tcp_base(arm, T_sym)
-                    ok_sym, q_sym = _eval_one(q_seed, T_ee_sym)
+                    ok_sym, q_sym = _eval_one(q_seed, T_ee_sym, allow_single_shot=allow_ss)
                     if ok_sym:
                         T_ee_w = T_ee_sym
                         ok_plan = True

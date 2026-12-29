@@ -190,3 +190,54 @@ def test_deepseek_vision_effort_override_and_null_json_retry(monkeypatch):
     assert len(seen_payloads) == 2
     assert seen_payloads[0]["thinking"] == {"type": "disabled"}
     assert "output_config" not in seen_payloads[0]
+
+
+def test_check_pose_ik_tolerance_override_and_single_shot_fallback():
+    import math
+
+    base = _MockCpuIKPlanner()
+    w = ContinuousCartesianIKWrapper(base)
+    q0 = np.zeros(8, dtype=np.float64)
+    q0[w.indices] = np.array([0.0, 0.4, -0.5, 0.2, 0.3, -0.2], dtype=np.float64)
+    q_tgt = np.zeros(8, dtype=np.float64)
+    q_tgt[w.indices] = np.array([0.45, 0.65, -0.8, 0.4, -0.2, 0.3], dtype=np.float64)
+    T_tgt = w.fk(q_tgt)
+
+    # 1. Explicit loose pos_tol_m / rot_tol_rad overrides are honored.
+    T_off = T_tgt.copy()
+    T_off[:3, 3] += np.array([0.006, 0.0, 0.0])
+    # Force a deterministic residual between tight default (0.002m) and loose override (0.015m).
+    orig_solve = w._solve_substep
+
+    def _biased_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=None):
+        x, pe, re, md, nf = orig_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=T_root)
+        return x, max(pe, 0.006), max(re, 0.12), md, nf
+
+    w._solve_substep = _biased_solve
+    assert w.check_pose_ik(q0, T_tgt)["status"] == "Fail"
+    r_loose = w.check_pose_ik(q0, T_tgt, pos_tol_m=0.015, rot_tol_rad=math.radians(10.0))
+    assert r_loose["status"] == "Success", r_loose
+
+    # 2. allow_single_shot_fallback succeeds when straight-line continuation fails at midpoint.
+    w._solve_substep = orig_solve
+    calls = {"n": 0}
+
+    def _mid_fail_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=None):
+        calls["n"] += 1
+        if w_reg > 0.0:
+            # Simulate midpoint singularity during continuation.
+            return q_prev.copy(), 0.20, 0.9, 0.0, 5
+        return orig_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=T_root)
+
+    w._solve_substep = _mid_fail_solve
+    assert w.check_pose_ik(q0, T_tgt, allow_single_shot_fallback=False)["status"] == "Fail"
+    r_ss = w.check_pose_ik(
+        q0,
+        T_tgt,
+        pos_tol_m=0.015,
+        rot_tol_rad=math.radians(10.0),
+        allow_single_shot_fallback=True,
+    )
+    assert r_ss["status"] == "Success", r_ss
+    assert calls["n"] >= 2
+
