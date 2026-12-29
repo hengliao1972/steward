@@ -9,6 +9,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from .features3d import Sample, remove_shaft
+from .fusion import Frame, Surface, register
 from .relations import relation, unit
 from .spatial_state import hand
 from .vision import handle_cloud
@@ -110,7 +111,7 @@ class Pose:
         return float(np.linalg.norm(self.rim - previous.rim)), deg
 
 
-def measure(b, arm, m, k, nominal, radial, supplement=None):
+def measure(b, arm, m, k, nominal, radial, supplement=None, *, surfaces=None):
     H = hand(b, arm)
     p = lip_points((b.cloud(arm) - H.xyz) @ H.R, nominal, m["radius"])
     result = fit_lip(p, nominal, m["radius"])
@@ -125,7 +126,9 @@ def measure(b, arm, m, k, nominal, radial, supplement=None):
     local = points(arm)
 
     def fit_handle(raw, source, labels=None):
-        return aperture(b.step, m, radial, rim, n, fit, len(p), raw, source, labels)
+        return aperture(
+            b.step, m, radial, rim, n, fit, len(p), raw, source, labels, surfaces=surfaces
+        )
 
     pose = fit_handle(local, None)
     if pose is not None or not supplement:
@@ -143,7 +146,7 @@ def measure(b, arm, m, k, nominal, radial, supplement=None):
     return fit_handle(v[indices], supplement, indices >= len(local))
 
 
-def aperture(step, m, radial, rim, n, fit, arc, v, source, labels):
+def aperture(step, m, radial, rim, n, fit, arc, v, source, labels, *, surfaces=None):
     """Require a supported outer bend and two edges separated by open space."""
     height = v @ n
     side = v - height[:, None] * n
@@ -158,6 +161,7 @@ def aperture(step, m, radial, rim, n, fit, arc, v, source, labels):
     )
     if mask.sum() < 100:
         return None
+    both = surfaces is not None and labels is not None
     if labels is not None:
         # Both wrists must actually contribute handle points, not just background.
         labels = labels[mask]
@@ -195,10 +199,16 @@ def aperture(step, m, radial, rim, n, fit, arc, v, source, labels):
     band = height[rails]
     top, bottom = band[band < mid], band[band > mid]
     counts = len(top), len(bottom)
-    if min(counts) < 24 or np.percentile(top, 98) > mid - 8 or np.percentile(bottom, 2) < mid + 8:
+    if min(counts) < 12 or np.percentile(top, 98) > mid - 8 or np.percentile(bottom, 2) < mid + 8:
         return None
     eye = rim + n * mid + d * distance + tangent * ((left + right) / 2)
-    return Pose(step, rim, np.column_stack((n, d, -tangent)), eye, width, fit, arc, counts, source)
+    basis = np.column_stack((n, d, -tangent))
+    if both:
+        surfaces.append(Surface(step, rim, basis, eye, width, fit, arc, counts, v[mask], labels))
+    # A sparse surface can participate in registration but cannot produce a pose.
+    if min(counts) < 24:
+        return None
+    return Pose(step, rim, basis, eye, width, fit, arc, counts, source)
 
 
 @dataclass(frozen=True)
@@ -238,16 +248,74 @@ class GraspPose:
         self.reference = None
         self.active = False
         self.record = {}
+        self.fuse = getattr(b, "fuse_grasp", False)
+        self.pending = None
+
+    def measurement(self, b, arm, m, t, phase, supplement):
+        old, self.pending = self.pending, None
+        surfaces = []
+        eligible = (
+            self.fuse
+            and supplement in ("left", "right")
+            and supplement != arm
+            and (phase == "observer" or self.active and phase in ("centered", "after-pivot"))
+        )
+        pose = measure(
+            b,
+            arm,
+            m,
+            t.hook,
+            self.nominal,
+            self.radial,
+            supplement,
+            surfaces=surfaces if eligible else None,
+        )
+        if not surfaces:
+            return pose
+        s = surfaces[0]
+        frame = Frame.read(b, arm, supplement, phase, t.hook, s)
+        self.record["currentEdges"] = s.edges
+        # The current survey can activate tracking later in update(). Keep
+        # its surface for the first motion. register() excludes a complete
+        # measurement from subsequent stationary confirmations.
+        self.pending = frame
+        if pose is not None or old is None:
+            return pose
+        pair = register(old, frame, tracking=self.active)
+        if pair is None:
+            return None
+        points, labels, info = pair
+        pose = aperture(
+            b.step, m, self.radial, s.rim, s.basis[:, 0], s.fit, s.arc, points, supplement, labels
+        )
+        if (
+            pose is None
+            or np.linalg.norm(pose.aperture - s.center) > 3
+            or abs(pose.width - s.width) > 3
+        ):
+            return None
+        self.pending = None
+        self.record["fusion"] = info
+        return pose
 
     def update(self, b, arm, m, t, phase, supplement=None):
         if self.key != (b.episode, arm, *b.binding) or b.done or t.last != b.step:
             raise RuntimeError("unbound grasp pose")
         old = self.last
         previous, self.survey = self.survey, None
-        pose = measure(b, arm, m, t.hook, self.nominal, self.radial, supplement)
+        self.record = dict(step=b.step, active=self.active)
+        pose = self.measurement(b, arm, m, t, phase, supplement)
         self.last = pose
-        self.record = dict(step=b.step, measured=pose is not None, active=self.active)
+        self.record["measured"] = pose is not None
         if pose is None:
+            # The first sparse frame in a new, disjoint pair is not a new vote.
+            if (
+                self.pending
+                and phase == "observer"
+                and previous
+                and 0 < b.step - previous.pose.step < 14
+            ):
+                self.survey = previous
             return None
         if phase == "grasp":
             self.first = pose

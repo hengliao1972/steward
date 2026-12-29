@@ -253,6 +253,16 @@ class Assistance:
         check(self.plan is not None, "no screened independent view")
         quote = self.plan[1]
         check(b.step + quote["steps"] + 155 < 800, "observer exceeds remaining budget")
+        if (
+            getattr(b, "fuse_grasp", False)
+            and self.request["reason"] == "tracking_lost"
+            and engine.grasp_pose is not None
+            and engine.grasp_pose.first is None
+            and b.step + quote["steps"] + 3 * 12 + 155 < 800
+        ):
+            # One bounded s1_assist receipt, including up to three short
+            # vertical moves. Each target and return is screened again live.
+            quote = dict(quote, maxFrames=4, baselineMM=12, reservedSteps=quote["steps"] + 36)
         self.request.update(poseStep=b.step, view=quote, remaining=800 - b.step)
         return dict(phase="needs_assistance", assistance=dict(self.request))
 
@@ -336,10 +346,8 @@ class Assistance:
                 return True
             return False
 
-        def collect(arm):
-            if capture(arm):
-                return True
-            # Seek independent temporal corroboration from a second wrist pose.
+        def next_view(arm):
+            # Seek independent temporal corroboration from a new wrist pose.
             point = b.tcp[arm].copy()
             point[2, 3] += 0.012
             end, n, _ = witness.check_path(
@@ -347,9 +355,54 @@ class Assistance:
             )
             _, back, _ = witness.check_path(b, arm, end, home, a, engine.env, world(self.focus))
             check(b.step + n + back + 125 < 800, "second view exceeds reserve")
+            if extended and b.step - first + n + 3 + back > req["view"]["reservedSteps"]:
+                return False
             action(b, arm, "observer-baseline", point)
             witness.check_hold(b, a, active, gap, gap_limit=1.0)
             return capture(arm)
+
+        extended = (
+            getattr(b, "fuse_grasp", False)
+            and req.get("reason") == "tracking_lost"
+            and req.get("view", {}).get("maxFrames") == 4
+        )
+        if extended:
+            engine.grasp_pose.pending = engine.grasp_pose.survey = None
+
+        def collect(arm):
+            if capture(arm):
+                return True
+            tracker = engine.grasp_pose if extended else None
+            first_survey = tracker.survey if tracker else None
+            if next_view(arm):
+                return True
+            if tracker is None or tracker.first is not None:
+                return False
+            survey = tracker.survey
+            if survey is None:
+                return False
+
+            def fresh_partial():
+                frame = tracker.pending
+                return (
+                    tracker.survey is survey
+                    and frame is not None
+                    and frame.surface.step == b.step
+                    and min(frame.surface.edges) < 24
+                    and 0 < b.step - survey.pose.step < 14
+                )
+
+            # A complete first view already counts as one observation. A
+            # sparse second view needs one more frame, never the first one.
+            if first_survey is not None:
+                return survey is first_survey and fresh_partial() and next_view(arm)
+            # A later direct measurement or a fused pair also counts once.
+            # Seek a new single view or a disjoint pair, within the quote.
+            if survey.pose.step != b.step:
+                return False
+            if next_view(arm):
+                return True
+            return fresh_partial() and next_view(arm)
 
         previous_return = engine.parked
         engine.parked = witness.watch(

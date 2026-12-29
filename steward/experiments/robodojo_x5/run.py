@@ -71,7 +71,13 @@ def main():
         action="store_true",
         help="Recheck an inconsistent post-transport width outside the rack.",
     )
+    parser.add_argument(
+        "--fuse-grasp",
+        action="store_true",
+        help="Register nearby dual-wrist depth frames outside the pin. Implies --track-grasp.",
+    )
     args = parser.parse_args()
+    args.track_grasp = args.track_grasp or args.fuse_grasp
     args.assisted = args.assisted or args.delegate_entry
     if not 0 <= args.step <= 800 or min(args.group, args.seed) < 0:
         parser.error("Invalid step, group or seed")
@@ -102,6 +108,7 @@ def main():
             track_grasp=args.track_grasp,
             rack_clearance=args.rack_clearance,
             confirm_opening=args.confirm_opening,
+            fuse_grasp=args.fuse_grasp,
         ),
     )
     with (out / "batch.log").open("x") as log:

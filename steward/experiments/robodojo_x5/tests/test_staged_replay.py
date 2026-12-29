@@ -97,6 +97,14 @@ class RecordedStages(TestCase):
     def test_rack_guard_preserves_21_commands(self):
         self.replay(root / "isa-02/layout-21", 3, track_grasp=True, rack_clearance=True)
 
+    @skipUnless(root and (root / "isa-02-fix/layout-05").is_dir(), "requires 05")
+    def test_fusion_preserves_05_commands(self):
+        self.replay(root / "isa-02-fix/layout-05", 3, fuse_grasp=True, rack_clearance=True)
+
+    @skipUnless(root and (root / "isa-02/layout-21").is_dir(), "requires 21")
+    def test_fusion_preserves_21_commands(self):
+        self.replay(root / "isa-02/layout-21", 3, fuse_grasp=True, rack_clearance=True)
+
     def replay(
         self,
         d,
@@ -109,11 +117,13 @@ class RecordedStages(TestCase):
         outer_stall=False,
         reposition=None,
         rack_clearance=False,
+        fuse_grasp=False,
     ):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         b = saved(d, 0)
-        b.track_grasp = track_grasp
+        b.track_grasp = track_grasp or fuse_grasp
+        b.fuse_grasp = fuse_grasp
         b.rack_clearance = rack_clearance
         b.steady_lift = outer_stall or reposition is not None
         b.out = Path(temp.name)

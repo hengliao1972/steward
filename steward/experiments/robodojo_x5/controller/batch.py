@@ -130,6 +130,7 @@ def trial(
     track_grasp=False,
     rack_clearance=False,
     confirm_opening=False,
+    fuse_grasp=False,
 ):
     integrity()
     out = base / ("layout-%02d" % seed)
@@ -141,11 +142,17 @@ def trial(
     if assisted:
         with (out / "task.txt").open("a") as f:
             f.write("\n" + (here / "assisted.txt").read_text())
+            if fuse_grasp:
+                f.write(
+                    "\n若求助中的 view.maxFrames 为 4，授权本次 s1_assist 允许观察腕在检查路径和步数后最多采四帧。"
+                    "已经测到一次孔心（单帧或双帧融合）且仍需独立确认时，才允许追加补拍。持杯臂保持原目标。\n"
+                )
     status(out, "reset", layout=seed)
     b = Evaluation(out)
     b.group = group
     b.steady_lift = steady_lift
-    b.track_grasp = track_grasp
+    b.track_grasp = track_grasp or fuse_grasp
+    b.fuse_grasp = fuse_grasp
     b.rack_clearance = rack_clearance
     b.confirm_opening = confirm_opening
     b.verify_group()

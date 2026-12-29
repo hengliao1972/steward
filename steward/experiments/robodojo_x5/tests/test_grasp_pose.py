@@ -190,7 +190,7 @@ class RigidMotion(TestCase):
 
 
 class WristArchives(TestCase):
-    def replay(self, d, index=0):
+    def replay(self, d, index=0, *, fuse=False):
         picks = sorted(
             (
                 r
@@ -204,6 +204,7 @@ class WristArchives(TestCase):
         mug, k, arm = (g["selection"][key] for key in ("mug", "hook", "arm"))
         b = saved(d, 0)
         b.steady_lift = b.track_grasp = True
+        b.fuse_grasp = fuse
         b.binding = (mug, "current", k)
         p = read(d / "perception.json")
         m = arrays(p["mugs"][mug])
@@ -224,9 +225,97 @@ class WristArchives(TestCase):
                 if previous["identity"]["object_id"] != mug:
                     continue
                 vars(b).update(vars(saved(d, previous["step"])))
+                b.capture = previous.get("captureNS")
                 s = e.scan(previous["phase"])
                 scans[b.step] = s
         return scans
+
+    @skipUnless(root and (root / "monitor-06/width/layout-09").is_dir(), "requires sparse surveys")
+    def test_fused_surveys_count_as_one_and_cannot_resume_motion(self):
+        d = root / "monitor-06/width/layout-09"
+        states = self.replay(d, fuse=True)
+        a, b = (states[i]["graspPose"] for i in (155, 159))
+        self.assertFalse(a["measured"])
+        self.assertTrue(b["measured"])
+        self.assertEqual(b["fusion"]["steps"], [155, 159])
+        self.assertEqual(b["fusion"]["edges"], [a["currentEdges"], b["currentEdges"]])
+        self.assertLess(max(a["currentEdges"][0], b["currentEdges"][0]), 24)
+        self.assertGreaterEqual(b["edgeCounts"][0], 24)
+        self.assertLess(b["edgeCounts"][0], a["currentEdges"][0] + b["currentEdges"][0])
+        self.assertFalse(b["used"])
+        self.assertEqual(states[159]["mode"], "lost")
+        self.assertFalse(states[159]["sourceViews"])
+        self.assertFalse(self.replay(d)[159]["graspPose"]["measured"])
+
+    @skipUnless(root and (root / "monitor-07/live/layout-09").is_dir(), "requires moving survey")
+    def test_first_motion_can_use_the_survey_that_activated_tracking(self):
+        d = root / "monitor-07/live/layout-09"
+        measure = grasp_pose.measure
+
+        def sparse(b, arm, m, k, nominal, radial, supplement, *, surfaces):
+            if b.step != 129:
+                return measure(b, arm, m, k, nominal, radial, supplement, surfaces=surfaces)
+            # Remove alternating upper-edge returns in memory. Keep the actual
+            # wrist poses and the unmodified preceding observation.
+            samples = []
+            measure(b, arm, m, k, nominal, radial, supplement, surfaces=samples)
+            s = samples[0]
+            axial, reach, _ = (s.points @ s.basis).T
+            mid = np.mean(np.percentile(axial, [1, 99]))
+            rails = (reach >= m["radius"] + 6) & (reach <= m["radius"] + 6 + s.width / 2)
+            keep = np.ones(len(axial), dtype=bool)
+            keep[np.flatnonzero(rails & (axial < mid))[::2]] = False
+            return grasp_pose.aperture(
+                b.step,
+                m,
+                radial,
+                s.rim,
+                s.basis[:, 0],
+                s.fit,
+                s.arc,
+                s.points[keep],
+                supplement,
+                s.observer[keep],
+                surfaces=surfaces,
+            )
+
+        with patch.object(grasp_pose, "measure", side_effect=sparse):
+            state = self.replay(d, fuse=True)[129]
+        p = state["graspPose"]
+        self.assertTrue(p["used"])
+        self.assertTrue(p["fusion"]["moving"])
+        self.assertEqual(p["fusion"]["steps"], [121, 129])
+        self.assertLess(p["currentEdges"][0], 24)
+        self.assertGreaterEqual(min(p["edgeCounts"]), 24)
+        reference = read(d / "step-0129/spatial.json")
+        self.assertLess(np.linalg.norm(np.subtract(state["centerTCP"], reference["centerTCP"])), 1)
+
+    @skipUnless(root and (root / "monitor-07/repeat/layout-09").is_dir(), "requires partial view")
+    def test_sparse_second_frame_does_not_confirm_the_first_by_reuse(self):
+        states = self.replay(root / "monitor-07/repeat/layout-09", fuse=True)
+        first, second = (states[step]["graspPose"] for step in (154, 158))
+        self.assertTrue(first["measured"])
+        self.assertFalse(first["used"])
+        self.assertLess(min(second["currentEdges"]), 24)
+        self.assertNotIn("fusion", second)
+        self.assertFalse(second["used"])
+        self.assertEqual(states[158]["mode"], "lost")
+
+    @skipUnless(root and (root / "monitor-07/confirm/layout-09").is_dir(), "requires extra view")
+    def test_fusion_requests_a_view_and_the_new_contour_recovers_tracking(self):
+        d = root / "monitor-07/confirm/layout-09"
+        states = self.replay(d, fuse=True)
+        p = states[157]["graspPose"]
+        self.assertEqual(p["fusion"]["steps"], [153, 157])
+        self.assertTrue(p["measured"])
+        self.assertFalse(p["used"])
+        self.assertEqual(states[157]["mode"], "lost")
+        self.assertEqual(states[161]["accepted"], ["contour"])
+        self.assertEqual(states[161]["sourceViews"], ["left"])
+        self.assertEqual(states[161]["directAgeSteps"], 0)
+        self.assertFalse(states[161]["graspPose"]["used"])
+        self.assertEqual(states[187]["mode"], "lost")
+        self.assertNotIn("fusion", states[187]["graspPose"])
 
     @skipUnless(root and (root / "monitor-03/dual/layout-09").is_dir(), "requires a slipping grasp")
     def test_sees_drift_before_tip_without_using_rejected_measurements(self):
