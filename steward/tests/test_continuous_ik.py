@@ -241,3 +241,34 @@ def test_check_pose_ik_tolerance_override_and_single_shot_fallback():
     assert r_ss["status"] == "Success", r_ss
     assert calls["n"] >= 2
 
+
+def test_vlm_select_grasp_pose_uses_real_vision_wrapper(monkeypatch):
+    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
+    if ports_dir not in sys.path:
+        sys.path.insert(0, ports_dir)
+    import eval_libero_route_a as mod
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    seen_payloads = []
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def _fake_urlopen(req, timeout=45.0):
+        seen_payloads.append(json.loads(req.data.decode("utf-8")))
+        return _FakeResp(
+            json.dumps({"content": [{"type": "text", "text": '{"choice": 3, "reason": "clean handle"}'}], "stop_reason": "end_turn"}).encode()
+        )
+
+    img = np.zeros((240, 320, 3), dtype=np.uint8)
+    with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        choice = mod._vlm_select_grasp_pose(img, "lift the pot", "pot handle", "left", 4)
+    assert choice == 3
+    assert len(seen_payloads) == 1
+    assert seen_payloads[0]["thinking"] == {"type": "disabled"}
+
+

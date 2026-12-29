@@ -1635,6 +1635,8 @@ class GraspNetRuntime:
         self.last_crop_grid_rgb: Optional[np.ndarray] = None
         self.scene_pts_cv: np.ndarray = np.zeros((0, 3))
         self.scene_pts_base: np.ndarray = np.zeros((0, 3))
+        self.pri_scene_pts_base: np.ndarray = np.zeros((0, 3))
+        self.pri_scene_pts_cv: np.ndarray = np.zeros((0, 3))
         self.T_base_cam_cv: np.ndarray = np.eye(4)
         self.T_base_wrist_cv: Optional[np.ndarray] = None
         self.last_kinematics: Optional[dict] = None
@@ -2456,6 +2458,13 @@ class GraspNetRuntime:
                 w_pts_base = self._clip_points_to_workspace(w_pts_base)
                 if w_pts_base.shape[0] > 0:
                     scene_chunks.append(w_pts_base)
+
+        self.pri_scene_pts_base = pts_base_pri
+        if pts_base_pri.shape[0] > 0:
+            pri_cv_f = _world_to_opencv(pts_base_pri, T_bc)
+            self.pri_scene_pts_cv = pri_cv_f[pri_cv_f[:, 2] > 0.05] if pri_cv_f.shape[0] > 0 else np.zeros((0, 3))
+        else:
+            self.pri_scene_pts_cv = pts_cv_pri
 
         if scene_chunks:
             if len(scene_chunks) > 1:
@@ -4128,6 +4137,10 @@ class GraspNetRuntime:
             self.scene_pts_base = _xform_pts(self.scene_pts_base)
             pts_cv_all = _world_to_opencv(self.scene_pts_base, self.T_base_cam_cv)
             self.scene_pts_cv = pts_cv_all[pts_cv_all[:, 2] > 0.05] if pts_cv_all.shape[0] > 0 else np.zeros((0, 3))
+        if self.pri_scene_pts_base is not None and self.pri_scene_pts_base.shape[0] > 0:
+            self.pri_scene_pts_base = _xform_pts(self.pri_scene_pts_base)
+            pri_cv_all = _world_to_opencv(self.pri_scene_pts_base, self.T_base_cam_cv)
+            self.pri_scene_pts_cv = pri_cv_all[pri_cv_all[:, 2] > 0.05] if pri_cv_all.shape[0] > 0 else np.zeros((0, 3))
         for obj in self.objects.values():
             obj.center = R_no @ obj.center + t_no
             if obj.pts_base is not None and obj.pts_base.shape[0] > 0:
@@ -4532,18 +4545,23 @@ class GraspNetRuntime:
         obj_pts: np.ndarray,
         support_z: Optional[float],
     ) -> Optional[np.ndarray]:
-        """For small parts (<14cm), seed CGN across the surrounding foreground parent object."""
-        if obj_pts is None or len(obj_pts) == 0 or self.scene_pts_base is None or len(self.scene_pts_base) == 0:
+        """For small parts (<18cm), seed CGN across the surrounding foreground parent object."""
+        src_scene = (
+            self.pri_scene_pts_base
+            if (self.pri_scene_pts_base is not None and len(self.pri_scene_pts_base) >= 200)
+            else self.scene_pts_base
+        )
+        if obj_pts is None or len(obj_pts) == 0 or src_scene is None or len(src_scene) == 0:
             return None
-        if float(np.max(obj.size)) >= 0.14:
+        if float(np.max(obj.size)) >= 0.18:
             return None
         z_floor = (float(support_z) + 0.012) if support_z is not None else (float(obj.bottom_z) - 0.05)
-        scene = np.asarray(self.scene_pts_base, dtype=np.float64).reshape(-1, 3)
+        scene = np.asarray(src_scene, dtype=np.float64).reshape(-1, 3)
         c_xy = np.asarray(obj.center[:2], dtype=np.float64)
         near = scene[
-            (np.linalg.norm(scene[:, :2] - c_xy[None, :], axis=1) <= 0.22)
+            (np.linalg.norm(scene[:, :2] - c_xy[None, :], axis=1) <= 0.24)
             & (scene[:, 2] >= z_floor)
-            & (scene[:, 2] <= float(obj.top_z) + 0.10)
+            & (scene[:, 2] <= float(obj.top_z) + 0.12)
         ]
         try:
             T_cur = self.port.tcp_pose()
@@ -4567,7 +4585,7 @@ class GraspNetRuntime:
             return None
         obj_span = float(np.max(np.ptp(obj_pts[:, :2], axis=0)))
         m_span = float(np.max(np.ptp(merged[:, :2], axis=0)))
-        if m_span <= obj_span * 1.15:
+        if m_span <= obj_span * 1.10:
             return None
         if merged.shape[0] > 4000:
             step = max(1, merged.shape[0] // 4000)
@@ -4609,11 +4627,18 @@ class GraspNetRuntime:
             else level_approach_rotation(R_cur_tool, max_tilt_deg=30.0)
         )
 
+        cgn_scene_cv = (
+            self.pri_scene_pts_cv
+            if (self.pri_scene_pts_cv is not None and self.pri_scene_pts_cv.shape[0] >= 200)
+            else self.scene_pts_cv
+        )
         seed_pts_base = self._extract_cgn_seed_cloud(obj, obj_pts, support_z)
         seed_pts_cv = _world_to_opencv(seed_pts_base, self.T_base_cam_cv) if seed_pts_base is not None else None
         cgn_cands = self.graspnet.propose(
-            self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv, seed_pts_cam=seed_pts_cv
+            cgn_scene_cv, obj_pts_cv, self.T_base_cam_cv, seed_pts_cam=seed_pts_cv
         )
+        cgn_seed_n = int(len(seed_pts_base)) if seed_pts_base is not None else 0
+        cgn_scene_n = int(len(cgn_scene_cv))
         geo_cands = propose_geometric_grasps(
             obj_pts, support_z=support_z, embodiment=self.embodiment, R_locked=R_locked_pick
         )
@@ -5017,7 +5042,8 @@ class GraspNetRuntime:
                     )
                     if raw_choice is not None and 1 <= int(raw_choice) <= len(plans_orig):
                         choice = int(raw_choice)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001
+                    print(f"  [route_a] vlm_grasp_fn error: {exc!r}", flush=True)
                     choice = None
             if choice is not None:
                 stats["vlm_grasp_choice"] = choice
@@ -5027,6 +5053,8 @@ class GraspNetRuntime:
                 plans = plans_orig[:3]
         else:
             plans = list(plans[:3])
+        stats["cgn_seed_pts"] = cgn_seed_n
+        stats["cgn_scene_pts"] = cgn_scene_n
 
         transit_obs = self._filter_all_arms(bg_pts, T_cur, holding=False)
 

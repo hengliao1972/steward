@@ -225,7 +225,7 @@ def _side_ld_library_path() -> str:
     return ":".join(p for p in candidates if Path(p).exists())
 
 
-_DEEPSEEK_SEM = threading.Semaphore(max(1, int(os.environ.get("DEEPSEEK_MAX_CONCURRENCY", "4"))))
+_DEEPSEEK_SEM = threading.Semaphore(max(1, int(os.environ.get("DEEPSEEK_MAX_CONCURRENCY", "8"))))
 
 
 def _rgb_to_b64_png(rgb: np.ndarray) -> str:
@@ -497,7 +497,6 @@ def _vlm_select_grasp_pose(
         user_p,
         [("grasp_candidates_zoom", np.asarray(cand_rgb, dtype=np.uint8))],
         effort_override="off",
-        timeout_s=20.0,
     )
     raw = res.get("choice")
     try:

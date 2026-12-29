@@ -995,6 +995,8 @@ class RoboTwinEEPort:
         rot_tol_deg = float(req.get("rot_tol_deg", 8.0))
         skip_sym = bool(req.get("skip_sym_fallback", False)) or (len(chains) > 12)
         stop_first = bool(req.get("stop_on_first_reachable", False))
+        raw_stop_after = int(req.get("stop_after_reachable", 0) or 0)
+        stop_after = raw_stop_after if raw_stop_after > 0 else (12 if (len(chains) > 16 and not stop_first) else 0)
         use_fast_ik = hasattr(planner, "check_pose_ik")
 
         def _unreach_entry() -> Dict[str, Any]:
@@ -1032,8 +1034,9 @@ class RoboTwinEEPort:
 
         results: List[List[Dict[str, Any]]] = []
         found_reachable = False
+        reachable_chains = 0
         for chain in chains:
-            if stop_first and found_reachable:
+            if (stop_first and found_reachable) or (stop_after > 0 and reachable_chains >= stop_after):
                 results.append([_unreach_entry() for _ in chain])
                 continue
             q_seed = q_cur.copy()
@@ -1085,6 +1088,7 @@ class RoboTwinEEPort:
                 break
             if chain_ok and chain_res:
                 found_reachable = True
+                reachable_chains += 1
             results.append(chain_res)
         return {"results": results, "arm": arm}
 

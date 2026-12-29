@@ -965,7 +965,7 @@ def plan_6dof_grasps(
     ik_retry_backoff_m: float = 0.05,
     ik_retry_lift_m: float = 0.07,
     max_tol_pts: int = 2,
-    max_ik_candidates: int = 40,
+    max_ik_candidates: int = 24,
     max_plans: int = 3,
     target_center: Optional[np.ndarray] = None,
     post_place_center: Optional[np.ndarray] = None,

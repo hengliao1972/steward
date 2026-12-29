@@ -788,6 +788,29 @@ def test_shoulder_friendly_priority_parent_seed_and_vlm_grasp_selection(tmp_path
     assert "vlm_grasp_choice" not in res2["stats"]
     assert st["first_grasp"][1, 3] == pytest.approx(0.12, abs=1e-4)
 
+    # Raw primary-camera cloud (pri_scene_pts_cv) is preferred over voxelized scene_pts_cv for CGN.
+    seen_scene_n = {"n": -1}
+
+    class _SpyCGN:
+        def propose(self, scene, obj, T_bc, **kw):
+            seen_scene_n["n"] = int(len(scene))
+            return [GraspCandidate(T_base_tcp=T_c1, score=0.55, width_m=0.03, source="cgn")]
+
+    rt.graspnet = _SpyCGN()
+    raw_pri = np.vstack([handle_pts, pot_pts, np.random.default_rng(1).uniform([0.4, -0.2, 0.75], [0.8, 0.2, 0.90], size=(240, 3))])
+    rt.pri_scene_pts_base = raw_pri
+    rt.pri_scene_pts_cv = (raw_pri - T_bc[:3, 3]) @ T_bc[:3, :3]
+    rt.pri_scene_pts_cv = rt.pri_scene_pts_cv[rt.pri_scene_pts_cv[:, 2] > 0.05]
+    expected_n = int(len(rt.pri_scene_pts_cv))
+    assert expected_n >= 200
+    rt.scene_pts_cv = rt.pri_scene_pts_cv[:50]  # smaller voxelized cloud
+    res3 = rt.pick(1, lift=False)
+    assert res3["ok"] is True, res3
+    assert seen_scene_n["n"] == expected_n
+    assert res3["stats"]["cgn_scene_pts"] == expected_n
+    assert res3["stats"]["cgn_seed_pts"] >= 150
+
+
 
 
 
