@@ -3809,6 +3809,10 @@ class GraspNetRuntime:
         """Merge ``robot0_eye_in_hand`` points inside ``obj``'s 3D box for sparse/tall/thin/recessed objects."""
         if self.wrist_camera in obj.views:
             return obj.pts_base
+        if float(np.max(obj.size)) < 0.14 and obj.pts_base.shape[0] >= 40:
+            # Small well-observed parts (e.g. handles) should stay tightly on their SAM3 mask
+            # instead of pulling adjacent object points via an expanded unsegmented AABB.
+            return obj.pts_base
         need_wrist = (
             obj.pts_base.shape[0] < 220
             or float(obj.size[2]) >= 0.11
@@ -3823,8 +3827,9 @@ class GraspNetRuntime:
             _, w_pts = _unproject_opencv_cloud(cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"], stride=w_stride)
             if w_pts.shape[0] == 0:
                 return obj.pts_base
-            lo = np.percentile(obj.pts_base, 3, axis=0) - 0.025
-            hi = np.percentile(obj.pts_base, 97, axis=0) + 0.025
+            pad_m = 0.008 if float(min(obj.size[0], obj.size[1])) <= 0.06 else 0.025
+            lo = np.percentile(obj.pts_base, 3, axis=0) - pad_m
+            hi = np.percentile(obj.pts_base, 97, axis=0) + pad_m
             crop = w_pts[np.all((w_pts >= lo) & (w_pts <= hi), axis=1)]
             if crop.shape[0] < 20:
                 return obj.pts_base
@@ -4587,10 +4592,13 @@ class GraspNetRuntime:
         m_span = float(np.max(np.ptp(merged[:, :2], axis=0)))
         if m_span <= obj_span * 1.10:
             return None
-        if merged.shape[0] > 4000:
-            step = max(1, merged.shape[0] // 4000)
-            merged = merged[::step][:4000]
-        return merged
+        obj_arr = np.asarray(obj_pts, dtype=np.float64).reshape(-1, 3)
+        if obj_arr.shape[0] > 1000:
+            obj_arr = obj_arr[np.linspace(0, obj_arr.shape[0] - 1, 1000, dtype=int)]
+        rem = 4000 - obj_arr.shape[0]
+        if merged.shape[0] > rem:
+            merged = merged[np.linspace(0, merged.shape[0] - 1, rem, dtype=int)]
+        return np.vstack([obj_arr, merged])
 
     def pick(
         self,

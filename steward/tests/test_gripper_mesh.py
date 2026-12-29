@@ -811,6 +811,46 @@ def test_shoulder_friendly_priority_parent_seed_and_vlm_grasp_selection(tmp_path
     assert res3["stats"]["cgn_seed_pts"] >= 150
 
 
+def test_seed_cloud_uniform_sampling_and_small_part_no_wrist_contamination():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    rt = GraspNetRuntime(object(), None, None, embodiment=spec, enable_dual_view=True, wrist_camera="left_camera")
+    rt.objects = {}
+
+    # 7500-point scanline-ordered parent cloud: top half y in [-0.15, 0.0], bottom half y in [0.0, 0.15].
+    rng = np.random.default_rng(123)
+    top_half = np.column_stack([rng.uniform(0.48, 0.68, 3750), rng.uniform(-0.15, 0.0, 3750), rng.uniform(0.76, 0.85, 3750)])
+    bot_half = np.column_stack([rng.uniform(0.48, 0.68, 3750), rng.uniform(0.0, 0.15, 3750), rng.uniform(0.76, 0.85, 3750)])
+    parent_cloud = np.vstack([top_half, bot_half])
+    # Handle sits at bottom half (y ~ +0.13) with 60 points (<14cm part).
+    handle_pts = np.column_stack([rng.uniform(0.55, 0.61, 60), rng.uniform(0.11, 0.15, 60), rng.uniform(0.80, 0.83, 60)])
+    rt.pri_scene_pts_base = parent_cloud
+    rt.scene_pts_base = parent_cloud
+    obj = TrackedObj(
+        id=1,
+        label="pot handle",
+        score=0.9,
+        center=handle_pts.mean(0),
+        size=np.ptp(handle_pts, axis=0),
+        top_z=float(handle_pts[:, 2].max()),
+        bottom_z=float(handle_pts[:, 2].min()),
+        pts_base=handle_pts,
+        mask=np.zeros((240, 320), dtype=bool),
+        box_xyxy=(100, 100, 140, 140),
+    )
+
+    # 1. _extract_cgn_seed_cloud must preserve both top and bottom halves (NOT truncate to [:4000]!).
+    seed = rt._extract_cgn_seed_cloud(obj, handle_pts, support_z=0.74)
+    assert seed is not None and seed.shape[0] == 4000
+    assert int(np.sum(seed[:, 1] > 0.05)) >= 500
+    assert int(np.sum(seed[:, 1] < -0.05)) >= 500
+
+    # 2. _augment_with_wrist_view must NOT call capture_raw or pull adjacent points for well-observed small parts.
+    rt.capture_raw = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not augment <14cm part with >=40 pts"))
+    aug = rt._augment_with_wrist_view(obj)
+    assert aug is handle_pts
+
+
+
 
 
 

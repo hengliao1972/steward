@@ -141,7 +141,7 @@ class CGNNPUService:
         T_base_cam: np.ndarray,
         local_region: bool = True,
         score_thresh: float = 0.05,
-        filter_dist_m: float = 0.020,
+        filter_dist_m: float = 0.015,
         max_grasps: int = 120,
         shift_to_pinch: bool = True,
         seed_pts_cam: Optional[np.ndarray] = None,
@@ -228,7 +228,7 @@ class CGNNPUService:
                 contacts_cam = contacts_cam[on_obj]
                 widths = widths[on_obj]
             else:
-                on_obj_loose = dists <= (filter_dist_m * 2.0)
+                on_obj_loose = dists <= min(0.025, float(filter_dist_m) * 1.5)
                 grasps_cam = grasps_cam[on_obj_loose]
                 scores = scores[on_obj_loose]
                 contacts_cam = contacts_cam[on_obj_loose]
@@ -317,7 +317,7 @@ def serve(service: CGNNPUService, host: str, port: int) -> None:
                     T_base_cam=T_bc,
                     local_region=bool(opts.get("local_region", True)),
                     score_thresh=float(opts.get("score_thresh", 0.05)),
-                    filter_dist_m=float(opts.get("filter_dist_m", 0.020)),
+                    filter_dist_m=float(opts.get("filter_dist_m", 0.015)),
                     max_grasps=int(opts.get("max_grasps", 120)),
                     shift_to_pinch=bool(opts.get("shift_to_pinch", True)),
                     seed_pts_cam=seed_pts,
