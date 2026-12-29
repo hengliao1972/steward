@@ -270,6 +270,7 @@ def test_sapien_renderer_serializes_concurrent_render_views(monkeypatch) -> None
     second_progress = threading.Event()
     renderer = renderer_module.Sapien3Renderer.__new__(renderer_module.Sapien3Renderer)
     renderer.mode = "tex_lit"
+    renderer.rgb_samples = 1
     renderer._owner_pid = os.getpid()
     renderer._proc = object()
     renderer._resident = True

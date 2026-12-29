@@ -597,7 +597,9 @@ def _episode(args, root, spec, out, result):
     for key in ("STEWARD_T3_SOURCE", "STEWARD_NPU_PYTHON", "STEWARD_NPU_TEX_PYTHON", "STEWARD_MUJOCO_COVERAGE",
                 "STEWARD_MUJOCO_SHADING", "STEWARD_RENDER_SIDECAR", "STEWARD_ASCENDSIM_DIR", "ASCEND_HOME_PATH",
                 "ASCEND_OPP_PATH", "ASCEND_CUSTOM_OPP_PATH", "STEWARD_NPU_TEX_CACHE", "STEWARD_NPU_TEX_VENDOR",
-                "ASCEND_TOOLKIT_HOME", "STEWARD_T4_RGB_SSAA", "STEWARD_NPU_TEX_CULL"):
+                "ASCEND_TOOLKIT_HOME", "STEWARD_T4_RGB_SSAA", "STEWARD_NPU_TEX_CULL",
+                "SAPIEN3_NPU_FILE_MESHES", "SAPIEN3_NPU_FULL_COLOR_MIPS",
+                "SAPIEN3_NPU_SHADOWS", "SAPIEN3_NPU_SHADOW_SIZE"):
         # RoboDojo resolves its backend-specific environment in _command.
         if body != "robodojo-arx-x5" and key in os.environ:
             env[key] = os.environ[key]

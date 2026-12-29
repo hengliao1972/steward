@@ -10,6 +10,7 @@ from any live SAPIEN 3 ``sapien.Scene`` and serves:
 from __future__ import annotations
 
 import atexit
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -26,6 +27,7 @@ import tempfile
 import threading
 import time
 import traceback
+from types import SimpleNamespace
 import uuid
 
 import numpy as np
@@ -69,14 +71,115 @@ def _gltf_scalar_maps(roughness, metallic):
     return r, m
 
 
-def _shape_parts(vs):
+def _image_texture(image, *, srgb, channel=None, factor=1.0):
+    """Expose a PIL texture with the channel layout expected by the T4 sampler."""
+    if image is None:
+        return None
+
+    def download():
+        data = np.asarray(image.convert("RGB"), dtype=np.uint8)
+        if channel is not None:
+            # The fused shader reads the red channel and replaces the scalar factor.
+            data = data[..., channel:channel + 1]
+            if factor != 1.0:
+                data = np.rint(data * factor).clip(0, 255).astype(np.uint8)
+        return data
+
+    return SimpleNamespace(download=download, is_srgb=srgb)
+
+
+def _file_material(mesh, color, texture, gltf):
+    """Preserve GLB material factors and linear data maps separately from sRGB color."""
+    image = texture[1] if texture is not None else None
+    source = getattr(mesh.visual, "material", None) if gltf else None
+    rgba = color if color is not None else ([1, 1, 1, 1] if image is not None else [.16, .16, .16, 1])
+    material = SimpleNamespace(base_color=rgba, base_color_texture=_image_texture(image, srgb=True),
+                               roughness=.57, metallic=0.)
+    if source is not None:
+        rough = getattr(source, "roughnessFactor", None)
+        metal = getattr(source, "metallicFactor", None)
+        material.roughness = 1.0 if rough is None else float(rough)
+        material.metallic = 1.0 if metal is None else float(metal)
+        packed = getattr(source, "metallicRoughnessTexture", None)
+        material.roughness_texture = _image_texture(packed, srgb=False, channel=1, factor=material.roughness)
+        material.metallic_texture = _image_texture(packed, srgb=False, channel=2, factor=material.metallic)
+        material.normal_texture = _image_texture(getattr(source, "normalTexture", None), srgb=False)
+    return material
+
+
+@lru_cache(maxsize=48)
+def _file_mesh_parts(filename):
+    """Read file-backed SAPIEN mesh parts without accessing native GPU buffers."""
+    import trimesh
+
+    if filename.suffix.lower() == ".dae":
+        from collada_materials import read_dae
+
+        notes = set()
+        parts = read_dae(filename, notes, set())
+        return parts, sorted(notes)
+
+    scene = trimesh.load(filename, force="scene", process=False)
+    parts = []
+    for node in scene.graph.nodes_geometry:
+        transform, key = scene.graph[node]
+        source = scene.geometry[key]
+        mesh = source.copy().apply_transform(transform)
+        if filename.suffix.lower() in (".glb", ".gltf"):
+            # A plain trimesh copy drops authored normals from its cache.
+            normals = source.vertex_normals @ np.linalg.inv(transform[:3, :3])
+            mesh.vertex_normals = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-30)
+        material = getattr(mesh.visual, "material", None)
+        rgba = getattr(material, "baseColorFactor", None)
+        if rgba is not None:
+            rgba = np.asarray(rgba, dtype=np.float32) / 255
+        image = getattr(material, "baseColorTexture", None)
+        uv = getattr(mesh.visual, "uv", None)
+        texture = None
+        if uv is not None:
+            corners = np.asarray(uv, dtype=np.float32)[mesh.faces]
+            if filename.suffix.lower() in (".glb", ".gltf"):
+                # trimesh inverts glTF V on import. T4 reads the unflipped image rows.
+                corners[..., 1] = 1.0 - corners[..., 1]
+            texture = (corners, image)
+        parts.append((mesh, rgba, texture))
+    return parts, ()
+
+
+def _shape_parts(vs, *, file_meshes=False, notes=None):
     """Convert one SAPIEN 3 render shape into parts: ``(V_local, F, uv, cn, material)``."""
     import trimesh
 
     tn = type(vs).__name__
     L = _pmat(vs.local_pose)
     parts_raw = []
-    if tn in ("RenderShapeTriangleMesh", "RenderShapeBox") and hasattr(vs, "parts"):
+    if file_meshes and tn == "RenderShapeTriangleMesh":
+        filename = Path(getattr(vs, "filename", None) or "")
+        if not filename.is_file():
+            raise FileNotFoundError(f"SAPIEN file mesh mode requires a readable triangle mesh source: {filename}")
+        scale = np.asarray(vs.scale, np.float64)
+        file_parts, file_notes = _file_mesh_parts(filename.resolve())
+        if notes is not None:
+            notes.extend(note for note in file_notes if note not in notes)
+        for mesh, color, texture in file_parts:
+            v = np.asarray(mesh.vertices, dtype=np.float64) * scale
+            f = np.asarray(mesh.faces, dtype=np.int64)
+            uv = texture[0] if texture is not None else None
+            gltf = filename.suffix.lower() in (".glb", ".gltf")
+            material = _file_material(mesh, color, texture, gltf)
+            normals = np.asarray(mesh.vertex_normals, np.float64) if gltf else None
+            parts_raw.append((v, f, uv, normals, scale, material))
+    elif file_meshes and tn == "RenderShapeBox":
+        half_size = np.asarray(vs.half_size, np.float64)
+        mesh = trimesh.creation.box(extents=2.0 * half_size)
+        vertices = np.asarray(mesh.vertices)[mesh.faces].reshape(-1, 3)
+        faces = np.arange(len(vertices)).reshape(-1, 3)
+        uv = np.empty((len(faces), 3, 2), dtype=np.float64)
+        for index, normal in enumerate(mesh.face_normals):
+            axes = np.flatnonzero(np.abs(normal) < 0.5)
+            uv[index] = (vertices[faces[index]][:, axes] / half_size[axes] + 1) / 2
+        parts_raw.append((vertices, faces, uv.reshape(-1, 2), None, np.ones(3), vs.material))
+    elif tn in ("RenderShapeTriangleMesh", "RenderShapeBox") and hasattr(vs, "parts"):
         sc = np.asarray(vs.scale if tn == "RenderShapeTriangleMesh" else vs.half_size, np.float64)
         for part in vs.parts:
             v = np.asarray(part.vertices, np.float64) * sc
@@ -121,22 +224,31 @@ def _shape_parts(vs):
 
     out = []
     for v, f, uv, vn, sc, mt in parts_raw:
-        if uv is None or uv.shape != (len(v), 2):
-            uv = np.zeros((len(v), 2), np.float64)
+        if uv is None:
+            uv = np.zeros((len(f), 3, 2), np.float32)
+        elif uv.shape == (len(v), 2):
+            uv = uv[f]
+        elif uv.shape != (len(f), 3, 2):
+            if not file_meshes:
+                uv = np.zeros((len(f), 3, 2), np.float32)
+            else:
+                raise ValueError(f"Unexpected render mesh UV shape {uv.shape}")
         fnrm = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
         fnrm = fnrm / (np.linalg.norm(fnrm, axis=1, keepdims=True) + 1e-30)
-        if vn is None or vn.shape != v.shape or not np.isfinite(vn).all() or (np.linalg.norm(vn, axis=1) < 0.5).any():
+        if vn is None or vn.shape != v.shape:
             if tn == "RenderShapeSphere":
                 cn = v[f] / (np.linalg.norm(v[f], axis=2, keepdims=True) + 1e-30)
             else:
                 cn = np.repeat(fnrm[:, None], 3, axis=1)
         else:
+            valid = np.isfinite(vn).all(axis=1) & (np.linalg.norm(vn, axis=1) >= 0.5)
             cn = (vn / np.where(np.abs(sc) > 1e-12, sc, 1.0))[f]
+            cn = np.where(valid[f, None], cn, fnrm[:, None])
             cn = cn / (np.linalg.norm(cn, axis=2, keepdims=True) + 1e-30)
         vw = v @ L[:3, :3].T + L[:3, 3]
         cn = cn @ L[:3, :3].T
         cn = cn / (np.linalg.norm(cn, axis=2, keepdims=True) + 1e-30)
-        out.append((vw, f, uv[f].astype(np.float32), cn.astype(np.float32), mt))
+        out.append((vw, f, uv.astype(np.float32), cn.astype(np.float32), mt))
     return out, tn
 
 
@@ -152,7 +264,8 @@ def _entity_poses(handles) -> np.ndarray:
 class Sapien3LiveExport:
     """Snapshot of a live SAPIEN 3 scene's geometry, materials, textures, and lights."""
 
-    def __init__(self, scene, *, hidden_ids=(), skip_names=(), near: float = 0.01, gltf_materials=False):
+    def __init__(self, scene, *, hidden_ids=(), skip_names=(), near: float = 0.01,
+                 gltf_materials=False, file_meshes=False, full_color_mips=False):
         import sapien
 
         hidden = set(int(x) for x in hidden_ids)
@@ -173,6 +286,8 @@ class Sapien3LiveExport:
             except Exception as exc:
                 self.notes.append(f"texture download failed: {exc!r}")
                 return -1
+            if full_color_mips and default_srgb:
+                mips = max(img.shape[:2]).bit_length()
             return _store_tex(img, fn, srgb if default_srgb else False, mips)
 
         def _store_tex(img, fn, srgb_use, mips):
@@ -195,11 +310,12 @@ class Sapien3LiveExport:
                 continue
             parts, kinds = [], set()
             for vs in rb.render_shapes:
-                ps, tn = _shape_parts(vs)
+                ps, tn = _shape_parts(vs, file_meshes=file_meshes, notes=self.notes)
                 kinds.add(tn)
                 if not ps:
                     self.notes.append(f"skipped {tn} on {e.name}")
-                gltf = gltf_materials and str(getattr(vs, "filename", "")).lower().endswith((".glb", ".gltf"))
+                gltf = (gltf_materials and not file_meshes
+                        and str(getattr(vs, "filename", "")).lower().endswith((".glb", ".gltf")))
                 parts.extend((part, gltf) for part in ps)
             if not parts:
                 continue
@@ -730,6 +846,39 @@ def _terminate_proc(proc: subprocess.Popen | None) -> None:
 atexit.register(_shutdown_resident_workers)
 
 
+_SUBPIXELS = ((-.25, -.25), (.25, -.25), (-.25, .25), (.25, .25))
+_LINEAR_RGB = (np.arange(256, dtype=np.float32) / 255.0) ** 2.2
+
+
+def _sample_views(views):
+    """Keep a center depth sample and group equal offsets into three-camera batches."""
+    samples = dict(views)
+    for index, (dx, dy) in enumerate(_SUBPIXELS):
+        for name, view in views.items():
+            fx, fy, cx, cy = view["K"]
+            samples[f"{name}__ssaa_{index}"] = dict(view, K=(fx, fy, cx + dx, cy + dy))
+    return samples
+
+
+def _resolve_samples(views, frames):
+    """Average subpixel color in approximate linear light, retaining the center depth."""
+    result = {}
+    for name in views:
+        total = np.zeros(frames[name][0].shape, dtype=np.float32)
+        for index in range(len(_SUBPIXELS)):
+            total += _LINEAR_RGB[frames[f"{name}__ssaa_{index}"][0]]
+        rgb = np.rint(255.0 * (total / len(_SUBPIXELS)) ** (1.0 / 2.2)).astype(np.uint8)
+        result[name] = (rgb, frames[name][1])
+    return result
+
+
+def _t4_option(name):
+    value = os.environ.get(name, "0")
+    if value not in ("0", "1"):
+        raise ValueError(f"{name} must be 0 or 1")
+    return value == "1"
+
+
 class Sapien3Renderer:
     """Host-side handle for SAPIEN 3 NPU T2 (``npu_tex``) and T3 (``tex_lit``) rendering."""
 
@@ -746,6 +895,12 @@ class Sapien3Renderer:
         if not math.isfinite(self._request_timeout) or self._request_timeout <= 0:
             raise ValueError("SAPIEN3_NPU_REQUEST_TIMEOUT_S must be positive and finite")
         self.mode = mode
+        file_meshes = mode == "t4" and _t4_option("SAPIEN3_NPU_FILE_MESHES")
+        full_color_mips = mode == "t4" and _t4_option("SAPIEN3_NPU_FULL_COLOR_MIPS")
+        ssaa = os.environ.get("STEWARD_T4_RGB_SSAA", "1") if mode == "t4" else "1"
+        if ssaa not in ("1", "2"):
+            raise ValueError("STEWARD_T4_RGB_SSAA must be 1 or 2")
+        self.rgb_samples = int(ssaa) ** 2
         if mode == "t4":
             mode = "tex_lit"
         self._resident = os.environ.get("SAPIEN3_NPU_RESIDENT_WORKER", "1") != "0"
@@ -782,11 +937,14 @@ class Sapien3Renderer:
         cache = SceneCache(cache_dir)
         near = float(first_cam.get("near", 0.01))
         include_lit = (mode == "tex_lit")
-        fast_key, fast_handles = compute_fast_sapien_key(
-            scene, hidden_ids=hidden_ids, skip_names=skip_names, near=near, include_lit=include_lit
-        )
+        # The native fingerprint also reads SAPIEN mesh parts. File export uses content keys.
+        fast_key, fast_handles = None, []
+        if not file_meshes:
+            fast_key, fast_handles = compute_fast_sapien_key(
+                scene, hidden_ids=hidden_ids, skip_names=skip_names, near=near, include_lit=include_lit
+            )
         if self.mode == "t4" and fast_key is not None:
-            fast_key = hashlib.sha256(f"t4-gltf-v1:{fast_key}".encode()).hexdigest()
+            fast_key = hashlib.sha256(f"t4-gltf-v1:mips={int(full_color_mips)}:{fast_key}".encode()).hexdigest()
         ep_slot_name = f"{name}_p{os.getpid()}_{uuid.uuid4().hex[:8]}"
         episode_args = dict(
             task=task, name=ep_slot_name, cam_name=first_cam["name"], width=first_cam["W"], height=first_cam["H"],
@@ -817,6 +975,7 @@ class Sapien3Renderer:
         else:
             self.export = Sapien3LiveExport(
                 scene, hidden_ids=hidden_ids, skip_names=skip_names, near=near, gltf_materials=self.mode == "t4",
+                file_meshes=file_meshes, full_color_mips=full_color_mips,
             )
             pairs, scenes, ep_id, cache_key, from_cache = cache.get_or_write(
                 self.export, override_key=fast_key, **episode_args,
@@ -894,6 +1053,11 @@ class Sapien3Renderer:
             raise
         resp["disk_cache_hit"] = from_cache
         self.runtime = resp
+        self.runtime.update(
+            mesh_source="file" if file_meshes else "sapien",
+            rgb_samples=self.rgb_samples, depth_sample="center", full_color_mips=full_color_mips,
+            shadow_size=self.shadow_size if self.shadows else 0,
+        )
 
     def render_views(self, views: dict) -> dict:
         """Render ``{cam: {K: (fx,fy,cx,cy), Twc: 4x4, H: int, W: int, near: float}}`` -> ``{cam: (rgb, depth_m)}``."""
@@ -903,7 +1067,8 @@ class Sapien3Renderer:
             if self._proc is None:
                 raise RuntimeError("SAPIEN 3 NPU renderer is closed")
             poses = self.export.poses()
-            shm_name, shm_layout = self._shm.ensure_layout(views)
+            sample_views = _sample_views(views) if self.rgb_samples == 4 else views
+            shm_name, shm_layout = self._shm.ensure_layout(sample_views)
             with _WORKER_LOCK:
                 try:
                     resp = _request(self._proc, {
@@ -911,7 +1076,7 @@ class Sapien3Renderer:
                         "scene_key": self._scene_key,
                         "load_req": self._load_req,
                         "poses": poses,
-                        "views": views,
+                        "views": sample_views,
                         "shm_name": shm_name,
                         "shm_layout": shm_layout,
                         "shadows": self.shadows,
@@ -933,7 +1098,8 @@ class Sapien3Renderer:
                 except BaseException:
                     self.close(force_kill=True)
                     raise
-            return self._shm.read_frames(shm_layout)
+            frames = self._shm.read_frames(shm_layout)
+            return _resolve_samples(views, frames) if self.rgb_samples == 4 else frames
 
     def close(self, *, force_kill: bool = False) -> None:
         """Release this handle and stop its worker when requested."""

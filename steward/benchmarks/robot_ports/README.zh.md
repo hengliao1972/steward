@@ -28,6 +28,8 @@
 
 MuJoCo T4 在进程内和子进程中均支持 ALOHA 和 MolmoSpaces 的外部相机位姿。MolmoSpaces 切换视角后沿用默认自由相机的头灯方向。工作进程配置一致时，T4Run 可在串行运行的 LIBERO、LIBERO-Plus、LIBERO-PRO、RoboCasa、MetaWorld、ALOHA、VLABench 和 MolmoSpaces 任务间复用进程。RSI 验证清单仍只包含 LIBERO、RoboCasa 和 RoboTwin。
 
+对使用 SAPIEN 3 的 T4 端口，`STEWARD_T4_RGB_SSAA=2` 将两个轴上各偏移 ±0.25 像素所得的四个 RGB 样本取平均。深度使用原相机标定下的中心样本。如果 ARM64 环境无法访问 SAPIEN 网格，可以设 `SAPIEN3_NPU_FILE_MESHES=1` 直接读取 GLB 和 DAE 文件。端口必须能读取三角网格的源文件。`SAPIEN3_NPU_FULL_COLOR_MIPS=1` 允许颜色纹理使用完整的 mip 链。`SAPIEN3_NPU_SHADOWS=1` 在主方向光支持阴影时启用阴影。这些选项默认关闭。
+
 对比 ManiSkill3 时，同时设置 `STEWARD_BENCH_RENDERER=tex_lit` 和 `STEWARD_NPU_PBR_BACKEND=torch`，确保 PyTorch 参考实现与 T4 分开运行。对于两个纹理视图共用同一张内嵌贴图的 glTF 材质，T4 从绿色通道读取粗糙度，从蓝色通道读取金属度。采集后检查 `renderer_runtime.ascendc_captures`。环境每步仍生成原生 RGB-D，控制步与外部相机读取应分开计时。
 
 9 个固定底座单臂 port 通过 `planar_bridge.py` 启动，再让 Steward 连接：

@@ -32,6 +32,8 @@ For these ports, `STEWARD_T4_RGB_SSAA=2` adds a T4 render at twice the width and
 
 MuJoCo T4 accepts external camera poses from ALOHA and MolmoSpaces both in process and through the sidecar. MolmoSpaces keeps the default free camera headlight when the port changes the view. T4Run can reuse one worker across sequential LIBERO, LIBERO-Plus, LIBERO-PRO, RoboCasa, MetaWorld, ALOHA, VLABench and MolmoSpaces episodes with matching worker settings. The RSI validation list remains limited to LIBERO, RoboCasa and RoboTwin.
 
+For the SAPIEN 3 T4 ports, `STEWARD_T4_RGB_SSAA=2` averages four RGB samples offset by ±0.25 pixel on each axis. Depth uses the center sample with the original camera calibration. For ARM64 environments where SAPIEN mesh access fails, `SAPIEN3_NPU_FILE_MESHES=1` reads GLB and DAE files directly. Triangle mesh files must be accessible to the port. `SAPIEN3_NPU_FULL_COLOR_MIPS=1` allows the full mip chain for color textures. `SAPIEN3_NPU_SHADOWS=1` enables the main directional shadow when available. These options are off by default.
+
 For ManiSkill3 comparisons, pair `STEWARD_BENCH_RENDERER=tex_lit` with `STEWARD_NPU_PBR_BACKEND=torch` to keep the PyTorch reference separate from T4. T4 reads embedded glTF roughness from green and metallic from blue when both texture views contain the same image. Verify `renderer_runtime.ascendc_captures` after capturing frames. The environment still produces native RGB-D on each step, so time control and external camera reads separately.
 
 Start one of the nine single-arm ports through `planar_bridge.py`, then point Steward at it:

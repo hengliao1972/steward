@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-CACHE_FORMAT_VERSION = "sim-bridge-s3-4"
+CACHE_FORMAT_VERSION = "sim-bridge-s3-5"
 GL_TO_CV = np.diag([1.0, -1.0, -1.0, 1.0])
 _LOCK = threading.RLock()
 

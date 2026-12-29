@@ -182,6 +182,7 @@ def build(output):
         if name == "calvin":
             paths.add(Path("assets/calvin/jobs.json"))
         if name in ("maniskill3", "robotwin"):
+            paths.add(Path(PORTS, "collada_materials.py"))
             paths.update(p for p in Path("config", name).rglob("*") if p.is_file())
         if "STEWARD_PROFILE_PATH" in spec["env"] and name != "maniskill3":
             bodies = {spec["body"], *spec.get("suite_bodies", {}).values()}
