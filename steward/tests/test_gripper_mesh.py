@@ -197,3 +197,75 @@ def test_pick_horizontal_bar_uses_pca_oblique_not_upright_side():
     # Jaw opening axis (+X of tool) must straddle PERPENDICULAR to the X-aligned horizontal bar.
     bar_axis = np.array([1.0, 0.0, 0.0], dtype=np.float64)
     assert abs(float(np.dot(T_grasp_cmd[:3, 0], bar_axis))) < 0.25, T_grasp_cmd[:3, :3]
+
+
+def test_save_grasp_pose_vis_overlay(tmp_path: Path):
+    from PIL import Image
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    T_bc = np.array(
+        [
+            [0.0, 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 1.05],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    blank = np.full((320, 320, 3), 240, dtype=np.uint8)
+    vis_dir = tmp_path / "grasp_vis"
+
+    class _DummyPort:
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+    rt = GraspNetRuntime(_DummyPort(), None, None, embodiment=spec, enable_dual_view=False, grasp_vis_dir=vis_dir)
+    rt.last_rgb = blank
+    rt.T_base_cam_cv = T_bc
+    rt.last_fovy = 45.0
+
+    T_plan = np.eye(4, dtype=np.float64)
+    T_plan[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+    T_plan[:3, 3] = [0.55, 0.0, 0.85]
+    T_exec = T_plan.copy()
+    T_exec[1, 3] = 0.02
+    T_pre = T_exec.copy()
+    T_pre[2, 3] = 0.94
+
+    obj = TrackedObj(
+        id=2,
+        label="pot handle",
+        score=0.90,
+        center=np.array([0.55, 0.0, 0.85]),
+        size=np.array([0.08, 0.02, 0.02]),
+        top_z=0.86,
+        bottom_z=0.84,
+        pts_base=np.array([[0.55, 0.0, 0.85]]),
+        mask=np.zeros((320, 320), dtype=bool),
+        box_xyxy=(140, 160, 180, 200),
+    )
+
+    out_path = rt._save_grasp_pose_vis(
+        T_exec,
+        T_plan,
+        T_pre,
+        0.02,
+        obj,
+        attempt_idx=1,
+        source="cgn",
+        score=0.78,
+        eih_mm=20.0,
+        holding=True,
+        hold_src="gap_wide",
+    )
+    assert out_path is not None
+    p = Path(out_path)
+    assert p.is_file()
+    im = np.asarray(Image.open(p))
+    assert max(im.shape[:2]) >= 512
+    # Must actually draw overlays & caption bar (not identical to uniform gray 240).
+    assert int(np.count_nonzero(np.abs(im.astype(np.int16) - 240) > 20)) > 500
+

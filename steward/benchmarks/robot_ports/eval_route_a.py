@@ -653,6 +653,7 @@ def run_one_episode(
             sam_min_px=512 if img_size < 512 else 0,
             vlm_hold_fn=_vlm_verify_holding,
             vlm_pour_fn=_vlm_verify_pour,
+            grasp_vis_dir=ep_dir / "grasp_vis",
         )
 
         cap0 = rt.capture_raw()

@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -37,6 +38,7 @@ from steward.ego.graspnet_planner import (
     propose_geometric_grasps,
     rot_diff_deg,
     slerp_rot,
+    tcp_pose_to_pinch,
 )
 
 FINGER_SETTLE_M = 0.0005
@@ -1553,6 +1555,7 @@ class GraspNetRuntime:
                 Optional[dict],
             ]
         ] = None,
+        grasp_vis_dir: Optional[str | Path] = None,
     ):
         self.port = port
         self.sam_client = sam_client
@@ -1565,6 +1568,9 @@ class GraspNetRuntime:
         self.max_wrist_inspects = int(max_wrist_inspects)
         self.vlm_hold_fn = vlm_hold_fn
         self.vlm_pour_fn = vlm_pour_fn
+        self.grasp_vis_dir: Optional[Path] = Path(grasp_vis_dir) if grasp_vis_dir else None
+        self.last_fovy: float = 45.0
+        self._grasp_vis_seq: int = 0
         self.embodiment = embodiment or DEFAULT_EMBODIMENT
         self.sim_spec = sim_spec
         if hasattr(self.port, "orientation_controllable"):
@@ -1752,6 +1758,121 @@ class GraspNetRuntime:
                 obj.wrist_img_xy = None
                 obj.wrist_mask = None
 
+    def _save_grasp_pose_vis(
+        self,
+        T_grasp_exec: np.ndarray,
+        T_grasp_plan: np.ndarray,
+        T_pre: np.ndarray,
+        width_m: float,
+        obj: TrackedObj,
+        *,
+        attempt_idx: int,
+        source: str,
+        score: float,
+        eih_mm: float,
+        holding: bool,
+        hold_src: str,
+        aborted: bool = False,
+    ) -> Optional[str]:
+        """Project final executed 6-DoF grasp fork (+ optional pre-EIH pose) onto primary RGB."""
+        if self.grasp_vis_dir is None or self.last_rgb is None or self.T_base_cam_cv is None:
+            return None
+        try:
+            rgb = np.asarray(self.last_rgb, dtype=np.uint8)
+            h, w = rgb.shape[:2]
+            if h < 8 or w < 8:
+                return None
+            scale = max(1.0, 512.0 / float(max(h, w)))
+            uw = max(1, int(round(w * scale)))
+            uh = max(1, int(round(h * scale)))
+            im = Image.fromarray(rgb)
+            if scale > 1.0:
+                im = im.resize((uw, uh), Image.BILINEAR)
+            draw = ImageDraw.Draw(im)
+
+            T_bc = np.asarray(self.T_base_cam_cv, dtype=np.float64).reshape(4, 4)
+            fovy = max(5.0, float(self.last_fovy or 45.0))
+            f_px = (float(h) / 2.0) / math.tan(math.radians(fovy) / 2.0)
+            cx = (float(w) - 1.0) / 2.0
+            cy = (float(h) - 1.0) / 2.0
+
+            def _proj(p_base: np.ndarray) -> Optional[Tuple[float, float]]:
+                p_cv = (np.asarray(p_base, dtype=np.float64).reshape(3) - T_bc[:3, 3]) @ T_bc[:3, :3]
+                if not np.all(np.isfinite(p_cv)) or float(p_cv[2]) <= 0.02:
+                    return None
+                u = (float(p_cv[0]) / float(p_cv[2])) * f_px + cx
+                v = (float(p_cv[1]) / float(p_cv[2])) * f_px + cy
+                return (u * scale, v * scale)
+
+            def _line3d(p0: np.ndarray, p1: np.ndarray, color: Tuple[int, int, int], width: int) -> None:
+                a = _proj(p0)
+                b = _proj(p1)
+                if a is not None and b is not None:
+                    draw.line([a, b], fill=color, width=width)
+
+            def _draw_fork(T_tcp: np.ndarray, color: Tuple[int, int, int], lw: int) -> Tuple[np.ndarray, np.ndarray]:
+                Tp = tcp_pose_to_pinch(np.asarray(T_tcp, dtype=np.float64).reshape(4, 4), self.embodiment)
+                pp = Tp[:3, 3]
+                R = Tp[:3, :3]
+                x_ax, z_ax = R[:, 0], R[:, 2]
+                half_w = float(np.clip(0.5 * float(width_m), 0.010, 0.5 * float(self.embodiment.max_width_m)))
+                tip_l = pp + half_w * x_ax
+                tip_r = pp - half_w * x_ax
+                base_l = tip_l - 0.055 * z_ax
+                base_r = tip_r - 0.055 * z_ax
+                palm_mid = pp - 0.055 * z_ax
+                stem_back = pp - 0.110 * z_ax
+                _line3d(tip_l, base_l, color, lw)
+                _line3d(base_l, base_r, color, lw)
+                _line3d(base_r, tip_r, color, lw)
+                _line3d(palm_mid, stem_back, color, lw)
+                return pp, R
+
+            # 1) Target object box
+            if obj.box_xyxy is not None and len(obj.box_xyxy) == 4:
+                x0, y0, x1, y1 = (float(v) * scale for v in obj.box_xyxy)
+                draw.rectangle([x0, y0, x1, y1], outline=(255, 0, 220), width=2)
+                draw.text((x0 + 2, max(24, y0 - 14)), f"[{obj.id}] {obj.label}", fill=(255, 0, 220))
+
+            # 2) Pre-EIH planned fork (cyan) when wrist refinement shifted the pose
+            if float(eih_mm) >= 2.0:
+                _draw_fork(T_grasp_plan, (0, 220, 255), 2)
+
+            # 3) Approach line from T_pre to T_grasp_exec
+            p_pre_pinch = tcp_pose_to_pinch(np.asarray(T_pre, dtype=np.float64).reshape(4, 4), self.embodiment)[:3, 3]
+            fork_col = (0, 255, 80) if holding else (255, 80, 40)
+            p_pinch, R_p = _draw_fork(T_grasp_exec, fork_col, 4)
+            _line3d(p_pre_pinch, p_pinch, (240, 240, 240), 1)
+
+            # 4) Local RGB axes at pinch center (+X red, +Y yellow, +Z blue)
+            _line3d(p_pinch, p_pinch + 0.035 * R_p[:, 0], (255, 40, 40), 2)
+            _line3d(p_pinch, p_pinch + 0.035 * R_p[:, 1], (255, 220, 0), 2)
+            _line3d(p_pinch, p_pinch + 0.035 * R_p[:, 2], (40, 140, 255), 2)
+            uv_c = _proj(p_pinch)
+            if uv_c is not None:
+                r = 4
+                draw.ellipse([uv_c[0] - r, uv_c[1] - r, uv_c[0] + r, uv_c[1] + r], fill=fork_col, outline=(0, 0, 0))
+
+            # 5) Caption bar
+            self._grasp_vis_seq += 1
+            seq = self._grasp_vis_seq
+            arm_s = str(self.active_arm or "arm")
+            tag = "ABORT" if aborted else ("OK" if holding else "MISS")
+            safe_src = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in str(source or "grasp"))
+            caption = (
+                f"pick#{seq} att{attempt_idx} {arm_s} [{obj.id}]{obj.label} | "
+                f"{source} sc={score:.2f} w={width_m*100:.1f}cm eih={eih_mm:.1f}mm | {tag}({hold_src})"
+            )
+            draw.rectangle([0, 0, uw, 20], fill=(16, 16, 20))
+            draw.text((6, 4), caption, fill=(255, 255, 255))
+
+            self.grasp_vis_dir.mkdir(parents=True, exist_ok=True)
+            out_path = self.grasp_vis_dir / f"pick_{seq:02d}_att{attempt_idx}_{arm_s}_{safe_src}_{tag}.png"
+            im.save(out_path)
+            return str(out_path)
+        except Exception:
+            return None
+
     def capture_raw(self, camera: Optional[str] = None, *, kin: Optional[dict] = None) -> dict:
         cam = camera or self.primary_camera
         kin_data = kin if kin is not None else self.port.kinematics()
@@ -1770,6 +1891,7 @@ class GraspNetRuntime:
         if cam == self.primary_camera:
             self.last_rgb = rgbd["rgb"]
             self.T_base_cam_cv = T_bc
+            self.last_fovy = float(fovy)
         elif cam == self.wrist_camera:
             self.last_wrist_rgb = rgbd["rgb"]
             self.T_base_wrist_cv = T_bc
@@ -4678,7 +4800,21 @@ class GraspNetRuntime:
             max_z = 0.055
             if xy_err > max_xy or z_err > max_z:
                 unreachable_attempts += 1
-                attempts_log.append({
+                vis_ab = self._save_grasp_pose_vis(
+                    T_grasp_exec,
+                    gp.T_grasp,
+                    gp.T_pre,
+                    gp.width_m,
+                    obj,
+                    attempt_idx=idx,
+                    source=str(gp.meta.get("source", "cgn")),
+                    score=float(gp.score),
+                    eih_mm=float(eih_mm),
+                    holding=False,
+                    hold_src="aborted_unreachable",
+                    aborted=True,
+                )
+                att_ab = {
                     "attempt": idx,
                     "source": gp.meta.get("source", "cgn"),
                     "score": round(gp.score, 3),
@@ -4688,7 +4824,10 @@ class GraspNetRuntime:
                     "xy_err_m": round(xy_err, 4),
                     "z_err_m": round(z_err, 4),
                     "holding": False,
-                })
+                }
+                if vis_ab:
+                    att_ab["vis_path"] = vis_ab
+                attempts_log.append(att_ab)
                 self.port.move_tcp_6dof(gp.T_pre, tol_pos=0.022, tol_rot_rad=0.22, step_m=0.10, max_steps_per_wp=16)
                 if (not unwound_once) and self._is_arm_knotted()[0]:
                     self.unwind_arm(allow_base_backoff=False)
@@ -4794,7 +4933,20 @@ class GraspNetRuntime:
                     holding = False
                     hold_src = "stuck_no_lift"
                     self.port.set_gripper("open")
-            attempts_log.append({
+            vis_p = self._save_grasp_pose_vis(
+                T_grasp_exec,
+                gp.T_grasp,
+                gp.T_pre,
+                gp.width_m,
+                obj,
+                attempt_idx=idx,
+                source=str(gp.meta.get("source", "cgn")),
+                score=float(gp.score),
+                eih_mm=float(eih_mm),
+                holding=bool(holding),
+                hold_src=str(hold_src),
+            )
+            att_rec = {
                 "attempt": idx,
                 "source": gp.meta.get("source", "cgn"),
                 "score": round(gp.score, 3),
@@ -4805,7 +4957,10 @@ class GraspNetRuntime:
                 "lift_gap_m": round(lift_gap, 5),
                 "hold_src": hold_src,
                 "holding": holding,
-            })
+            }
+            if vis_p:
+                att_rec["vis_path"] = vis_p
+            attempts_log.append(att_rec)
             if holding:
                 self.held_id = target_id
                 self.held_label = obj.label
