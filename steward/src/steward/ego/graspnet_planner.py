@@ -909,11 +909,14 @@ def plan_6dof_grasps(
         return [], stats
 
     if abs(float(spec.pinch_center_z_m)) > 1e-6:
+        f_zmax = float(getattr(spec, "finger_z_max_m", 0.010))
         mapped_cands: List[GraspCandidate] = []
         for c in work_cands:
             T_tcp = pinch_pose_to_tcp(c.T_base_tcp, spec)
             if floor_clamp_z is not None and float(T_tcp[2, 2]) < -0.5:
-                T_tcp[2, 3] = max(float(floor_clamp_z), float(T_tcp[2, 3]))
+                tip_below = max(0.0, f_zmax * float(-T_tcp[2, 2]))
+                eff_floor_z = max(float(floor_clamp_z), float(floor_clamp_z) - 0.004 + tip_below + 0.002)
+                T_tcp[2, 3] = max(eff_floor_z, float(T_tcp[2, 3]))
             mapped_cands.append(
                 GraspCandidate(
                     T_base_tcp=T_tcp,

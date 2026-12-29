@@ -31,6 +31,7 @@ from steward.ego.graspnet_planner import (
     extract_background_cloud,
     is_truly_hollow,
     level_approach_rotation,
+    pinch_pose_to_tcp,
     plan_6dof_grasps,
     plan_collision_free_waypoints,
     propose_geometric_grasps,
@@ -219,37 +220,68 @@ def _filter_robot_arm_points(
     embodiment: EmbodimentSpec = DEFAULT_EMBODIMENT,
     *,
     holding: bool = False,
+    shoulder_y_m: float = 0.0,
+    extra_arms: Optional[Sequence[Tuple[np.ndarray, float, bool]]] = None,
 ) -> np.ndarray:
-    """Strip robot pedestal, capture-time TCP sphere, and shoulder-to-wrist forearm capsule."""
+    """Strip robot pedestal, capture-time TCP sphere(s), and shoulder-to-wrist forearm capsule(s)."""
     pts = np.asarray(pts_base, dtype=np.float64).reshape(-1, 3)
     if pts.shape[0] == 0:
         return pts
-    tcp_pos = np.asarray(T_tcp, dtype=np.float64).reshape(4, 4)[:3, 3]
     r_base = np.linalg.norm(pts[:, :2], axis=1)
-    not_base = ~(
+    keep = ~(
         (r_base < float(embodiment.base_exclusion_radius_m))
         & (pts[:, 2] > float(embodiment.base_exclusion_z_min_m))
     )
-    tcp_r = (
-        max(float(embodiment.tcp_exclusion_radius_m), 0.16)
-        if holding
-        else float(embodiment.tcp_exclusion_radius_m)
-    )
-    not_tcp = np.linalg.norm(pts - tcp_pos, axis=1) > tcp_r
+    cap_r = float(embodiment.forearm_capsule_radius_m)
+    sh_z = float(embodiment.shoulder_z_m)
+    z_bounds = getattr(embodiment, "ws_z_range", None) or getattr(embodiment, "workspace_z_bounds", (-0.15, 0.62))
+    z_floor_safe = float(z_bounds[0]) + 0.08
 
-    p0 = np.array([0.0, 0.0, float(embodiment.shoulder_z_m)], dtype=np.float64)
-    p1 = tcp_pos + np.array([0.0, 0.0, 0.12], dtype=np.float64)
-    seg = p1 - p0
-    seg_len2 = float(np.dot(seg, seg))
-    if seg_len2 > 1e-6:
-        t = np.clip(((pts - p0) @ seg) / seg_len2, 0.0, 1.0)
-        closest = p0 + t[:, None] * seg[None, :]
-        dist_cap = np.linalg.norm(pts - closest, axis=1)
-        overhead_arm = (pts[:, 2] > max(float(tcp_pos[2]) + 0.03, 0.14)) & (
-            dist_cap < float(embodiment.forearm_capsule_radius_m)
+    arm_entries: List[Tuple[np.ndarray, float, bool, bool]] = [
+        (np.asarray(T_tcp, dtype=np.float64).reshape(4, 4), float(shoulder_y_m), bool(holding), False)
+    ]
+    if extra_arms:
+        for t_ex, sy_ex, h_ex in extra_arms:
+            if t_ex is None:
+                continue
+            try:
+                T_ex_arr = np.asarray(t_ex, dtype=np.float64).reshape(4, 4)
+            except Exception:
+                continue
+            if not np.all(np.isfinite(T_ex_arr[:3, 3])):
+                continue
+            arm_entries.append((T_ex_arr, float(sy_ex), bool(h_ex), True))
+
+    for T_arm, sh_y, arm_hold, is_extra in arm_entries:
+        tcp_pos = T_arm[:3, 3]
+        tcp_r = (
+            max(float(embodiment.tcp_exclusion_radius_m), 0.16)
+            if arm_hold
+            else float(embodiment.tcp_exclusion_radius_m)
         )
-        return pts[not_base & not_tcp & ~overhead_arm]
-    return pts[not_base & not_tcp]
+        if is_extra:
+            # Never erase tabletop objects beneath a low target pose.
+            if float(tcp_pos[2]) <= z_floor_safe:
+                continue
+            keep &= np.linalg.norm(pts - tcp_pos, axis=1) > tcp_r
+        else:
+            keep &= np.linalg.norm(pts - tcp_pos, axis=1) > tcp_r
+
+        p0 = np.array([0.0, sh_y, sh_z], dtype=np.float64)
+        p1 = tcp_pos + np.array([0.0, 0.0, 0.12], dtype=np.float64)
+        seg = p1 - p0
+        seg_len2 = float(np.dot(seg, seg))
+        if seg_len2 > 1e-6:
+            t = np.clip(((pts - p0) @ seg) / seg_len2, 0.0, 1.0)
+            closest = p0 + t[:, None] * seg[None, :]
+            dist_cap = np.linalg.norm(pts - closest, axis=1)
+            if is_extra:
+                z_cap_lo = max(z_floor_safe, min(float(tcp_pos[2]) - 0.05, sh_z - 0.15))
+            else:
+                z_cap_lo = max(float(tcp_pos[2]) + 0.03, 0.14)
+            overhead_arm = (pts[:, 2] > z_cap_lo) & (dist_cap < cap_r)
+            keep &= ~overhead_arm
+    return pts[keep]
 
 
 def _filter_robot_body_for_object(
@@ -613,11 +645,19 @@ def _find_free_place_xy(
     else:
         surf_z = float(dest.bottom_z) + 0.02
 
+    dest_h = float(dest.size[2])
+    is_tall_into = mode == "into" and dest_h >= 0.10
     elev = np.zeros((0, 3), dtype=np.float64)
     if has_scene:
         pts = np.asarray(scene_pts_base, dtype=np.float64).reshape(-1, 3)
-        in_xy = np.all((pts[:, :2] >= bmin_xy - 0.02) & (pts[:, :2] <= bmax_xy + 0.02), axis=1)
-        in_z = (pts[:, 2] > surf_z + 0.030) & (pts[:, 2] < surf_z + 0.25)
+        if is_tall_into:
+            # Tall open-top container (e.g. basket with overhead crossbar handle):
+            # inspect strictly inside the mouth above floor so handle bars shift the drop spot.
+            in_xy = np.all((pts[:, :2] >= bmin_xy + 0.02) & (pts[:, :2] <= bmax_xy - 0.02), axis=1)
+            in_z = (pts[:, 2] >= float(dest.bottom_z) + 0.05) & (pts[:, 2] <= float(dest.top_z) + 0.03)
+        else:
+            in_xy = np.all((pts[:, :2] >= bmin_xy - 0.02) & (pts[:, :2] <= bmax_xy + 0.02), axis=1)
+            in_z = (pts[:, 2] > surf_z + 0.030) & (pts[:, 2] < surf_z + 0.25)
         far_tcp = np.linalg.norm(pts - np.asarray(tcp_pos, dtype=np.float64).reshape(3), axis=1) > max(
             0.09, 0.5 * float(held_xy) + 0.04
         )
@@ -634,11 +674,12 @@ def _find_free_place_xy(
     )
     center_occ_thresh = max(0.05, 0.75 * float(held_xy))
     center_occ_hit = any(float(np.linalg.norm(op - center_xy)) < center_occ_thresh for op in occ_list)
-    if center_cnt <= 12 and (not center_occ_hit):
+    cnt_thresh = 8 if is_tall_into else 12
+    if center_cnt <= cnt_thresh and (not center_occ_hit):
         return cx0, cy0, False
 
     span = np.maximum(bmax_xy - bmin_xy, 1e-4)
-    inset = np.minimum(0.04, 0.20 * span)
+    inset = np.minimum(0.038, 0.22 * span) if is_tall_into else np.minimum(0.04, 0.20 * span)
     lo = bmin_xy + inset
     hi = bmax_xy - inset
     nx, ny = (5, 3) if float(span[0]) >= float(span[1]) else (3, 5)
@@ -1599,6 +1640,7 @@ class GraspNetRuntime:
         self.held_elongation: float = 1.0
         self.held_reoriented: bool = False
         self._placed_spots: Dict[int, List[np.ndarray]] = {}
+        self._scene_arm_tcps: Dict[str, np.ndarray] = {}
         self._last_gripper_closed: bool = False
         self._wrist_inspect_pts: List[np.ndarray] = []
         self._last_primary_depth: Optional[np.ndarray] = None
@@ -1824,6 +1866,57 @@ class GraspNetRuntime:
         self.held_elongation = float(st.get("held_elongation", 1.0))
         self.held_reoriented = bool(st.get("held_reoriented", False))
 
+    def _arm_shoulder_y(self, arm: Optional[str]) -> float:
+        if not self._arm_names:
+            return 0.0
+        sh_y_off = float(getattr(self.embodiment, "arm_shoulder_y_m", 0.0) or 0.0)
+        if arm == "left":
+            return sh_y_off
+        if arm == "right":
+            return -sh_y_off
+        return 0.0
+
+    def _filter_all_arms(
+        self,
+        pts_base: np.ndarray,
+        T_cur: np.ndarray,
+        *,
+        holding: bool = False,
+        header: Optional[dict] = None,
+    ) -> np.ndarray:
+        """Filter active arm plus any inactive/capture-time arm poses (bimanual safe)."""
+        active_sh = self._arm_shoulder_y(self.active_arm)
+        extra: List[Tuple[np.ndarray, float, bool]] = []
+        arms_src: Optional[dict] = None
+        if isinstance(header, dict) and isinstance(header.get("arms"), dict):
+            arms_src = header["arms"]
+        elif self._arm_names:
+            try:
+                pr = self.port.proprioception()
+                if isinstance(pr, dict) and isinstance(pr.get("arms"), dict):
+                    arms_src = pr["arms"]
+            except Exception:
+                arms_src = None
+        if isinstance(arms_src, dict):
+            for side, ad in arms_src.items():
+                if side == self.active_arm or not isinstance(ad, dict) or ad.get("tcp_root") is None:
+                    continue
+                extra.append((np.asarray(ad["tcp_root"], dtype=np.float64), self._arm_shoulder_y(side), False))
+        # Also filter capture-time arm poses so parked/residual arm ghosts never trigger false roofs.
+        if self._scene_arm_tcps:
+            for side, T_cap in self._scene_arm_tcps.items():
+                if T_cap is None:
+                    continue
+                extra.append((np.asarray(T_cap, dtype=np.float64), self._arm_shoulder_y(side), False))
+        return _filter_robot_arm_points(
+            pts_base,
+            T_cur,
+            self.embodiment,
+            holding=holding,
+            shoulder_y_m=active_sh,
+            extra_arms=extra if extra else None,
+        )
+
     def _select_bimanual_arm_for_point(self, pt_base: np.ndarray, arm: Optional[str] = None) -> None:
         if not self._arm_names:
             return
@@ -2037,10 +2130,17 @@ class GraspNetRuntime:
 
         tcp_T = self.port.tcp_pose(cap_pri["header"])
         if self._arm_names and isinstance(cap_pri["header"].get("arms"), dict):
+            cap_arms: Dict[str, np.ndarray] = {}
             for _side in self._arm_names:
                 _ad = cap_pri["header"]["arms"].get(_side)
-                if _side not in self._arm_home_tcp and isinstance(_ad, dict) and _ad.get("tcp_root") is not None:
-                    self._arm_home_tcp[_side] = np.asarray(_ad["tcp_root"], dtype=np.float64).reshape(4, 4).copy()
+                if isinstance(_ad, dict) and _ad.get("tcp_root") is not None:
+                    _T_side = np.asarray(_ad["tcp_root"], dtype=np.float64).reshape(4, 4).copy()
+                    cap_arms[_side] = _T_side
+                    if _side not in self._arm_home_tcp:
+                        self._arm_home_tcp[_side] = _T_side.copy()
+            self._scene_arm_tcps = cap_arms
+        else:
+            self._scene_arm_tcps = {self.active_arm or "main": tcp_T.copy()}
         if self.active_arm and self.active_arm not in self._arm_home_tcp:
             self._arm_home_tcp[self.active_arm] = tcp_T.copy()
         if self._home_tcp is None:
@@ -2052,12 +2152,12 @@ class GraspNetRuntime:
             and self._port_finger_gap(cap_pri["header"]) > float(self.embodiment.min_hold_gap_m)
         )
 
-        # Dual-view 3D scene point cloud with robot-body self-exclusion (base + TCP + forearm capsule).
+        # Dual-view 3D scene point cloud with robot-body self-exclusion (base + TCP(s) + forearm capsule(s)).
         stride_pri = 2 if max(h, w) >= 512 else 1
         pts_cv_pri, pts_base_pri = _unproject_opencv_cloud(depth, fovy, T_bc, stride=stride_pri)
         if pts_base_pri.shape[0] > 0:
-            filtered_pri = _filter_robot_arm_points(
-                pts_base_pri, tcp_T, self.embodiment, holding=currently_holding
+            filtered_pri = self._filter_all_arms(
+                pts_base_pri, tcp_T, holding=currently_holding, header=cap_pri["header"]
             )
             if filtered_pri.shape[0] >= 50:
                 pts_base_pri = filtered_pri
@@ -2076,8 +2176,8 @@ class GraspNetRuntime:
                 e_depth, e_fovy, e_T_bc, min_depth=0.05, max_depth=4.0, stride=stride_e
             )
             if e_pts_base.shape[0] > 0:
-                e_pts_base = _filter_robot_arm_points(
-                    e_pts_base, tcp_T, self.embodiment, holding=currently_holding
+                e_pts_base = self._filter_all_arms(
+                    e_pts_base, tcp_T, holding=currently_holding, header=cap_pri["header"]
                 )
                 e_pts_base = self._clip_points_to_workspace(e_pts_base)
                 if e_pts_base.shape[0] > 0:
@@ -2100,8 +2200,8 @@ class GraspNetRuntime:
                     R_hand_to_tool=self.embodiment.R_hand_to_tool,
                     embodiment=self.embodiment,
                 )
-                w_pts_base = _filter_robot_arm_points(
-                    w_pts_base, tcp_T, self.embodiment, holding=currently_holding
+                w_pts_base = self._filter_all_arms(
+                    w_pts_base, tcp_T, holding=currently_holding, header=cap_pri["header"]
                 )
                 w_pts_base = self._clip_points_to_workspace(w_pts_base)
                 if w_pts_base.shape[0] > 0:
@@ -3673,14 +3773,15 @@ class GraspNetRuntime:
             return T_c.copy(), None, 0.0
 
         # Side/tilted approach-frame reactive refinement: strictly preserve planned Z.
+        pinch_off_z = float(self.embodiment.pinch_center_z_m)
+        p_pinch_c = T_c[:3, 3] + pinch_off_z * T_c[:3, 2]
         if float(T_c[2, 2]) >= -0.82:
             h_band = max(0.035, 0.25 * max(0.01, float(obj.top_z) - float(obj.bottom_z)))
-            sl = pts[np.abs(pts[:, 2] - float(T_c[2, 3])) <= h_band]
+            sl = pts[np.abs(pts[:, 2] - float(p_pinch_c[2])) <= h_band]
             if sl.shape[0] < 15:
                 sl = pts
             x_jaw = T_c[:3, 0]
-            z_app = T_c[:3, 2]
-            rel_sl = sl - T_c[:3, 3]
+            rel_sl = sl - p_pinch_c
             u_lat = rel_sl @ x_jaw
             lat_err = 0.5 * (float(np.percentile(u_lat, 10)) + float(np.percentile(u_lat, 90)))
             if abs(lat_err) > 0.06:
@@ -3700,31 +3801,34 @@ class GraspNetRuntime:
             rim = pts[pts[:, 2] >= (z_max - 0.015)]
             if rim.shape[0] < 8:
                 return T_c.copy(), updated_cxy, 0.0
-            d_xy = np.linalg.norm(rim[:, :2] - T_c[:2, 3], axis=1)
+            d_xy = np.linalg.norm(rim[:, :2] - p_pinch_c[:2], axis=1)
             local = rim[d_xy <= 0.045]
             if local.shape[0] < 6:
                 local = rim[np.argsort(d_xy)[: min(25, rim.shape[0])]]
             new_xy = np.median(local[:, :2], axis=0)
             new_pinch_z = max(z_min + 0.012, float(np.median(local[:, 2])) - 0.015)
         else:
-            d_xy = np.linalg.norm(pts[:, :2] - T_c[:2, 3], axis=1)
+            d_xy = np.linalg.norm(pts[:, :2] - p_pinch_c[:2], axis=1)
             local = pts[d_xy <= 0.045]
             if local.shape[0] < 12:
                 local = pts
             new_xy = np.median(local[:, :2], axis=0)
             new_pinch_z = max(z_min + 0.006, float(np.percentile(local[:, 2], 90)) - 0.016)
 
-        pinch_off_z = float(self.embodiment.pinch_center_z_m)
         if abs(pinch_off_z) > 1e-6:
-            z_safe = (float(support_z) + 0.004) if support_z is not None else (min(z_min, float(obj.bottom_z)) + 0.004)
+            base_floor = float(support_z) if support_z is not None else min(z_min, float(obj.bottom_z))
+            tip_below = max(0.0, float(self.embodiment.finger_z_max_m) * float(-T_c[2, 2]))
+            z_safe = base_floor + max(0.004, tip_below + 0.002)
             new_z = max(z_safe, float(new_pinch_z) - pinch_off_z * float(T_c[2, 2]))
+            new_tcp_xy = new_xy - pinch_off_z * T_c[:2, 2]
         else:
             new_z = float(new_pinch_z)
+            new_tcp_xy = new_xy
 
-        raw_dxy = float(np.linalg.norm(new_xy - T_c[:2, 3]))
+        raw_dxy = float(np.linalg.norm(new_tcp_xy - T_c[:2, 3]))
         if raw_dxy > 0.075:
             return T_c.copy(), updated_cxy, 0.0
-        dxy = new_xy - T_c[:2, 3]
+        dxy = new_tcp_xy - T_c[:2, 3]
         dxy_n = float(np.linalg.norm(dxy))
         if dxy_n > 0.025:
             dxy = dxy * (0.025 / dxy_n)
@@ -4162,7 +4266,13 @@ class GraspNetRuntime:
         return occupied_sectors >= 4
 
     # ------------------------------------------------------------------ 6-DoF skills
-    def pick(self, target_id: int, _allow_base_ik: bool = True, arm: Optional[str] = None) -> dict:
+    def pick(
+        self,
+        target_id: int,
+        _allow_base_ik: bool = True,
+        arm: Optional[str] = None,
+        lift: bool = True,
+    ) -> dict:
         if target_id not in self.objects:
             return {"ok": False, "skill": "pick", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
@@ -4461,7 +4571,7 @@ class GraspNetRuntime:
                 if self._solve_base_shifted_ik(ik_chains_p, current_best_posture=lead_pc if lead_pc > 0.0 else None) is not None:
                     return self.pick(target_id, _allow_base_ik=False)
 
-        transit_obs = _filter_robot_arm_points(bg_pts, T_cur, self.embodiment, holding=False)
+        transit_obs = self._filter_all_arms(bg_pts, T_cur, holding=False)
 
         is_hollow_obj = bool(obj.is_hollow)
         obj_xy_rad = 0.5 * float(max(obj.size[0], obj.size[1]))
@@ -4484,9 +4594,16 @@ class GraspNetRuntime:
                 gp.T_grasp, obj, is_hollow_obj, support_z
             )
             is_flat_top = float(T_grasp_exec[2, 2]) < -0.70 and eff_h < 0.038
+            pinch_off_pick = float(self.embodiment.pinch_center_z_m)
             if is_flat_top:
-                z_lo = ref_floor + 0.004
-                z_cap = max(z_lo, min(float(obj.top_z) - 0.005, ref_floor + 0.009))
+                if abs(pinch_off_pick) > 1e-6:
+                    tip_below = max(0.0, float(self.embodiment.finger_z_max_m) * float(-T_grasp_exec[2, 2]))
+                    z_lo = ref_floor + max(0.004, tip_below + 0.002)
+                    pinch_cap = min(float(obj.top_z) - 0.005, ref_floor + 0.009)
+                    z_cap = max(z_lo, pinch_cap - pinch_off_pick * float(T_grasp_exec[2, 2]))
+                else:
+                    z_lo = ref_floor + 0.004
+                    z_cap = max(z_lo, min(float(obj.top_z) - 0.005, ref_floor + 0.009))
                 T_grasp_exec[2, 3] = max(z_lo, min(float(T_grasp_exec[2, 3]), z_cap))
                 desc_tol_p, desc_tol_r, desc_step = 0.004, 0.08, 0.035
             elif is_side_grasp:
@@ -4527,48 +4644,93 @@ class GraspNetRuntime:
             off_xy_n = float(np.linalg.norm(raw_off[:2]))
             if off_xy_n > max_off_xy:
                 raw_off[:2] *= max_off_xy / off_xy_n
-            raw_off[2] = float(np.clip(raw_off[2], -0.05, 0.03))
+            raw_off[2] = float(
+                np.clip(
+                    raw_off[2],
+                    -0.05 - max(0.0, -pinch_off_pick),
+                    0.03 + max(0.0, pinch_off_pick) + 0.015,
+                )
+            )
             cand_off = raw_off.copy()
-            has_pick_roof = False
-            if transit_obs is not None and transit_obs.shape[0] > 0:
-                d_xy_pk = np.linalg.norm(transit_obs[:, :2] - T_grasp_exec[:2, 3], axis=1)
-                in_z_pk = (transit_obs[:, 2] >= float(T_grasp_exec[2, 3]) + 0.06) & (transit_obs[:, 2] <= float(T_grasp_exec[2, 3]) + 0.40)
-                has_pick_roof = int(np.count_nonzero((d_xy_pk <= 0.14) & in_z_pk)) >= 15
-            if is_side_grasp and float(obj.top_z - obj.bottom_z) > 0.06 and has_pick_roof:
-                # Two-stage shelf extraction under a roof/shelf: small clearance lift first, then horizontal retract.
-                T_clear = T_grasp_exec.copy()
-                T_clear[2, 3] = min(float(self.embodiment.z_ceiling_m), float(T_grasp_exec[2, 3]) + 0.025)
-                self.port.move_tcp_6dof(T_clear, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.05, max_steps_per_wp=12)
-                T_lift = T_clear.copy()
-                p_lift = T_clear[:3, 3] - 0.16 * T_grasp_exec[:3, 2]
-                p_lift[2] = float(np.clip(p_lift[2], float(self.ws_z_range[0]) + 0.04, float(self.embodiment.z_ceiling_m)))
-                T_lift[:3, 3] = p_lift
-            elif is_side_grasp and float(obj.top_z - obj.bottom_z) > 0.06:
-                # Open-air upright object: lift cleanly straight up without yanking sideways.
-                T_lift = T_grasp_exec.copy()
-                T_lift[2, 3] = min(float(self.embodiment.z_ceiling_m) - 0.02, float(T_grasp_exec[2, 3]) + 0.09)
+            if not lift:
+                # Cooperative two-arm grasp: stay anchored in place until the partner arm closes.
+                prop_lift = self.port.proprioception()
+                lift_gap = self._port_finger_gap(prop_lift)
+                holding, hold_src = self.verify_holding(label=obj.label, use_vlm=True)
+                if (
+                    holding
+                    and bool(self.embodiment.width_grasp_check_reliable)
+                    and float(grip_close.get("gap_m", 0.0)) < float(self.embodiment.min_hold_gap_m)
+                ):
+                    holding = False
+                    hold_src = "gap_flush_no_lift"
+                actual_lift_d = 0.0
             else:
-                T_lift = gp.T_lift.copy()
-                T_lift[:2, 3] = T_grasp_exec[:2, 3]
-                rim_z_pick = self._surrounding_rim_z(T_grasp_exec[:2, 3], float(T_grasp_exec[2, 3]), transit_obs)
-                if rim_z_pick is not None and rim_z_pick > float(obj.top_z) + 0.07 and not has_pick_roof:
-                    T_lift[2, 3] = min(
-                        float(self.embodiment.z_ceiling_m) - 0.03,
-                        max(float(T_lift[2, 3]), float(rim_z_pick) + 0.08),
-                    )
-                if float(T_lift[2, 3]) > float(T_grasp_exec[2, 3]) + 0.05:
-                    T_soft = T_grasp_exec.copy()
-                    T_soft[2, 3] = float(T_grasp_exec[2, 3]) + 0.045
-                    self.port.move_tcp_6dof(T_soft, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.035, max_steps_per_wp=12)
-            self.port.move_tcp_6dof(T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.055, max_steps_per_wp=20)
-            actual_lift_d = float(np.linalg.norm(self.port.tcp_pose()[:3, 3] - T_close[:3, 3]))
-            prop_lift = self.port.proprioception()
-            lift_gap = self._port_finger_gap(prop_lift)
-            holding, hold_src = self.verify_holding(label=obj.label, use_vlm=True)
-            if holding and hold_src == "gap_wide" and actual_lift_d < 0.035:
-                holding = False
-                hold_src = "stuck_no_lift"
-                self.port.set_gripper("open")
+                has_pick_roof = False
+                if transit_obs is not None and transit_obs.shape[0] > 0:
+                    d_xy_pk = np.linalg.norm(transit_obs[:, :2] - T_grasp_exec[:2, 3], axis=1)
+                    in_z_pk = (transit_obs[:, 2] >= float(T_grasp_exec[2, 3]) + 0.06) & (transit_obs[:, 2] <= float(T_grasp_exec[2, 3]) + 0.40)
+                    has_pick_roof = int(np.count_nonzero((d_xy_pk <= 0.14) & in_z_pk)) >= 15
+                if is_side_grasp and float(obj.top_z - obj.bottom_z) > 0.06 and has_pick_roof:
+                    # Two-stage shelf extraction under a roof/shelf: small clearance lift first, then horizontal retract.
+                    T_clear = T_grasp_exec.copy()
+                    T_clear[2, 3] = min(float(self.embodiment.z_ceiling_m), float(T_grasp_exec[2, 3]) + 0.025)
+                    self.port.move_tcp_6dof(T_clear, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.05, max_steps_per_wp=12)
+                    T_lift = T_clear.copy()
+                    p_lift = T_clear[:3, 3] - 0.16 * T_grasp_exec[:3, 2]
+                    p_lift[2] = float(np.clip(p_lift[2], float(self.ws_z_range[0]) + 0.04, float(self.embodiment.z_ceiling_m)))
+                    T_lift[:3, 3] = p_lift
+                elif is_side_grasp and float(obj.top_z - obj.bottom_z) > 0.06:
+                    # Open-air upright object: lift cleanly straight up without yanking sideways.
+                    T_lift = T_grasp_exec.copy()
+                    T_lift[2, 3] = min(float(self.embodiment.z_ceiling_m) - 0.02, float(T_grasp_exec[2, 3]) + 0.09)
+                else:
+                    T_lift = gp.T_lift.copy()
+                    T_lift[:2, 3] = T_grasp_exec[:2, 3]
+                    rim_z_pick = self._surrounding_rim_z(T_grasp_exec[:2, 3], float(T_grasp_exec[2, 3]), transit_obs)
+                    if rim_z_pick is not None and rim_z_pick > float(obj.top_z) + 0.07 and not has_pick_roof:
+                        T_lift[2, 3] = min(
+                            float(self.embodiment.z_ceiling_m) - 0.03,
+                            max(float(T_lift[2, 3]), float(rim_z_pick) + 0.08),
+                        )
+                    if float(T_lift[2, 3]) > float(T_grasp_exec[2, 3]) + 0.05:
+                        T_soft = T_grasp_exec.copy()
+                        T_soft[2, 3] = float(T_grasp_exec[2, 3]) + 0.045
+                        self.port.move_tcp_6dof(T_soft, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.035, max_steps_per_wp=12)
+                # IK-aware lift height step-down so unreachable ceilings never trigger stuck_no_lift false drops.
+                dz_req = float(T_lift[2, 3]) - float(T_close[2, 3])
+                if dz_req > 0.03 and hasattr(self.port, "ik_check"):
+                    z_cap_l = float(self.embodiment.z_ceiling_m) - 0.01
+                    lift_dzs: List[float] = []
+                    for dz_c in (dz_req, 0.75 * dz_req, 0.50 * dz_req, 0.045):
+                        dz_eff = min(float(dz_c), z_cap_l - float(T_close[2, 3]))
+                        if dz_eff > 0.025 and all(abs(dz_eff - prev) > 0.008 for prev in lift_dzs):
+                            lift_dzs.append(dz_eff)
+                    if lift_dzs:
+                        lift_cands = []
+                        for dz_eff in lift_dzs:
+                            Tl = T_lift.copy()
+                            Tl[2, 3] = float(T_close[2, 3]) + dz_eff
+                            lift_cands.append(Tl)
+                        try:
+                            ik_l = self.port.ik_check([[tl.tolist()] for tl in lift_cands], stop_on_first_reachable=True)
+                            rl_list = (ik_l or {}).get("results") if isinstance(ik_l, dict) else None
+                            if isinstance(rl_list, list) and len(rl_list) == len(lift_cands):
+                                for Tl, ch in zip(lift_cands, rl_list):
+                                    if ch and bool(ch[0].get("reachable")):
+                                        T_lift = Tl
+                                        break
+                        except Exception:
+                            pass
+                self.port.move_tcp_6dof(T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.055, max_steps_per_wp=20)
+                actual_lift_d = float(np.linalg.norm(self.port.tcp_pose()[:3, 3] - T_close[:3, 3]))
+                prop_lift = self.port.proprioception()
+                lift_gap = self._port_finger_gap(prop_lift)
+                holding, hold_src = self.verify_holding(label=obj.label, use_vlm=True)
+                if holding and hold_src == "gap_wide" and actual_lift_d < 0.035:
+                    holding = False
+                    hold_src = "stuck_no_lift"
+                    self.port.set_gripper("open")
             attempts_log.append({
                 "attempt": idx,
                 "source": gp.meta.get("source", "cgn"),
@@ -4807,7 +4969,7 @@ class GraspNetRuntime:
             oz = local_z + 0.015 + 0.35 * held_h
         else:
             ceil_z: Optional[float] = None
-            bg_for_roof = _filter_robot_arm_points(self.scene_pts_base, T_cur, self.embodiment, holding=True)
+            bg_for_roof = self._filter_all_arms(self.scene_pts_base, T_cur, holding=True)
             if bg_for_roof.shape[0] > 0:
                 bg_for_roof = extract_background_cloud(bg_for_roof, dest.pts_base, exclude_radius_m=0.015)
 
@@ -4831,10 +4993,13 @@ class GraspNetRuntime:
                     & (bg_for_roof[:, 2] >= float(dest.top_z) + 0.12)
                     & (bg_for_roof[:, 2] <= float(dest.top_z) + 0.45)
                 ]
-                if roof_pts.shape[0] >= 16:
-                    xy_span = float(max(np.ptp(roof_pts[:, 0]), np.ptp(roof_pts[:, 1])))
+                if roof_pts.shape[0] >= 24:
+                    span_x = float(np.ptp(roof_pts[:, 0]))
+                    span_y = float(np.ptp(roof_pts[:, 1]))
+                    xy_span = max(span_x, span_y)
+                    min_xy_span = min(span_x, span_y)
                     z_spread = float(np.percentile(roof_pts[:, 2], 85) - np.percentile(roof_pts[:, 2], 15))
-                    if xy_span >= 0.12 and z_spread <= 0.06:
+                    if xy_span >= 0.16 and min_xy_span >= 0.08 and z_spread <= 0.06:
                         is_roofed = True
                         ceil_z = float(np.percentile(roof_pts[:, 2], 15))
                         n_out = _estimate_outward_normal_xy(
@@ -4844,7 +5009,7 @@ class GraspNetRuntime:
                             proj_n = (dest.pts_base[:, :2] - dest.center[:2]) @ n_out[:2]
                             front_d = float(np.clip(np.percentile(proj_n, 95), 0.04, 0.25))
 
-            if norm_mode == "on" or (norm_mode == "into" and float(dest.size[2]) < 0.10):
+            if norm_mode == "on" or (norm_mode == "into" and not is_roofed):
                 occ_xys: List[np.ndarray] = [
                     np.asarray(pt, dtype=np.float64) for pt in self._placed_spots.get(dest_id, [])
                 ]
@@ -4911,7 +5076,14 @@ class GraspNetRuntime:
                 wo = R_try @ off_tcp
                 px = ox_try - float(wo[0])
                 py = oy_try - float(wo[1])
-                pz = oz - float(np.clip(wo[2], -0.06, 0.035))
+                pinch_off_pl = float(self.embodiment.pinch_center_z_m)
+                pz = oz - float(
+                    np.clip(
+                        wo[2],
+                        -0.06 - max(0.0, pinch_off_pl),
+                        0.035 + max(0.0, pinch_off_pl),
+                    )
+                )
             else:
                 wo = np.zeros(3, dtype=np.float64)
                 px, py, pz = ox_try, oy_try, oz
@@ -5084,11 +5256,49 @@ class GraspNetRuntime:
                             place_ik_ok = True
                             break
 
+        if (not ik_found) and (not ik_no_oracle) and self.embodiment.orientation_controllable:
+            # Far-edge wrist-tilt fallback (e.g. elevated pegs/racks near arm workspace limits).
+            sh_y_pl = self._arm_shoulder_y(self.active_arm)
+            ray_xy_pl = np.array([float(ox), float(oy) - sh_y_pl], dtype=np.float64)
+            rn_pl = float(np.linalg.norm(ray_xy_pl))
+            ray_xy_pl = (ray_xy_pl / rn_pl) if rn_pl >= 1e-4 else np.array([1.0, 0.0], dtype=np.float64)
+            ax_pl = np.array([-float(ray_xy_pl[1]), float(ray_xy_pl[0]), 0.0], dtype=np.float64)
+            K_pl = np.array(
+                [[0.0, -ax_pl[2], ax_pl[1]], [ax_pl[2], 0.0, -ax_pl[0]], [-ax_pl[1], ax_pl[0], 0.0]],
+                dtype=np.float64,
+            )
+            for tilt_deg in (20.0, 35.0):
+                ang_t = math.radians(tilt_deg)
+                R_tilt_p = np.eye(3, dtype=np.float64) + math.sin(ang_t) * K_pl + (1.0 - math.cos(ang_t)) * (K_pl @ K_pl)
+                R_base_t = R_tilt_p @ R_place
+                for app_sc in (0.5, 0.0):
+                    t_poses, t_chains = [], []
+                    for deg in (0.0, 45.0, -45.0, 90.0, -90.0, 180.0):
+                        rad = math.radians(deg)
+                        c_y, s_y = math.cos(rad), math.sin(rad)
+                        Rz = np.array([[c_y, -s_y, 0.0], [s_y, c_y, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+                        th, tp, wo = _build(Rz @ R_base_t, app_scale=app_sc)
+                        t_poses.append((th, tp, wo))
+                        t_chains.append([th.tolist(), tp.tolist()])
+                    ik_t = self.port.ik_check(t_chains, stop_on_first_reachable=True)
+                    res_t = (ik_t or {}).get("results") if isinstance(ik_t, dict) else None
+                    if isinstance(res_t, list) and len(res_t) == len(t_poses):
+                        for (th, tp, wo), ch_res in zip(t_poses, res_t):
+                            if len(ch_res) >= 2 and bool(ch_res[0].get("reachable")) and bool(ch_res[1].get("reachable")):
+                                T_approach, T_place, applied_off = th, tp, wo
+                                ik_found = True
+                                place_ik_ok = True
+                                break
+                    if ik_found:
+                        break
+                if ik_found:
+                    break
+
         if (not place_ik_ok) and _allow_base_ik and self.embodiment.mobile_base:
             if self._solve_base_shifted_ik([[T_approach, T_place]]) is not None:
                 return self.place(dest_id, mode=mode, _allow_base_ik=False)
 
-        obs_pts = _filter_robot_arm_points(self.scene_pts_base, T_cur, self.embodiment, holding=True)
+        obs_pts = self._filter_all_arms(self.scene_pts_base, T_cur, holding=True)
         if obs_pts.shape[0] > 0:
             obs_pts = extract_background_cloud(obs_pts, dest.pts_base, exclude_radius_m=0.020)
 
@@ -5706,19 +5916,29 @@ class GraspNetRuntime:
             }
 
         T_l, T_r, used_scale = chosen
-        self.port.command(
-            {
-                "arms": {
-                    "left": {"tcp": np.round(T_l, 5).tolist()},
-                    "right": {"tcp": np.round(T_r, 5).tolist()},
-                }
-            }
-        )
-        if getattr(self.port, "_trajectory_mode", False):
-            self.port.step()
+        if float(dz_m) > 0.08 and abs(inw) < 1e-4:
+            # Lift heavy two-handled objects in 2 smooth synchronized sub-steps.
+            Tl_mid = T_l0.copy()
+            Tl_mid[:3, 3] = 0.5 * (T_l0[:3, 3] + T_l[:3, 3])
+            Tr_mid = T_r0.copy()
+            Tr_mid[:3, 3] = 0.5 * (T_r0[:3, 3] + T_r[:3, 3])
+            sub_targets = ((Tl_mid, Tr_mid), (T_l, T_r))
         else:
-            for _ in range(15):
+            sub_targets = ((T_l, T_r),)
+        for Tl_s, Tr_s in sub_targets:
+            self.port.command(
+                {
+                    "arms": {
+                        "left": {"tcp": np.round(Tl_s, 5).tolist()},
+                        "right": {"tcp": np.round(Tr_s, 5).tolist()},
+                    }
+                }
+            )
+            if getattr(self.port, "_trajectory_mode", False):
                 self.port.step()
+            else:
+                for _ in range(15):
+                    self.port.step()
         p_after = self.port.proprioception()
         aa = p_after.get("arms") if isinstance(p_after.get("arms"), dict) else {}
         lp = [round(float(v), 3) for v in (np.asarray(aa["left"]["tcp_root"], dtype=np.float64)[:3, 3] if "left" in aa else T_l[:3, 3])]
@@ -5975,11 +6195,209 @@ class GraspNetRuntime:
             "message": msg,
         }
 
+    def _try_flip_horizontal_hinged_lid(
+        self,
+        obj: TrackedObj,
+        obj_pts: np.ndarray,
+        bg_pts: np.ndarray,
+        target_id: int,
+    ) -> Optional[dict]:
+        """Pure-3D flip primitive for flat tabletop hinged lids/covers (no protruding handle)."""
+        if not self.embodiment.orientation_controllable or obj_pts is None or obj_pts.shape[0] < 10:
+            return None
+        if float(obj.bottom_z) > float(self.ws_z_range[0]) + 0.12:
+            return None
+        h_obj = float(obj.size[2])
+        min_xy = float(min(obj.size[0], obj.size[1]))
+        max_xy = float(max(obj.size[0], obj.size[1]))
+        if h_obj > 0.075 or min_xy < 0.12 or (max_xy / max(h_obj, 1e-3)) < 2.2:
+            return None
+        if bg_pts is not None and bg_pts.shape[0] > 0:
+            near_bg = np.linalg.norm(bg_pts[:, :2] - obj.center[:2], axis=1) <= 0.18
+            tall_bg = int(np.count_nonzero(near_bg & (bg_pts[:, 2] >= float(obj.top_z) + 0.08)))
+            if tall_bg >= 25:
+                return None
+
+        # Hinge direction u_hinge: minor horizontal PCA axis pointing away from robot base (fallback to radial).
+        pts_xy = np.asarray(obj_pts[:, :2], dtype=np.float64)
+        c_xy = np.mean(pts_xy, axis=0)
+        rel_xy = pts_xy - c_xy
+        cov = (rel_xy.T @ rel_xy) / max(float(pts_xy.shape[0]), 1.0)
+        evals, evecs = np.linalg.eigh(cov)
+        elong = float(math.sqrt(max(float(evals[-1]), 1e-9) / max(float(evals[0]), 1e-9)))
+        if elong >= 1.15:
+            u_hinge = evecs[:, 0].astype(np.float64)
+        else:
+            u_hinge = np.asarray(obj.center[:2], dtype=np.float64)
+        u_n = float(np.linalg.norm(u_hinge))
+        u_hinge = (u_hinge / u_n) if u_n > 1e-6 else np.array([1.0, 0.0], dtype=np.float64)
+        if float(np.dot(u_hinge, obj.center[:2])) < 0.0:
+            u_hinge = -u_hinge
+
+        projs = rel_xy @ u_hinge
+        p05 = float(np.percentile(projs, 5))
+        p95 = float(np.percentile(projs, 95))
+        lid_len = float(np.clip(p95 - p05, 0.10, 0.28))
+        p_lip_xy = c_xy + p05 * u_hinge
+        p_hinge_xy = c_xy + p95 * u_hinge
+        z_top0 = float(obj.top_z)
+        z_seam = float(obj.bottom_z) + 0.45 * h_obj
+        z_floor_tip = float(self.ws_z_range[0]) + 0.008
+        z_ceil = float(self.embodiment.z_ceiling_m)
+        f_zmax = max(0.0, float(self.embodiment.finger_z_max_m))
+        u_h3 = np.array([float(u_hinge[0]), float(u_hinge[1]), 0.0], dtype=np.float64)
+        z_hat = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        jaw_lat = np.array([-float(u_hinge[1]), float(u_hinge[0]), 0.0], dtype=np.float64)
+
+        def _lid_frame(pitch_down_deg: float) -> np.ndarray:
+            pr = math.radians(pitch_down_deg)
+            z_app = math.cos(pr) * u_h3 - math.sin(pr) * z_hat
+            z_app /= max(float(np.linalg.norm(z_app)), 1e-12)
+            x_ax = jaw_lat - float(np.dot(jaw_lat, z_app)) * z_app
+            xn = float(np.linalg.norm(x_ax))
+            x_ax = (x_ax / xn) if xn > 1e-6 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            y_ax = np.cross(z_app, x_ax)
+            y_ax /= max(float(np.linalg.norm(y_ax)), 1e-12)
+            return np.column_stack([x_ax, y_ax, z_app])
+
+        def _port_is_done() -> bool:
+            fn = getattr(self.port, "is_done", None)
+            if callable(fn):
+                try:
+                    return bool(fn())
+                except Exception:
+                    return False
+            return False
+
+        def _check_lid_lifted() -> Tuple[bool, float]:
+            if _port_is_done():
+                return True, z_top0 + 0.15
+            if not self.primary_camera:
+                return False, z_top0
+            try:
+                cap = self.capture_raw(self.primary_camera)
+                _, pts_now = _unproject_opencv_cloud(
+                    cap["depth"], cap["fovy"], cap["T_base_cam_cv"], min_depth=0.05, max_depth=3.0, stride=2
+                )
+                if pts_now.shape[0] < 10:
+                    return False, z_top0
+                pts_now = self._filter_all_arms(pts_now, self.port.tcp_pose(), holding=False, header=cap.get("header"))
+                d_xy = np.linalg.norm(pts_now[:, :2] - obj.center[:2], axis=1)
+                near = pts_now[d_xy <= max(0.14, 0.65 * lid_len)]
+                if near.shape[0] < 8:
+                    return False, z_top0
+                z_after = float(np.percentile(near[:, 2], 96))
+                return (z_after >= z_top0 + 0.05), z_after
+            except Exception:
+                return False, z_top0
+
+        # Attempt 1: closed-fingertip under-lip wedge scoop + upward circular arc.
+        R_wedge = _lid_frame(22.0)
+        z_app_w = R_wedge[:, 2]
+        p_tip_pre = np.array([p_lip_xy[0], p_lip_xy[1], max(z_floor_tip, z_seam)], dtype=np.float64) - 0.06 * u_h3
+        p_tip_in = np.array([p_lip_xy[0], p_lip_xy[1], max(z_floor_tip, z_seam)], dtype=np.float64) + 0.025 * u_h3
+        T_pre_w = np.eye(4, dtype=np.float64)
+        T_pre_w[:3, :3] = R_wedge
+        T_pre_w[:3, 3] = p_tip_pre - f_zmax * z_app_w
+        T_in_w = np.eye(4, dtype=np.float64)
+        T_in_w[:3, :3] = R_wedge
+        T_in_w[:3, 3] = p_tip_in - f_zmax * z_app_w
+
+        self.port.set_gripper("close")
+        self.port.move_tcp_collision_free(
+            T_pre_w, bg_pts, prefer_high_transit=True, z_ceiling_m=z_ceil, step_m=0.09, tol_pos=0.020
+        )
+        self.port.move_tcp_6dof(T_in_w, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.04, max_steps_per_wp=16)
+        p_hinge3 = np.array([float(p_hinge_xy[0]), float(p_hinge_xy[1]), z_top0], dtype=np.float64)
+        arc_thetas_1 = (12.0, 28.0, 46.0, 65.0, 85.0, 100.0)
+        max_arc_z = 0.0
+        for th_deg in arc_thetas_1:
+            if _port_is_done():
+                break
+            th_r = math.radians(th_deg)
+            p_tip_a = p_hinge3 - lid_len * math.cos(th_r) * u_h3 + lid_len * math.sin(th_r) * z_hat
+            p_tip_a[2] = min(p_tip_a[2], z_ceil - 0.01)
+            pitch_a = max(-35.0, 22.0 - 0.55 * th_deg)
+            R_a = _lid_frame(pitch_a)
+            T_a = np.eye(4, dtype=np.float64)
+            T_a[:3, :3] = R_a
+            T_a[:3, 3] = p_tip_a - f_zmax * R_a[:, 2]
+            T_a[2, 3] = min(float(T_a[2, 3]), z_ceil - 0.005)
+            ik_a = self.port.ik_check([[T_a.tolist()]])
+            res_a = (ik_a or {}).get("results") if isinstance(ik_a, dict) else None
+            if isinstance(res_a, list) and res_a and res_a[0] and (not bool(res_a[0][0].get("reachable"))):
+                continue
+            self.port.move_tcp_6dof(T_a, tol_pos=0.022, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=14)
+            max_arc_z = max(max_arc_z, float(self.port.tcp_pose()[2, 3]))
+
+        lifted_1, z_after_1 = _check_lid_lifted()
+        if lifted_1:
+            self.port.set_gripper("open")
+            return {
+                "ok": True,
+                "skill": "open",
+                "target_id": target_id,
+                "mode": "hinged_lid_flip",
+                "attempt": 1,
+                "pulled_m": round(max(0.0, z_after_1 - z_top0), 4),
+                "message": f"flipped [{target_id}] {obj.label} lid open via hinged_lid_flip (dz={z_after_1 - z_top0:.3f}m)",
+            }
+
+        # Attempt 2: open-jaw front-lip pinch + circular arc flip.
+        R_pinch = _lid_frame(35.0)
+        p_lip_pinch = np.array([p_lip_xy[0], p_lip_xy[1], max(z_floor_tip + 0.005, z_top0 - 0.005)], dtype=np.float64) + 0.015 * u_h3
+        T_pinch_l = np.eye(4, dtype=np.float64)
+        T_pinch_l[:3, :3] = R_pinch
+        T_pinch_l[:3, 3] = p_lip_pinch
+        T_pinch_l = pinch_pose_to_tcp(T_pinch_l, self.embodiment)
+        T_pre_l = T_pinch_l.copy()
+        T_pre_l[:3, 3] = T_pinch_l[:3, 3] - 0.07 * R_pinch[:, 2]
+
+        self.port.set_gripper("open")
+        self.port.move_tcp_collision_free(
+            T_pre_l, bg_pts, prefer_high_transit=True, z_ceiling_m=z_ceil, step_m=0.09, tol_pos=0.020
+        )
+        self.port.move_tcp_6dof(T_pinch_l, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.04, max_steps_per_wp=16)
+        self.port.set_gripper("close")
+        for th_deg in (18.0, 40.0, 65.0, 90.0):
+            if _port_is_done():
+                break
+            th_r = math.radians(th_deg)
+            p_p_a = p_hinge3 - lid_len * math.cos(th_r) * u_h3 + lid_len * math.sin(th_r) * z_hat
+            p_p_a[2] = min(p_p_a[2], z_ceil - 0.01)
+            R_a2 = _lid_frame(max(-25.0, 35.0 - 0.60 * th_deg))
+            T_a2 = np.eye(4, dtype=np.float64)
+            T_a2[:3, :3] = R_a2
+            T_a2[:3, 3] = p_p_a
+            T_a2 = pinch_pose_to_tcp(T_a2, self.embodiment)
+            T_a2[2, 3] = min(float(T_a2[2, 3]), z_ceil - 0.005)
+            ik_a2 = self.port.ik_check([[T_a2.tolist()]])
+            res_a2 = (ik_a2 or {}).get("results") if isinstance(ik_a2, dict) else None
+            if isinstance(res_a2, list) and res_a2 and res_a2[0] and (not bool(res_a2[0][0].get("reachable"))):
+                continue
+            self.port.move_tcp_6dof(T_a2, tol_pos=0.022, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=14)
+        self.port.set_gripper("open")
+        lifted_2, z_after_2 = _check_lid_lifted()
+        return {
+            "ok": bool(lifted_2),
+            "skill": "open",
+            "target_id": target_id,
+            "mode": "hinged_lid_flip",
+            "attempt": 2,
+            "pulled_m": round(max(0.0, z_after_2 - z_top0), 4),
+            "message": (
+                f"flipped [{target_id}] {obj.label} lid open via hinged_lid_flip (dz={z_after_2 - z_top0:.3f}m)"
+                if lifted_2
+                else f"hinged_lid_flip on [{target_id}] {obj.label} did not lift lid (dz={z_after_2 - z_top0:.3f}m)"
+            ),
+        }
+
     def open_articulated(
         self,
         target_id: int,
         pull_dist_m: Optional[float] = None,
         _allow_base_ik: bool = True,
+        arm: Optional[str] = None,
     ) -> dict:
         """Grasp handle via GraspNet 6-DoF (or outward-normal fallback) and pull with closed-loop 3D compliance."""
         if pull_dist_m is None:
@@ -5994,8 +6412,15 @@ class GraspNetRuntime:
                 "message": "cannot open while holding an object; place or release the held object first",
             }
         obj = self.objects[target_id]
+        self._select_bimanual_arm_for_point(obj.center, arm=arm)
         self._maybe_shift_base_for_target(obj)
         obj_pts = self._augment_with_wrist_view(obj)
+        bg_pts = extract_background_cloud(self.scene_pts_base, obj_pts, exclude_radius_m=0.015)
+
+        lid_res = self._try_flip_horizontal_hinged_lid(obj, obj_pts, bg_pts, target_id)
+        if lid_res is not None:
+            return lid_res
+
         n_out = _estimate_outward_normal_xy(
             obj_pts, obj.center, self.T_base_cam_cv[:3, 3], scene_pts_base=self.scene_pts_base
         )
@@ -6003,7 +6428,6 @@ class GraspNetRuntime:
 
         # Try GraspNet 6-DoF proposals on the handle/drawer region first.
         obj_pts_cv = _world_to_opencv(obj_pts, self.T_base_cam_cv)
-        bg_pts = extract_background_cloud(self.scene_pts_base, obj_pts, exclude_radius_m=0.015)
         raw_cands = self.graspnet.propose(self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv, score_thresh=0.05)
         # Filter handle candidates to align approach with inward drawer normal (-n_out) to avoid oblique jamming
         # and require jaw-opening axis (+X) perpendicular to elongated handle bar axis.
@@ -6043,6 +6467,7 @@ class GraspNetRuntime:
                     Tg = np.eye(4, dtype=np.float64)
                     Tg[:3, :3] = R_cand
                     Tg[:3, 3] = obj.center.copy() - float(inward_nudge_m) * n_out
+                    Tg = pinch_pose_to_tcp(Tg, self.embodiment)
                     Tp = Tg.copy()
                     Tp[:3, 3] = Tg[:3, 3] - 0.08 * app_u
                     cand_pairs.append((Tp, Tg))

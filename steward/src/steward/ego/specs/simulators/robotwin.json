@@ -57,7 +57,10 @@
     "Moving objects 'away' or 'outward' from the table means placing them well toward the outer lateral edge (|y| >= 0.25 m), not just a few centimeters.",
     "After placing an item into a portable pan, basket, or container, lift the container off the table if the instruction requires lifting/carrying or the task has not yet completed.",
     "For stamping or precise surface placement, place cleanly at the target center and release (keep gripper open) rather than lifting back off.",
-    "For dual-arm pick-up/lift tasks: pick each side's object with its matching arm (left for y > 0, right for y < 0), keep BOTH grippers closed, then call dual_arm_move to lift high (z >= 0.93 m) AND bring both held objects inward toward the front-center of the table (target x ≈ 0.55 m, |y| ≈ 0.08 m using negative dx_m when starting far back and small positive inward_y_m if |y| > 0.12 m)."
+    "For dual-arm pick-up/lift tasks: pick each side's object with its matching arm (left for y > 0, right for y < 0), keep BOTH grippers closed, then call dual_arm_move to lift high (z >= 0.93 m) AND bring both held objects inward toward the front-center of the table (target x ≈ 0.55 m, |y| ≈ 0.08 m using negative dx_m when starting far back and small positive inward_y_m if |y| > 0.12 m).",
+    "For lifting a single shared object with two handles: pass \"lift\": false on pick for both handles so the first arm does not yank or tilt the object before both grippers hold it, then call dual_arm_move(dz_m=0.14) with inward_y_m=0.0 to lift straight up together.",
+    "If an initially upright/standing object tips onto its side, re-pick it and call move_held(upright=True, dz_m=0.08) to stand it upright before placing it.",
+    "For flat horizontal hinged lids or covers resting on the table (no protruding handle), call open(target_id) directly to trigger automatic lip-scoop and upward arc flip."
   ],
   "quirks": [
     "bimanual_6dof_trajectory_mode_continuous_cpu_ik",

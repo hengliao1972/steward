@@ -5518,9 +5518,11 @@ def test_dual_arm_move_simultaneous_command():
     res = rt.dual_arm_move(dz_m=0.12)
     assert res["ok"] is True and res["scale"] == 1.0
     dual_cmds = [c for c in cmds if "arms" in c]
-    assert len(dual_cmds) == 1
-    assert np.isclose(dual_cmds[0]["arms"]["left"]["tcp"][2][3], 0.90, atol=1e-4)
-    assert np.isclose(dual_cmds[0]["arms"]["right"]["tcp"][2][3], 0.90, atol=1e-4)
+    assert len(dual_cmds) == 2
+    assert np.isclose(dual_cmds[0]["arms"]["left"]["tcp"][2][3], 0.84, atol=1e-4)
+    assert np.isclose(dual_cmds[0]["arms"]["right"]["tcp"][2][3], 0.84, atol=1e-4)
+    assert np.isclose(dual_cmds[1]["arms"]["left"]["tcp"][2][3], 0.90, atol=1e-4)
+    assert np.isclose(dual_cmds[1]["arms"]["right"]["tcp"][2][3], 0.90, atol=1e-4)
 
 
 def test_press_and_reach_bimanual_auto_arm_and_place_yaw():
@@ -6160,6 +6162,191 @@ def test_patch_transforms3d_numpy2_handles_float32(monkeypatch):
     first_fn = fake_euler.mat2euler
     rtp._patch_transforms3d_numpy2()
     assert fake_euler.mat2euler is first_fn
+
+
+def test_aloha_urdf_pinch_floor_clamp_and_bimanual_roof_filter():
+    from steward.ego.graspnet_planner import GraspCandidate, plan_6dof_grasps
+    from steward.ego.graspnet_runtime import TrackedObj, _filter_robot_arm_points, _find_free_place_xy
+    from steward.ego.specs import get_embodiment
+
+    aloha = get_embodiment("robotwin_aloha_agilex")
+    assert aloha.gripper.finger_z_max_m == pytest.approx(0.036)
+    assert aloha.gripper.pinch_center_z_m == pytest.approx(0.025)
+    assert aloha.gripper.finger_z_min_m == pytest.approx(-0.050)
+    assert aloha.gripper.finger_y_half_m == pytest.approx(0.016)
+    aloha_spec = aloha.to_planner_spec()
+
+    # plan_6dof_grasps maps tabletop pinch (z=0.750) to fingertip-safe TCP >= 0.778 (0.740 + 0.036 + 0.002)
+    T_pinch = np.eye(4)
+    T_pinch[:3, :3] = np.diag([1.0, -1.0, -1.0])
+    T_pinch[:3, 3] = [0.58, 0.0, 0.748]
+    plans, _ = plan_6dof_grasps(
+        [GraspCandidate(T_base_tcp=T_pinch, score=0.8, width_m=0.04, source="geometric_solid")],
+        np.zeros((0, 3)),
+        R_ref=T_pinch[:3, :3],
+        floor_clamp_z=0.744,
+        embodiment=aloha_spec,
+    )
+    assert len(plans) == 1
+    assert float(plans[0].T_grasp[2, 3]) >= 0.740 + 0.036 + 0.002 - 1e-6
+
+    # _filter_robot_arm_points removes parked/capture-time second arm cloud without removing tabletop objects
+    rng = np.random.default_rng(7)
+    table_pts = np.column_stack([rng.uniform(0.50, 0.65, 40), rng.uniform(-0.15, 0.15, 40), np.full(40, 0.76)])
+    parked_r_pts = np.column_stack([rng.uniform(0.42, 0.50, 30), rng.uniform(-0.34, -0.26, 30), np.full(30, 0.94)])
+    T_left = np.eye(4); T_left[:3, 3] = [0.55, 0.25, 0.80]
+    T_right = np.eye(4); T_right[:3, 3] = [0.46, -0.30, 0.94]
+    kept = _filter_robot_arm_points(
+        np.vstack([table_pts, parked_r_pts]),
+        T_left,
+        aloha_spec,
+        shoulder_y_m=0.30,
+        extra_arms=[(T_right, -0.30, False)],
+    )
+    # All tabletop points remain; parked right-arm cluster at z=0.94 is stripped
+    assert int(np.count_nonzero(kept[:, 2] < 0.80)) == 40
+    assert int(np.count_nonzero(kept[:, 2] > 0.90)) == 0
+
+    # _find_free_place_xy shifts drop point off an overhead basket crossbar in mode='into'
+    bx, by = np.meshgrid(np.linspace(0.48, 0.68, 8), np.linspace(-0.10, 0.10, 8))
+    basket_pts = np.column_stack([bx.ravel(), by.ravel(), np.full(bx.size, 0.74)])
+    bar_pts = np.column_stack([np.full(30, 0.58), np.linspace(-0.08, 0.08, 30), np.full(30, 0.86)])
+    basket = TrackedObj(
+        id=0, label="basket", score=0.95,
+        center=np.array([0.58, 0.0, 0.80]), size=np.array([0.20, 0.20, 0.14]),
+        top_z=0.87, bottom_z=0.73, pts_base=basket_pts,
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+    ox, oy, shifted = _find_free_place_xy(
+        basket, np.vstack([basket_pts, bar_pts]), np.array([0.40, -0.25, 0.95]), 0.06, "into"
+    )
+    assert shifted is True
+    assert abs(ox - 0.58) >= 0.03
+
+
+def test_cooperative_pick_no_lift_dual_arm_2step_and_hinged_lid_flip():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    aloha = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    R_down = np.diag([1.0, -1.0, -1.0])
+    arm_state = {
+        "left": {"tcp": np.eye(4), "gap": 0.04, "closed": True},
+        "right": {"tcp": np.eye(4), "gap": 0.04, "closed": True},
+    }
+    arm_state["left"]["tcp"][:3, :3] = R_down
+    arm_state["left"]["tcp"][:3, 3] = [0.55, 0.18, 0.82]
+    arm_state["right"]["tcp"][:3, :3] = R_down
+    arm_state["right"]["tcp"][:3, 3] = [0.55, -0.18, 0.82]
+    cmds = []
+
+    class _CoopPort:
+        _trajectory_mode = True
+        def proprioception(self):
+            return {
+                "arms": {
+                    k: {
+                        "tcp_root": v["tcp"].copy(),
+                        "finger_qpos": [v["gap"]],
+                        "gripper_closed_cmd": bool(v["closed"]),
+                    }
+                    for k, v in arm_state.items()
+                }
+            }
+        def tcp_pose(self, hdr=None):
+            return arm_state[rt.active_arm]["tcp"].copy()
+        def finger_gap(self, prop, *, mode="opening_sum", max_width_m=0.09, arm=None):
+            return arm_state[arm or rt.active_arm]["gap"]
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+        def command(self, cmd):
+            cmds.append(cmd)
+            if "arms" in cmd:
+                for side, cd in cmd["arms"].items():
+                    if "tcp" in cd:
+                        arm_state[side]["tcp"] = np.asarray(cd["tcp"], dtype=np.float64)
+            return {}
+        def set_gripper(self, st, min_hold_gap_m=0.0):
+            arm_state[rt.active_arm]["closed"] = (st == "close")
+            arm_state[rt.active_arm]["gap"] = 0.025 if st == "close" else 0.09
+            return {"gap_m": arm_state[rt.active_arm]["gap"]}
+        def move_tcp_collision_free(self, T, *a, **kw):
+            cmds.append({"cf": np.asarray(T).copy()})
+            arm_state[rt.active_arm]["tcp"] = np.asarray(T, dtype=np.float64).copy()
+            return True
+        def move_tcp_6dof(self, T, *a, **kw):
+            cmds.append({"m6": np.asarray(T).copy()})
+            arm_state[rt.active_arm]["tcp"] = np.asarray(T, dtype=np.float64).copy()
+            return True, {}
+        def step(self, seconds=0.05):
+            return seconds
+
+    class _StubCGN:
+        def propose(self, *a, **kw):
+            return []
+
+    rt = GraspNetRuntime(_CoopPort(), None, _StubCGN(), embodiment=aloha, enable_dual_view=False)
+    rt.use_arm("left")
+    # 1. Verify 2-step smooth vertical lift in dual_arm_move when dz_m > 0.08 and inward_y_m == 0
+    res_mv = rt.dual_arm_move(dz_m=0.14)
+    assert res_mv["ok"] is True
+    dual_cmds = [c for c in cmds if isinstance(c, dict) and "arms" in c]
+    assert len(dual_cmds) == 2
+    assert dual_cmds[0]["arms"]["left"]["tcp"][2][3] == pytest.approx(0.89, abs=1e-3)
+    assert dual_cmds[1]["arms"]["left"]["tcp"][2][3] == pytest.approx(0.96, abs=1e-3)
+
+    # 2. Verify pick(..., lift=False) skips lift and holds cleanly in place
+    rng = np.random.default_rng(3)
+    handle_pts = np.column_stack([rng.uniform(0.56, 0.60, 25), rng.uniform(0.16, 0.20, 25), rng.uniform(0.80, 0.84, 25)])
+    rt.scene_pts_base = handle_pts.copy()
+    rt.objects = {
+        0: TrackedObj(
+            id=0, label="pot handle", score=0.9,
+            center=np.array([0.58, 0.18, 0.82]), size=np.array([0.04, 0.04, 0.04]),
+            top_z=0.84, bottom_z=0.80, pts_base=handle_pts,
+            mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+        )
+    }
+    res_pk = rt.pick(0, arm="left", lift=False)
+    assert res_pk["ok"] is True
+    assert rt.held_id == 0
+    assert res_pk["attempts"][0]["holding"] is True
+
+    # 3. Verify open_articulated triggers hinged_lid_flip on flat tabletop laptop (and skips tall drawer)
+    rt.held_id = None
+    rt._save_arm_held()
+    arm_state["left"]["closed"] = False
+    arm_state["left"]["gap"] = 0.09
+    arm_state["right"]["closed"] = False
+    arm_state["right"]["gap"] = 0.09
+    lx, ly = np.meshgrid(np.linspace(0.50, 0.72, 8), np.linspace(-0.14, 0.14, 8))
+    laptop_pts = np.column_stack([lx.ravel(), ly.ravel(), np.full(lx.size, 0.76)])
+    rt.scene_pts_base = laptop_pts.copy()
+    rt.objects = {
+        1: TrackedObj(
+            id=1, label="laptop", score=0.95,
+            center=np.array([0.61, 0.0, 0.75]), size=np.array([0.22, 0.28, 0.03]),
+            top_z=0.765, bottom_z=0.735, pts_base=laptop_pts,
+            mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+        )
+    }
+    cmds.clear()
+    res_lid = rt.open_articulated(1, arm="left")
+    assert res_lid["mode"] == "hinged_lid_flip"
+    m6_zs = [float(c["m6"][2, 3]) for c in cmds if isinstance(c, dict) and "m6" in c]
+    assert len(m6_zs) >= 4 and max(m6_zs) > min(m6_zs) + 0.08
+
+    # Tall drawer must NOT trigger hinged_lid_flip
+    dx, dy = np.meshgrid(np.linspace(0.50, 0.70, 6), np.linspace(-0.12, 0.12, 6))
+    drawer_pts = np.column_stack([dx.ravel(), dy.ravel(), np.full(dx.size, 0.90)])
+    drawer = TrackedObj(
+        id=2, label="drawer", score=0.95,
+        center=np.array([0.60, 0.0, 0.84]), size=np.array([0.20, 0.24, 0.18]),
+        top_z=0.93, bottom_z=0.75, pts_base=drawer_pts,
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+    assert rt._try_flip_horizontal_hinged_lid(drawer, drawer_pts, np.zeros((0, 3)), 2) is None
+
 
 
 

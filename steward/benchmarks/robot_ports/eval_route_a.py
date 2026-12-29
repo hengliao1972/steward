@@ -336,7 +336,7 @@ def _choose_skill_generic(
         else ""
     )
     pick_sig = (
-        "- pick: {\"target_id\": INT, \"arm\": \"left\"|\"right\" (optional)}  (grasp a movable object)\n"
+        "- pick: {\"target_id\": INT, \"arm\": \"left\"|\"right\" (optional), \"lift\": BOOL (optional, default true; set false when grabbing the first handle of a two-handled object)}  (grasp a movable object)\n"
         if bimanual
         else "- pick: {\"target_id\": INT}  (grasp a movable object)\n"
     )
@@ -847,7 +847,8 @@ def run_one_episode(
                         res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for push_to"}
                     elif skill == "pick":
                         pick_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                        res = rt.pick(int(params["target_id"]), arm=pick_arm)
+                        pick_lift = bool(params.get("lift", True)) if "lift" in params and params.get("lift") is not None else True
+                        res = rt.pick(int(params["target_id"]), arm=pick_arm, lift=pick_lift)
                     elif skill == "reach":
                         r_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
                         res = rt.reach(int(params["target_id"]), arm=r_arm)
@@ -857,7 +858,8 @@ def run_one_episode(
                     elif skill == "push_to":
                         res = rt.push_to(int(params["target_id"]), int(params["dest_id"]))
                     elif skill == "open":
-                        res = rt.open_articulated(int(params["target_id"]))
+                        op_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
+                        res = rt.open_articulated(int(params["target_id"]), arm=op_arm)
                     elif skill == "close":
                         res = rt.close_articulated(int(params["target_id"]))
                     elif skill == "turn_on":
