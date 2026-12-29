@@ -1093,8 +1093,26 @@ def plan_6dof_grasps(
                         key_o = (int(s_orig[0]), s_orig[1], -s_orig[5], s_orig[6])
                         key_f = (int(s_flip[0]), s_flip[1], -s_flip[5], s_flip[6])
                         if key_f > key_o:
-                            chosen_s = s_flip
-                            chose_flip = True
+                            allow_flip = True
+                            if R_ref is not None:
+                                flip_rot_d = grasp_rot_diff_deg(
+                                    flip_poses[id(c)][0][:3, :3], R_ref, symmetric_z=False
+                                )
+                                if flip_rot_d > 125.0:
+                                    allow_flip = (s_flip[5] + 0.08 < s_orig[5]) or (s_orig[6] < 0.05)
+                                if allow_flip and flip_rot_d > 135.0:
+                                    s_flip = (
+                                        s_flip[0],
+                                        s_flip[1],
+                                        s_flip[2],
+                                        True,
+                                        s_flip[4],
+                                        s_flip[5],
+                                        s_flip[6],
+                                    )
+                            if allow_flip:
+                                chosen_s = s_flip
+                                chose_flip = True
                 if chosen_s is None:
                     continue
                 ok_lift, ik_q, post_bonus, unwind_f, has_posture, p_cost, j_margin = chosen_s

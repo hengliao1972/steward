@@ -4921,3 +4921,125 @@ def test_solve_base_shifted_ik_picks_best_posture_and_respects_improvement_thres
     res = rt._solve_base_shifted_ik([[Tg]], current_best_posture=0.30)
     assert res is not None
     assert abs(res[1][0] - (-0.26)) < 1e-3
+
+
+def test_front_obstacle_x_ignores_countertop_above_base_height():
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.35, 0.0, 1.05]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08}
+    rt = GraspNetRuntime(_make_simple_port(st), None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    # Countertop / stove edge at z=0.90..1.05m -> must NOT block mobile base (height ~0.70m).
+    ys, zs = np.meshgrid(np.linspace(-0.20, 0.20, 6), np.linspace(0.90, 1.05, 5))
+    rt.scene_pts_base = np.column_stack([np.full(ys.size, 0.42), ys.ravel(), zs.ravel()])
+    assert rt._front_obstacle_x() is None
+    # Open lower drawer at z=0.75..0.85m -> MUST still be detected.
+    ys2, zs2 = np.meshgrid(np.linspace(-0.20, 0.20, 6), np.linspace(0.75, 0.85, 5))
+    rt.scene_pts_base = np.column_stack([np.full(ys2.size, 0.45), ys2.ravel(), zs2.ravel()])
+    fx = rt._front_obstacle_x()
+    assert fx is not None and abs(fx - 0.45) < 0.02
+
+
+def test_open_articulated_aborts_instead_of_closing_when_unreachable():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.30, 0.0, 1.00]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08, "grip_calls": []}
+    port = _make_simple_port(st)
+    # Override move_tcp_6dof so arm stops far short (20cm below handle)
+    def _stuck_move(T_goal, **kw):
+        p = T0.copy()
+        p[:3, 3] = [0.40, 0.0, 1.05]
+        st["T"] = p
+        return False, False
+    port.move_tcp_6dof = _stuck_move
+    orig_set_grip = port.set_gripper
+    def _rec_grip(action, **kw):
+        st["grip_calls"].append(action)
+        return orig_set_grip(action, **kw)
+    port.set_gripper = _rec_grip
+
+    class _NoCgn:
+        def propose(self, *a, **kw):
+            return []
+
+    rt = GraspNetRuntime(port, None, _NoCgn(), embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt.scene_pts_base = np.zeros((0, 3))
+    base_calls = []
+    rt._solve_base_shifted_ik = lambda chains, **kw: (base_calls.append(chains) or None)
+    handle = TrackedObj(
+        id=7, label="cabinet door handle", score=0.9,
+        center=np.array([0.55, 0.0, 1.35]), size=np.array([0.04, 0.04, 0.14]),
+        top_z=1.42, bottom_z=1.28, pts_base=np.tile(np.array([0.55, 0.0, 1.35]), (12, 1)),
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+    rt.objects = {7: handle}
+    res = rt.open_articulated(7)
+    assert res["ok"] is False
+    assert "could not reach handle" in res["message"]
+    assert "close" not in st["grip_calls"]
+    assert len(base_calls) >= 1
+
+
+def test_observe_retains_mobile_container_for_two_misses():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.35, 0.0, 1.00]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08}
+    port = _make_simple_port(st)
+    h, w = 32, 32
+    rgb = np.full((h, w, 3), 120, dtype=np.uint8)
+    depth = np.full((h, w), 1.0, dtype=np.float64)
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, 3] = [0.0, 0.0, 1.2]
+    port.kinematics = lambda: {"views": {"robot0_agentview_left": {"fovy": 45.0, "pose": {"p": [0.0, 0.0, 1.2], "q": [0.0, 0.0, 0.0, 1.0]}}}}
+    port.rgbd = lambda camera="agentview": {"rgb": rgb, "depth": depth, "fovy": 45.0, "header": port.proprioception()}
+    rt = GraspNetRuntime(port, _MockSam3([]), None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt.capture_raw = lambda cam=None, kin=None: {"rgb": rgb, "depth": depth, "fovy": 45.0, "T_base_cam_cv": T_bc, "header": port.proprioception()}
+    bowl = TrackedObj(
+        id=4, label="colander", score=0.9,
+        center=np.array([0.55, 0.10, 0.90]), size=np.array([0.20, 0.20, 0.10]),
+        top_z=0.95, bottom_z=0.85, pts_base=np.tile(np.array([0.55, 0.10, 0.90]), (12, 1)),
+        mask=np.zeros((h, w), dtype=bool), box_xyxy=(2, 2, 10, 10),
+    )
+    rt.objects = {4: bowl}
+    rt._next_obj_id = 5
+    rt.observe(["colander"])
+    assert 4 in rt.objects and rt.objects[4].missed_obs == 1
+    rt.observe(["colander"])
+    assert 4 in rt.objects and rt.objects[4].missed_obs == 2
+    rt.observe(["colander"])
+    assert 4 not in rt.objects
+
+
+def test_press_down_triggers_base_shifted_ik_when_unreachable():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T0 = np.eye(4, dtype=np.float64)
+    T0[:3, :3] = _tool_down()
+    T0[:3, 3] = [0.35, 0.0, 1.00]
+    st = {"odom": [0.0, 0.0, 0.0], "T": T0.copy(), "holding": False, "gap": 0.08}
+    port = _make_simple_port(st)
+    ik_calls = {"n": 0}
+    def _ik_fn(chains, **kw):
+        ik_calls["n"] += 1
+        ok = ik_calls["n"] >= 2
+        return {"results": [[{"reachable": ok, "manipulability": 0.05, "joint_margin": 0.15} for _ in ch] for ch in chains]}
+    port.ik_check = _ik_fn
+    rt = GraspNetRuntime(port, None, None, embodiment=_make_rc_emb(), enable_dual_view=False)
+    rt.scene_pts_base = np.zeros((0, 3))
+    shifted = []
+    rt._solve_base_shifted_ik = lambda chains, **kw: (shifted.append(chains) or (0, (0.16, 0.0)))
+    btn = TrackedObj(
+        id=9, label="stand mixer head", score=0.9,
+        center=np.array([0.85, 0.0, 1.05]), size=np.array([0.10, 0.10, 0.08]),
+        top_z=1.09, bottom_z=1.01, pts_base=np.tile(np.array([0.85, 0.0, 1.05]), (12, 1)),
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+    rt.objects = {9: btn}
+    rt.press(9, direction="down")
+    assert len(shifted) == 1

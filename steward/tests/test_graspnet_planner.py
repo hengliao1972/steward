@@ -767,6 +767,57 @@ def test_plan_6dof_grasps_prefers_lower_posture_cost_and_symmetric_roll():
     assert len(plans) == 2
     # Candidate B (y=+0.05) should outrank A despite slightly lower raw score because posture_cost is much lower.
     assert plans[0].T_grasp[1, 3] > 0.0
-    # And the 180-deg flipped roll must have been selected.
-    assert grasp_rot_diff_deg(plans[0].T_grasp[:3, :3], R_orig_ref, symmetric_z=False) > 170.0
-    assert plans[0].meta["posture_cost"] < 0.10
+    # Candidate B only gains 0.06 (< 0.08) from 180-deg flip, so the safety gate preserves original roll.
+    assert grasp_rot_diff_deg(plans[0].T_grasp[:3, :3], R_orig_ref, symmetric_z=False) < 5.0
+    assert plans[0].meta["posture_cost"] <= 0.12
+    # Candidate A gains 0.14 (>= 0.08) from 180-deg flip, so it DOES flip and marks needs_unwind=True.
+    assert plans[1].T_grasp[1, 3] < 0.0
+    assert grasp_rot_diff_deg(plans[1].T_grasp[:3, :3], R_orig_ref, symmetric_z=False) > 170.0
+    assert plans[1].meta["needs_unwind"] is True
+
+
+def test_eval_symmetric_roll_gates_small_improvement_and_marks_unwind_on_large_flip():
+    T_a = np.eye(4, dtype=np.float64)
+    T_a[:3, :3] = _tool_down(0.1)
+    T_a[:3, 3] = [0.50, 0.0, 0.08]
+    R_ref = _tool_down(0.1)
+
+    # Small posture gain (0.03 < 0.08) -> keep original roll, needs_unwind=False.
+    def _ik_small_gain(chains, **kw):
+        res = []
+        for i, ch in enumerate(chains):
+            is_flip = i >= 1
+            pc = 0.17 if is_flip else 0.20
+            res.append([{"reachable": True, "manipulability": 0.06, "joint_margin": 0.14, "posture_cost": pc} for _ in ch])
+        return {"results": res}
+
+    plans_keep, _ = plan_6dof_grasps(
+        [GraspCandidate(T_base_tcp=T_a.copy(), score=0.50, width_m=0.04, source="cgn")],
+        np.zeros((0, 3)),
+        R_ref=R_ref,
+        ik_check_fn=_ik_small_gain,
+        max_plans=1,
+        eval_symmetric_roll=True,
+    )
+    assert grasp_rot_diff_deg(plans_keep[0].T_grasp[:3, :3], R_ref, symmetric_z=False) < 5.0
+    assert plans_keep[0].meta["needs_unwind"] is False
+
+    # Large posture gain (0.12 >= 0.08) -> switch to 180-deg flip and flag needs_unwind=True.
+    def _ik_large_gain(chains, **kw):
+        res = []
+        for i, ch in enumerate(chains):
+            is_flip = i >= 1
+            pc = 0.08 if is_flip else 0.20
+            res.append([{"reachable": True, "manipulability": 0.06, "joint_margin": 0.14, "posture_cost": pc} for _ in ch])
+        return {"results": res}
+
+    plans_flip, _ = plan_6dof_grasps(
+        [GraspCandidate(T_base_tcp=T_a.copy(), score=0.50, width_m=0.04, source="cgn")],
+        np.zeros((0, 3)),
+        R_ref=R_ref,
+        ik_check_fn=_ik_large_gain,
+        max_plans=1,
+        eval_symmetric_roll=True,
+    )
+    assert grasp_rot_diff_deg(plans_flip[0].T_grasp[:3, :3], R_ref, symmetric_z=False) > 170.0
+    assert plans_flip[0].meta["needs_unwind"] is True

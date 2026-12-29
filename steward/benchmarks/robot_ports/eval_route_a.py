@@ -470,7 +470,10 @@ def run_one_episode(
     video_fps: float,
     task_texts: Dict[str, str],
     env_split: Optional[str] = None,
+    start_delay_s: float = 0.0,
 ) -> dict:
+    if start_delay_s > 0.0:
+        time.sleep(float(start_delay_s))
     t0 = time.monotonic()
     tag = f"{suite}_{task}_v{variant}" if suite else f"{task}_v{variant}"
     ep_dir = out_root / tag
@@ -527,7 +530,7 @@ def run_one_episode(
 
     try:
         ready = False
-        for _ in range(360):
+        for _ in range(600):
             if proc.poll() is not None:
                 rec["failure_reason"] = f"port_exit_{proc.returncode}: " + port_log_path.read_text(errors="ignore")[-400:]
                 return rec
@@ -1038,6 +1041,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
                         video_fps=args.video_fps,
                         task_texts=task_texts,
                         env_split=task_split_map.get(task),
+                        start_delay_s=(i * 3.0) if i < args.workers else 0.0,
                     )
                     for i, task in enumerate(pending_tasks)
                 ]
