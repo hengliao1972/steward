@@ -470,6 +470,47 @@ def _vlm_verify_holding(
     return verdict
 
 
+def _vlm_select_grasp_pose(
+    cand_rgb: np.ndarray,
+    task_instruction: str,
+    target_label: str,
+    arm: str,
+    num_candidates: int,
+) -> Optional[int]:
+    """Ask DeepSeek Vision to pick the best numbered 3D gripper fork [1..K] on a zoomed crop."""
+    if cand_rgb is None or int(num_candidates) < 2:
+        return None
+    sys_p = (
+        "You choose the best robot parallel-jaw grasp pose from numbered 3D U-fork overlays drawn on a zoomed RGB view.\n"
+        "Each numbered fork [1]..[K] shows the two finger pads (parallel tines) and wrist stem of one collision-free, IK-reachable candidate grasp.\n"
+        "Pick the single fork whose finger pads cleanly straddle the intended solid target part without crushing adjacent lids/obstacles "
+        "and with an approach direction well suited for the task (e.g., gripping a pot handle cleanly from outside, a bottle body firmly, or a fan neck/handle securely).\n"
+        "Output STRICT JSON only: {\"choice\": <integer 1..K>, \"reason\": \"short phrase\"}"
+    )
+    user_p = (
+        f"Task: {task_instruction or 'pick up the target object'}\n"
+        f"Target: {target_label or 'object'} | Arm: {arm or 'active'} | Candidates: 1..{int(num_candidates)}\n"
+        "Which numbered grasp fork is best?"
+    )
+    res = _call_deepseek_vision_json(
+        sys_p,
+        user_p,
+        [("grasp_candidates_zoom", np.asarray(cand_rgb, dtype=np.uint8))],
+        effort_override="off",
+        timeout_s=20.0,
+    )
+    raw = res.get("choice")
+    try:
+        choice = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if not (1 <= choice <= int(num_candidates)):
+        return None
+    reason = str(res.get("reason") or "")[:90]
+    print(f"  [route_a] vlm_grasp({target_label or 'object'}, {arm or 'active'}) -> [{choice}]/{int(num_candidates)} ({reason})", flush=True)
+    return choice
+
+
 def _vlm_verify_pour(
     before_wrist_rgb: Optional[np.ndarray],
     after_wrist_rgb: Optional[np.ndarray],
@@ -824,6 +865,8 @@ def run_one_episode(
             som_min_px=384 if img_size < 384 else 0,
             sam_min_px=512 if img_size < 512 else 0,
             vlm_hold_fn=_vlm_verify_holding,
+            vlm_grasp_fn=_vlm_select_grasp_pose,
+            task_instruction=instruction,
         )
 
         # Turn 0: ask VLM only for open-vocab object phrases to segment.

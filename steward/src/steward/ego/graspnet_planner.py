@@ -446,6 +446,7 @@ class GraspNetClient:
         filter_dist_m: float = 0.020,
         max_grasps: int = 120,
         shift_to_pinch: bool = True,
+        seed_pts_cam: Optional[np.ndarray] = None,
     ) -> List[GraspCandidate]:
         scene = np.asarray(scene_pts_cam, dtype=np.float32).reshape(-1, 3)
         if scene.shape[0] == 0:
@@ -458,14 +459,22 @@ class GraspNetClient:
                 idx_o = self._rng.choice(obj.shape[0], size=4000, replace=False)
                 obj = obj[idx_o]
 
-        # Crop local region around segmented object BEFORE subsampling so small
-        # targets retain 100% dense surface geometry inside the crop cube.
-        # Keep obj separate from scene; sidecar places obj_keep at the front cleanly.
-        if local_region and obj is not None and obj.shape[0] >= 10:
-            lo = np.percentile(obj, 3, axis=0)
-            hi = np.percentile(obj, 97, axis=0)
+        seed: Optional[np.ndarray] = None
+        if seed_pts_cam is not None and len(seed_pts_cam) > 0:
+            seed = np.asarray(seed_pts_cam, dtype=np.float32).reshape(-1, 3)
+            if seed.shape[0] > 4000:
+                idx_s = self._rng.choice(seed.shape[0], size=4000, replace=False)
+                seed = seed[idx_s]
+        crop_ref = seed if seed is not None else obj
+
+        # Crop wide local region around parent object BEFORE subsampling so PointNet++
+        # retains tabletop context without distorting small-part density.
+        # Keep obj/seed separate from scene; sidecar places seed_keep at the front cleanly.
+        if local_region and crop_ref is not None and crop_ref.shape[0] >= 10:
+            lo = np.percentile(crop_ref, 3, axis=0)
+            hi = np.percentile(crop_ref, 97, axis=0)
             center = 0.5 * (lo + hi)
-            size = float(np.clip(np.max(hi - lo) * 2.2, 0.25, 0.55))
+            size = float(np.clip(np.max(hi - lo) * 2.2, 0.45, 0.70))
             half = 0.5 * size
             in_box = np.all((scene >= center - half) & (scene <= center + half), axis=1)
             region = scene[in_box]
@@ -494,6 +503,8 @@ class GraspNetClient:
             }
             if obj is not None:
                 save_kwargs["obj_pts_cam"] = obj.astype(np.float32, copy=False)
+            if seed is not None:
+                save_kwargs["seed_pts_cam"] = seed.astype(np.float32, copy=False)
             np.savez(buf, **save_kwargs)
             body = buf.getvalue()
             req = urllib.request.Request(
@@ -966,6 +977,7 @@ def plan_6dof_grasps(
     floor_clamp_z: Optional[float] = None,
     support_z: Optional[float] = None,
     eval_symmetric_roll: bool = False,
+    shoulder_xy: Optional[Tuple[float, float]] = None,
 ) -> Tuple[List[GraspPlan], dict]:
     """Canonicalize, adapt to target gripper, collision-filter, NMS, IK-verify, and rank 6-DoF grasp plans."""
     spec = embodiment or DEFAULT_EMBODIMENT
@@ -1096,23 +1108,56 @@ def plan_6dof_grasps(
     # Preserve pose map across NMS by keying on candidate identity.
     pose_map = {id(c): (tp, tl) for c, tp, tl in filtered}
     cand_pool = [c for c, _, _ in filtered]
-    if len(cand_pool) > max_ik_candidates and spec.orientation_controllable:
-        mod_pool = [c for c in cand_pool if float(c.T_base_tcp[2, 2]) <= -0.57]
-        if mod_pool:
-            mod_keep = nms_grasps(mod_pool, max_keep=max(1, max_ik_candidates // 2))
-            used_ids = {id(c) for c in mod_keep}
-            rest_keep = nms_grasps(cand_pool, max_keep=max_ik_candidates)
-            nms_cands = list(mod_keep)
-            for c in rest_keep:
-                if id(c) not in used_ids:
-                    nms_cands.append(c)
-                    used_ids.add(id(c))
-                    if len(nms_cands) >= max_ik_candidates:
-                        break
+
+    def _select_nms_with_tilt_bucket(pool: List[GraspCandidate], limit: int) -> List[GraspCandidate]:
+        if limit <= 0 or not pool:
+            return []
+        if len(pool) > limit and spec.orientation_controllable:
+            mod_pool = [c for c in pool if float(c.T_base_tcp[2, 2]) <= -0.57]
+            if mod_pool:
+                mod_keep = nms_grasps(mod_pool, max_keep=max(1, limit // 2))
+                used_m = {id(c) for c in mod_keep}
+                rest_keep = nms_grasps(pool, max_keep=limit)
+                out_k = list(mod_keep)
+                for c in rest_keep:
+                    if id(c) not in used_m:
+                        out_k.append(c)
+                        used_m.add(id(c))
+                        if len(out_k) >= limit:
+                            break
+                return out_k
+        return nms_grasps(pool, max_keep=limit)
+
+    if spec.orientation_controllable and (not spec.mobile_base) and int(getattr(spec, "dof", 6)) <= 6 and cand_pool:
+        sx, sy = (float(shoulder_xy[0]), float(shoulder_xy[1])) if shoulder_xy is not None else (0.0, 0.0)
+        friendly_pool: List[GraspCandidate] = []
+        awkward_pool: List[GraspCandidate] = []
+        for c in cand_pool:
+            app = c.T_base_tcp[:3, 2]
+            p = c.T_base_tcp[:3, 3]
+            dx, dy = float(p[0]) - sx, float(p[1]) - sy
+            dn = math.hypot(dx, dy)
+            reach_dot = (float(app[0]) * dx + float(app[1]) * dy) / max(dn, 1e-6) if dn > 1e-4 else float(app[0])
+            is_friendly = (float(app[2]) <= -0.65) or (float(app[0]) >= -0.25 and reach_dot >= -0.35)
+            if is_friendly:
+                friendly_pool.append(c)
+            else:
+                awkward_pool.append(c)
+        if friendly_pool:
+            nms_cands = _select_nms_with_tilt_bucket(friendly_pool, max_ik_candidates)
+            if len(nms_cands) < max_ik_candidates and awkward_pool:
+                used_ids = {id(c) for c in nms_cands}
+                backfill = _select_nms_with_tilt_bucket(awkward_pool, max_ik_candidates - len(nms_cands))
+                for c in backfill:
+                    if id(c) not in used_ids:
+                        nms_cands.append(c)
+                        used_ids.add(id(c))
+                        if len(nms_cands) >= max_ik_candidates:
+                            break
         else:
-            nms_cands = nms_grasps(cand_pool, max_keep=max_ik_candidates)
+            nms_cands = _select_nms_with_tilt_bucket(cand_pool, max_ik_candidates)
     else:
-        nms_cands = nms_grasps(cand_pool, max_keep=max_ik_candidates)
+        nms_cands = _select_nms_with_tilt_bucket(cand_pool, max_ik_candidates)
     stats["nms"] = len(nms_cands)
 
     final_entries: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []

@@ -44,6 +44,7 @@ from eval_libero_route_a import (  # noqa: E402
     _read_eval_json,
     _side_ld_library_path,
     _vlm_ground_missing_objects,
+    _vlm_select_grasp_pose,
     _vlm_verify_holding,
     _vlm_verify_pour,
 )
@@ -653,6 +654,8 @@ def run_one_episode(
             sam_min_px=512 if img_size < 512 else 0,
             vlm_hold_fn=_vlm_verify_holding,
             vlm_pour_fn=_vlm_verify_pour,
+            vlm_grasp_fn=_vlm_select_grasp_pose,
+            task_instruction=instruction,
             grasp_vis_dir=ep_dir / "grasp_vis",
         )
 

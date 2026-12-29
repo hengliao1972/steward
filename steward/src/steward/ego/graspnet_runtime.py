@@ -1555,6 +1555,8 @@ class GraspNetRuntime:
                 Optional[dict],
             ]
         ] = None,
+        vlm_grasp_fn: Optional[Callable[[np.ndarray, str, str, str, int], Optional[int]]] = None,
+        task_instruction: str = "",
         grasp_vis_dir: Optional[str | Path] = None,
     ):
         self.port = port
@@ -1568,6 +1570,8 @@ class GraspNetRuntime:
         self.max_wrist_inspects = int(max_wrist_inspects)
         self.vlm_hold_fn = vlm_hold_fn
         self.vlm_pour_fn = vlm_pour_fn
+        self.vlm_grasp_fn = vlm_grasp_fn
+        self.task_instruction: str = str(task_instruction or "")
         self.grasp_vis_dir: Optional[Path] = Path(grasp_vis_dir) if grasp_vis_dir else None
         self.last_fovy: float = 45.0
         self._grasp_vis_seq: int = 0
@@ -1870,6 +1874,126 @@ class GraspNetRuntime:
             out_path = self.grasp_vis_dir / f"pick_{seq:02d}_att{attempt_idx}_{arm_s}_{safe_src}_{tag}.png"
             im.save(out_path)
             return str(out_path)
+        except Exception:
+            return None
+
+    def _render_grasp_candidates_vis(
+        self,
+        plans: Sequence[GraspPlan],
+        obj: TrackedObj,
+        arm: str,
+    ) -> Optional[np.ndarray]:
+        """Render numbered [1..K] 3D gripper U-forks on a zoomed RGB crop for VLM grasp selection."""
+        if not plans or self.last_rgb is None or self.T_base_cam_cv is None:
+            return None
+        try:
+            rgb = np.asarray(self.last_rgb, dtype=np.uint8)
+            h, w = rgb.shape[:2]
+            if h < 8 or w < 8:
+                return None
+            scale = max(1.0, 640.0 / float(max(h, w)))
+            uw = max(1, int(round(w * scale)))
+            uh = max(1, int(round(h * scale)))
+            im = Image.fromarray(rgb)
+            if scale > 1.0:
+                im = im.resize((uw, uh), Image.BILINEAR)
+            draw = ImageDraw.Draw(im)
+
+            T_bc = np.asarray(self.T_base_cam_cv, dtype=np.float64).reshape(4, 4)
+            fovy = max(5.0, float(self.last_fovy or 45.0))
+            f_px = (float(h) / 2.0) / math.tan(math.radians(fovy) / 2.0)
+            cx = (float(w) - 1.0) / 2.0
+            cy = (float(h) - 1.0) / 2.0
+
+            def _proj(p_base: np.ndarray) -> Optional[Tuple[float, float]]:
+                p_cv = (np.asarray(p_base, dtype=np.float64).reshape(3) - T_bc[:3, 3]) @ T_bc[:3, :3]
+                if not np.all(np.isfinite(p_cv)) or float(p_cv[2]) <= 0.02:
+                    return None
+                return (
+                    ((float(p_cv[0]) / float(p_cv[2])) * f_px + cx) * scale,
+                    ((float(p_cv[1]) / float(p_cv[2])) * f_px + cy) * scale,
+                )
+
+            palette = [
+                (40, 255, 90),
+                (0, 220, 255),
+                (255, 220, 40),
+                (255, 100, 220),
+                (120, 170, 255),
+                (255, 140, 40),
+            ]
+            uv_pts: List[Tuple[float, float]] = []
+            if obj.pts_base is not None and len(obj.pts_base) > 0:
+                step = max(1, len(obj.pts_base) // 120)
+                for p in obj.pts_base[::step]:
+                    u = _proj(p)
+                    if u is not None:
+                        uv_pts.append(u)
+            else:
+                u0 = _proj(obj.center)
+                if u0 is not None:
+                    uv_pts.append(u0)
+
+            show_plans = list(plans[:6])
+            tags: List[str] = []
+            for k, gp in enumerate(show_plans, start=1):
+                col = palette[(k - 1) % len(palette)]
+                Tp = tcp_pose_to_pinch(np.asarray(gp.T_grasp, dtype=np.float64).reshape(4, 4), self.embodiment)
+                pp = Tp[:3, 3]
+                R = Tp[:3, :3]
+                x_ax, z_ax = R[:, 0], R[:, 2]
+                half_w = float(np.clip(0.5 * float(gp.width_m), 0.008, 0.5 * float(self.embodiment.max_width_m)))
+                tip_l = pp + half_w * x_ax
+                tip_r = pp - half_w * x_ax
+                base_l = tip_l - 0.038 * z_ax
+                base_r = tip_r - 0.038 * z_ax
+                mid_b = 0.5 * (base_l + base_r)
+                wrist = mid_b - 0.044 * z_ax
+                for p0, p1 in ((tip_l, base_l), (tip_r, base_r), (base_l, base_r), (mid_b, wrist)):
+                    a, b = _proj(p0), _proj(p1)
+                    if a is not None and b is not None:
+                        draw.line([a, b], fill=col, width=3)
+                        uv_pts.extend((a, b))
+                pc = _proj(pp)
+                if pc is not None:
+                    draw.ellipse([pc[0] - 4, pc[1] - 4, pc[0] + 4, pc[1] + 4], fill=col, outline=(10, 10, 10))
+                pw = _proj(wrist)
+                if pw is not None:
+                    bx, by = int(pw[0]) - 10, int(pw[1]) - 9
+                    bx = max(2, min(uw - 26, bx))
+                    by = max(2, min(uh - 18, by))
+                    draw.rectangle([bx, by, bx + 22, by + 15], fill=(15, 15, 15), outline=col)
+                    draw.text((bx + 3, by + 2), f"[{k}]", fill=col)
+                src = str((gp.meta or {}).get("source", "cgn"))
+                tags.append(f"[{k}]:{src[:3]}:{gp.score:.2f}")
+
+            if uv_pts:
+                us = [u[0] for u in uv_pts]
+                vs = [u[1] for u in uv_pts]
+                cx_u = 0.5 * (min(us) + max(us))
+                cy_u = 0.5 * (min(vs) + max(vs))
+                span_u = max(us) - min(us)
+                span_v = max(vs) - min(vs)
+                half_w = max(140.0, 0.85 * max(span_u, span_v * (uw / max(1.0, uh))))
+                half_w = min(half_w, 0.5 * float(uw))
+                half_h = min(0.5 * float(uh), half_w * (uh / max(1.0, uw)))
+                x0 = int(max(0, min(uw - 2 * half_w, cx_u - half_w)))
+                y0 = int(max(0, min(uh - 2 * half_h, cy_u - half_h)))
+                x1 = int(min(uw, x0 + 2 * half_w))
+                y1 = int(min(uh, y0 + 2 * half_h))
+                if (x1 - x0) >= 64 and (y1 - y0) >= 48:
+                    im = im.crop((x0, y0, x1, y1)).resize((uw, uh), Image.BILINEAR)
+
+            bar_h = 24
+            out_im = Image.new("RGB", (uw, uh + bar_h), (18, 18, 22))
+            out_im.paste(im, (0, bar_h))
+            od = ImageDraw.Draw(out_im)
+            od.text((6, 5), f"{arm} [{obj.id}]{obj.label} | " + " ".join(tags), fill=(245, 245, 245))
+            if self.grasp_vis_dir is not None:
+                self.grasp_vis_dir.mkdir(parents=True, exist_ok=True)
+                out_path = self.grasp_vis_dir / f"pick_{self._grasp_vis_seq + 1:02d}_candidates_{arm}.png"
+                out_im.save(out_path)
+            return np.asarray(out_im, dtype=np.uint8)
         except Exception:
             return None
 
@@ -4402,6 +4526,54 @@ class GraspNetRuntime:
         return occupied_sectors >= 4
 
     # ------------------------------------------------------------------ 6-DoF skills
+    def _extract_cgn_seed_cloud(
+        self,
+        obj: TrackedObj,
+        obj_pts: np.ndarray,
+        support_z: Optional[float],
+    ) -> Optional[np.ndarray]:
+        """For small parts (<14cm), seed CGN across the surrounding foreground parent object."""
+        if obj_pts is None or len(obj_pts) == 0 or self.scene_pts_base is None or len(self.scene_pts_base) == 0:
+            return None
+        if float(np.max(obj.size)) >= 0.14:
+            return None
+        z_floor = (float(support_z) + 0.012) if support_z is not None else (float(obj.bottom_z) - 0.05)
+        scene = np.asarray(self.scene_pts_base, dtype=np.float64).reshape(-1, 3)
+        c_xy = np.asarray(obj.center[:2], dtype=np.float64)
+        near = scene[
+            (np.linalg.norm(scene[:, :2] - c_xy[None, :], axis=1) <= 0.22)
+            & (scene[:, 2] >= z_floor)
+            & (scene[:, 2] <= float(obj.top_z) + 0.10)
+        ]
+        try:
+            T_cur = self.port.tcp_pose()
+            near = self._filter_all_arms(near, T_cur, holding=False)
+        except Exception:
+            pass
+        parts: List[np.ndarray] = [near] if len(near) > 0 else []
+        o_lo = np.asarray(obj.center, dtype=np.float64) - 0.5 * np.asarray(obj.size, dtype=np.float64) - 0.03
+        o_hi = np.asarray(obj.center, dtype=np.float64) + 0.5 * np.asarray(obj.size, dtype=np.float64) + 0.03
+        for other in self.objects.values():
+            if other.id == obj.id or other.pts_base is None or len(other.pts_base) == 0:
+                continue
+            p_lo = np.asarray(other.center, dtype=np.float64) - 0.5 * np.asarray(other.size, dtype=np.float64)
+            p_hi = np.asarray(other.center, dtype=np.float64) + 0.5 * np.asarray(other.size, dtype=np.float64)
+            if np.all(o_lo <= p_hi) and np.all(p_lo <= o_hi):
+                parts.append(np.asarray(other.pts_base, dtype=np.float64).reshape(-1, 3))
+        if not parts:
+            return None
+        merged = np.vstack(parts)
+        if merged.shape[0] < 150:
+            return None
+        obj_span = float(np.max(np.ptp(obj_pts[:, :2], axis=0)))
+        m_span = float(np.max(np.ptp(merged[:, :2], axis=0)))
+        if m_span <= obj_span * 1.15:
+            return None
+        if merged.shape[0] > 4000:
+            step = max(1, merged.shape[0] // 4000)
+            merged = merged[::step][:4000]
+        return merged
+
     def pick(
         self,
         target_id: int,
@@ -4437,7 +4609,11 @@ class GraspNetRuntime:
             else level_approach_rotation(R_cur_tool, max_tilt_deg=30.0)
         )
 
-        cgn_cands = self.graspnet.propose(self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv)
+        seed_pts_base = self._extract_cgn_seed_cloud(obj, obj_pts, support_z)
+        seed_pts_cv = _world_to_opencv(seed_pts_base, self.T_base_cam_cv) if seed_pts_base is not None else None
+        cgn_cands = self.graspnet.propose(
+            self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv, seed_pts_cam=seed_pts_cv
+        )
         geo_cands = propose_geometric_grasps(
             obj_pts, support_z=support_z, embodiment=self.embodiment, R_locked=R_locked_pick
         )
@@ -4449,6 +4625,14 @@ class GraspNetRuntime:
             cgn_use = cgn_cands
         raw_cands = list(cgn_use) + list(geo_cands)
         side_cands: List[GraspCandidate] = []
+
+        sh_y_off_pick = float(getattr(self.embodiment, "arm_shoulder_y_m", 0.0) or 0.0)
+        pick_shoulder_xy = (
+            (0.0, sh_y_off_pick if self.active_arm == "left" else (-sh_y_off_pick if self.active_arm == "right" else 0.0))
+            if self._arm_names
+            else (0.0, 0.0)
+        )
+        eff_max_plans = 6 if self.vlm_grasp_fn is not None else 3
 
         low_res = bool(self.last_rgb is not None and max(self.last_rgb.shape[:2]) <= 256)
         in_cavity = self._is_in_container_cavity(obj, bg_pts)
@@ -4478,12 +4662,14 @@ class GraspNetRuntime:
                 ik_check_fn=self.port.ik_check,
                 lift_m=eff_lift_m,
                 ik_retry_lift_m=eff_ik_retry_lift_m,
+                max_plans=eff_max_plans,
                 target_center=obj.center,
                 embodiment=self.embodiment,
                 diverse_top_k=True,
                 prefer_geometric=False,
                 max_cgn_tilt_deg=cgn_tilt_cap,
                 eval_symmetric_roll=True,
+                shoulder_xy=pick_shoulder_xy,
             )
             if not plans:
                 plans, rel_cgn_stats = plan_6dof_grasps(
@@ -4499,12 +4685,14 @@ class GraspNetRuntime:
                     ik_retry_backoff_m=0.04,
                     ik_retry_lift_m=eff_ik_retry_lift_m,
                     max_tol_pts=8,
+                    max_plans=eff_max_plans,
                     target_center=obj.center,
                     embodiment=self.embodiment,
                     diverse_top_k=True,
                     prefer_geometric=False,
                     max_cgn_tilt_deg=cgn_tilt_cap,
                     eval_symmetric_roll=True,
+                    shoulder_xy=pick_shoulder_xy,
                 )
                 stats = {**rel_cgn_stats, "relaxed_collision_retry": True}
             stats["cgn_raw"] = len(cgn_cands)
@@ -4525,12 +4713,14 @@ class GraspNetRuntime:
                     ik_check_fn=self.port.ik_check,
                     lift_m=eff_lift_m,
                     ik_retry_lift_m=eff_ik_retry_lift_m,
+                    max_plans=eff_max_plans,
                     target_center=obj.center,
                     embodiment=self.embodiment,
                     diverse_top_k=True,
                     prefer_geometric=prefer_geo,
                     max_cgn_tilt_deg=cgn_tilt_cap,
                     eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
+                    shoulder_xy=pick_shoulder_xy,
                 )
                 stats["cgn_raw"] = len(cgn_cands)
                 stats["geo_raw"] = len(geo_cands)
@@ -4550,12 +4740,14 @@ class GraspNetRuntime:
                     ik_retry_backoff_m=0.04,
                     ik_retry_lift_m=eff_ik_retry_lift_m,
                     max_tol_pts=8,
+                    max_plans=eff_max_plans,
                     target_center=obj.center,
                     embodiment=self.embodiment,
                     diverse_top_k=True,
                     prefer_geometric=prefer_geo,
                     max_cgn_tilt_deg=cgn_tilt_cap,
                     eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
+                    shoulder_xy=pick_shoulder_xy,
                 )
                 stats = {
                     **rel_stats,
@@ -4812,6 +5004,29 @@ class GraspNetRuntime:
                 ik_chains_p = [[gp.T_pre, gp.T_grasp] for gp in plans[:3]]
                 if self._solve_base_shifted_ik(ik_chains_p, current_best_posture=lead_pc if lead_pc > 0.0 else None) is not None:
                     return self.pick(target_id, _allow_base_ik=False)
+
+        if len(plans) >= 2 and self.vlm_grasp_fn is not None:
+            plans_orig = list(plans)
+            arm_tag = str(self.active_arm or "arm")
+            cand_rgb = self._render_grasp_candidates_vis(plans_orig, obj, arm_tag)
+            choice: Optional[int] = None
+            if cand_rgb is not None:
+                try:
+                    raw_choice = self.vlm_grasp_fn(
+                        cand_rgb, self.task_instruction, obj.label, arm_tag, len(plans_orig)
+                    )
+                    if raw_choice is not None and 1 <= int(raw_choice) <= len(plans_orig):
+                        choice = int(raw_choice)
+                except Exception:
+                    choice = None
+            if choice is not None:
+                stats["vlm_grasp_choice"] = choice
+                stats["vlm_grasp_candidates"] = len(plans_orig)
+                plans = [plans_orig[choice - 1]] + [p for i, p in enumerate(plans_orig) if i != choice - 1][:2]
+            else:
+                plans = plans_orig[:3]
+        else:
+            plans = list(plans[:3])
 
         transit_obs = self._filter_all_arms(bg_pts, T_cur, holding=False)
 

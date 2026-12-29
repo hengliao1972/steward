@@ -435,14 +435,17 @@ def test_cgn_layer1_obj_seeded_fps_and_vanilla_parity(monkeypatch):
     xyz_np = np.vstack([obj_pts, bg_pts])[None, :, :]
     xyz_t = torch.from_numpy(xyz_np)
 
-    # 1. C99 vs pure-PyTorch fallback parity with n_obj_pts=120.
+    # 1. C99 vs pure-PyTorch fallback parity with adaptive s_obj budget on n_obj_pts=120.
+    s_obj_exp = min(n_obj, max(1, min(npoint // 4, max(32, int(round(npoint * (float(n_obj) / float(n_obj + n_bg)) * 2.5))))))
+    assert 32 <= s_obj_exp < n_obj
     c_res = cgn_mod._c_fps_and_ball_query_multi(xyz_t, npoint, [0.02, 0.04], [16, 32], n_obj_pts=n_obj)
     if c_res is not None:
         fps_c, idx_c = c_res
         assert fps_c.shape == (1, npoint)
-        # All 120 object points must be selected as seeds (indices 0..119).
-        obj_selected = set(fps_c[0, :n_obj].tolist())
-        assert obj_selected == set(range(n_obj))
+        # Reserved s_obj_exp seeds must all lie inside object indices 0..n_obj-1.
+        obj_selected = set(fps_c[0, :s_obj_exp].tolist())
+        assert len(obj_selected) == s_obj_exp
+        assert obj_selected.issubset(set(range(n_obj)))
         assert len(set(fps_c[0].tolist())) == npoint
         # Ball query MUST operate over the full N=4000 scene (some neighbors >= n_obj).
         assert any(int((t >= n_obj).sum().item()) > 0 for t in idx_c)
@@ -467,8 +470,8 @@ def test_cgn_layer1_obj_seeded_fps_and_vanilla_parity(monkeypatch):
         l1_pt_v, _ = sa(xyz_chw, None, n_obj_pts=0)
 
     assert l1_pt.shape == (1, 3, npoint)
-    # Every obj_pts coordinate must appear in l1_pt[:, :, :n_obj].
-    l1_obj_xyz = l1_pt[0].transpose(0, 1)[:n_obj].numpy()
+    # Every reserved object seed coordinate must appear in obj_pts.
+    l1_obj_xyz = l1_pt[0].transpose(0, 1)[:s_obj_exp].numpy()
     d_min = np.min(np.linalg.norm(l1_obj_xyz[:, None, :] - obj_pts[None, :, :], axis=-1), axis=1)
     assert float(np.max(d_min)) < 1e-6
     if l1_c is not None:
@@ -624,6 +627,167 @@ def test_cgn_skips_eih_flat_clamp_and_floor_mutation_and_keeps_moderate_tilts():
     assert res["attempts"][0]["source"] == "cgn"
     assert res["attempts"][0]["eih_delta_mm"] == 0.0
     assert st["grasp_cmd"][2, 3] == pytest.approx(0.760 + float(spec.pinch_center_z_m), abs=1e-6)
+
+
+def test_shoulder_friendly_priority_parent_seed_and_vlm_grasp_selection(tmp_path: Path):
+    from steward.ego.graspnet_planner import GraspCandidate, plan_6dof_grasps
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    R_down = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+
+    # 1. shoulder_xy=(0.0, 0.30) prioritizes forward/side approach over backward app_x < -0.35.
+    T_back = np.eye(4)
+    app_b = np.array([-0.85, -0.30, -0.43])
+    app_b /= np.linalg.norm(app_b)
+    x_b = np.array([0.0, 1.0, 0.0]) - float(np.dot([0.0, 1.0, 0.0], app_b)) * app_b
+    x_b /= np.linalg.norm(x_b)
+    T_back[:3, :3] = np.column_stack([x_b, np.cross(app_b, x_b), app_b])
+    T_back[:3, 3] = [0.58, 0.12, 0.82]
+
+    T_fwd = np.eye(4)
+    app_f = np.array([0.65, -0.45, -0.60])
+    app_f /= np.linalg.norm(app_f)
+    x_f = np.array([0.0, 1.0, 0.0]) - float(np.dot([0.0, 1.0, 0.0], app_f)) * app_f
+    x_f /= np.linalg.norm(x_f)
+    T_fwd[:3, :3] = np.column_stack([x_f, np.cross(app_f, x_f), app_f])
+    T_fwd[:3, 3] = [0.58, 0.10, 0.82]
+
+    plans_sh, st_sh = plan_6dof_grasps(
+        [
+            GraspCandidate(T_base_tcp=T_back, score=0.90, width_m=0.03, source="cgn"),
+            GraspCandidate(T_base_tcp=T_fwd, score=0.35, width_m=0.03, source="cgn"),
+        ],
+        np.zeros((0, 3)),
+        R_ref=R_down,
+        embodiment=spec,
+        max_ik_candidates=1,
+        max_plans=1,
+        shoulder_xy=(0.0, 0.30),
+    )
+    assert st_sh["nms"] == 1
+    assert len(plans_sh) == 1
+    assert float(plans_sh[0].T_grasp[0, 2]) > 0.0, plans_sh[0].T_grasp[:3, 2]
+
+    # 2. _extract_cgn_seed_cloud expands a small <14cm handle to parent foreground cluster,
+    #    and vlm_grasp_fn promotes candidate [2] while saving *_candidates_*.png.
+    T_c1 = np.eye(4)
+    T_c1[:3, :3] = R_down
+    T_c1[:3, 3] = [0.58, 0.12, 0.82]
+    T_c2 = np.eye(4)
+    T_c2[:3, :3] = R_down
+    T_c2[:3, 3] = [0.58, 0.06, 0.82]
+    seen_seed = {"shape": None}
+    st = {"T": np.eye(4), "holding": False, "gap": 0.08, "first_grasp": None}
+    st["T"][:3, :3] = R_down
+    st["T"][:3, 3] = [0.55, 0.12, 0.98]
+
+    class _TwoCGN:
+        def propose(self, scene, obj, T_bc, **kw):
+            s = kw.get("seed_pts_cam")
+            seen_seed["shape"] = None if s is None else s.shape
+            return [
+                GraspCandidate(T_base_tcp=T_c1, score=0.70, width_m=0.03, source="cgn"),
+                GraspCandidate(T_base_tcp=T_c2, score=0.45, width_m=0.03, source="cgn"),
+            ]
+
+    class _SimplePort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5] * 2}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.030 if st["holding"] else 0.085
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            if st["first_grasp"] is None:
+                st["first_grasp"] = T_tgt.copy()
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.090, arm=None):
+            return st["gap"]
+
+    vis_dir = tmp_path / "grasp_vis"
+    vlm_calls = []
+
+    def _pick_two(img, lang, lbl, arm, k):
+        vlm_calls.append((img.shape, lbl, arm, k))
+        return 2
+
+    T_bc = np.array([[0.0, -0.8, 0.6, 0.2], [-1.0, 0.0, 0.0, 0.0], [0.0, -0.6, -0.8, 1.35], [0.0, 0.0, 0.0, 1.0]])
+    rt = GraspNetRuntime(
+        _SimplePort(),
+        None,
+        _TwoCGN(),
+        embodiment=spec,
+        enable_dual_view=False,
+        vlm_grasp_fn=_pick_two,
+        task_instruction="lift the pot",
+        grasp_vis_dir=vis_dir,
+    )
+    rt.T_base_cam_cv = T_bc
+    rt.last_rgb = np.full((240, 320, 3), 230, dtype=np.uint8)
+    hx, hy, hz = np.meshgrid(np.linspace(0.55, 0.61, 4), np.linspace(0.09, 0.14, 4), np.linspace(0.80, 0.84, 3))
+    handle_pts = np.column_stack([hx.ravel(), hy.ravel(), hz.ravel()])
+    px, py, pz = np.meshgrid(np.linspace(0.50, 0.70, 6), np.linspace(-0.10, 0.10, 6), np.linspace(0.76, 0.85, 5))
+    pot_pts = np.column_stack([px.ravel(), py.ravel(), pz.ravel()])
+    rt.scene_pts_base = np.vstack([handle_pts, pot_pts])
+    rt.objects = {
+        1: TrackedObj(
+            id=1,
+            label="pot handle",
+            score=0.9,
+            center=handle_pts.mean(0),
+            size=np.ptp(handle_pts, axis=0),
+            top_z=0.84,
+            bottom_z=0.80,
+            pts_base=handle_pts,
+            mask=np.zeros((240, 320), dtype=bool),
+            box_xyxy=(100, 100, 140, 140),
+        )
+    }
+
+    res = rt.pick(1, lift=False)
+    assert res["ok"] is True, res
+    assert seen_seed["shape"] is not None and seen_seed["shape"][0] >= 150
+    assert len(vlm_calls) == 1 and vlm_calls[0][3] == 2
+    assert res["stats"]["vlm_grasp_choice"] == 2
+    assert st["first_grasp"][1, 3] == pytest.approx(0.06, abs=1e-4)
+    assert list(vis_dir.glob("*_candidates_left.png"))
+
+    # Fallback when vlm_grasp_fn returns None picks score-order candidate [1] cleanly.
+    st["first_grasp"] = None
+    rt.vlm_grasp_fn = lambda *a: None
+    res2 = rt.pick(1, lift=False)
+    assert res2["ok"] is True, res2
+    assert "vlm_grasp_choice" not in res2["stats"]
+    assert st["first_grasp"][1, 3] == pytest.approx(0.12, abs=1e-4)
+
 
 
 

@@ -260,7 +260,7 @@ def _c_fps_and_ball_query_multi(
     xyz_np = np.ascontiguousarray(xyz_t.detach().to("cpu", dtype=torch.float32).numpy())
     m_obj = int(n_obj_pts)
     if 0 < m_obj < N:
-        s_obj = min(m_obj, max(1, S // 4))
+        s_obj = min(m_obj, max(1, min(S // 4, max(32, int(round(S * (float(m_obj) / float(N)) * 2.5))))))
         s_bg = S - s_obj
         if N - m_obj >= s_bg:
             xyz_obj = np.ascontiguousarray(xyz_np[:, :m_obj, :], dtype=np.float32)
@@ -465,7 +465,7 @@ class PointNetSAMsgNvidia(nn.Module):
             S = min(int(self.npoint), int(N))
             m_obj = int(n_obj_pts)
             if 0 < m_obj < N:
-                s_obj = min(m_obj, max(1, S // 4))
+                s_obj = min(m_obj, max(1, min(S // 4, max(32, int(round(S * (float(m_obj) / float(N)) * 2.5))))))
                 s_bg = S - s_obj
                 if N - m_obj >= s_bg:
                     fps_obj = farthest_point_sample(xyz_t[:, :m_obj, :], s_obj)

@@ -59,8 +59,8 @@ def _regularize_pc_point_count(pc: np.ndarray, npoints: int, rng: np.random.Gene
 def _extract_local_region(
     scene_pts_cam: np.ndarray,
     obj_pts_cam: Optional[np.ndarray],
-    min_size: float = 0.25,
-    max_size: float = 0.55,
+    min_size: float = 0.45,
+    max_size: float = 0.70,
 ) -> np.ndarray:
     if obj_pts_cam is None or obj_pts_cam.shape[0] < 10:
         return scene_pts_cam
@@ -144,6 +144,7 @@ class CGNNPUService:
         filter_dist_m: float = 0.020,
         max_grasps: int = 120,
         shift_to_pinch: bool = True,
+        seed_pts_cam: Optional[np.ndarray] = None,
     ) -> dict:
         t0 = time.monotonic()
         scene_pc = np.asarray(scene_pts_cam, dtype=np.float32).reshape(-1, 3)
@@ -162,20 +163,25 @@ class CGNNPUService:
             if obj_pts_cam is not None and len(obj_pts_cam) > 0
             else None
         )
+        seed_pc = (
+            np.asarray(seed_pts_cam, dtype=np.float32).reshape(-1, 3)
+            if seed_pts_cam is not None and len(seed_pts_cam) > 0
+            else obj_pc
+        )
         T_bc = np.asarray(T_base_cam, dtype=np.float64).reshape(4, 4)
 
-        work_pc = _extract_local_region(scene_pc, obj_pc) if local_region else scene_pc
+        work_pc = _extract_local_region(scene_pc, seed_pc) if local_region else scene_pc
         n_obj_pts = 0
-        if obj_pc is not None and obj_pc.shape[0] > 0:
-            obj_keep = obj_pc
+        if seed_pc is not None and seed_pc.shape[0] > 0:
+            seed_keep = seed_pc
             max_keep = min(4000, max(1, self.raw_num_points // 2))
-            if obj_keep.shape[0] > max_keep:
-                idx_ok = self.rng.choice(obj_keep.shape[0], size=max_keep, replace=False)
-                obj_keep = obj_keep[idx_ok]
-            n_obj_pts = int(obj_keep.shape[0])
+            if seed_keep.shape[0] > max_keep:
+                idx_ok = self.rng.choice(seed_keep.shape[0], size=max_keep, replace=False)
+                seed_keep = seed_keep[idx_ok]
+            n_obj_pts = int(seed_keep.shape[0])
             n_bg = self.raw_num_points - n_obj_pts
             bg_sub = _regularize_pc_point_count(work_pc, n_bg, self.rng)
-            pc = np.concatenate([obj_keep, bg_sub], axis=0)
+            pc = np.concatenate([seed_keep, bg_sub], axis=0)
         else:
             pc = _regularize_pc_point_count(work_pc, self.raw_num_points, self.rng)
 
@@ -295,12 +301,14 @@ def serve(service: CGNNPUService, host: str, port: int) -> None:
                     npz = np.load(io.BytesIO(raw), allow_pickle=False)
                     scene_pts = npz["scene_pts_cam"]
                     obj_pts = npz["obj_pts_cam"] if "obj_pts_cam" in npz.files else None
+                    seed_pts = npz["seed_pts_cam"] if "seed_pts_cam" in npz.files else None
                     T_bc = npz["T_base_cam"]
                     opts = json.loads(str(npz["opts"].item())) if "opts" in npz.files else {}
                 else:
                     req = json.loads(raw.decode("utf-8"))
                     scene_pts = np.asarray(req["scene_pts_cam"], dtype=np.float32)
                     obj_pts = np.asarray(req["obj_pts_cam"], dtype=np.float32) if req.get("obj_pts_cam") else None
+                    seed_pts = np.asarray(req["seed_pts_cam"], dtype=np.float32) if req.get("seed_pts_cam") else None
                     T_bc = np.asarray(req["T_base_cam"], dtype=np.float64)
                     opts = req
                 out = service.predict(
@@ -312,6 +320,7 @@ def serve(service: CGNNPUService, host: str, port: int) -> None:
                     filter_dist_m=float(opts.get("filter_dist_m", 0.020)),
                     max_grasps=int(opts.get("max_grasps", 120)),
                     shift_to_pinch=bool(opts.get("shift_to_pinch", True)),
+                    seed_pts_cam=seed_pts,
                 )
                 return self._send_json(200, out)
             except Exception as exc:  # noqa: BLE001
