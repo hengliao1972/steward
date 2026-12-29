@@ -412,7 +412,8 @@ def test_flat_object_arms_minor_axis_fallback_after_cgn_misses():
         assert res["ok"] is True, res
         assert res["stats"].get("cgn_raw") == 2
         assert res["stats"].get("geo_raw", 0) >= 1
-        assert res["stats"]["raw"] == res["stats"]["cgn_raw"] + res["stats"]["geo_raw"]
+        pca_raw = int(res["stats"].get("tilt_raw", 0)) + int(res["stats"].get("side_raw", 0))
+        assert res["stats"]["raw"] == res["stats"]["cgn_raw"] + res["stats"]["geo_raw"] + pca_raw
     finally:
         bot_srv.shutdown()
         cgn_srv.shutdown()

@@ -371,7 +371,14 @@ def test_cgn_first_priority_beats_higher_dummy_geometric_score():
             return st["T"].copy()
 
         def ik_check(self, chains, **kw):
-            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    c_res.append({"reachable": float(T_c[0, 3]) < 1.0})
+                out.append(c_res)
+            return {"results": out}
 
         def set_gripper(self, s, **kw):
             st["holding"] = s == "close"
@@ -571,7 +578,14 @@ def test_cgn_skips_eih_flat_clamp_and_floor_mutation_and_keeps_moderate_tilts():
             return st["T"].copy()
 
         def ik_check(self, chains, **kw):
-            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    c_res.append({"reachable": float(T_c[0, 3]) < 1.0})
+                out.append(c_res)
+            return {"results": out}
 
         def set_gripper(self, s, **kw):
             st["holding"] = s == "close"
@@ -708,7 +722,14 @@ def test_shoulder_friendly_priority_parent_seed_and_vlm_grasp_selection(tmp_path
             return st["T"].copy()
 
         def ik_check(self, chains, **kw):
-            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    c_res.append({"reachable": float(T_c[0, 3]) < 1.0})
+                out.append(c_res)
+            return {"results": out}
 
         def set_gripper(self, s, **kw):
             st["holding"] = s == "close"
@@ -848,6 +869,279 @@ def test_seed_cloud_uniform_sampling_and_small_part_no_wrist_contamination():
     rt.capture_raw = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not augment <14cm part with >=40 pts"))
     aug = rt._augment_with_wrist_view(obj)
     assert aug is handle_pts
+
+
+def test_pick_no_lift_eih_vlm_thin_handle_not_overridden():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    R_down = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08}
+    st["T"][:3, :3] = R_down
+    st["T"][:3, 3] = [0.50, 0.0, 0.96]
+
+    class _OneCGN:
+        def propose(self, *a, **kw):
+            T = np.eye(4, dtype=np.float64)
+            T[:3, :3] = R_down
+            T[:3, 3] = [0.50, 0.0, 0.80]
+            return [GraspCandidate(T_base_tcp=T, score=0.40, width_m=0.015, source="cgn")]
+
+    class _ThinHandlePort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+        def __init__(self, close_gap: float):
+            self._close_gap = close_gap
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5] * 2}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    c_res.append({"reachable": float(T_c[0, 3]) < 1.0})
+                out.append(c_res)
+            return {"results": out}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = self._close_gap if st["holding"] else 0.085
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.090, arm=None):
+            return st["gap"]
+
+    bx, by, bz = np.meshgrid(np.linspace(0.48, 0.52, 4), np.linspace(-0.02, 0.02, 4), np.linspace(0.78, 0.82, 3))
+    pts = np.column_stack([bx.ravel(), by.ravel(), bz.ravel()])
+
+    # gap=0.004m (< min_hold_gap_m=0.006, >= hold_flush_gap_m=0.002) with eih_vlm=True MUST stay holding.
+    rt_ok = GraspNetRuntime(_ThinHandlePort(0.004), None, _OneCGN(), embodiment=spec, enable_dual_view=False)
+    rt_ok.T_base_cam_cv = np.eye(4)
+    rt_ok.last_rgb = np.zeros((320, 320, 3), dtype=np.uint8)
+    rt_ok.scene_pts_base = pts.copy()
+    rt_ok.verify_holding = lambda **kw: (True, "eih_vlm")
+    rt_ok.objects = {
+        1: TrackedObj(
+            id=1, label="pot handle", score=0.9, center=pts.mean(0), size=np.ptp(pts, axis=0),
+            top_z=0.82, bottom_z=0.78, pts_base=pts, mask=np.zeros((320, 320), dtype=bool), box_xyxy=(100, 100, 140, 140),
+        )
+    }
+    res_ok = rt_ok.pick(1, lift=False)
+    assert res_ok["ok"] is True, res_ok
+    assert res_ok["attempts"][0]["holding"] is True
+    assert res_ok["attempts"][0]["hold_src"] == "eih_vlm"
+
+    # gap=0.0005m (< hold_flush_gap_m=0.002, closed flush on air) MUST still override to gap_flush_no_lift.
+    rt_fl = GraspNetRuntime(_ThinHandlePort(0.0005), None, _OneCGN(), embodiment=spec, enable_dual_view=False)
+    rt_fl.T_base_cam_cv = np.eye(4)
+    rt_fl.last_rgb = np.zeros((320, 320, 3), dtype=np.uint8)
+    rt_fl.scene_pts_base = pts.copy()
+    rt_fl.verify_holding = lambda **kw: (True, "eih_vlm")
+    rt_fl.objects = rt_ok.objects
+    res_fl = rt_fl.pick(1, lift=False)
+    assert res_fl["ok"] is False, res_fl
+    assert res_fl["attempts"][0]["holding"] is False
+    assert res_fl["attempts"][0]["hold_src"] == "gap_flush_no_lift"
+
+
+def test_pick_keeps_mid_score_cgn_candidates():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    R_down = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08}
+    st["T"][:3, :3] = R_down
+    st["T"][:3, 3] = [0.50, 0.0, 0.96]
+
+    class _MidScoreCGN:
+        def propose(self, *a, **kw):
+            T_lo = np.eye(4, dtype=np.float64)
+            T_lo[:3, :3] = R_down
+            T_lo[:3, 3] = [0.50, 0.0, 0.80]
+            # Unreachable high-score candidate: old >=0.10 filter dropped T_lo whenever any >=0.10 existed.
+            T_hi = np.eye(4, dtype=np.float64)
+            T_hi[:3, :3] = R_down
+            T_hi[:3, 3] = [2.50, 0.0, 0.80]
+            return [
+                GraspCandidate(T_base_tcp=T_hi, score=0.25, width_m=0.03, source="cgn"),
+                GraspCandidate(T_base_tcp=T_lo, score=0.07, width_m=0.03, source="cgn"),
+            ]
+
+    class _OkPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5] * 2}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    c_res.append({"reachable": float(T_c[0, 3]) < 1.0})
+                out.append(c_res)
+            return {"results": out}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.030 if st["holding"] else 0.085
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.090, arm=None):
+            return st["gap"]
+
+    rt = GraspNetRuntime(_OkPort(), None, _MidScoreCGN(), embodiment=spec, enable_dual_view=False)
+    rt.T_base_cam_cv = np.eye(4)
+    rt.last_rgb = np.zeros((320, 320, 3), dtype=np.uint8)
+    bx, by, bz = np.meshgrid(np.linspace(0.48, 0.52, 4), np.linspace(-0.02, 0.02, 4), np.linspace(0.76, 0.84, 4))
+    pts = np.column_stack([bx.ravel(), by.ravel(), bz.ravel()])
+    rt.scene_pts_base = pts.copy()
+    rt.objects = {
+        1: TrackedObj(
+            id=1, label="block", score=0.95, center=pts.mean(0), size=np.ptp(pts, axis=0),
+            top_z=0.84, bottom_z=0.76, pts_base=pts, mask=np.zeros((320, 320), dtype=bool), box_xyxy=(140, 140, 180, 180),
+        )
+    }
+    res = rt.pick(1, lift=False)
+    assert res["ok"] is True, res
+    assert res["stats"].get("cgn_first") is True
+    assert res["stats"].get("cgn_raw") == 2
+    assert res["stats"].get("geo_raw", 0) >= 1
+    assert res["attempts"][0]["source"] == "cgn"
+    assert res["attempts"][0]["score"] > 0.0
+
+
+def test_pick_fallback_merges_geo_and_pca():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    R_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08}
+    st["T"][:3, :3] = R_down
+    st["T"][:3, 3] = [0.45, 0.14, 1.00]
+    seen_k = []
+
+    class _EmptyCGN:
+        def propose(self, *a, **kw):
+            return []
+
+    class _OkPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5] * 2}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    c_res.append({"reachable": float(T_c[0, 3]) < 1.0})
+                out.append(c_res)
+            return {"results": out}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.020 if st["holding"] else 0.085
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.090, arm=None):
+            return st["gap"]
+
+    T_bc = np.array([[0.0, -0.8, 0.6, 0.2], [-1.0, 0.0, 0.0, 0.0], [0.0, -0.6, -0.8, 1.35], [0.0, 0.0, 0.0, 1.0]])
+    rt = GraspNetRuntime(
+        _OkPort(),
+        None,
+        _EmptyCGN(),
+        embodiment=spec,
+        enable_dual_view=False,
+        vlm_grasp_fn=lambda img, lang, lbl, arm, k: (seen_k.append(k) or 1),
+    )
+    rt.T_base_cam_cv = T_bc
+    rt.last_rgb = np.full((240, 320, 3), 230, dtype=np.uint8)
+    bx, by, bz = np.meshgrid(np.linspace(0.46, 0.54, 5), np.linspace(0.142, 0.158, 3), np.linspace(0.842, 0.858, 3))
+    bar_pts = np.column_stack([bx.ravel(), by.ravel(), bz.ravel()])
+    rt.scene_pts_base = bar_pts.copy()
+    rt.objects = {
+        2: TrackedObj(
+            id=2, label="pot handle", score=0.90, center=bar_pts.mean(0), size=np.ptp(bar_pts, axis=0),
+            top_z=0.858, bottom_z=0.842, pts_base=bar_pts, mask=np.zeros((240, 320), dtype=bool), box_xyxy=(100, 100, 140, 140),
+        )
+    }
+    res = rt.pick(2, lift=False)
+    assert res["ok"] is True, res
+    # Merged geo + PCA oblique candidates must present >1 diverse options to VLM selector.
+    assert seen_k and seen_k[0] >= 2, seen_k
+    assert res["stats"].get("tilted_grasp_fallback") is True, res["stats"]
+
 
 
 
