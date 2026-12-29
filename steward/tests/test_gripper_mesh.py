@@ -418,3 +418,63 @@ def test_cgn_first_priority_beats_higher_dummy_geometric_score():
     assert res["attempts"][0]["source"] == "cgn", res["attempts"]
 
 
+def test_cgn_layer1_obj_seeded_fps_and_vanilla_parity(monkeypatch):
+    import sys
+    import torch
+
+    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
+    if ports_dir not in sys.path:
+        sys.path.insert(0, ports_dir)
+    import cgn_nvidia_torch as cgn_mod
+
+    rng = np.random.default_rng(42)
+    n_obj, n_bg, npoint = 120, 3880, 512
+    # Small 6cm target part placed in front of a large 0.5m scene cube.
+    obj_pts = rng.uniform(-0.03, 0.03, size=(n_obj, 3)).astype(np.float32) + np.array([0.05, -0.04, 0.02], dtype=np.float32)
+    bg_pts = rng.uniform(-0.25, 0.25, size=(n_bg, 3)).astype(np.float32)
+    xyz_np = np.vstack([obj_pts, bg_pts])[None, :, :]
+    xyz_t = torch.from_numpy(xyz_np)
+
+    # 1. C99 vs pure-PyTorch fallback parity with n_obj_pts=120.
+    c_res = cgn_mod._c_fps_and_ball_query_multi(xyz_t, npoint, [0.02, 0.04], [16, 32], n_obj_pts=n_obj)
+    if c_res is not None:
+        fps_c, idx_c = c_res
+        assert fps_c.shape == (1, npoint)
+        # All 120 object points must be selected as seeds (indices 0..119).
+        obj_selected = set(fps_c[0, :n_obj].tolist())
+        assert obj_selected == set(range(n_obj))
+        assert len(set(fps_c[0].tolist())) == npoint
+        # Ball query MUST operate over the full N=4000 scene (some neighbors >= n_obj).
+        assert any(int((t >= n_obj).sum().item()) > 0 for t in idx_c)
+
+    # Vanilla n_obj_pts=0 matches standard farthest_point_sample.
+    fps_vanilla_pt = cgn_mod.farthest_point_sample(xyz_t, npoint)
+    if c_res is not None:
+        fps_c0, _ = cgn_mod._c_fps_and_ball_query_multi(xyz_t, npoint, [0.02, 0.04], [16, 32], n_obj_pts=0)
+        assert torch.equal(fps_c0, fps_vanilla_pt)
+
+    # 2. Pure-PyTorch fallback path inside PointNetSAMsgNvidia.
+    sa = cgn_mod.PointNetSAMsgNvidia(npoint, [0.02, 0.04], [16, 32], 0, [[8, 8], [8, 8]])
+    sa.eval()
+    xyz_chw = xyz_t.transpose(1, 2).contiguous()
+    with torch.no_grad():
+        if c_res is not None:
+            l1_c, _ = sa(xyz_chw, None, n_obj_pts=n_obj)
+        else:
+            l1_c = None
+        monkeypatch.setattr(cgn_mod, "_c_fps_and_ball_query_multi", lambda *a, **kw: None)
+        l1_pt, _ = sa(xyz_chw, None, n_obj_pts=n_obj)
+        l1_pt_v, _ = sa(xyz_chw, None, n_obj_pts=0)
+
+    assert l1_pt.shape == (1, 3, npoint)
+    # Every obj_pts coordinate must appear in l1_pt[:, :, :n_obj].
+    l1_obj_xyz = l1_pt[0].transpose(0, 1)[:n_obj].numpy()
+    d_min = np.min(np.linalg.norm(l1_obj_xyz[:, None, :] - obj_pts[None, :, :], axis=-1), axis=1)
+    assert float(np.max(d_min)) < 1e-6
+    if l1_c is not None:
+        assert torch.allclose(l1_c, l1_pt, atol=1e-6)
+    # Vanilla l1_pt_v should NOT match object-seeded ordering.
+    assert not torch.allclose(l1_pt, l1_pt_v, atol=1e-6)
+
+
+

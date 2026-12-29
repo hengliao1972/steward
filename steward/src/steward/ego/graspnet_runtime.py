@@ -4443,7 +4443,7 @@ class GraspNetRuntime:
         )
         # Keep genuine 6-DoF CGN proposals (only drop ultra-low-confidence noise).
         if len(geo_cands) > 0:
-            cgn_filtered = [c for c in cgn_cands if float(c.score) >= 0.18]
+            cgn_filtered = [c for c in cgn_cands if float(c.score) >= 0.10]
             cgn_use = cgn_filtered if cgn_filtered else cgn_cands
         else:
             cgn_use = cgn_cands

@@ -140,8 +140,8 @@ class CGNNPUService:
         obj_pts_cam: Optional[np.ndarray],
         T_base_cam: np.ndarray,
         local_region: bool = True,
-        score_thresh: float = 0.10,
-        filter_dist_m: float = 0.015,
+        score_thresh: float = 0.05,
+        filter_dist_m: float = 0.020,
         max_grasps: int = 120,
         shift_to_pinch: bool = True,
     ) -> dict:
@@ -165,15 +165,17 @@ class CGNNPUService:
         T_bc = np.asarray(T_base_cam, dtype=np.float64).reshape(4, 4)
 
         work_pc = _extract_local_region(scene_pc, obj_pc) if local_region else scene_pc
-        if obj_pc is not None and obj_pc.shape[0] > 0 and work_pc.shape[0] > self.raw_num_points:
+        n_obj_pts = 0
+        if obj_pc is not None and obj_pc.shape[0] > 0:
             obj_keep = obj_pc
             max_keep = min(4000, max(1, self.raw_num_points // 2))
             if obj_keep.shape[0] > max_keep:
                 idx_ok = self.rng.choice(obj_keep.shape[0], size=max_keep, replace=False)
                 obj_keep = obj_keep[idx_ok]
-            n_bg = self.raw_num_points - obj_keep.shape[0]
+            n_obj_pts = int(obj_keep.shape[0])
+            n_bg = self.raw_num_points - n_obj_pts
             bg_sub = _regularize_pc_point_count(work_pc, n_bg, self.rng)
-            pc = np.concatenate([bg_sub, obj_keep], axis=0)
+            pc = np.concatenate([obj_keep, bg_sub], axis=0)
         else:
             pc = _regularize_pc_point_count(work_pc, self.raw_num_points, self.rng)
 
@@ -184,7 +186,7 @@ class CGNNPUService:
 
         pc_t = torch.from_numpy(pc[np.newaxis, :, :]).to(device=self.device, dtype=torch.float32)
         with torch.no_grad():
-            pred = self.model(pc_t)
+            pred = self.model(pc_t, n_obj_pts=n_obj_pts)
         if self.device_str.startswith("cuda"):
             torch.cuda.synchronize()
         elif self.device_str.startswith("npu"):
@@ -306,8 +308,8 @@ def serve(service: CGNNPUService, host: str, port: int) -> None:
                     obj_pts_cam=obj_pts,
                     T_base_cam=T_bc,
                     local_region=bool(opts.get("local_region", True)),
-                    score_thresh=float(opts.get("score_thresh", 0.10)),
-                    filter_dist_m=float(opts.get("filter_dist_m", 0.015)),
+                    score_thresh=float(opts.get("score_thresh", 0.05)),
+                    filter_dist_m=float(opts.get("filter_dist_m", 0.020)),
                     max_grasps=int(opts.get("max_grasps", 120)),
                     shift_to_pinch=bool(opts.get("shift_to_pinch", True)),
                 )

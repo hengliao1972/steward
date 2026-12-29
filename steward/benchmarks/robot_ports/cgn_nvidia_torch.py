@@ -239,8 +239,15 @@ def _c_fps_and_ball_query_multi(
     npoint: int,
     radius_list: List[float],
     nsample_list: List[int],
+    n_obj_pts: int = 0,
 ) -> Optional[Tuple[torch.Tensor, List[torch.Tensor]]]:
-    """Run FPS + multi-scale ball query via C99+OpenMP when available."""
+    """Run FPS + multi-scale ball query via C99+OpenMP when available.
+
+    When ``0 < n_obj_pts < N``, reserves up to ``min(n_obj_pts, max(1, S // 4))``
+    FPS centroids directly on the leading ``n_obj_pts`` segmented object points
+    and fills the remainder via FPS over the trailing background points, while
+    computing all ball-query neighborhoods over the full ``N``-point scene.
+    """
     lib = _load_c_pointnet2_ops()
     n_scales = len(radius_list)
     if lib is None or n_scales == 0 or n_scales > 8:
@@ -251,14 +258,51 @@ def _c_fps_and_ball_query_multi(
         return None
 
     xyz_np = np.ascontiguousarray(xyz_t.detach().to("cpu", dtype=torch.float32).numpy())
-    fps_np = np.empty((B, S), dtype=np.int64)
-    lib.fps_f32(
-        xyz_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        ctypes.c_int(B),
-        ctypes.c_int(N),
-        ctypes.c_int(S),
-        fps_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
-    )
+    m_obj = int(n_obj_pts)
+    if 0 < m_obj < N:
+        s_obj = min(m_obj, max(1, S // 4))
+        s_bg = S - s_obj
+        if N - m_obj >= s_bg:
+            xyz_obj = np.ascontiguousarray(xyz_np[:, :m_obj, :], dtype=np.float32)
+            fps_obj = np.empty((B, s_obj), dtype=np.int64)
+            lib.fps_f32(
+                xyz_obj.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                ctypes.c_int(B),
+                ctypes.c_int(m_obj),
+                ctypes.c_int(s_obj),
+                fps_obj.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            )
+            if s_bg > 0:
+                xyz_bg = np.ascontiguousarray(xyz_np[:, m_obj:, :], dtype=np.float32)
+                fps_bg = np.empty((B, s_bg), dtype=np.int64)
+                lib.fps_f32(
+                    xyz_bg.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                    ctypes.c_int(B),
+                    ctypes.c_int(N - m_obj),
+                    ctypes.c_int(s_bg),
+                    fps_bg.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+                )
+                fps_np = np.ascontiguousarray(np.concatenate([fps_obj, fps_bg + m_obj], axis=1), dtype=np.int64)
+            else:
+                fps_np = fps_obj
+        else:
+            fps_np = np.empty((B, S), dtype=np.int64)
+            lib.fps_f32(
+                xyz_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                ctypes.c_int(B),
+                ctypes.c_int(N),
+                ctypes.c_int(S),
+                fps_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            )
+    else:
+        fps_np = np.empty((B, S), dtype=np.int64)
+        lib.fps_f32(
+            xyz_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            ctypes.c_int(B),
+            ctypes.c_int(N),
+            ctypes.c_int(S),
+            fps_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+        )
 
     b_idx = np.arange(B, dtype=np.int64)[:, None]
     new_xyz_np = np.ascontiguousarray(xyz_np[b_idx, fps_np], dtype=np.float32)
@@ -398,15 +442,42 @@ class PointNetSAMsgNvidia(nn.Module):
                 last_c = int(out_c)
             self.blocks.append(nn.Sequential(*layers))
 
-    def forward(self, xyz: torch.Tensor, points: torch.Tensor | None) -> Tuple[torch.Tensor, torch.Tensor]:
+    def forward(
+        self,
+        xyz: torch.Tensor,
+        points: torch.Tensor | None,
+        n_obj_pts: int = 0,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         # xyz: [B, 3, N], points: [B, D, N] or None
         xyz_t = xyz.transpose(1, 2).contiguous()  # [B, N, 3]
         points_t = points.transpose(1, 2).contiguous() if points is not None else None
-        c_res = _c_fps_and_ball_query_multi(xyz_t, self.npoint, self.radius_list, self.nsample_list)
+        c_res = _c_fps_and_ball_query_multi(
+            xyz_t,
+            self.npoint,
+            self.radius_list,
+            self.nsample_list,
+            n_obj_pts=n_obj_pts,
+        )
         if c_res is not None:
             fps_idx, idx_list = c_res
         else:
-            fps_idx = farthest_point_sample(xyz_t, self.npoint)
+            N = xyz_t.shape[1]
+            S = min(int(self.npoint), int(N))
+            m_obj = int(n_obj_pts)
+            if 0 < m_obj < N:
+                s_obj = min(m_obj, max(1, S // 4))
+                s_bg = S - s_obj
+                if N - m_obj >= s_bg:
+                    fps_obj = farthest_point_sample(xyz_t[:, :m_obj, :], s_obj)
+                    if s_bg > 0:
+                        fps_bg = farthest_point_sample(xyz_t[:, m_obj:, :], s_bg) + m_obj
+                        fps_idx = torch.cat([fps_obj, fps_bg], dim=1)
+                    else:
+                        fps_idx = fps_obj
+                else:
+                    fps_idx = farthest_point_sample(xyz_t, S)
+            else:
+                fps_idx = farthest_point_sample(xyz_t, S)
             new_xyz_tmp = index_points(xyz_t, fps_idx)
             idx_list = [
                 query_ball_point(r, k, xyz_t, new_xyz_tmp)
@@ -581,13 +652,13 @@ class ContactGraspnetNvidia(nn.Module):
         bottom = torch.cat([zeros, ones], dim=3)
         return torch.cat([torch.cat([grasp_R, grasp_t.unsqueeze(-1)], dim=3), bottom], dim=2)
 
-    def forward(self, point_cloud: torch.Tensor) -> dict:
+    def forward(self, point_cloud: torch.Tensor, n_obj_pts: int = 0) -> dict:
         # point_cloud: [B, N, 3] (or 6 if input_normals)
         pc = point_cloud.transpose(1, 2).contiguous()
         l0_xyz = pc[:, :3, :]
         l0_points = pc[:, 3:6, :] if self.input_normals else None
 
-        l1_xyz, l1_points = self.layer1(l0_xyz, l0_points)
+        l1_xyz, l1_points = self.layer1(l0_xyz, l0_points, n_obj_pts=n_obj_pts)
         l2_xyz, l2_points = self.layer2(l1_xyz, l1_points)
         l3_xyz, l3_points = self.layer3(l2_xyz, l2_points)
         l4_xyz, l4_points = self.layer4(l3_xyz, l3_points)

@@ -6179,7 +6179,7 @@ def test_aloha_urdf_pinch_floor_clamp_and_bimanual_roof_filter():
 
     aloha = get_embodiment("robotwin_aloha_agilex")
     assert aloha.gripper.finger_z_max_m == pytest.approx(0.036)
-    assert aloha.gripper.pinch_center_z_m == pytest.approx(0.025)
+    assert aloha.gripper.pinch_center_z_m == pytest.approx(0.016)
     assert aloha.gripper.finger_z_min_m == pytest.approx(-0.050)
     assert aloha.gripper.finger_y_half_m == pytest.approx(0.016)
     aloha_spec = aloha.to_planner_spec()

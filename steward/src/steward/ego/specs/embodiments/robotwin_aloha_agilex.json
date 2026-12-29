@@ -44,7 +44,7 @@
     "finger_z_max_m": 0.036,
     "finger_open_clearance_m": 0.010,
     "flange_to_pinch_m": 0.0,
-    "pinch_center_z_m": 0.025,
+    "pinch_center_z_m": 0.016,
     "finger_qpos_mode": "opening_sum",
     "min_hold_gap_m": 0.006,
     "width_grasp_check_reliable": true,

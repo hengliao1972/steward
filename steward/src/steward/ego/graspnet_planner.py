@@ -442,7 +442,7 @@ class GraspNetClient:
         T_base_cam_cv: np.ndarray,
         *,
         local_region: bool = True,
-        score_thresh: float = 0.10,
+        score_thresh: float = 0.05,
         filter_dist_m: float = 0.020,
         max_grasps: int = 120,
         shift_to_pinch: bool = True,
@@ -535,7 +535,7 @@ class GraspNetClient:
 
         out = _request(filter_dist_m, score_thresh)
         if not out and obj is not None:
-            out = _request(max(0.040, float(filter_dist_m) * 2.0), min(0.05, float(score_thresh)))
+            out = _request(max(0.040, float(filter_dist_m) * 2.0), min(0.03, float(score_thresh)))
         return out
 
 
