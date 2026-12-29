@@ -17,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -224,9 +225,20 @@ def _side_ld_library_path() -> str:
     return ":".join(p for p in candidates if Path(p).exists())
 
 
+_DEEPSEEK_SEM = threading.Semaphore(max(1, int(os.environ.get("DEEPSEEK_MAX_CONCURRENCY", "4"))))
+
+
 def _rgb_to_b64_png(rgb: np.ndarray) -> str:
     buf = io.BytesIO()
     Image.fromarray(np.asarray(rgb, dtype=np.uint8)).save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _rgb_to_b64_jpeg(rgb: np.ndarray, quality: int = 85) -> str:
+    buf = io.BytesIO()
+    Image.fromarray(np.asarray(rgb, dtype=np.uint8)).convert("RGB").save(
+        buf, format="JPEG", quality=int(quality), optimize=True
+    )
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
@@ -247,7 +259,7 @@ def _call_deepseek_vision_json(
         content.append({"type": "text", "text": f"[Image: {label}]"})
         content.append({
             "type": "image",
-            "source": {"type": "base64", "media_type": "image/png", "data": _rgb_to_b64_png(arr)},
+            "source": {"type": "base64", "media_type": "image/jpeg", "data": _rgb_to_b64_jpeg(arr, quality=85)},
         })
     content.append({"type": "text", "text": user_text})
     headers = {
@@ -279,21 +291,22 @@ def _call_deepseek_vision_json(
         )
         last_exc: Optional[BaseException] = None
         data: dict[str, Any] = {}
-        for attempt, delay in enumerate((0.0, 2.0, 5.0, 10.0)):
+        for attempt, delay in enumerate((0.0, 1.5, 4.0)):
             if delay > 0.0:
                 time.sleep(delay)
             try:
-                with urllib.request.urlopen(req, timeout=90.0) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
+                with _DEEPSEEK_SEM:
+                    with urllib.request.urlopen(req, timeout=45.0) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
                 last_exc = None
                 break
             except urllib.error.HTTPError as exc:
-                if exc.code in (429, 502, 503, 504) and attempt < 3:
+                if exc.code in (429, 502, 503, 504) and attempt < 2:
                     last_exc = exc
                     continue
                 raise
             except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
-                if attempt < 3:
+                if attempt < 2:
                     last_exc = exc
                     continue
                 raise
