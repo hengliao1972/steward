@@ -3850,6 +3850,8 @@ class GraspNetRuntime:
         obj: TrackedObj,
         is_hollow: bool,
         support_z: Optional[float],
+        *,
+        bg_pts: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, Optional[np.ndarray], float]:
         """Fast depth-only pre-grasp wrist refinement (no SAM3 call).
 
@@ -3889,6 +3891,14 @@ class GraspNetRuntime:
             & (w_pts[:, 2] <= float(obj.top_z) + 0.04)
         )
         pts = w_pts[keep]
+        if bg_pts is not None and len(bg_pts) > 0 and pts.shape[0] > 0:
+            bg_arr = np.asarray(bg_pts, dtype=np.float64).reshape(-1, 3)
+            near_bg_mask = np.linalg.norm(bg_arr[:, :2] - obj.center[:2], axis=1) <= (r_xy + 0.04)
+            bg_near = bg_arr[near_bg_mask]
+            if bg_near.shape[0] > 0:
+                bg_tree = cKDTree(bg_near)
+                d_bg, _ = bg_tree.query(pts, k=1)
+                pts = pts[d_bg >= 0.018]
         if pts.shape[0] < 20:
             return T_c.copy(), None, 0.0
 
@@ -4442,66 +4452,118 @@ class GraspNetRuntime:
 
         low_res = bool(self.last_rgb is not None and max(self.last_rgb.shape[:2]) <= 256)
         in_cavity = self._is_in_container_cavity(obj, bg_pts)
-        # Unchain CGN on normal solid tabletop objects; only bias geometric on hollow rims, cavities, or low-res.
-        prefer_geo = bool(obj.is_hollow or ((low_res or in_cavity) and len(geo_cands) > 0))
-        cgn_tilt_cap = (
-            26.0
-            if (in_cavity and len(geo_cands) > 0)
-            else (88.0 if self.embodiment.orientation_controllable else None)
-        )
+        # Keep CGN unchained on 6-DoF arms; only fall back to geometric if CGN yields no feasible plan.
+        prefer_geo = bool(obj.is_hollow or ((low_res or in_cavity) and len(geo_cands) > 0 and not self.embodiment.orientation_controllable))
+        cgn_tilt_cap = 88.0 if self.embodiment.orientation_controllable else None
         floor_clamp = ref_floor + 0.004
         eff_lift_m = 0.12 if lift else 0.02
         eff_rel_lift_m = 0.10 if lift else 0.02
         eff_ik_retry_lift_m = 0.07 if lift else 0.01
-        plans, stats = plan_6dof_grasps(
-            raw_cands,
-            bg_for_col,
-            R_ref=R_pick_ref,
-            R_locked=R_locked_pick,
-            floor_clamp_z=floor_clamp,
-            support_z=support_z,
-            ik_check_fn=self.port.ik_check,
-            lift_m=eff_lift_m,
-            ik_retry_lift_m=eff_ik_retry_lift_m,
-            target_center=obj.center,
-            embodiment=self.embodiment,
-            diverse_top_k=True,
-            prefer_geometric=prefer_geo,
-            max_cgn_tilt_deg=cgn_tilt_cap,
-            eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
+        cgn_first = bool(
+            self.embodiment.orientation_controllable
+            and (not low_res)
+            and (not obj.is_hollow)
+            and len(cgn_use) > 0
         )
-        stats["cgn_raw"] = len(cgn_cands)
-        stats["geo_raw"] = len(geo_cands)
-        stats["in_cavity"] = bool(in_cavity)
-        # Relaxed clearance/backoff retry when strict filtering drops all candidates.
-        if not plans and raw_cands:
-            plans, rel_stats = plan_6dof_grasps(
-                raw_cands,
+        plans: List[GraspPlan] = []
+        stats: dict = {}
+        if cgn_first:
+            plans, stats = plan_6dof_grasps(
+                cgn_use,
                 bg_for_col,
                 R_ref=R_pick_ref,
                 R_locked=R_locked_pick,
                 floor_clamp_z=floor_clamp,
                 support_z=support_z,
                 ik_check_fn=self.port.ik_check,
-                pre_backoff_m=0.06,
-                lift_m=eff_rel_lift_m,
-                ik_retry_backoff_m=0.04,
+                lift_m=eff_lift_m,
                 ik_retry_lift_m=eff_ik_retry_lift_m,
-                max_tol_pts=8,
                 target_center=obj.center,
                 embodiment=self.embodiment,
                 diverse_top_k=True,
-                prefer_geometric=prefer_geo,
+                prefer_geometric=False,
                 max_cgn_tilt_deg=cgn_tilt_cap,
-                eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
+                eval_symmetric_roll=True,
             )
-            stats = {
-                **rel_stats,
-                "cgn_raw": len(cgn_cands),
-                "geo_raw": len(geo_cands),
-                "in_cavity": bool(in_cavity),
-                "relaxed_collision_retry": True,
-            }
+            if not plans:
+                plans, rel_cgn_stats = plan_6dof_grasps(
+                    cgn_use,
+                    bg_for_col,
+                    R_ref=R_pick_ref,
+                    R_locked=R_locked_pick,
+                    floor_clamp_z=floor_clamp,
+                    support_z=support_z,
+                    ik_check_fn=self.port.ik_check,
+                    pre_backoff_m=0.06,
+                    lift_m=eff_rel_lift_m,
+                    ik_retry_backoff_m=0.04,
+                    ik_retry_lift_m=eff_ik_retry_lift_m,
+                    max_tol_pts=8,
+                    target_center=obj.center,
+                    embodiment=self.embodiment,
+                    diverse_top_k=True,
+                    prefer_geometric=False,
+                    max_cgn_tilt_deg=cgn_tilt_cap,
+                    eval_symmetric_roll=True,
+                )
+                stats = {**rel_cgn_stats, "relaxed_collision_retry": True}
+            stats["cgn_raw"] = len(cgn_cands)
+            stats["geo_raw"] = len(geo_cands)
+            stats["in_cavity"] = bool(in_cavity)
+            stats["cgn_first"] = True
+
+        if not plans:
+            fallback_pool = list(geo_cands) if cgn_first and geo_cands else raw_cands
+            if fallback_pool:
+                plans, stats = plan_6dof_grasps(
+                    fallback_pool,
+                    bg_for_col,
+                    R_ref=R_pick_ref,
+                    R_locked=R_locked_pick,
+                    floor_clamp_z=floor_clamp,
+                    support_z=support_z,
+                    ik_check_fn=self.port.ik_check,
+                    lift_m=eff_lift_m,
+                    ik_retry_lift_m=eff_ik_retry_lift_m,
+                    target_center=obj.center,
+                    embodiment=self.embodiment,
+                    diverse_top_k=True,
+                    prefer_geometric=prefer_geo,
+                    max_cgn_tilt_deg=cgn_tilt_cap,
+                    eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
+                )
+                stats["cgn_raw"] = len(cgn_cands)
+                stats["geo_raw"] = len(geo_cands)
+                stats["in_cavity"] = bool(in_cavity)
+            # Relaxed clearance/backoff retry when strict filtering drops all candidates.
+            if not plans and fallback_pool:
+                plans, rel_stats = plan_6dof_grasps(
+                    fallback_pool,
+                    bg_for_col,
+                    R_ref=R_pick_ref,
+                    R_locked=R_locked_pick,
+                    floor_clamp_z=floor_clamp,
+                    support_z=support_z,
+                    ik_check_fn=self.port.ik_check,
+                    pre_backoff_m=0.06,
+                    lift_m=eff_rel_lift_m,
+                    ik_retry_backoff_m=0.04,
+                    ik_retry_lift_m=eff_ik_retry_lift_m,
+                    max_tol_pts=8,
+                    target_center=obj.center,
+                    embodiment=self.embodiment,
+                    diverse_top_k=True,
+                    prefer_geometric=prefer_geo,
+                    max_cgn_tilt_deg=cgn_tilt_cap,
+                    eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
+                )
+                stats = {
+                    **rel_stats,
+                    "cgn_raw": len(cgn_cands),
+                    "geo_raw": len(geo_cands),
+                    "in_cavity": bool(in_cavity),
+                    "relaxed_collision_retry": True,
+                }
         # 3D PCA-driven side/oblique fallback when top-down/CGN grasps have zero feasible plans.
         if not plans and self.embodiment.orientation_controllable:
             c_xy = np.asarray(obj.center[:2], dtype=np.float64)
@@ -4771,7 +4833,7 @@ class GraspNetRuntime:
                 z_ceiling_m=self.embodiment.z_ceiling_m, step_m=0.11, tol_pos=0.018,
             )
             T_grasp_exec, updated_cxy, eih_mm = self._refine_grasp_with_wrist(
-                gp.T_grasp, obj, is_hollow_obj, support_z
+                gp.T_grasp, obj, is_hollow_obj, support_z, bg_pts=bg_for_col
             )
             is_flat_top = float(T_grasp_exec[2, 2]) < -0.70 and eff_h < 0.038
             pinch_off_pick = float(self.embodiment.pinch_center_z_m)
@@ -6539,11 +6601,26 @@ class GraspNetRuntime:
             except Exception:
                 return False, z_top0
 
-        # Attempt 1: closed-fingertip under-lip wedge scoop + upward circular arc.
-        R_wedge = _lid_frame(22.0)
+        def _retract_and_settle() -> None:
+            self.port.set_gripper("open")
+            if _port_is_done():
+                return
+            try:
+                T_cur_l = self.port.tcp_pose()
+                T_back = T_cur_l.copy()
+                T_back[:3, 3] = T_cur_l[:3, 3] - 0.12 * u_h3
+                T_back[2, 3] = min(z_ceil - 0.02, float(T_cur_l[2, 3]) + 0.06)
+                self.port.move_tcp_6dof(T_back, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.09, max_steps_per_wp=12)
+                self.port.step(0.35)
+            except Exception:
+                pass
+
+        # Attempt 1: closed-fingertip upper-lip scoop (near-level) + upward circular arc.
+        R_wedge = _lid_frame(5.0)
         z_app_w = R_wedge[:, 2]
-        p_tip_pre = np.array([p_lip_xy[0], p_lip_xy[1], max(z_floor_tip, z_seam)], dtype=np.float64) - 0.06 * u_h3
-        p_tip_in = np.array([p_lip_xy[0], p_lip_xy[1], max(z_floor_tip, z_seam)], dtype=np.float64) + 0.025 * u_h3
+        z_lip_wedge = max(z_floor_tip, z_top0 - min(0.014, 0.32 * h_obj))
+        p_tip_pre = np.array([p_lip_xy[0], p_lip_xy[1], z_lip_wedge], dtype=np.float64) - 0.06 * u_h3
+        p_tip_in = np.array([p_lip_xy[0], p_lip_xy[1], z_lip_wedge], dtype=np.float64) + 0.025 * u_h3
         T_pre_w = np.eye(4, dtype=np.float64)
         T_pre_w[:3, :3] = R_wedge
         T_pre_w[:3, 3] = p_tip_pre - f_zmax * z_app_w
@@ -6557,7 +6634,7 @@ class GraspNetRuntime:
         )
         self.port.move_tcp_6dof(T_in_w, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.04, max_steps_per_wp=16)
         p_hinge3 = np.array([float(p_hinge_xy[0]), float(p_hinge_xy[1]), z_top0], dtype=np.float64)
-        arc_thetas_1 = (12.0, 28.0, 46.0, 65.0, 85.0, 100.0)
+        arc_thetas_1 = (15.0, 35.0, 58.0, 82.0, 105.0)
         max_arc_z = 0.0
         for th_deg in arc_thetas_1:
             if _port_is_done():
@@ -6565,7 +6642,7 @@ class GraspNetRuntime:
             th_r = math.radians(th_deg)
             p_tip_a = p_hinge3 - lid_len * math.cos(th_r) * u_h3 + lid_len * math.sin(th_r) * z_hat
             p_tip_a[2] = min(p_tip_a[2], z_ceil - 0.01)
-            pitch_a = max(-35.0, 22.0 - 0.55 * th_deg)
+            pitch_a = max(-35.0, 5.0 - 0.45 * th_deg)
             T_chosen_a: Optional[np.ndarray] = None
             for p_try in (pitch_a, pitch_a + 20.0, pitch_a + 40.0):
                 R_a = _lid_frame(p_try)
@@ -6583,9 +6660,9 @@ class GraspNetRuntime:
             self.port.move_tcp_6dof(T_chosen_a, tol_pos=0.022, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=14)
             max_arc_z = max(max_arc_z, float(self.port.tcp_pose()[2, 3]))
 
+        _retract_and_settle()
         lifted_1, z_after_1 = _check_lid_lifted()
         if lifted_1:
-            self.port.set_gripper("open")
             return {
                 "ok": True,
                 "skill": "open",
@@ -6596,9 +6673,9 @@ class GraspNetRuntime:
                 "message": f"flipped [{target_id}] {obj.label} lid open via hinged_lid_flip (dz={z_after_1 - z_top0:.3f}m)",
             }
 
-        # Attempt 2: open-jaw front-lip pinch + circular arc flip.
-        R_pinch = _lid_frame(35.0)
-        p_lip_pinch = np.array([p_lip_xy[0], p_lip_xy[1], max(z_floor_tip + 0.005, z_top0 - 0.005)], dtype=np.float64) + 0.015 * u_h3
+        # Attempt 2: open-jaw upper front-lip pinch + circular arc flip.
+        R_pinch = _lid_frame(30.0)
+        p_lip_pinch = np.array([p_lip_xy[0], p_lip_xy[1], max(z_floor_tip + 0.005, z_top0 - 0.006)], dtype=np.float64) + 0.015 * u_h3
         T_pinch_l = np.eye(4, dtype=np.float64)
         T_pinch_l[:3, :3] = R_pinch
         T_pinch_l[:3, 3] = p_lip_pinch
@@ -6612,13 +6689,13 @@ class GraspNetRuntime:
         )
         self.port.move_tcp_6dof(T_pinch_l, tol_pos=0.015, tol_rot_rad=0.18, step_m=0.04, max_steps_per_wp=16)
         self.port.set_gripper("close")
-        for th_deg in (18.0, 40.0, 65.0, 90.0):
+        for th_deg in (20.0, 45.0, 72.0, 100.0, 112.0):
             if _port_is_done():
                 break
             th_r = math.radians(th_deg)
             p_p_a = p_hinge3 - lid_len * math.cos(th_r) * u_h3 + lid_len * math.sin(th_r) * z_hat
             p_p_a[2] = min(p_p_a[2], z_ceil - 0.01)
-            R_a2 = _lid_frame(max(-25.0, 35.0 - 0.60 * th_deg))
+            R_a2 = _lid_frame(max(-25.0, 30.0 - 0.55 * th_deg))
             T_a2 = np.eye(4, dtype=np.float64)
             T_a2[:3, :3] = R_a2
             T_a2[:3, 3] = p_p_a
@@ -6629,7 +6706,7 @@ class GraspNetRuntime:
             if isinstance(res_a2, list) and res_a2 and res_a2[0] and (not bool(res_a2[0][0].get("reachable"))):
                 continue
             self.port.move_tcp_6dof(T_a2, tol_pos=0.022, tol_rot_rad=0.25, step_m=0.06, max_steps_per_wp=14)
-        self.port.set_gripper("open")
+        _retract_and_settle()
         lifted_2, z_after_2 = _check_lid_lifted()
         return {
             "ok": bool(lifted_2),

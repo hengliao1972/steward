@@ -269,3 +269,152 @@ def test_save_grasp_pose_vis_overlay(tmp_path: Path):
     # Must actually draw overlays & caption bar (not identical to uniform gray 240).
     assert int(np.count_nonzero(np.abs(im.astype(np.int16) - 240) > 20)) > 500
 
+
+def test_wrist_refinement_ignores_adjacent_background_pts():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    T_bc = np.array(
+        [
+            [0.0, 0.0, 1.0, 0.50],
+            [-1.0, 0.0, 0.0, 0.14],
+            [0.0, -1.0, 0.0, 1.15],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    # Depth map filled with a tall adjacent pot lid shifted toward y=0.08 while handle is at y=0.14.
+    depth = np.full((64, 64), 0.30, dtype=np.float32)
+    hx, hy, hz = np.meshgrid(
+        np.linspace(0.49, 0.51, 3),
+        np.linspace(0.13, 0.15, 3),
+        np.linspace(0.84, 0.86, 3),
+    )
+    handle_pts = np.column_stack([hx.ravel(), hy.ravel(), hz.ravel()])
+    # Adjacent pot lid cloud covering the whole wrist view (including where depth unprojects).
+    lx, ly, lz = np.meshgrid(
+        np.linspace(0.40, 0.60, 12),
+        np.linspace(0.02, 0.24, 12),
+        np.linspace(0.83, 0.87, 4),
+    )
+    bg_lid = np.column_stack([lx.ravel(), ly.ravel(), lz.ravel()])
+
+    class _WriPort:
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+        def tcp_pose(self, header=None):
+            T = np.eye(4, dtype=np.float64)
+            T[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+            T[:3, 3] = [0.50, 0.14, 0.85]
+            return T
+
+    rt = GraspNetRuntime(_WriPort(), None, None, embodiment=spec, enable_dual_view=True)
+    rt.capture_raw = lambda camera=None, **kw: {
+        "rgb": np.zeros((64, 64, 3), dtype=np.uint8),
+        "depth": depth,
+        "fovy": 45.0,
+        "T_base_cam_cv": T_bc,
+        "header": {},
+    }
+    obj = TrackedObj(
+        id=1,
+        label="pot handle",
+        score=0.9,
+        center=np.array([0.50, 0.14, 0.85]),
+        size=np.array([0.04, 0.02, 0.02]),
+        top_z=0.86,
+        bottom_z=0.84,
+        pts_base=handle_pts,
+        mask=np.zeros((64, 64), dtype=bool),
+        box_xyxy=(20, 20, 40, 40),
+    )
+    T_grasp = np.eye(4, dtype=np.float64)
+    T_grasp[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+    T_grasp[:3, 3] = [0.50, 0.14, 0.85]
+    T_out, _cxy, delta_mm = rt._refine_grasp_with_wrist(T_grasp, obj, False, 0.74, bg_pts=bg_lid)
+    assert delta_mm == 0.0
+    assert np.allclose(T_out, T_grasp)
+
+
+def test_cgn_first_priority_beats_higher_dummy_geometric_score():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    T_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08}
+    st["T"][:3, :3] = T_down
+    st["T"][:3, 3] = [0.45, 0.0, 1.00]
+
+    T_cgn = np.eye(4, dtype=np.float64)
+    T_cgn[:3, :3] = T_down
+    T_cgn[:3, 3] = [0.50, 0.0, 0.82]
+
+    class _MockCGN:
+        def propose(self, *a, **kw):
+            return [GraspCandidate(T_base_tcp=T_cgn, score=0.35, width_m=0.04, source="cgn")]
+
+    class _OkPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {"gripper": {"state": "closed" if st["holding"] else "open", "fingerQpos": [st["gap"] * 0.5] * 2}}
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.035 if st["holding"] else 0.085
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.090, arm=None):
+            return st["gap"]
+
+    rt = GraspNetRuntime(_OkPort(), None, _MockCGN(), embodiment=spec, enable_dual_view=False)
+    rt.last_rgb = np.zeros((320, 320, 3), dtype=np.uint8)
+    rt.T_base_cam_cv = np.eye(4, dtype=np.float64)
+    bx, by, bz = np.meshgrid(np.linspace(0.48, 0.52, 4), np.linspace(-0.02, 0.02, 4), np.linspace(0.76, 0.84, 4))
+    obj_pts = np.column_stack([bx.ravel(), by.ravel(), bz.ravel()])
+    rt.scene_pts_base = obj_pts.copy()
+    rt.objects = {
+        1: TrackedObj(
+            id=1,
+            label="block",
+            score=0.95,
+            center=np.array([0.50, 0.0, 0.80]),
+            size=np.array([0.04, 0.04, 0.08]),
+            top_z=0.84,
+            bottom_z=0.76,
+            pts_base=obj_pts,
+            mask=np.zeros((320, 320), dtype=bool),
+            box_xyxy=(140, 140, 180, 180),
+        )
+    }
+    res = rt.pick(1, lift=False)
+    assert res["ok"] is True, res
+    assert res["attempts"][0]["source"] == "cgn", res["attempts"]
+
+

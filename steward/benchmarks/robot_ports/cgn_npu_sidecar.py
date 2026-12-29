@@ -59,8 +59,8 @@ def _regularize_pc_point_count(pc: np.ndarray, npoints: int, rng: np.random.Gene
 def _extract_local_region(
     scene_pts_cam: np.ndarray,
     obj_pts_cam: Optional[np.ndarray],
-    min_size: float = 0.40,
-    max_size: float = 0.60,
+    min_size: float = 0.25,
+    max_size: float = 0.55,
 ) -> np.ndarray:
     if obj_pts_cam is None or obj_pts_cam.shape[0] < 10:
         return scene_pts_cam
@@ -165,7 +165,17 @@ class CGNNPUService:
         T_bc = np.asarray(T_base_cam, dtype=np.float64).reshape(4, 4)
 
         work_pc = _extract_local_region(scene_pc, obj_pc) if local_region else scene_pc
-        pc = _regularize_pc_point_count(work_pc, self.raw_num_points, self.rng)
+        if obj_pc is not None and obj_pc.shape[0] > 0 and work_pc.shape[0] > self.raw_num_points:
+            obj_keep = obj_pc
+            max_keep = min(4000, max(1, self.raw_num_points // 2))
+            if obj_keep.shape[0] > max_keep:
+                idx_ok = self.rng.choice(obj_keep.shape[0], size=max_keep, replace=False)
+                obj_keep = obj_keep[idx_ok]
+            n_bg = self.raw_num_points - obj_keep.shape[0]
+            bg_sub = _regularize_pc_point_count(work_pc, n_bg, self.rng)
+            pc = np.concatenate([bg_sub, obj_keep], axis=0)
+        else:
+            pc = _regularize_pc_point_count(work_pc, self.raw_num_points, self.rng)
 
         # OpenCV (x right, y down, z forward) -> CGN internal coords (x left, y up, z forward).
         pc[:, :2] *= -1.0

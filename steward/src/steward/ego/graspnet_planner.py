@@ -464,7 +464,7 @@ class GraspNetClient:
             lo = np.percentile(obj, 3, axis=0)
             hi = np.percentile(obj, 97, axis=0)
             center = 0.5 * (lo + hi)
-            size = float(np.clip(np.max(hi - lo) * 2.2, 0.40, 0.60))
+            size = float(np.clip(np.max(hi - lo) * 2.2, 0.25, 0.55))
             half = 0.5 * size
             in_box = np.all((scene >= center - half) & (scene <= center + half), axis=1)
             region = scene[in_box]
