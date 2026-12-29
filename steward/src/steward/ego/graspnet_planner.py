@@ -776,6 +776,37 @@ def _panda_boxes_local(
     return _gripper_boxes_local(width_m, spec=spec, fingers_only=False)
 
 
+def _gripper_min_world_z(
+    T_base_tcp: np.ndarray,
+    width_m: float,
+    spec: EmbodimentSpec,
+    *,
+    fingers_only: bool = False,
+) -> float:
+    """Return lowest world-frame Z across all oriented gripper OBB corners at ``T_base_tcp``."""
+    T = np.asarray(T_base_tcp, dtype=np.float64).reshape(4, 4)
+    R = T[:3, :3]
+    t_z = float(T[2, 3])
+    boxes = _gripper_boxes_local(width_m, spec=spec, fingers_only=fingers_only)
+    if not boxes:
+        return t_z
+    corners = []
+    for _name, bmin, bmax in boxes:
+        x0, y0, z0 = (float(v) for v in bmin)
+        x1, y1, z1 = (float(v) for v in bmax)
+        corners.append(
+            np.array(
+                [
+                    [x0, y0, z0], [x0, y0, z1], [x0, y1, z0], [x0, y1, z1],
+                    [x1, y0, z0], [x1, y0, z1], [x1, y1, z0], [x1, y1, z1],
+                ],
+                dtype=np.float64,
+            )
+        )
+    all_c = np.vstack(corners)
+    return float(np.min((all_c @ R.T)[:, 2]) + t_z)
+
+
 def check_gripper_collision(
     T_base_tcp: np.ndarray,
     bg_pts_base: Optional[np.ndarray],
@@ -879,6 +910,7 @@ def plan_6dof_grasps(
     max_cgn_tilt_deg: Optional[float] = None,
     R_locked: Optional[np.ndarray] = None,
     floor_clamp_z: Optional[float] = None,
+    support_z: Optional[float] = None,
     eval_symmetric_roll: bool = False,
 ) -> Tuple[List[GraspPlan], dict]:
     """Canonicalize, adapt to target gripper, collision-filter, NMS, IK-verify, and rank 6-DoF grasp plans."""
@@ -952,6 +984,9 @@ def plan_6dof_grasps(
         passed: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
         for raw in work_cands:
             T_g = canonicalize_grasp_pose(raw.T_base_tcp, R_ref)
+            if support_z is not None:
+                if _gripper_min_world_z(T_g, raw.width_m, spec, fingers_only=fingers_only) < float(support_z) - 0.006:
+                    continue
             T_pre, T_lift = _make_pre_and_lift(T_g, pre_backoff_m, lift_m)
             ok_g, _, clr_g = check_gripper_collision(
                 T_g, bg_pts_base, width_m=raw.width_m, max_tol_pts=tol, embodiment=spec, fingers_only=fingers_only
@@ -980,9 +1015,9 @@ def plan_6dof_grasps(
                 dist_c = float(np.linalg.norm(p_pinch - np.asarray(target_center, dtype=np.float64)))
                 center_bonus = max(0.0, 1.0 - dist_c / 0.15)
             cand.total_score = (
-                0.50 * cand.score
+                0.57 * cand.score
                 + 0.20 * min(1.0, cand.clearance_m / 0.05)
-                + 0.15 * down_align
+                + 0.08 * down_align
                 + 0.05 * center_bonus
                 - 0.10 * (cand.rot_delta_deg / 180.0)
             )
@@ -1029,7 +1064,7 @@ def plan_6dof_grasps(
                 if post_place_center is not None:
                     plc = np.asarray(post_place_center, dtype=np.float64).reshape(3)
                     T_post = np.eye(4, dtype=np.float64)
-                    T_post[:3, :3] = level_approach_rotation(c.T_base_tcp[:3, :3], max_tilt_deg=40.0)
+                    T_post[:3, :3] = c.T_base_tcp[:3, :3].copy()
                     T_post[:3, 3] = plc + np.array([0.0, 0.0, 0.055], dtype=np.float64)
                     chain.append(T_post.tolist())
                 chains_orig.append(chain)
@@ -1042,7 +1077,7 @@ def plan_6dof_grasps(
                     if post_place_center is not None:
                         plc = np.asarray(post_place_center, dtype=np.float64).reshape(3)
                         T_post_f = np.eye(4, dtype=np.float64)
-                        T_post_f[:3, :3] = level_approach_rotation(T_flip[:3, :3], max_tilt_deg=40.0)
+                        T_post_f[:3, :3] = T_flip[:3, :3].copy()
                         T_post_f[:3, 3] = plc + np.array([0.0, 0.0, 0.055], dtype=np.float64)
                         chain_f.append(T_post_f.tolist())
                     chains_flip.append(chain_f)

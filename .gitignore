@@ -53,3 +53,6 @@ native/system/test/bin/
 
 # Local robot episodes
 /trajectory_dataset/
+
+# Downloaded model checkpoints
+steward/checkpoints/

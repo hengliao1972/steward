@@ -6348,6 +6348,143 @@ def test_cooperative_pick_no_lift_dual_arm_2step_and_hinged_lid_flip():
     assert rt._try_flip_horizontal_hinged_lid(drawer, drawer_pts, np.zeros((0, 3)), 2) is None
 
 
+def test_cgn_unchained_analytic_floor_rigid_body_place_and_dual_pullback():
+    from steward.ego.graspnet_planner import GraspCandidate, plan_6dof_grasps
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    aloha = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    # 1. CGN 65-deg oblique grasp beats lower-scoring geometric vertical grasp; analytic support_z rejects sub-table tips
+    rad = math.radians(65.0)
+    z_obl = np.array([math.sin(rad), 0.0, -math.cos(rad)])
+    x_obl = np.array([0.0, 1.0, 0.0])
+    y_obl = np.cross(z_obl, x_obl)
+    T_cgn_ok = np.eye(4)
+    T_cgn_ok[:3, :3] = np.column_stack([x_obl, y_obl, z_obl])
+    T_cgn_ok[:3, 3] = [0.58, 0.0, 0.80]
+    T_cgn_sub = np.eye(4)
+    T_cgn_sub[:3, :3] = np.diag([1.0, -1.0, -1.0])
+    T_cgn_sub[:3, 3] = [0.58, 0.0, 0.72]  # fingertips slam into table at 0.74
+    T_geo_low = np.eye(4)
+    T_geo_low[:3, :3] = np.diag([1.0, -1.0, -1.0])
+    T_geo_low[:3, 3] = [0.58, 0.0, 0.82]
+
+    plans, _ = plan_6dof_grasps(
+        [
+            GraspCandidate(T_base_tcp=T_cgn_ok, score=0.78, width_m=0.04, source="cgn"),
+            GraspCandidate(T_base_tcp=T_cgn_sub, score=0.95, width_m=0.04, source="cgn"),
+            GraspCandidate(T_base_tcp=T_geo_low, score=0.50, width_m=0.04, source="geometric_solid"),
+        ],
+        np.zeros((0, 3)),
+        R_ref=np.diag([1.0, -1.0, -1.0]),
+        support_z=0.74,
+        max_cgn_tilt_deg=88.0,
+        embodiment=aloha,
+    )
+    assert len(plans) >= 1
+    assert plans[0].meta["source"] == "cgn"
+    assert float(plans[0].T_grasp[2, 3]) >= 0.79  # sub-table T_cgn_sub rejected analytically
+
+    # 2. Pure rigid-body place() preserves 70-deg side-grasp tilt and lands rotated bottom at dest.top_z + 0.008
+    rad70 = math.radians(70.0)
+    z70 = np.array([math.sin(rad70), 0.0, -math.cos(rad70)])
+    x70 = np.array([0.0, 1.0, 0.0])
+    y70 = np.cross(z70, x70)
+    T_held = np.eye(4)
+    T_held[:3, :3] = np.column_stack([x70, y70, z70])
+    T_held[:3, 3] = [0.55, 0.15, 0.90]
+    placed_cmds = []
+
+    class _RBPort:
+        _trajectory_mode = True
+        def __init__(self):
+            self.arm = {
+                "left": {"tcp": T_held.copy(), "closed": True, "gap": 0.035},
+                "right": {"tcp": np.eye(4), "closed": False, "gap": 0.09},
+            }
+            self.arm["right"]["tcp"][:3, 3] = [0.45, -0.25, 0.92]
+        def proprioception(self):
+            return {
+                "arms": {
+                    k: {"tcp_root": v["tcp"].copy(), "finger_qpos": [v["gap"]], "gripper_closed_cmd": v["closed"]}
+                    for k, v in self.arm.items()
+                }
+            }
+        def tcp_pose(self, hdr=None):
+            return self.arm[rt.active_arm]["tcp"].copy()
+        def finger_gap(self, prop, *, mode="opening_sum", max_width_m=0.09, arm=None):
+            return self.arm[arm or rt.active_arm]["gap"]
+        def ik_check(self, chains, arm=None, **kw):
+            # Force pullback test on dual_arm_move when left TCP tries straight up at x>=0.58, z>=0.98
+            out = []
+            for ch in chains:
+                ok_all = []
+                for p in ch:
+                    pm = np.asarray(p, dtype=np.float64)
+                    reachable = not (pm[0, 3] >= 0.57 and pm[2, 3] >= 0.98)
+                    ok_all.append({"reachable": reachable})
+                out.append(ok_all)
+            return {"results": out}
+        def command(self, cmd):
+            if "arms" in cmd:
+                for side, cd in cmd["arms"].items():
+                    if "tcp" in cd:
+                        self.arm[side]["tcp"] = np.asarray(cd["tcp"], dtype=np.float64)
+            return {}
+        def set_gripper(self, st, min_hold_gap_m=0.0):
+            self.arm[rt.active_arm]["closed"] = (st == "close")
+            self.arm[rt.active_arm]["gap"] = 0.035 if st == "close" else 0.09
+            return {"gap_m": self.arm[rt.active_arm]["gap"]}
+        def move_tcp_collision_free(self, T, *a, **kw):
+            self.arm[rt.active_arm]["tcp"] = np.asarray(T, dtype=np.float64).copy()
+            return True
+        def move_tcp_6dof(self, T, *a, **kw):
+            placed_cmds.append(np.asarray(T, dtype=np.float64).copy())
+            self.arm[rt.active_arm]["tcp"] = np.asarray(T, dtype=np.float64).copy()
+            return True, {}
+        def step(self, seconds=0.05):
+            return seconds
+
+    port_rb = _RBPort()
+    rt = GraspNetRuntime(port_rb, None, None, embodiment=aloha, enable_dual_view=False)
+    rt.use_arm("left")
+    # Bottle extending 0.06m below TCP in world frame at T_held
+    pts_w = np.array([[0.55, 0.15, 0.90 + dz] for dz in np.linspace(-0.06, 0.06, 12)], dtype=np.float64)
+    rt.held_id = 1
+    rt.held_label = "bottle"
+    rt.held_size = np.array([0.05, 0.05, 0.12])
+    rt.held_obj_offset_tcp = np.zeros(3)
+    rt.held_pts_tcp = (pts_w - T_held[:3, 3]) @ T_held[:3, :3]
+    rt._save_arm_held()
+    rt.objects = {
+        0: TrackedObj(
+            id=0, label="pad", score=0.95,
+            center=np.array([0.55, 0.0, 0.745]), size=np.array([0.14, 0.14, 0.01]),
+            top_z=0.750, bottom_z=0.740,
+            pts_base=np.array([[0.55, 0.0, 0.75]] * 10),
+            mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+        )
+    }
+    res_pl = rt.place(0, mode="on", arm="left")
+    assert res_pl["ok"] is True
+    assert res_pl["horizontal_insert"] is False
+    T_drop = placed_cmds[0]
+    # 70-deg tilt preserved (z[2] = -cos(70°) ≈ -0.342, NOT forced to -cos(40°) ≈ -0.766!)
+    assert abs(float(T_drop[2, 2]) - (-math.cos(rad70))) < 0.05
+    # Bottom lands at dest.top_z + 0.008 + 0.06 = 0.818
+    assert float(T_drop[2, 3]) == pytest.approx(0.750 + 0.008 + 0.06, abs=0.005)
+
+    # 3. dual_arm_move pulls back along -X when straight-up lift at extended X fails IK
+    port_rb.arm["left"]["tcp"][:3, 3] = [0.60, 0.15, 0.88]
+    port_rb.arm["right"]["tcp"][:3, 3] = [0.60, -0.15, 0.88]
+    res_du = rt.dual_arm_move(dz_m=0.14)
+    assert res_du["ok"] is True
+    assert res_du["left_pos"][0] < 0.57
+    assert res_du["left_pos"][2] >= 1.00
+
+
+
 
 
 

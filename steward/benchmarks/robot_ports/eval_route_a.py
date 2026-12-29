@@ -49,8 +49,7 @@ from eval_libero_route_a import (  # noqa: E402
 )
 from steward.ego.specs import SimulatorSpec, get_simulator  # noqa: E402
 
-DEFAULT_CGN_SIDECAR = "/mnt/sfs_turbo/guzhai/code/gy_rua/gy_rua/grasp/cgn_npu_sidecar.py"
-DEFAULT_GY_RUA_ROOT = "/mnt/sfs_turbo/guzhai/code/gy_rua"
+DEFAULT_CGN_SIDECAR = str(Path(__file__).resolve().parent / "cgn_npu_sidecar.py")
 
 
 def _encode_frames_video(
@@ -393,6 +392,7 @@ def _choose_skill_generic(
         "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
         "- inspect: {\"target_id\": INT, \"prompts\": [...]} or {\"point_1000\": [u, v], \"prompts\": [...]}  "
         "(fly wrist camera close above a region to inspect details; max 2 per episode)\n"
+        "NOTE: The environment auto-terminates immediately upon success; do NOT call done unless you have visually verified every goal requirement is satisfied.\n"
         "- done: {\"reason\": \"...\"}\n"
         "NEVER call 'done' just because a skill returned ok=True: first visually verify the goal is FULLY achieved "
         "in the latest images (e.g., door/drawer fully opened ~90deg or closed completely flush, object cleanly inside "
@@ -436,10 +436,11 @@ def _check_http_ready(url: str, timeout: float = 2.0) -> bool:
 def _spawn_cgn_sidecar(npu_card: int, out_dir: Path, side_ld: str) -> Tuple[subprocess.Popen, str]:
     port = _free_port()
     log_path = out_dir / f"cgn_sidecar_npu_{npu_card}.log"
+    ports_dir = str(Path(__file__).resolve().parent)
     env = os.environ.copy()
     env.update({
         "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPATH": DEFAULT_GY_RUA_ROOT,
+        "PYTHONPATH": ports_dir,
         "LD_LIBRARY_PATH": side_ld,
         "ASCEND_RT_VISIBLE_DEVICES": str(npu_card),
         "ASCEND_OPP_PATH": f"{DEFAULT_CANN_ROOT}/opp",
@@ -450,8 +451,8 @@ def _spawn_cgn_sidecar(npu_card: int, out_dir: Path, side_ld: str) -> Tuple[subp
     })
     log_f = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
-        [DEFAULT_SIDE_PY, "-u", "-m", "gy_rua.grasp.cgn_npu_sidecar", "--device", "npu:0", "--host", "127.0.0.1", "--port", str(port)],
-        cwd=DEFAULT_GY_RUA_ROOT,
+        [DEFAULT_SIDE_PY, "-u", DEFAULT_CGN_SIDECAR, "--device", "npu:0", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ports_dir,
         env=env,
         stdout=log_f,
         stderr=subprocess.STDOUT,
@@ -725,6 +726,7 @@ def run_one_episode(
         max_iters = eff_max_calls + 10
         action_calls = 0
         observe_calls = 0
+        done_rejects = 0
         for idx in range(max_iters):
             if action_calls >= eff_max_calls:
                 break
@@ -759,6 +761,29 @@ def run_one_episode(
 
             skill, params = action["skill"], action["params"]
             if skill == "done":
+                ev_done = _read_eval_json(ep_dir / "eval.json")
+                if ev_done.get("success"):
+                    rec["success"] = True
+                    rec["success_step"] = ev_done.get("success_step")
+                    break
+                if done_rejects < 3:
+                    done_rejects += 1
+                    rej_msg = (
+                        "Environment reports task is NOT yet complete. Inspect the latest image carefully "
+                        "(check alignment, uprightness, lift height, or open grippers) and take corrective action."
+                    )
+                    entry_rej = {"skill": "done", "params": params, "ok": False, "message": rej_msg}
+                    history.append(entry_rej)
+                    rec["skill_trace"].append(entry_rej)
+                    print(f"  [{sim_spec.id}] {tag} #{idx} done rejected ({done_rejects}/3)", flush=True)
+                    if done_rejects >= 2:
+                        try:
+                            obs_d = rt.observe(base_prompts)
+                            if obs_d.get("som_rgb") is not None:
+                                Image.fromarray(obs_d["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
+                        except Exception:
+                            pass
+                    continue
                 rec["failure_reason"] = f"agent_done: {params.get('reason', '')}"
                 break
 
