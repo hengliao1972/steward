@@ -3,7 +3,9 @@
 import numpy as np
 
 from . import carry, stroke
+from .assistance import NeedView
 from .device import check, dump, mm, world
+from .feedback import TipStall
 from .motion import action, pose, preview
 from .recovery import AttemptFailed
 from .servo import approach
@@ -83,11 +85,11 @@ def execute(b, a, m, g, k, path, hooks):
     raise RuntimeError("unexpected instruction pause")
 
 
-def stages(b, a, m, g, k, path, hooks, *, separate=True):
+def stages(b, a, m, g, k, path, hooks, *, separate=True, assistance=None):
     """Yield only at instruction boundaries. Closing a paused stream never commands motion."""
-    from .clearance import shaft_samples
+    from .clearance import rack_environment
 
-    env = shaft_samples(hooks)
+    env = rack_environment(b, hooks)
 
     def verify(trajectory):
         plan, angle, margin = withdrawal(b, a, trajectory, env)
@@ -96,17 +98,26 @@ def stages(b, a, m, g, k, path, hooks, *, separate=True):
 
     prior, h = local_frame(m, g)
     log = []
+    stalled = False
 
     def event(name, **data):
         log.append(dict(phase=name, step=b.step, **data))
         dump(b.out / ("hang-" + str(log[0]["step"]) + ".json"), log)
 
     def move(name, P):
+        if stalled and name in ("approach-tip", "at-tip"):
+            check(pivoted, "stalled approach needs a confirmed change of orientation")
         check(1.5 < b.gap[a] < 32, "contact lost before " + name)
         if engine.parked:
             margin = check_cooperation(b, a, P)
             event("cooperative-path", stage=name, minLinkMM=margin)
-        recovery = action(b, a, "guarded-tip" if separate and name == "at-tip" else name, P)
+        if separate and name == "at-tip":
+            name = "guarded-tip"
+        elif (
+            separate and assistance and name == "approach-tip" and getattr(b, "track_grasp", False)
+        ):
+            name = "guarded-outer"
+        recovery = action(b, a, name, P)
         if name != "thread" and not 1.5 < b.gap[a] < 32:
             raise AttemptFailed("grip lost at " + name, "contact-lost")
         check(1.5 < b.gap[a] < 32, "contact lost at " + name)
@@ -177,7 +188,24 @@ def stages(b, a, m, g, k, path, hooks, *, separate=True):
             if engine.track.last != b.step:
                 engine.scan("observer")
             event("observer-hold", arm=engine.other)
-        entry = engine.read("entry")
+
+        def inspect():
+            response = yield assistance.prepare(engine)
+            reading, outcome = assistance.inspect(engine, response)
+            new_alignment = yield outcome
+            return reading, new_alignment
+
+        if assistance and assistance.entry(engine):
+            entry, alignment = yield from inspect()
+        else:
+            try:
+                entry = engine.read("entry")
+            except AttemptFailed as exc:
+                if not assistance or exc.mode != "unseen" or b.spatial["mode"] == "observed":
+                    raise
+                assistance.lost(engine)
+                entry, alignment = yield from inspect()
+                entry_pose = b.tcp[a].copy()
         ref = entry_pose
         pivoted = False
 
@@ -186,8 +214,14 @@ def stages(b, a, m, g, k, path, hooks, *, separate=True):
             if pivoted:
                 return z
             start = b.step
+            before = b.spatial["axisAngleDeg"] if stalled else None
             ref = engine.pivot(ref, plan, verify, move, alignment["maxTurnDeg"])
             pivoted = b.step != start
+            if stalled and pivoted:
+                check(
+                    b.spatial["axisAngleDeg"] < before - 1 and b.spatial["graspPose"]["used"],
+                    "post-stall pivot not confirmed",
+                )
             return engine.read("after-pivot") if pivoted else z
 
         def plan(P, hook, eye, depth=23):
@@ -196,20 +230,29 @@ def stages(b, a, m, g, k, path, hooks, *, separate=True):
         while True:
             b.tip_feedback = None
             entry = correct(entry)
-            z, retries = approach(
-                b,
-                a,
-                engine.track.hook,
-                env,
-                engine.read,
-                move,
-                verify,
-                lambda eye: plan(ref, engine.track.hook, eye),
-                event,
-                entry,
-                correct=correct,
-                standoff=alignment["standoffMM"],
-            )
+            try:
+                z, retries = approach(
+                    b,
+                    a,
+                    engine.track.hook,
+                    env,
+                    engine.read,
+                    move,
+                    verify,
+                    lambda eye: plan(ref, engine.track.hook, eye),
+                    event,
+                    entry,
+                    correct=correct,
+                    standoff=alignment["standoffMM"],
+                    resurvey=stalled and not pivoted,
+                )
+            except TipStall as exc:
+                if not (separate and assistance) or stalled:
+                    raise
+                event("approach-stalled", xr=exc.report)
+                z = assistance.stalled(engine, exc.report)
+                stalled = True
+                retries = 0
             if not separate:
                 trajectory = plan(ref, engine.track.hook, z.eye)
                 verify(trajectory[2:])
@@ -217,35 +260,59 @@ def stages(b, a, m, g, k, path, hooks, *, separate=True):
                 break
 
             check(z.travel < 0, "aperture already at or past the tip")
+            backoff = assistance and (
+                assistance.request is not None or assistance.approach(engine, b.tip_feedback)
+            )
             cmd = yield dict(
-                phase="aligned",
+                phase="awaiting_backoff" if backoff else "aligned",
+                **({"assistance": dict(assistance.request)} if backoff else {}),
                 retries=retries,
                 crossMM=float(z.cross),
                 travelMM=float(z.travel),
                 partialApproach=b.tip_feedback,
             )
             event("move-request", direction=cmd["direction"], depthMM=cmd["depthMM"])
-            if cmd["direction"] == "inward":
-                trajectory, report = stroke.insert(
-                    b,
-                    a,
-                    engine,
-                    z,
-                    cmd,
-                    alignment["maxTurnDeg"],
-                    lambda P, hook, eye: plan(P, hook, eye, cmd["depthMM"]),
-                    move,
-                    verify,
-                    event,
-                    90 if early else 60,
-                    reference=ref,
+            if backoff:
+                check(
+                    cmd["direction"] == "outward" and cmd["depthMM"] == 20,
+                    "only requested axial backoff allowed",
                 )
+            if cmd["direction"] == "inward":
+                try:
+                    trajectory, report = stroke.insert(
+                        b,
+                        a,
+                        engine,
+                        z,
+                        cmd,
+                        alignment["maxTurnDeg"],
+                        lambda P, hook, eye: plan(P, hook, eye, cmd["depthMM"]),
+                        move,
+                        verify,
+                        event,
+                        90 if early else 60,
+                        reference=ref,
+                        assistance=assistance,
+                    )
+                except NeedView:
+                    entry, alignment = yield from inspect()
+                    ref = b.tcp[a].copy()
+                    pivoted = False
+                    continue
                 recovery = report["shortfall"]
                 break
             entry = stroke.withdraw(b, a, engine, move, z, cmd["depthMM"])
             ref = b.tcp[a].copy()
             pivoted = False
-            alignment = yield dict(phase="observed", backedOff=True, outsideMM=-entry.travel)
+            if stalled and backoff:
+                assistance.after_withdrawal(engine)
+            if backoff and assistance.request["request"] != "backoff_realign":
+                entry, alignment = yield from inspect()
+                ref = b.tcp[a].copy()
+            else:
+                if backoff:
+                    assistance.request = None
+                alignment = yield dict(phase="observed", backedOff=True, outsideMM=-entry.travel)
 
         event("thread-complete", gapMM=b.gap[a])
         exit_path = trajectory[3:]

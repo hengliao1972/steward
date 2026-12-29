@@ -117,15 +117,37 @@ def status(out, phase, **details):
         print(json.dumps(record), file=f)
 
 
-def trial(seed, prev, step, group, *, staged=False):
+def trial(
+    seed,
+    prev,
+    step,
+    group,
+    *,
+    staged=False,
+    assisted=False,
+    delegate_entry=False,
+    steady_lift=False,
+    track_grasp=False,
+    rack_clearance=False,
+    confirm_opening=False,
+):
     integrity()
     out = base / ("layout-%02d" % seed)
     out.mkdir()
+    check(not delegate_entry or assisted, "entry delegation requires assistance")
+    check(not assisted or staged, "assistance requires staged execution")
     task = "staged.txt" if staged else "task.txt"
     shutil.copyfile(here / task, out / "task.txt")
+    if assisted:
+        with (out / "task.txt").open("a") as f:
+            f.write("\n" + (here / "assisted.txt").read_text())
     status(out, "reset", layout=seed)
     b = Evaluation(out)
     b.group = group
+    b.steady_lift = steady_lift
+    b.track_grasp = track_grasp
+    b.rack_clearance = rack_clearance
+    b.confirm_opening = confirm_opening
     b.verify_group()
     init = b.begin(seed, prev, step)
     server = None
@@ -139,7 +161,11 @@ def trial(seed, prev, step, group, *, staged=False):
             if init["official_layout_unstable"]:
                 status(out, "unstable")
             else:
-                runtime = stages.Runtime(b) if staged else ego.Runtime(b)
+                runtime = (
+                    stages.Runtime(b, assisted=assisted, delegate_entry=delegate_entry)
+                    if staged
+                    else ego.Runtime(b)
+                )
                 phase = "setup"
                 server = ego.start(runtime)
                 home, env = runner(out, "http://127.0.0.1:" + str(server.server_port))

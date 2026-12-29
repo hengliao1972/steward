@@ -90,7 +90,20 @@ def restage(b, a, k, env, z, measure, move, event):
 
 
 def approach(
-    b, a, k, env, measure, move, verify, plan, event, entry=None, *, correct=None, standoff=29
+    b,
+    a,
+    k,
+    env,
+    measure,
+    move,
+    verify,
+    plan,
+    event,
+    entry=None,
+    *,
+    correct=None,
+    standoff=29,
+    resurvey=False,
 ):
     """Read both handle edges after every correction and replan from that reading.
 
@@ -119,20 +132,33 @@ def approach(
             if cycle and z.cross > 10 and (prior_cross is None or z.cross > prior_cross - 3):
                 fault = "drift"
                 break
-            if cycle and z.cross <= 4 and abs(z.travel + standoff) < 5:
-                if correct and b.spatial.get("normalAgeSteps") is not None:
+            centered = z.cross <= 4 and abs(z.travel + standoff) < 5
+            # Use a confirmed exterior view before further translation can
+            # occlude a rail. Keep all pivot, grip and path guards in Engine.
+            if cycle and correct and b.spatial.get("normalAgeSteps") is not None:
+                fresh = (
+                    z.travel <= -20
+                    and b.spatial.get("graspPose", {}).get("used")
+                    and b.spatial.get("planeEvidence", {}).get("confirmed")
+                    and b.spatial.get("directAgeSteps") == 0
+                )
+                if centered or fresh:
                     updated = correct(z)
                     if updated.step != z.step:
                         z = updated
                         continue
+            if cycle and centered:
                 break
             path = plan(z.eye)
             center = path[0][1].copy()
             delta = center[:3, 3] - b.tcp[a][:3, 3]
             length = float(np.linalg.norm(delta) * 1000)
             # Cap the requested translation so a major shift gets remeasured.
-            if length > 18:
-                center[:3, 3] = b.tcp[a][:3, 3] + delta * (18 / length)
+            # After an explicitly authorized withdrawal, sample the still-visible
+            # loop again in the exterior zone before reaching the usual standoff.
+            limit = 8 if resurvey and cycle == 0 else 18
+            if length > limit:
+                center[:3, 3] = b.tcp[a][:3, 3] + delta * (limit / length)
             try:
                 verify([("center", center)] + path[1:])
             except RuntimeError as exc:

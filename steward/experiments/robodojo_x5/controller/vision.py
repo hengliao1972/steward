@@ -110,7 +110,12 @@ def branches(b):
         except RuntimeError:
             continue
     check(len(out) > 0, "no visible hooks")
-    return sorted(out, key=lambda m: m["tip"][2])
+    hooks = sorted(out, key=lambda m: m["tip"][2])
+    if getattr(b, "rack_clearance", False):
+        from .clearance import observed_rack
+
+        b.rack_env = observed_rack(hooks, rack)
+    return hooks
 
 
 def refine_rod(pts, k):
@@ -141,13 +146,14 @@ def refine_rod(pts, k):
     )
 
 
-def handle_cloud(b, a, m):
-    """Convert wrist RGB-D to TCP-relative points of similar chromaticity."""
+def handle_cloud(b, a, m, *, view=None):
+    """Convert calibrated RGB-D to points in the holding TCP frame."""
     from .device import mm
 
     T = b.tcp[a]
-    p = b.cloud(a)
-    rgb = np.asarray(b.img[a], float)
+    view = view or a
+    p = b.cloud(view)
+    rgb = np.asarray(b.img[view], float)
     tone = m["handleRGB"]
     d = np.linalg.norm(rgb / np.maximum(1, rgb.sum(2, keepdims=True)) - tone / tone.sum(), axis=2)
     # On a strongly single-channel handle, specular highlights in the initial

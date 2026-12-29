@@ -77,7 +77,14 @@ def route(b, arm, q, P):
         "joint limit",
     )
     check(all(not kin.clearance_violations(arm, v) for v in qs), "table clearance")
-    ts = np.array([(kin.fk(arm, v) @ T)[:3, 3] for v in qs])
+    poses = np.array([kin.fk(arm, v) @ T for v in qs])
+    env = getattr(b, "rack_env", None)
+    if env is not None:
+        from .clearance import wrist_clearance
+
+        for pose_at_step in poses:
+            check(min(wrist_clearance(pose_at_step, env)) >= 2, "wrist near observed rack")
+    ts = poses[:, :3, 3]
     check(np.linalg.norm(ts[-1] - P[:3, 3]) < 0.003, "FK endpoint")
     idle = "right" if arm == "left" else "left"
     check(np.linalg.norm(ts - b.tcp[idle][:3, 3], axis=1).min() > 0.15, "idle TCP proximity")
@@ -91,6 +98,12 @@ def route(b, arm, q, P):
 def candidates(b, t, model):
     c, r, h = model["center"], model["radius"], model["handle_dir"]
     # Pinch a single rim, with one finger inside the cup, leaving the handle clear.
+    # Center on the estimated wall and put more of the jaw pad below the rim.
+    # Compute the contact before planning so reach, handle projection and exit
+    # checks all use the same grasp frame. Keep at least half the height below.
+    deeper = getattr(b, "steady_lift", False)
+    depth = min(36, c[2] * 0.48) if deeper else min(28, c[2] * 0.40)
+    inset = 2.0 if deeper else 4.0
     options = []
     for angle in range(-180, 180, 30):
         axis = kin.orientation(90, angle, 0)[:2, 1]
@@ -98,11 +111,11 @@ def candidates(b, t, model):
             n = axis * sign
             if n @ h > 0.48:
                 continue
-            xy = c[:2] + (r - 4) * n
+            xy = c[:2] + (r - inset) * n
             approach = np.linalg.norm(xy - np.array(mm(b.tcp[t.arm][:3, 3]))[:2])
             score = approach + 20 * abs(n @ h) + 0.055 * abs(angle)
             options.append((score, angle, sign, xy))
     for score, angle, sign, xy in sorted(options, key=lambda x: x[0]):
-        contact = np.r_[xy, c[2] - min(28, c[2] * 0.40)]
+        contact = np.r_[xy, c[2] - depth]
         targets = [contact + [0, 0, 90], contact, contact + [0, 0, t.lift_mm + 14]]
         yield dict(yaw=angle, sign=sign, points=targets, score=float(score))

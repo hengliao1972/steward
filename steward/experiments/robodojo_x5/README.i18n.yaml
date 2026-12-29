@@ -17,3 +17,18 @@
 /joint-grasp-and-hanging-planning-for-robodojo-x5/separate-motion-instructions:
   en: 5216b729808dee83
   zh: dba4a16d6ead2192
+/joint-grasp-and-hanging-planning-for-robodojo-x5/offline-execution-monitor:
+  en: ffa797dcc7bef43f
+  zh: cbc622f0286fcaa8
+/joint-grasp-and-hanging-planning-for-robodojo-x5/asking-system-2-for-a-view:
+  en: 7a07b7cb34648daf
+  zh: 2ef154387952f43b
+/joint-grasp-and-hanging-planning-for-robodojo-x5/asking-system-2-for-a-view/confirming-tilt-and-recovering-from-a-stalled-approach:
+  en: d1863be7f51a1987
+  zh: 67c0045a8c282b30
+/joint-grasp-and-hanging-planning-for-robodojo-x5/asking-system-2-for-a-view/avoiding-unselected-rack-surfaces:
+  en: 64e0e1e7d4bca336
+  zh: 99db5c32b3deb142
+/joint-grasp-and-hanging-planning-for-robodojo-x5/asking-system-2-for-a-view/confirming-the-opening-after-transport:
+  en: 3dcd37940a0ce25b
+  zh: 6f45e7544060d615

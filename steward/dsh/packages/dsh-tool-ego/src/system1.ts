@@ -52,6 +52,12 @@ const binding = {
 } as const
 const x5Stages: Instruction[] = [
   { skill: 'observe', purpose: 'Measure the held aperture and selected shaft without moving.', parameters: binding },
+  { skill: 'assist', purpose: 'Answer a pending X5 observation request. Only the free wrist can move. The holding arm and both grippers keep their targets.',
+    parameters: {
+      ...binding,
+      requestId: { type: 'string', required: true, description: 'Current assistance request from ego_state.' },
+      observerArm: { type: 'string', enum: ['left', 'right'], required: true, description: 'Free wrist opposite the grasp arm.' },
+    } },
   { skill: 'align', purpose: 'Align the held aperture and approach the tip without opening the gripper.',
     parameters: {
       ...binding,
@@ -167,6 +173,9 @@ export async function system1Tools(ego: EgoService, view: (r: PredictionReceipt)
         if (staged && (!id(args.arm) || !arms.includes(args.arm)
           || (skill !== 'pick' && (!id(args.graspId) || !Number.isInteger(args.epoch))))) {
           throw new EgoError('Use the bound arm and current stageArgs from ego_state')
+        }
+        if (skill === 'assist' && (!id(args.requestId) || args.observerArm === args.arm || !arms.includes(String(args.observerArm)))) {
+          throw new EgoError('Supply the pending request and a different observer arm')
         }
         if (skill === 'hang' && (!id(args.hook) || !id(args.target) || args.target === args.hook)) {
           throw new EgoError('Hang requires a held target and a distinct hook')

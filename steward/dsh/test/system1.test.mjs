@@ -162,3 +162,15 @@ test('X5 stages are body-specific and forward grasp-bound motion limits without 
   }
   assert.equal((await run('s1_release', { ...binding, allowRelease: true })).status, 'ready')
 })
+
+test('only an enabled X5 can predict an independent wrist inspection', async () => {
+  const skills = ['pick', 'observe', 'align', 'move', 'assist']
+  const { run, calls } = await setup({ body: { embodiment: 'RoboDojo-ARX-X5', arms: ['left', 'right'], skills } })
+  const args = { arm: 'left', observerArm: 'right', requestId: 'view1', target: 'mug-1', hook: 'hook-2', graspId: 'r1', epoch: 4 }
+  await assert.rejects(run('s1_assist', { ...args, observerArm: 'left' }))
+  await assert.rejects(run('s1_assist', { ...args, requestId: '' }))
+  await assert.rejects(run('s1_assist', { ...args, allowRelease: true }))
+  assert.deepEqual(calls, [])
+  assert.equal((await run('s1_assist', args)).status, 'ready')
+  assert.deepEqual(calls, [{ skill: 'assist', params: args }])
+})

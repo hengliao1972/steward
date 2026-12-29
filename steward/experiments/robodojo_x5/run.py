@@ -41,7 +41,38 @@ def main():
         action="store_true",
         help="Expose separate observe, align, move, release and retreat instructions after pick",
     )
+    parser.add_argument(
+        "--assisted",
+        action="store_true",
+        help="Enable staged execution and explicit DS authorization of recovery views",
+    )
+    parser.add_argument(
+        "--delegate-entry",
+        action="store_true",
+        help="Also ask DS before the optional entry survey. Implies --assisted.",
+    )
+    parser.add_argument(
+        "--steady-lift",
+        action="store_true",
+        help="Plan a deeper rim pinch and record jaw contraction during the lift.",
+    )
+    parser.add_argument(
+        "--track-grasp",
+        action="store_true",
+        help="Track mug motion in the holding wrist and refresh approach targets from RGB-D.",
+    )
+    parser.add_argument(
+        "--rack-clearance",
+        action="store_true",
+        help="Screen the wrist and camera against additional visible rack surfaces.",
+    )
+    parser.add_argument(
+        "--confirm-opening",
+        action="store_true",
+        help="Recheck an inconsistent post-transport width outside the rack.",
+    )
     args = parser.parse_args()
+    args.assisted = args.assisted or args.delegate_entry
     if not 0 <= args.step <= 800 or min(args.group, args.seed) < 0:
         parser.error("Invalid step, group or seed")
     if not os.environ.get("DEEPSEEK_API_KEY"):
@@ -60,7 +91,17 @@ def main():
     freeze(
         out,
         dict(
-            seed=args.seed, step=args.step, prev=args.episode, group=args.group, staged=args.staged
+            seed=args.seed,
+            step=args.step,
+            prev=args.episode,
+            group=args.group,
+            staged=args.staged or args.assisted,
+            assisted=args.assisted,
+            delegate_entry=args.delegate_entry,
+            steady_lift=args.steady_lift,
+            track_grasp=args.track_grasp,
+            rack_clearance=args.rack_clearance,
+            confirm_opening=args.confirm_opening,
         ),
     )
     with (out / "batch.log").open("x") as log:

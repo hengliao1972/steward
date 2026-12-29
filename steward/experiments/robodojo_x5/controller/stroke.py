@@ -35,7 +35,20 @@ def withdraw(b, a, engine, move, reading, distance, *, phase="reobserve"):
 
 
 def insert(
-    b, a, engine, reading, cmd, turn_limit, plan, move, verify, event, reserve, *, reference
+    b,
+    a,
+    engine,
+    reading,
+    cmd,
+    turn_limit,
+    plan,
+    move,
+    verify,
+    event,
+    reserve,
+    *,
+    reference,
+    assistance=None,
 ):
     """Verify the complete route before dispatch. Never operate the gripper."""
     limits = move_limits(cmd)
@@ -101,12 +114,16 @@ def insert(
                 -15 <= current.travel < 5 and abs(current.travel - d @ axis) < 3.5,
                 "uncertain insertion depth",
             )
+            if assistance:
+                assistance.blocked(engine, limits, exc.report, abs(cmd["depthMM"] - current.travel))
             attempt += 1
             outside = withdraw(
                 b, a, engine, move, current, 23 + current.travel, phase="retry-backoff"
             )
             confirmed(outside)
             check(outside.travel <= -18, "insufficient backoff")
+            if assistance:
+                assistance.backed_off(engine)
             before = b.step
             if limits["allowRotation"] and turn_limit:
                 engine.pivot(b.tcp[a], plan, verify, move, min(3, turn_limit))

@@ -186,31 +186,98 @@ def camera_plan(b, held, k, normal, env, focus=None, *, carried=None, radial=Non
     return min(options, key=lambda x: x[0])[1:]
 
 
-def watch(b, a, k, normal, env, event, inspect, focus=None, *, radial=None):
+def raised_view(b, held, hook, env, focus, basis, half_span):
+    """Look over a rack occluding either rail from an already parked wrist."""
+    arm = "left" if held == "right" else "right"
+    sign = 1 if arm == "left" else -1
+    start = b.tcp[arm]
+    camera = b.spec["camera_calibration"][f"camera.{arm}_wrist"]
+    mount = np.asarray(camera["mount"]["T_parent_camera"])
+    K = np.asarray(camera["K"])
+    targets = np.array(
+        [world(focus + u * basis[:, 0]) for u in (-half_span, 0, half_span)] + [world(hook["tip"])]
+    )
+    initial = (start @ mount)[:3, 3]
+    if min(sightline(initial, p, env) for p in targets[:3]) >= 2:
+        return None
+    options = []
+    for dx in (0.06, 0.12, 0.15):
+        for dy in (-0.08, -0.04, 0, 0.04, 0.08):
+            for dz in (0.08, 0.13, 0.155, 0.18):
+                P = start.copy()
+                P[:3, 3] += [sign * dx, dy, dz]
+                C = P @ mount
+                eye = C[:3, 3]
+                ray = unit(eye - targets[1])
+                side = ray @ basis[:, 1]
+                tilt = abs(ray @ basis[:, 2])
+                if side < 0 or tilt < 0.8:
+                    continue
+                # Both the planned view and the optional vertical baseline
+                # must see the loop and tip inside the calibrated image.
+                q = np.vstack(
+                    [
+                        (targets - eye - offset) @ C[:3, :3]
+                        for offset in (np.zeros(3), [0, 0, 0.012])
+                    ]
+                )
+                if min(q[:, 2]) < 0.2:
+                    continue
+                uv = (q @ K.T)[:, :2] / q[:, 2:]
+                if np.min(np.minimum(uv, [640, 480] - uv)) < 60:
+                    continue
+                margins = [sightline(eye, target, env) for target in targets]
+                clearance = min(margins[:3])
+                if clearance < 2 or margins[3] < 2:
+                    continue
+                options.append((clearance + 30 * side, P, margins, uv))
+    for _, P, margins, uv in sorted(options, key=lambda x: -x[0]):
+        try:
+            end, n, margin = check_path(b, arm, b.q[arm], P, held, env, targets[1], view=True)
+            _, back, _ = check_path(b, arm, end, start, held, env, targets[1])
+        except (RuntimeError, planner.PlanningError):
+            continue
+        return P, dict(
+            steps=n + back,
+            railClearanceMM=np.round(margins[:3], 2).tolist(),
+            tipSightlineMM=round(margins[3], 2),
+            minLinkMM=round(margin * 1000, 2),
+            projection=uv[:4].round(1).tolist(),
+            reposition=True,
+        )
+    return None
+
+
+def check_hold(b, a, active, gap, *, gap_limit=1.8):
+    """Keep grasp and pose diagnostics distinct at observer waypoints."""
+    check(not b.done, "terminal episode during observation")
+    now = b.gap[a]
+    check(1.5 < now < 32, f"grip lost during observation: gap {gap:.2f} -> {now:.2f} mm")
+    check(
+        abs(now - gap) < gap_limit,
+        f"grip changed during observation: gap {gap:.2f} -> {now:.2f} mm",
+    )
+    shift = 1000 * np.linalg.norm(active[:3, 3] - b.tcp[a][:3, 3])
+    check(shift < 3, f"holding arm translated {shift:.3f} mm during observation")
+    turn = kin.rotation_error(active[:3, :3], b.tcp[a][:3, :3])
+    check(turn < 2, f"holding arm rotated {turn:.3f} deg during observation")
+
+
+def watch(b, a, k, normal, env, event, inspect, focus=None, *, radial=None, prepared=None):
     arm = "left" if a == "right" else "right"
     home = b.tcp[arm].copy()
     active = b.tcp[a].copy()
     gap = b.gap[a]
     check(b.gap[arm] > 70 and 1.5 < gap < 32 and not b.done, "invalid arm state for observation")
 
-    def steady():
-        check(
-            not b.done
-            and abs(b.gap[a] - gap) < 1.8
-            and 1.5 < b.gap[a] < 32
-            and np.linalg.norm(active[:3, 3] - b.tcp[a][:3, 3]) < 0.003
-            and kin.rotation_error(active[:3, :3], b.tcp[a][:3, :3]) < 2,
-            "held arm shifted during observation",
-        )
-
-    plan = camera_plan(b, a, k, normal, env, focus, radial=radial)
+    plan = prepared or camera_plan(b, a, k, normal, env, focus, radial=radial)
     if not plan or b.step + plan[1]["steps"] + 95 >= 800:
         event("observer-stationary", arm=arm)
         return None
     P, detail = plan
     event("observer-plan", arm=arm, **detail)
     action(b, arm, "observe-loop", P)
-    steady()
+    check_hold(b, a, active, gap)
     check_path(
         b,
         arm,
@@ -251,7 +318,8 @@ def watch(b, a, k, normal, env, event, inspect, focus=None, *, radial=None):
         )
         event("observer-home", arm=arm)
 
-    keep = False
+    # A failed explicit inspection must not dispatch another movement while unwinding.
+    keep = prepared is not None
     try:
         keep = inspect(arm)
         if keep:
@@ -260,7 +328,7 @@ def watch(b, a, k, normal, env, event, inspect, focus=None, *, radial=None):
     finally:
         if not keep:
             finish()
-            steady()
+            check_hold(b, a, active, gap)
 
 
 def check_cooperation(b, a, P):
@@ -296,6 +364,16 @@ def screened_sequence(b, a, poses, env):
 
 
 def staging_plan(b, a, k, eye, normal, entry, remaining, env, *, radial=None):
+    candidate = staging_candidate(b, a, k, eye, normal, entry, remaining, env, radial=radial)
+    if candidate is None:
+        return None
+    plan, required = candidate
+    return plan if b.step + required < 800 else None
+
+
+def staging_candidate(b, a, k, eye, normal, entry, remaining, env, *, radial=None):
+    """Quote the screened observer plan and its cost including return reserve."""
+
     from copy import copy
 
     from .device import mm
@@ -341,15 +419,15 @@ def staging_plan(b, a, k, eye, normal, entry, remaining, env, *, radial=None):
             check_path(after, other, after.q[other], home, a, env, world(carried))
     except (planner.PlanningError, RuntimeError):
         return None
-    if b.step + c0 + max(c1, c2) + details["steps"] + 120 >= 800:
-        return None
-    return dict(
+    required = c0 + max(c1, c2) + details["steps"] + 120
+    plan = dict(
         pose=P,
         home=home,
         stage=stage,
         protected=world(carried),
         details=dict(details, minCooperativeMM=min(m0, m1, m2)),
     )
+    return plan, required
 
 
 def park_early(b, a, plan, env, event):

@@ -3,7 +3,7 @@
 import numpy as np
 from rap.adapters.robodojo import pyrua_planner as planner
 
-from .clearance import shaft_samples, swept
+from .clearance import rack_environment, swept
 from .device import check, dump, kin
 
 
@@ -16,7 +16,7 @@ class AttemptFailed(RuntimeError):
 def paths(b, a, mode, g, hooks, k):
     from .motion import pose, preview
 
-    env = shaft_samples(hooks)
+    env = rack_environment(b, hooks)
     here = b.tcp[a].copy()
 
     def validate(before, after):
@@ -101,7 +101,7 @@ def recover(b, a, error, g, hooks, k):
         if i:
             pending = before[i:] + after
             check(
-                min(swept([b.tcp[a]] + [t for _, t in pending], shaft_samples(hooks))) >= 3,
+                min(swept([b.tcp[a]] + [t for _, t in pending], rack_environment(b, hooks))) >= 3,
                 "return path changed",
             )
             motion.preview(b, a, pending)
@@ -111,7 +111,8 @@ def recover(b, a, error, g, hooks, k):
     check(b.gap[a] > 70, "gripper still obstructed")
     # Opening a constrained hand can move the wrist. Check once more here.
     check(
-        min(swept([b.tcp[a]] + [p for _, p in after], shaft_samples(hooks))) >= 3, "exit obstructed"
+        min(swept([b.tcp[a]] + [p for _, p in after], rack_environment(b, hooks))) >= 3,
+        "exit obstructed",
     )
     motion.preview(b, a, after)
     for name, P in after:

@@ -50,6 +50,16 @@ class Runtime:
         self.lastFailure = None
         self.grasp_id = None
         dump(b.out / "perception.json", dict(mugs=self.items, hooks=self.pegs))
+        if getattr(b, "rack_clearance", False):
+            dump(
+                b.out / "rack.json",
+                dict(
+                    step=b.step,
+                    episode=b.episode,
+                    pointsMM=b.rack_env.points,
+                    radiiMM=b.rack_env.radii,
+                ),
+            )
 
     def catalog(self):
         b = self.b

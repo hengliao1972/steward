@@ -189,10 +189,10 @@ def insertions(b, a, m, grasp, hook):
 
 
 def place(b, a, m, grasp, hook, q=None, hooks=None, *, screen=None, preferred=None):
-    from .clearance import shaft_samples, swept
+    from .clearance import rack_environment, swept
     from .hang import adjusted, local_frame
 
-    env = shaft_samples(hooks or [hook])
+    env = rack_environment(b, hooks or [hook])
     eye, _ = local_frame(m, grasp)
 
     failures = []
@@ -222,7 +222,8 @@ def place(b, a, m, grasp, hook, q=None, hooks=None, *, screen=None, preferred=No
 def action(b, a, name, P=None, grip=None):
     old = b.step
     is_thread = name == "thread" and P is not None and grip is None
-    if is_thread or name == "guarded-tip":
+    approach = name in ("guarded-outer", "guarded-tip")
+    if is_thread or approach:
         start, gap = b.tcp[a].copy(), b.gap[a]
     if P is not None:
         route(b, a, b.q[a], P)
@@ -253,10 +254,10 @@ def action(b, a, name, P=None, grip=None):
         raise AttemptFailed("rim contact lost or jaw obstructed during " + name, "contact-lost")
     if name == "align" and not r.get("ok"):
         raise carry.miss(b, a, r, old, P)
-    if name == "guarded-tip" and not r.get("ok"):
+    if approach and not r.get("ok"):
         from .feedback import partial_tip
 
-        return partial_tip(b, a, r, old, start, gap, P)
+        return partial_tip(b, a, r, old, start, gap, P, outer=name == "guarded-outer")
     if is_thread and not r.get("ok"):
         from .insertion import completed_stroke
 
@@ -304,10 +305,16 @@ def grasp(b, a, m, g):
         raise AttemptFailed("grip lost on lift", "contact-lost")
     frames.append(lift.capture(b, a, m, origin))
     passed = lift.follows(frames)
+    evidence = {}
+    if getattr(b, "steady_lift", False):
+        evidence = dict(
+            rimDepthMM=round(float(m["center"][2] - down[2]), 2),
+            gapDropMM=round(float(frames[1]["gap"] - frames[-1]["gap"]), 3),
+        )
     dump(
         b.out / f"lift-{b.step:04}.json",
-        dict(arm=a, frames=frames, accepted=passed, diagnosticRGB=[seen, late]),
+        dict(arm=a, frames=frames, accepted=passed, diagnosticRGB=[seen, late], **evidence),
     )
     if not passed:
         raise AttemptFailed("cup wall did not follow gripper", "lift-uncertain")
-    return dict(gapMM=b.gap[a], matchingPixels=[seen, late])
+    return dict(gapMM=b.gap[a], matchingPixels=[seen, late], **evidence)

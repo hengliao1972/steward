@@ -110,7 +110,7 @@ class Track:
         update_matrix = np.eye(7) - gain @ H
         self.P = update_matrix @ self.P @ update_matrix.T + gain @ R @ gain.T
 
-    def update(self, observations):
+    def update(self, observations, *, exterior_reacquisition=False):
         # Rank simultaneous hypotheses before updating. One vote per camera.
         observations = [
             s
@@ -130,6 +130,15 @@ class Track:
                 and p.method != "rim-icp"
             }
 
+        if exterior_reacquisition:
+            check(
+                len(observations) == 2
+                and all(
+                    s.method == "slices" and support(s) == {"left", "right"} for s in observations
+                ),
+                "exterior reacquisition requires both wrists",
+            )
+            self.seen = self.direct = self.normal_step = self.shape = None
         if self.seen is not None and self.mode == "lost":
             # A consistent, limited change seen by two cameras can break a stale association.
             if any(
@@ -179,7 +188,13 @@ class Track:
             ):
                 self.reject.append([s.view, s.method, "view conflict"])
                 continue
-            if not chosen and self.seen is None and s.method == "slices" and s.sigma >= 5:
+            if (
+                not chosen
+                and self.seen is None
+                and s.method == "slices"
+                and s.sigma >= 5
+                and not exterior_reacquisition
+            ):
                 self.reject.append([s.view, s.method, "weak single slice"])
                 continue
             chosen.append(s)

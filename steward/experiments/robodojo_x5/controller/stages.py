@@ -4,6 +4,7 @@ import copy
 import traceback
 
 from . import ego, hang
+from .assistance import Assistance
 from .device import check, dump
 from .parameters import PROPOSED, validate
 
@@ -16,16 +17,27 @@ NEXT = dict(
     released="retreat",
 )
 RESULT = dict(
-    observe="observed", align="aligned", move="through", release="released", retreat="idle"
+    observe="observed",
+    assist="observed",
+    align="aligned",
+    move="through",
+    release="released",
+    retreat="idle",
 )
 
 
 class Runtime(ego.Runtime):
     """Keep one suspended execution per grasp. Every transition invalidates sibling receipts."""
 
-    def __init__(self, b):
+    def __init__(self, b, *, assisted=False, delegate_entry=False):
         super().__init__(b)
-        self.body["skills"] = list(NEXT.values())
+        self.next = NEXT.copy()
+        self.assisted = assisted or delegate_entry
+        self.delegate_entry = delegate_entry
+        self.help = None
+        if self.assisted:
+            self.next.update(awaiting_backoff="move", needs_assistance="assist")
+        self.body["skills"] = list(dict.fromkeys(self.next.values()))
         self.epoch = 0
         self.backed = False
         self.phase = "idle"
@@ -39,10 +51,18 @@ class Runtime(ego.Runtime):
         if not self.bound:
             return
         check(
-            not self.stopped and self.authorized in ("align", "move", "release", "retreat"),
+            not self.stopped
+            and self.authorized in ("align", "move", "release", "retreat", "assist"),
             "unauthorized motion",
         )
         for target in targets:
+            if self.authorized == "assist":
+                check(
+                    target["instance_id"] == "arm." + self.help.request["observerArm"]
+                    and target["capability"] == "move_eef"
+                    and "gripper" not in target["action"],
+                    "only observer wrist motion allowed",
+                )
             grip = (
                 target["instance_id"].startswith("hand.gripper.") or "gripper" in target["action"]
             )
@@ -58,7 +78,7 @@ class Runtime(ego.Runtime):
 
     def summary(self):
         state = super().summary()
-        op = NEXT[self.phase]
+        op = self.next[self.phase]
         if self.stopped or self.b.done or (op == "pick" and not state["pickOptions"]):
             op = None
         args = dict(self.bound, epoch=self.epoch) if self.bound and op else None
@@ -67,7 +87,14 @@ class Runtime(ego.Runtime):
             state["alignmentLimits"] = dict(
                 relations=["coaxial", "center_on_axis"], standoffMM=[25, 35], maxTurnDeg=[0, 8]
             )
-        if op == "move":
+        if op and self.phase in ("needs_assistance", "awaiting_backoff"):
+            req = self.help.request
+            state["assistance"] = copy.deepcopy(req)
+            if op == "assist":
+                args.update(requestId=req["id"], observerArm=req["observerArm"])
+            else:
+                args.update(direction="outward", depthMM=20, preserveGrasp=True)
+        elif op == "move":
             args.update(
                 direction="inward", depthMM=23, preserveGrasp=True, constraints=PROPOSED.copy()
             )
@@ -89,7 +116,7 @@ class Runtime(ego.Runtime):
     def plan(self, skill, p):
         b = self.b
         check(self.start_episode == b.episode and not (b.done or self.stopped), "inactive episode")
-        check(skill == NEXT[self.phase], "expected " + NEXT[self.phase])
+        check(skill == self.next[self.phase], "expected " + self.next[self.phase])
         if skill == "pick":
             check(
                 isinstance(p.get("target"), str) and p["target"] in self.catalog(),
@@ -98,6 +125,22 @@ class Runtime(ego.Runtime):
             return super().plan(skill, p)
         args = dict(self.bound, epoch=self.epoch)
         args.update(validate(skill, p))
+        if self.phase == "awaiting_backoff":
+            check(
+                p["direction"] == "outward" and p["depthMM"] == 20,
+                "only requested axial backoff allowed",
+            )
+        if skill == "assist":
+            req = self.help.request
+            check(
+                req
+                and req["poseStep"] == b.step
+                and not self.help.used
+                and req["observerArm"] != args["arm"]
+                and b.gap[req["observerArm"]] > 70,
+                "no matching independent wrist",
+            )
+            args.update(requestId=req["id"], observerArm=req["observerArm"])
         if skill == "move" and p["direction"] == "outward":
             check(not self.backed and b.step + 155 < 800, "outward recovery exhausted")
         if skill == "release":
@@ -120,7 +163,8 @@ class Runtime(ego.Runtime):
             "lost context",
         )
         check(
-            b.step + {"align": 90, "move": 75, "release": 60, "retreat": 0}[skill] < 800,
+            b.step + {"align": 90, "move": 75, "release": 60, "retreat": 0, "assist": 155}[skill]
+            < 800,
             "reserve return steps",
         )
         return a, k, {"phase": self.phase, "binding": args}, 0
@@ -187,6 +231,9 @@ class Runtime(ego.Runtime):
             if op == "observe":
                 b.binding = (mug, self.grasp_id, k)
                 self.reserved.add(k)
+                self.help = (
+                    Assistance(delegate_entry=self.delegate_entry) if self.assisted else None
+                )
                 self.stream = hang.stages(
                     b,
                     a,
@@ -195,6 +242,7 @@ class Runtime(ego.Runtime):
                     self.pegs[k],
                     path,
                     list(self.pegs.values()),
+                    assistance=self.help,
                 )
             else:
                 self.plan(op, r["params"])
@@ -204,10 +252,17 @@ class Runtime(ego.Runtime):
                 self.status[mug] = "released"
                 self.holding = None
             if op == "retreat":
-                self.stream = self.bound = self.grasp_id = None
-            job.update(
-                state="succeeded", message="Stage complete. Read ego_state before the next command."
-            )
+                self.help = self.stream = self.bound = self.grasp_id = None
+            if self.phase in ("needs_assistance", "awaiting_backoff"):
+                job.update(
+                    state="stopped",
+                    message="Instruction paused. Read ego_state.assistance and decide separately. Holding grasp.",
+                )
+            else:
+                job.update(
+                    state="succeeded",
+                    message="Stage complete. Read ego_state before the next command.",
+                )
         except Exception as exc:
             traceback.print_exc()
             self.stopped = True
@@ -244,10 +299,19 @@ class Runtime(ego.Runtime):
 
     def advance(self, op, params):
         try:
-            result = self.stream.send(params) if op in ("align", "move") else next(self.stream)
+            result = (
+                self.stream.send(params) if op in ("align", "move", "assist") else next(self.stream)
+            )
         except StopIteration as done:
             check(op == "retreat", "premature end")
             result = dict(done.value, phase="idle")
+        if self.assisted and result["phase"] in ("needs_assistance", "awaiting_backoff"):
+            check(self.help.request and op in ("align", "move"), "unexpected request")
+            if result["phase"] == "awaiting_backoff":
+                check(not self.backed, "outward recovery exhausted")
+            if op == "move":
+                self.backed = True
+            return result
         if op == "move" and params["direction"] == "outward":
             check(result["phase"] == "observed", "unexpected retreat stage")
             self.backed = True

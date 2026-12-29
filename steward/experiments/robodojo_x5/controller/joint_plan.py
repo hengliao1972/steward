@@ -7,7 +7,7 @@ import numpy as np
 from rap.adapters.robodojo import pyrua_planner as planner
 
 from . import carry, motion
-from .clearance import shaft_samples
+from .clearance import rack_environment
 from .device import check, kin, mm
 from .features3d import project
 from .hang import adjusted, local_frame
@@ -121,7 +121,7 @@ def rank(info, g, m, arm_cost):
 
 def search(b, key, m, pegs, free, seconds=18):
     start = time.monotonic()
-    env = shaft_samples(list(pegs.values()))
+    env = rack_environment(b, list(pegs.values()))
     result = []
     crops = {}
     stats = dict(mug=key, grasps=0, pairs=0, limited=False)
