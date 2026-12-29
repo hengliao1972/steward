@@ -182,7 +182,15 @@ def _make_mock_cgn(grasp_provider):
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length") or 0)
-            req = json.loads(self.rfile.read(n) or b"{}")
+            raw = self.rfile.read(n) or b"{}"
+            if "octet-stream" in (self.headers.get("Content-Type") or ""):
+                npz = np.load(io.BytesIO(raw), allow_pickle=False)
+                req = json.loads(str(npz["opts"].item())) if "opts" in npz.files else {}
+                req["scene_pts_cam"] = npz["scene_pts_cam"].tolist()
+                req["obj_pts_cam"] = npz["obj_pts_cam"].tolist() if "obj_pts_cam" in npz.files else None
+                req["T_base_cam"] = npz["T_base_cam"].tolist()
+            else:
+                req = json.loads(raw)
             grasps = grasp_provider(req)
             body = json.dumps({
                 "grasps_base": [g.tolist() for g in grasps],

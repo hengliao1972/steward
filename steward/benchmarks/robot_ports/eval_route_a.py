@@ -622,7 +622,7 @@ def run_one_episode(
 
     try:
         ready = False
-        for _ in range(600):
+        for _ in range(900):
             if proc.poll() is not None:
                 rec["failure_reason"] = f"port_exit_{proc.returncode}: " + port_log_path.read_text(errors="ignore")[-400:]
                 return rec

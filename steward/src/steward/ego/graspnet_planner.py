@@ -6,6 +6,7 @@ Activated when ``STEWARD_GRASPNET_URL`` is set. All geometry is general 3D robot
 """
 from __future__ import annotations
 
+import io
 import json
 import math
 import urllib.error
@@ -447,34 +448,66 @@ class GraspNetClient:
         scene = np.asarray(scene_pts_cam, dtype=np.float32).reshape(-1, 3)
         if scene.shape[0] == 0:
             return []
-        if scene.shape[0] > self.max_scene_pts:
-            idx = self._rng.choice(scene.shape[0], size=self.max_scene_pts, replace=False)
-            scene = scene[idx]
 
-        obj_list: Optional[list] = None
+        obj: Optional[np.ndarray] = None
         if obj_pts_cam is not None and len(obj_pts_cam) > 0:
             obj = np.asarray(obj_pts_cam, dtype=np.float32).reshape(-1, 3)
             if obj.shape[0] > 4000:
                 idx_o = self._rng.choice(obj.shape[0], size=4000, replace=False)
                 obj = obj[idx_o]
-            obj_list = np.round(obj, 5).tolist()
+
+        # Crop local region around segmented object BEFORE subsampling so small
+        # targets retain 100% dense surface geometry inside the crop cube.
+        if local_region and obj is not None and obj.shape[0] >= 10:
+            lo = np.percentile(obj, 3, axis=0)
+            hi = np.percentile(obj, 97, axis=0)
+            center = 0.5 * (lo + hi)
+            size = float(np.clip(np.max(hi - lo) * 2.2, 0.25, 0.55))
+            half = 0.5 * size
+            in_box = np.all((scene >= center - half) & (scene <= center + half), axis=1)
+            region = scene[in_box]
+            if region.shape[0] >= 200:
+                scene = np.concatenate([region, obj], axis=0)
+            else:
+                scene = np.concatenate([scene, obj], axis=0)
+
+        if scene.shape[0] > self.max_scene_pts:
+            # Always keep segmented object points intact when capping the local crop.
+            if obj is not None and obj.shape[0] > 0 and obj.shape[0] < self.max_scene_pts:
+                n_bg = self.max_scene_pts - obj.shape[0]
+                bg_pool = scene[:-obj.shape[0]] if local_region and obj.shape[0] >= 10 else scene
+                if bg_pool.shape[0] > n_bg:
+                    idx = self._rng.choice(bg_pool.shape[0], size=n_bg, replace=False)
+                    bg_pool = bg_pool[idx]
+                scene = np.concatenate([bg_pool, obj], axis=0)
+            else:
+                idx = self._rng.choice(scene.shape[0], size=self.max_scene_pts, replace=False)
+                scene = scene[idx]
+
+        T_bc_list = np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4)
 
         def _request(f_dist: float, s_thresh: float) -> List[GraspCandidate]:
-            payload = {
-                "scene_pts_cam": np.round(scene, 5).tolist(),
-                "obj_pts_cam": obj_list,
-                "T_base_cam": np.asarray(T_base_cam_cv, dtype=np.float64).reshape(4, 4).tolist(),
+            opts = {
                 "local_region": bool(local_region),
                 "score_thresh": float(s_thresh),
                 "filter_dist_m": float(f_dist),
                 "max_grasps": int(max_grasps),
                 "shift_to_pinch": bool(shift_to_pinch),
             }
-            body = json.dumps(payload).encode("utf-8")
+            buf = io.BytesIO()
+            save_kwargs = {
+                "scene_pts_cam": scene.astype(np.float32, copy=False),
+                "T_base_cam": T_bc_list,
+                "opts": np.array(json.dumps(opts)),
+            }
+            if obj is not None:
+                save_kwargs["obj_pts_cam"] = obj.astype(np.float32, copy=False)
+            np.savez(buf, **save_kwargs)
+            body = buf.getvalue()
             req = urllib.request.Request(
                 f"{self.base_url}/predict",
                 data=body,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/octet-stream"},
                 method="POST",
             )
             try:
@@ -499,7 +532,7 @@ class GraspNetClient:
             return out
 
         out = _request(filter_dist_m, score_thresh)
-        if not out and obj_list is not None:
+        if not out and obj is not None:
             out = _request(max(0.040, float(filter_dist_m) * 2.0), min(0.05, float(score_thresh)))
         return out
 

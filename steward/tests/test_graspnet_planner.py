@@ -225,7 +225,7 @@ def test_universal_runtime_graspnet_pick_mock_http(tmp_path: Path, monkeypatch: 
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length") or 0)
-            _ = json.loads(self.rfile.read(n))
+            _ = self.rfile.read(n)
             resp = {
                 "grasps_base": [T_grasp.tolist()],
                 "scores": [0.92],
@@ -461,7 +461,7 @@ def test_universal_runtime_rim_grasp_place_offset_compensation(tmp_path: Path, m
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length") or 0)
-            _ = json.loads(self.rfile.read(n))
+            _ = self.rfile.read(n)
             body = json.dumps({
                 "grasps_base": [T_grasp.tolist()],
                 "scores": [0.90],
@@ -821,3 +821,57 @@ def test_eval_symmetric_roll_gates_small_improvement_and_marks_unwind_on_large_f
     )
     assert grasp_rot_diff_deg(plans_flip[0].T_grasp[:3, :3], R_ref, symmetric_z=False) > 170.0
     assert plans_flip[0].meta["needs_unwind"] is True
+
+
+def test_graspnet_client_crops_before_subsampling_and_sends_npz(monkeypatch):
+    import io
+    import json
+    import urllib.request
+    from steward.ego.graspnet_planner import GraspNetClient
+
+    captured = {}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "grasps_base": [np.eye(4).tolist()],
+                "scores": [0.72],
+                "widths_m": [0.045],
+                "contact_pts_base": [[0.0, 0.0, 0.8]],
+            }).encode("utf-8")
+
+    def _fake_urlopen(req, timeout=30.0):
+        captured["ctype"] = req.get_header("Content-type")
+        captured["data"] = req.data
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    rng = np.random.default_rng(7)
+    # 100k far background points + 500 dense points on a small segmented object near (0, 0, 0.8).
+    far_bg = rng.uniform([-2.0, -2.0, 1.8], [2.0, 2.0, 3.5], size=(100000, 3)).astype(np.float32)
+    obj_pts = rng.uniform([-0.03, -0.03, 0.77], [0.03, 0.03, 0.83], size=(500, 3)).astype(np.float32)
+    scene_pts = np.vstack([far_bg, obj_pts])
+
+    cli = GraspNetClient("http://127.0.0.1:9999", max_scene_pts=2000)
+    cands = cli.propose(scene_pts, obj_pts, np.eye(4), local_region=True)
+    assert len(cands) == 1 and abs(cands[0].score - 0.72) < 1e-6
+    assert captured["ctype"] == "application/octet-stream"
+
+    npz = np.load(io.BytesIO(captured["data"]), allow_pickle=False)
+    assert "scene_pts_cam" in npz.files and "obj_pts_cam" in npz.files and "opts" in npz.files
+    sent_scene = npz["scene_pts_cam"]
+    sent_obj = npz["obj_pts_cam"]
+    assert sent_obj.shape == (500, 3)
+    # Every point sent should stay inside the cropped cube around the segmented object (zero far background).
+    assert np.all(sent_scene[:, 2] < 1.2), f"max z leaked far background: {sent_scene[:, 2].max()}"
+    assert sent_scene.shape[0] >= 500
+    opts = json.loads(str(npz["opts"].item()))
+    assert opts["local_region"] is True
+
