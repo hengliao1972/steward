@@ -1,0 +1,192 @@
+"""Unit tests for fast ContinuousCartesianIKWrapper and DeepSeek Vision helper guards."""
+from __future__ import annotations
+
+import io
+import json
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from steward.ego.continuous_ik import ContinuousCartesianIKWrapper
+
+
+class _FakePose:
+    def __init__(self, mat: np.ndarray):
+        self._mat = np.asarray(mat, dtype=np.float64).reshape(4, 4)
+
+    def to_transformation_matrix(self) -> np.ndarray:
+        return self._mat.copy()
+
+
+class _FakeEntity:
+    def __init__(self, T_root: np.ndarray):
+        self._T_root = np.asarray(T_root, dtype=np.float64).reshape(4, 4)
+        self.root_pose_calls = 0
+
+    def get_root_pose(self) -> _FakePose:
+        self.root_pose_calls += 1
+        return _FakePose(self._T_root)
+
+
+def _se3(xyz: tuple[float, float, float], rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> np.ndarray:
+    from scipy.spatial.transform import Rotation
+
+    T = np.eye(4, dtype=np.float64)
+    T[:3, :3] = Rotation.from_euler("xyz", rpy).as_matrix()
+    T[:3, 3] = np.asarray(xyz, dtype=np.float64)
+    return T
+
+
+class _MockCpuIKPlanner:
+    """Minimal CpuIKPlanner-compatible 6-DoF revolute chain with fixed joints interspersed."""
+
+    def __init__(self):
+        self.dt = 1.0 / 250.0
+        self.indices = np.array([1, 2, 3, 4, 5, 6], dtype=int)
+        self.revolute = np.ones(6, dtype=bool)
+        self.lower = np.full(6, -np.pi, dtype=np.float64)
+        self.upper = np.full(6, np.pi, dtype=np.float64)
+        self.entity = _FakeEntity(_se3((0.1, -0.2, 0.75), (0.0, 0.0, 0.3)))
+        # Mix fixed joints (idx=None) and active revolute joints about local +X.
+        self.chain = [
+            ("fixed", None, _se3((0.0, 0.0, 0.08)), np.linalg.inv(_se3((0.0, 0.0, 0.01)))),
+            ("revolute", 1, _se3((0.0, 0.0, 0.05), (0.0, -np.pi / 2, 0.0)), _se3((0.0, 0.0, -0.02))),
+            ("revolute", 2, _se3((0.0, 0.12, 0.0), (0.0, np.pi / 2, 0.0)), np.eye(4)),
+            ("fixed", None, _se3((0.05, 0.0, 0.02), (0.1, 0.0, 0.0)), np.eye(4)),
+            ("revolute", 3, _se3((0.22, 0.0, 0.0), (0.0, 0.0, 0.2)), np.eye(4)),
+            ("revolute", 4, _se3((0.20, 0.0, 0.0), (np.pi / 2, 0.0, 0.0)), np.eye(4)),
+            ("revolute", 5, _se3((0.0, 0.0, 0.08), (-np.pi / 2, 0.0, 0.0)), np.eye(4)),
+            ("revolute", 6, _se3((0.0, 0.0, 0.06), (0.0, 0.2, 0.1)), _se3((0.01, 0.0, 0.0))),
+        ]
+        self.ee_frame = _se3((0.05, 0.0, 0.04), (0.0, 0.0, -0.15))
+        self.audit = []
+
+    def fk(self, full_qpos: np.ndarray) -> np.ndarray:
+        matrix = self.entity.get_root_pose().to_transformation_matrix()
+        for kind, index, parent, child_inv in self.chain:
+            motion = np.eye(4, dtype=np.float64)
+            if index is not None:
+                if kind.startswith("revolute"):
+                    c, s = np.cos(full_qpos[index]), np.sin(full_qpos[index])
+                    motion[1:3, 1:3] = [[c, -s], [s, c]]
+                elif kind == "prismatic":
+                    motion[0, 3] = full_qpos[index]
+            matrix = matrix @ parent @ motion @ child_inv
+        return matrix @ self.ee_frame
+
+    def plan_grippers(self, now_val: float, target_val: float):
+        return {"result": np.linspace(now_val, target_val, 5)}
+
+
+def test_folded_fk_and_analytical_jacobian_match_reference():
+    base = _MockCpuIKPlanner()
+    w = ContinuousCartesianIKWrapper(base)
+    assert w._folded_A is not None
+    T_root = base.entity.get_root_pose().to_transformation_matrix()
+
+    rng = np.random.default_rng(42)
+    for _ in range(10):
+        q_full = np.zeros(8, dtype=np.float64)
+        x = rng.uniform(-1.2, 1.2, size=6)
+        q_full[w.indices] = x
+        T_ref = base.fk(q_full)
+        T_fast = w._fk_fast(T_root, x)
+        T_jac, J = w._fk_and_jac(T_root, x)
+        assert np.max(np.abs(T_fast - T_ref)) < 1e-12
+        assert np.max(np.abs(T_jac - T_ref)) < 1e-12
+
+        eps = 1e-7
+        J_fd = np.zeros((6, 6), dtype=np.float64)
+        for j in range(6):
+            xp = x.copy()
+            xm = x.copy()
+            xp[j] += eps
+            xm[j] -= eps
+            Tp = w._fk_fast(T_root, xp)
+            Tm = w._fk_fast(T_root, xm)
+            J_fd[:3, j] = (Tp[:3, 3] - Tm[:3, 3]) / (2.0 * eps)
+            dR = Tp[:3, :3] @ Tm[:3, :3].T
+            # Small-angle spatial angular velocity vector
+            J_fd[3:6, j] = np.array([dR[2, 1] - dR[1, 2], dR[0, 2] - dR[2, 0], dR[1, 0] - dR[0, 1]]) / (4.0 * eps)
+        assert np.max(np.abs(J - J_fd)) < 1e-6
+
+
+def test_continuous_ik_reachable_cache_and_fast_unreachable():
+    base = _MockCpuIKPlanner()
+    w = ContinuousCartesianIKWrapper(base)
+    q0 = np.zeros(8, dtype=np.float64)
+    q0[w.indices] = np.array([0.2, -0.4, 0.5, 0.1, -0.3, 0.25])
+    q_tgt = q0.copy()
+    q_tgt[w.indices] = q0[w.indices] + np.array([0.12, 0.08, -0.1, 0.05, 0.07, -0.06])
+    T_tgt = base.fk(q_tgt)
+
+    base.entity.root_pose_calls = 0
+    r_full = w.plan_path(q0, T_tgt, arms_tag="left")
+    assert r_full["status"] == "Success"
+    assert base.entity.root_pose_calls == 1
+    assert r_full["ik"]["position_error_m"] <= w.pos_tol_m
+    assert r_full["ik"]["rotation_error_rad"] <= w.rot_tol_rad
+
+    # Repeated plan_path hits LRU cache (reads root pose once for cache key, no re-solve).
+    n_audit_before = len(w.audit)
+    r_cached = w.plan_path(q0, T_tgt, arms_tag="left")
+    assert r_cached is r_full
+    assert len(w.audit) == n_audit_before
+
+    # solve_only reuses full-traj cache entry.
+    r_so = w.plan_path(q0, T_tgt, arms_tag="left", solve_only=True)
+    assert r_so is r_full
+
+    # check_pose_ik succeeds and reads root pose once.
+    base.entity.root_pose_calls = 0
+    r_chk = w.check_pose_ik(q0, T_tgt)
+    assert r_chk["status"] == "Success"
+    assert base.entity.root_pose_calls == 1
+    assert r_chk["q_end"] is not None
+
+    # Hopelessly unreachable pose fails quickly (< 100 ms).
+    T_far = _se3((2.5, 2.5, 2.5))
+    t0 = time.perf_counter()
+    r_fail = w.check_pose_ik(q0, T_far)
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    assert r_fail["status"] == "Fail"
+    assert dt_ms < 100.0
+
+
+def test_deepseek_vision_effort_override_and_null_json_retry(monkeypatch):
+    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
+    if ports_dir not in sys.path:
+        sys.path.insert(0, ports_dir)
+    import eval_libero_route_a as mod
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("DEEPSEEK_EFFORT", "low")
+    seen_payloads = []
+    responses = [
+        b"null",
+        json.dumps({"content": [{"type": "text", "text": '{"holding": true}'}], "stop_reason": "end_turn"}).encode(),
+    ]
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def _fake_urlopen(req, timeout=45.0):
+        seen_payloads.append(json.loads(req.data.decode("utf-8")))
+        return _FakeResp(responses.pop(0))
+
+    img = np.zeros((16, 16, 3), dtype=np.uint8)
+    with patch("urllib.request.urlopen", side_effect=_fake_urlopen), patch("time.sleep", return_value=None):
+        out = mod._call_deepseek_vision_json("sys", "user", [("cam", img)], effort_override="off")
+
+    assert out == {"holding": True}
+    assert len(seen_payloads) == 2
+    assert seen_payloads[0]["thinking"] == {"type": "disabled"}
+    assert "output_config" not in seen_payloads[0]

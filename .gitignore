@@ -56,3 +56,6 @@ native/system/test/bin/
 
 # Downloaded model checkpoints
 steward/checkpoints/
+
+# Compiled local C extensions
+steward/benchmarks/robot_ports/_c_pointnet2_ops.so

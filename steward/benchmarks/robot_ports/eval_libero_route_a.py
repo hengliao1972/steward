@@ -246,13 +246,15 @@ def _call_deepseek_vision_json(
     system_prompt: str,
     user_text: str,
     images: Sequence[Tuple[str, np.ndarray]],
+    *,
+    effort_override: Optional[str] = None,
 ) -> dict:
     key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not key:
         raise RuntimeError("DEEPSEEK_API_KEY is not set")
     base_url = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/anthropic").rstrip("/")
     model = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
-    effort = os.environ.get("DEEPSEEK_EFFORT", "low").strip().lower() or "low"
+    effort = (effort_override or os.environ.get("DEEPSEEK_EFFORT", "low")).strip().lower() or "low"
 
     content: list[dict] = []
     for label, arr in images:
@@ -298,6 +300,8 @@ def _call_deepseek_vision_json(
                 with _DEEPSEEK_SEM:
                     with urllib.request.urlopen(req, timeout=45.0) as resp:
                         data = json.loads(resp.read().decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError(f"Non-dict JSON body: {type(data).__name__}")
                 last_exc = None
                 break
             except urllib.error.HTTPError as exc:
@@ -305,7 +309,7 @@ def _call_deepseek_vision_json(
                     last_exc = exc
                     continue
                 raise
-            except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
+            except (TimeoutError, socket.timeout, urllib.error.URLError, json.JSONDecodeError, ValueError) as exc:
                 if attempt < 2:
                     last_exc = exc
                     continue
@@ -407,7 +411,7 @@ def _propose_prompts(instruction: str, rgb: np.ndarray, wrist_rgb: Optional[np.n
     imgs: List[Tuple[str, np.ndarray]] = [("agentview", rgb)]
     if wrist_rgb is not None:
         imgs.append(("wrist_view", wrist_rgb))
-    res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", imgs)
+    res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", imgs, effort_override="off")
     raw = res.get("prompts") or []
     out = [str(x).strip() for x in raw if str(x).strip()]
     return list(dict.fromkeys(out))[:14]
@@ -450,6 +454,7 @@ def _vlm_verify_holding(
         f"Approximate target hint (do NOT reject over color/name mismatch): {label or 'object'}. "
         "Is ANY physical object currently pinched and lifted by the gripper?",
         imgs,
+        effort_override="off",
     )
     if "holding" not in res:
         return None
@@ -511,7 +516,7 @@ def _vlm_verify_pour(
         f"Target destination container: {dest_label or 'target container'}.\n"
         "Compare BEFORE_pour vs AFTER_pour. Did the contents pour into the target container, stay inside, or spill outside?"
     )
-    res = _call_deepseek_vision_json(sys_p, user_p, imgs)
+    res = _call_deepseek_vision_json(sys_p, user_p, imgs, effort_override="off")
     raw_st = str(res.get("status") or "").strip().lower()
     if raw_st not in ("poured", "still_inside", "spilled_outside"):
         return None
@@ -556,7 +561,12 @@ def _vlm_ground_missing_objects(
         },
         ensure_ascii=False,
     )
-    res = _call_deepseek_vision_json(sys_p, user_t, [(view_label, img_show), ("coord_grid_1000", coord_grid)])
+    res = _call_deepseek_vision_json(
+        sys_p,
+        user_t,
+        [(view_label, img_show), ("coord_grid_1000", coord_grid)],
+        effort_override="off",
+    )
     out: List[dict] = []
     for it in (res.get("objects") or []):
         if isinstance(it, dict) and (it.get("box_1000") or it.get("point_1000")):

@@ -234,7 +234,7 @@ def _propose_prompts_generic(
                 imgs.append((f"{ecam}_view", ergb))
     if wrist_rgb is not None:
         imgs.append(("wrist_view", wrist_rgb))
-    res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", imgs)
+    res = _call_deepseek_vision_json(sys_p, f"Task: {instruction}", imgs, effort_override="off")
     raw = res.get("prompts") or []
     out = [str(x).strip() for x in raw if str(x).strip()]
     return list(dict.fromkeys(out))[:14]

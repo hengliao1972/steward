@@ -11,9 +11,10 @@ Matches ``NVlabs/contact_graspnet`` (``scene_test_2048_bs3_hor_sigma_001/model.c
 from __future__ import annotations
 
 import argparse
+import ctypes
 import struct
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -188,6 +189,114 @@ def read_tf_v2_checkpoint(prefix: str | Path, skip_optimizer: bool = True) -> Di
 
 
 # ---------------------------------------------------------------------------
+# Optional C99 + OpenMP PointNet++ acceleration (pure-PyTorch fallback)
+# ---------------------------------------------------------------------------
+
+_C_P2_LIB: Optional[ctypes.CDLL] = None
+_C_P2_CHECKED = False
+
+
+def _load_c_pointnet2_ops() -> Optional[ctypes.CDLL]:
+    """Lazily load local ``_c_pointnet2_ops.so`` if compiled; return ``None`` otherwise."""
+    global _C_P2_LIB, _C_P2_CHECKED
+    if _C_P2_CHECKED:
+        return _C_P2_LIB
+    _C_P2_CHECKED = True
+    so_path = Path(__file__).with_name("_c_pointnet2_ops.so")
+    if not so_path.is_file():
+        return None
+    try:
+        lib = ctypes.CDLL(str(so_path))
+        lib.fps_f32.argtypes = [
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int64),
+        ]
+        lib.fps_f32.restype = None
+        lib.ball_query_multi_f32.argtypes = [
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int64),
+            ctypes.POINTER(ctypes.c_int64),
+        ]
+        lib.ball_query_multi_f32.restype = None
+        _C_P2_LIB = lib
+    except OSError:
+        _C_P2_LIB = None
+    return _C_P2_LIB
+
+
+def _c_fps_and_ball_query_multi(
+    xyz_t: torch.Tensor,
+    npoint: int,
+    radius_list: List[float],
+    nsample_list: List[int],
+) -> Optional[Tuple[torch.Tensor, List[torch.Tensor]]]:
+    """Run FPS + multi-scale ball query via C99+OpenMP when available."""
+    lib = _load_c_pointnet2_ops()
+    n_scales = len(radius_list)
+    if lib is None or n_scales == 0 or n_scales > 8:
+        return None
+    B, N, _ = xyz_t.shape
+    S = min(int(npoint), int(N))
+    if B <= 0 or N <= 0 or S <= 0:
+        return None
+
+    xyz_np = np.ascontiguousarray(xyz_t.detach().to("cpu", dtype=torch.float32).numpy())
+    fps_np = np.empty((B, S), dtype=np.int64)
+    lib.fps_f32(
+        xyz_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        ctypes.c_int(B),
+        ctypes.c_int(N),
+        ctypes.c_int(S),
+        fps_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+    )
+
+    b_idx = np.arange(B, dtype=np.int64)[:, None]
+    new_xyz_np = np.ascontiguousarray(xyz_np[b_idx, fps_np], dtype=np.float32)
+
+    radii_np = np.ascontiguousarray(radius_list, dtype=np.float32)
+    nsamples_np = np.ascontiguousarray(nsample_list, dtype=np.int32)
+    sizes = [B * S * int(k) for k in nsample_list]
+    offsets_np = np.zeros(n_scales, dtype=np.int64)
+    total = 0
+    for i, sz in enumerate(sizes):
+        offsets_np[i] = total
+        total += sz
+    out_flat_np = np.empty((total,), dtype=np.int64)
+    lib.ball_query_multi_f32(
+        xyz_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        new_xyz_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        ctypes.c_int(B),
+        ctypes.c_int(N),
+        ctypes.c_int(S),
+        radii_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        nsamples_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        ctypes.c_int(n_scales),
+        offsets_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+        out_flat_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+    )
+
+    dev = xyz_t.device
+    fps_idx = torch.from_numpy(fps_np).to(dev)
+    idx_list: List[torch.Tensor] = []
+    for i, k in enumerate(nsample_list):
+        start = int(offsets_np[i])
+        end = start + sizes[i]
+        arr = out_flat_np[start:end].reshape(B, S, int(k))
+        idx_list.append(torch.from_numpy(arr).to(dev))
+    return fps_idx, idx_list
+
+
+# ---------------------------------------------------------------------------
 # PointNet++ ops (faithful to NVlabs/contact_graspnet)
 # ---------------------------------------------------------------------------
 
@@ -230,19 +339,18 @@ def farthest_point_sample(xyz: torch.Tensor, npoint: int) -> torch.Tensor:
 
 
 def query_ball_point(radius: float, nsample: int, xyz: torch.Tensor, new_xyz: torch.Tensor) -> torch.Tensor:
-    """Ball query picking up to ``nsample`` nearest points inside ``radius`` (padded with closest)."""
+    """Ball query picking first ``nsample`` in-order points inside ``radius`` (matching official TF)."""
     B, N, _ = xyz.shape
-    k = min(int(nsample), int(N))
-    sqrdists = square_distance(new_xyz, xyz)  # [B, S, N]
-    r2 = float(radius) * float(radius)
-    # Use topk(largest=False) instead of full sort over N=20000 for speed on NPU/CPU.
-    topk_d2, topk_idx = torch.topk(sqrdists, k=k, dim=-1, largest=False, sorted=True)
-    first_idx = topk_idx[:, :, :1].expand(-1, -1, k)
-    outside = topk_d2 > r2
-    group_idx = torch.where(outside, first_idx, topk_idx)
-    if k < nsample:
-        pad = first_idx[:, :, : (nsample - k)]
-        group_idx = torch.cat([group_idx, pad], dim=-1)
+    _, S, _ = new_xyz.shape
+    k = int(nsample)
+    group_idx = torch.arange(N, dtype=torch.long, device=xyz.device).view(1, 1, N).repeat(B, S, 1)
+    sqrdists = square_distance(new_xyz, xyz)
+    group_idx[sqrdists > float(radius) * float(radius)] = N
+    group_idx = group_idx.sort(dim=-1)[0][:, :, :k]
+    group_first = group_idx[:, :, 0].view(B, S, 1).repeat(1, 1, k)
+    mask = group_idx == N
+    group_idx[mask] = group_first[mask]
+    group_idx[group_idx == N] = 0
     return group_idx
 
 
@@ -294,11 +402,19 @@ class PointNetSAMsgNvidia(nn.Module):
         # xyz: [B, 3, N], points: [B, D, N] or None
         xyz_t = xyz.transpose(1, 2).contiguous()  # [B, N, 3]
         points_t = points.transpose(1, 2).contiguous() if points is not None else None
-        fps_idx = farthest_point_sample(xyz_t, self.npoint)
+        c_res = _c_fps_and_ball_query_multi(xyz_t, self.npoint, self.radius_list, self.nsample_list)
+        if c_res is not None:
+            fps_idx, idx_list = c_res
+        else:
+            fps_idx = farthest_point_sample(xyz_t, self.npoint)
+            new_xyz_tmp = index_points(xyz_t, fps_idx)
+            idx_list = [
+                query_ball_point(r, k, xyz_t, new_xyz_tmp)
+                for r, k in zip(self.radius_list, self.nsample_list)
+            ]
         new_xyz = index_points(xyz_t, fps_idx)  # [B, S, 3]
         outs: List[torch.Tensor] = []
-        for i, (radius, nsample) in enumerate(zip(self.radius_list, self.nsample_list)):
-            idx = query_ball_point(radius, nsample, xyz_t, new_xyz)
+        for i, idx in enumerate(idx_list):
             grouped_xyz = index_points(xyz_t, idx) - new_xyz.unsqueeze(2)  # [B, S, K, 3]
             if points_t is not None:
                 grouped_pts = index_points(points_t, idx)  # [B, S, K, D]
