@@ -1,0 +1,199 @@
+"""Unit tests for URDF/STL voxel+EDT gripper collision checking and 3D PCA oblique grasp fallback."""
+from __future__ import annotations
+
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from steward.ego.graspnet_planner import (
+    GraspCandidate,
+    _gripper_boxes_local,
+    check_gripper_collision,
+)
+from steward.ego.graspnet_runtime import GraspNetRuntime, TrackedObj
+from steward.ego.gripper_mesh import GripperMeshCollider, get_gripper_mesh_collider
+from steward.ego.specs import get_embodiment
+
+
+def test_aloha_real_stl_collider_accuracy_and_speed():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    assert len(spec.collision_meshes) == 3
+    if not all(Path(m[1]).is_file() for m in spec.collision_meshes):
+        pytest.skip("ALOHA STL meshes not present on disk")
+
+    t0 = time.perf_counter()
+    collider = get_gripper_mesh_collider(spec)
+    build_ms = (time.perf_counter() - t0) * 1000.0
+    assert collider is not None
+    assert build_ms < 2000.0, f"STL voxelization too slow: {build_ms:.1f}ms"
+
+    w_bar = 0.015
+    q_open = GripperMeshCollider.finger_slide_m(w_bar, spec)
+    assert q_open < 0.022, f"Expected adaptive opening < 0.022m for 1.5cm bar, got {q_open}"
+
+    # Fallback OBB boxes also adapt min_half cleanly for narrow targets.
+    fboxes = _gripper_boxes_local(w_bar, spec=replace(spec, collision_meshes=()))
+    left_box = dict((n, (mn, mx)) for n, mn, mx in fboxes)["left_finger"]
+    assert float(left_box[0][0]) < 0.022
+
+    # Point inside right finger tip solid pad wall (real STL at z=0.02 has pad at x=q_open+0.0015).
+    T_id = np.eye(4, dtype=np.float64)
+    p_hit_finger = np.array([[q_open + 0.0015, 0.001, 0.0201]], dtype=np.float64)
+    ok_f, hits_f, clr_f = check_gripper_collision(T_id, p_hit_finger, width_m=w_bar, max_tol_pts=0, embodiment=spec)
+    assert (not ok_f) and hits_f >= 1 and clr_f == 0.0, (ok_f, hits_f, clr_f)
+
+    # Point inside left finger tip solid pad wall (symmetric x=-q_open-0.0015).
+    p_hit_left = np.array([[-q_open - 0.0015, 0.001, 0.0201]], dtype=np.float64)
+    ok_l, hits_l, _ = check_gripper_collision(T_id, p_hit_left, width_m=w_bar, max_tol_pts=0, embodiment=spec)
+    assert (not ok_l) and hits_l >= 1, (ok_l, hits_l)
+
+    # Point inside palm (link6 at z=-0.07) MUST collide.
+    p_hit_palm = np.array([[0.0, -0.01, -0.07]], dtype=np.float64)
+    ok_p, hits_p, _ = check_gripper_collision(T_id, p_hit_palm, width_m=w_bar, max_tol_pts=0, embodiment=spec)
+    assert (not ok_p) and hits_p >= 1, (ok_p, hits_p)
+
+    # Point 1.5 cm outside narrow fingertip (x = +q_open + 0.018, y = 0.0, z = +0.02) is CLEAR on real STL
+    # (old 8.4 cm OBB rejected points all the way out to x = 0.022 + 0.020 = 0.042!).
+    p_clear_gap = np.array([[q_open + 0.018, 0.0, 0.02]], dtype=np.float64)
+    ok_c, hits_c, clr_c = check_gripper_collision(T_id, p_clear_gap, width_m=w_bar, max_tol_pts=0, embodiment=spec)
+    assert ok_c and hits_c == 0 and clr_c > 0.003, (ok_c, hits_c, clr_c)
+
+    # Point inside gap between fingertips (x = 0.0, y = 0.0, z = +0.02) is CLEAR.
+    p_in_gap = np.array([[0.0, 0.0, 0.02]], dtype=np.float64)
+    ok_g, hits_g, _ = check_gripper_collision(T_id, p_in_gap, width_m=w_bar, max_tol_pts=0, embodiment=spec)
+    assert ok_g and hits_g == 0
+
+    # Benchmark 24 poses against 4,000 points.
+    rng = np.random.default_rng(7)
+    bg = rng.uniform(-0.25, 0.25, size=(4000, 3))
+    t1 = time.perf_counter()
+    for _ in range(24):
+        check_gripper_collision(T_id, bg, width_m=w_bar, embodiment=spec)
+    elapsed_ms = (time.perf_counter() - t1) * 1000.0
+    assert elapsed_ms < 250.0, f"24x4k mesh collision check too slow: {elapsed_ms:.1f}ms"
+
+
+def test_missing_stl_falls_back_gracefully_to_obb():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    bad_meshes = tuple((n, "/nonexistent/missing.STL", r, T, ax) for n, _p, r, T, ax in spec.collision_meshes)
+    bad_spec = replace(spec, collision_meshes=bad_meshes)
+    assert get_gripper_mesh_collider(bad_spec) is None
+    ok, hits, _ = check_gripper_collision(np.eye(4), np.array([[0.0, 0.0, -0.07]]), width_m=0.04, max_tol_pts=0, embodiment=bad_spec)
+    assert (not ok) and hits >= 1
+
+
+def test_pick_horizontal_bar_uses_pca_oblique_not_upright_side():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    # Use OBB fallback for deterministic fast CI if STLs missing; real STL works identically.
+    T_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08, "moves": []}
+    st["T"][:3, :3] = T_down
+    st["T"][:3, 3] = [0.40, 0.14, 1.02]
+
+    class _EmptyCGN:
+        def propose(self, *a, **kw):
+            return []
+
+    class _ObliqueOnlyPort:
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {
+                "gripper": {
+                    "state": "closed" if st["holding"] else "open",
+                    "fingerQpos": [st["gap"] * 0.5, st["gap"] * 0.5],
+                }
+            }
+
+        def tcp_pose(self, header=None):
+            return st["T"].copy()
+
+        def ik_check(self, chains, **kw):
+            # Reject pure top-down (-R[2,2] > 0.96) to force fallback; accept oblique top-down.
+            out = []
+            for ch in chains:
+                c_res = []
+                for T_raw in ch:
+                    T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+                    c_res.append({"reachable": float(-T_c[2, 2]) <= 0.96})
+                out.append(c_res)
+            return {"results": out}
+
+        def set_gripper(self, s, **kw):
+            st["holding"] = s == "close"
+            st["gap"] = 0.015 if st["holding"] else 0.085
+            return {"gap_m": st["gap"]}
+
+        def move_tcp_collision_free(self, T_tgt, *a, **kw):
+            st["moves"].append(T_tgt.copy())
+            st["T"] = T_tgt.copy()
+            return True
+
+        def move_tcp_6dof(self, T_tgt, *a, **kw):
+            st["moves"].append(T_tgt.copy())
+            st["T"] = T_tgt.copy()
+            return True, {}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+        @staticmethod
+        def finger_gap(prop, *, mode="opening_sum", max_width_m=0.090, arm=None):
+            return st["gap"]
+
+    rt = GraspNetRuntime(_ObliqueOnlyPort(), None, _EmptyCGN(), embodiment=spec, enable_dual_view=False)
+    rt.T_base_cam_cv = np.eye(4, dtype=np.float64)
+
+    # Horizontal bar (pot handle) elongated along X at y=+0.15, adjacent pot wall at y=0.0.
+    bx, by, bz = np.meshgrid(
+        np.linspace(0.46, 0.54, 5),
+        np.linspace(0.142, 0.158, 3),
+        np.linspace(0.842, 0.858, 3),
+    )
+    bar_pts = np.column_stack([bx.ravel(), by.ravel(), bz.ravel()])
+    # Adjacent pot wall obstacle.
+    px, py, pz = np.meshgrid(
+        np.linspace(0.42, 0.58, 5),
+        np.linspace(-0.08, 0.08, 5),
+        np.linspace(0.76, 0.90, 4),
+    )
+    pot_pts = np.column_stack([px.ravel(), py.ravel(), pz.ravel()])
+    rt.scene_pts_base = np.vstack([bar_pts, pot_pts])
+    rt.objects = {
+        2: TrackedObj(
+            id=2,
+            label="pot handle",
+            score=0.90,
+            center=np.array([0.50, 0.15, 0.85]),
+            size=np.array([0.08, 0.016, 0.016]),
+            top_z=0.858,
+            bottom_z=0.842,
+            pts_base=bar_pts,
+            mask=np.zeros((64, 64), dtype=bool),
+            box_xyxy=(20, 20, 30, 30),
+        )
+    }
+
+    res = rt.pick(2, lift=False)
+    assert res["ok"] is True, res
+    assert res["stats"].get("tilted_grasp_fallback") is True, res["stats"]
+    assert not res["stats"].get("side_grasp_fallback"), res["stats"]
+    assert res["attempts"][0]["source"] == "geometric_tilted", res["attempts"]
+
+    T_grasp_cmd = st["moves"][1]
+    # Approach from oblique top-down (pitch <= 60 deg -> -R[2,2] >= 0.50), NOT horizontal 85 deg side poke!
+    assert float(-T_grasp_cmd[2, 2]) >= 0.50, T_grasp_cmd[:3, :3]
+    # Jaw opening axis (+X of tool) must straddle PERPENDICULAR to the X-aligned horizontal bar.
+    bar_axis = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    assert abs(float(np.dot(T_grasp_cmd[:3, 0], bar_axis))) < 0.25, T_grasp_cmd[:3, :3]

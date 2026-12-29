@@ -17,6 +17,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.spatial import cKDTree
 
+from steward.ego.gripper_mesh import CollisionMeshTuple, get_gripper_mesh_collider
 from steward.math3d import matrix_from_quat
 
 # Proper rotation mapping OpenCV camera coords (x right, y down, z forward)
@@ -88,6 +89,7 @@ class EmbodimentSpec:
         ("palm", (-0.052, -0.032, -0.125), (0.052, 0.032, -0.045)),
         ("wrist", (-0.042, -0.042, -0.200), (0.042, 0.042, -0.125)),
     )
+    collision_meshes: Tuple[CollisionMeshTuple, ...] = ()
 
 
 DEFAULT_EMBODIMENT = EmbodimentSpec()
@@ -462,7 +464,7 @@ class GraspNetClient:
             lo = np.percentile(obj, 3, axis=0)
             hi = np.percentile(obj, 97, axis=0)
             center = 0.5 * (lo + hi)
-            size = float(np.clip(np.max(hi - lo) * 2.2, 0.25, 0.55))
+            size = float(np.clip(np.max(hi - lo) * 2.2, 0.40, 0.60))
             half = 0.5 * size
             in_box = np.all((scene >= center - half) & (scene <= center + half), axis=1)
             region = scene[in_box]
@@ -771,7 +773,7 @@ def _gripper_boxes_local(
     """Data-driven parallel-jaw gripper OBBs in canonical pinch-center frame (+Z approach, +X opening)."""
     s = spec or DEFAULT_EMBODIMENT
     max_half = max(0.015, 0.5 * float(s.max_width_m) - 0.001)
-    min_half = min(max_half, 0.022)
+    min_half = min(max_half, 0.013 if float(width_m) < 0.028 else 0.022)
     half_open = min(max_half, max(min_half, 0.5 * float(width_m) + float(s.finger_open_clearance_m)))
     f_thick = float(s.finger_thick_m)
     fy = float(s.finger_y_half_m)
@@ -816,7 +818,16 @@ def _gripper_min_world_z(
     *,
     fingers_only: bool = False,
 ) -> float:
-    """Return lowest world-frame Z across all oriented gripper OBB corners at ``T_base_tcp``."""
+    """Return lowest world-frame Z across all oriented gripper geometry corners at ``T_base_tcp``."""
+    collider = get_gripper_mesh_collider(spec)
+    if collider is not None:
+        extra_sb = [
+            (str(bname), np.asarray(bmin, dtype=np.float64).reshape(3), np.asarray(bmax, dtype=np.float64).reshape(3))
+            for bname, bmin, bmax in spec.static_boxes
+        ]
+        return collider.min_world_z(
+            T_base_tcp, width_m, spec, fingers_only=fingers_only, extra_static_boxes=extra_sb
+        )
     T = np.asarray(T_base_tcp, dtype=np.float64).reshape(4, 4)
     R = T[:3, :3]
     t_z = float(T[2, 3])
@@ -858,6 +869,26 @@ def check_gripper_collision(
     bg = np.asarray(bg_pts_base, dtype=np.float64).reshape(-1, 3)
     T = np.asarray(T_base_tcp, dtype=np.float64).reshape(4, 4)
     pts_local = (bg - T[:3, 3]) @ T[:3, :3]
+
+    s = embodiment or DEFAULT_EMBODIMENT
+    collider = get_gripper_mesh_collider(s)
+    if collider is not None:
+        extra_sb = [
+            (str(bname), np.asarray(bmin, dtype=np.float64).reshape(3), np.asarray(bmax, dtype=np.float64).reshape(3))
+            for bname, bmin, bmax in s.static_boxes
+        ]
+        local_r2 = np.sum((pts_local - np.array([0.0, 0.0, -0.08])) ** 2, axis=1)
+        near_mask = local_r2 < (0.32 * 0.32)
+        if not np.any(near_mask):
+            return True, 0, 0.15
+        return collider.check_collision(
+            pts_local[near_mask],
+            width_m,
+            s,
+            max_tol_pts=max_tol_pts,
+            fingers_only=fingers_only,
+            extra_static_boxes=extra_sb,
+        )
 
     boxes = _gripper_boxes_local(width_m, spec=embodiment, fingers_only=fingers_only)
     max_corner_r = max(

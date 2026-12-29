@@ -59,8 +59,8 @@ def _regularize_pc_point_count(pc: np.ndarray, npoints: int, rng: np.random.Gene
 def _extract_local_region(
     scene_pts_cam: np.ndarray,
     obj_pts_cam: Optional[np.ndarray],
-    min_size: float = 0.25,
-    max_size: float = 0.55,
+    min_size: float = 0.40,
+    max_size: float = 0.60,
 ) -> np.ndarray:
     if obj_pts_cam is None or obj_pts_cam.shape[0] < 10:
         return scene_pts_cam

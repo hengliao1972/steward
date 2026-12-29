@@ -38,7 +38,7 @@
     "min_width_m": 0.0,
     "gap_closed_m": 0.0,
     "opening_stroke_m": 0.090,
-    "finger_thickness_m": 0.020,
+    "finger_thickness_m": 0.014,
     "finger_y_half_m": 0.016,
     "finger_z_min_m": -0.050,
     "finger_z_max_m": 0.036,
@@ -58,6 +58,44 @@
         "name": "wrist",
         "mins": [-0.040, -0.040, -0.190],
         "maxs": [0.040, 0.040, -0.120]
+      }
+    ],
+    "collision_meshes": [
+      {
+        "name": "palm",
+        "path": "/mnt/sfs_turbo/guzhai/code/RoboTwin/assets/embodiments/aloha-agilex/meshes/link6.STL",
+        "role": "static",
+        "T_tcp_mesh": [
+          [0.0, -1.0, 0.0, 0.0],
+          [0.0, 0.0, -1.0, 0.0],
+          [1.0, 0.0, 0.0, -0.12],
+          [0.0, 0.0, 0.0, 1.0]
+        ],
+        "slide_axis_tcp": [0.0, 0.0, 0.0]
+      },
+      {
+        "name": "left_finger",
+        "path": "/mnt/sfs_turbo/guzhai/code/RoboTwin/assets/embodiments/aloha-agilex/meshes/link7.STL",
+        "role": "finger",
+        "T_tcp_mesh": [
+          [0.0, -1.0, 0.0, -0.024493],
+          [0.0, 0.0, -1.0, 0.00010349],
+          [1.0, 0.0, 0.0, -0.03543],
+          [0.0, 0.0, 0.0, 1.0]
+        ],
+        "slide_axis_tcp": [-1.0, 0.0, 0.0]
+      },
+      {
+        "name": "right_finger",
+        "path": "/mnt/sfs_turbo/guzhai/code/RoboTwin/assets/embodiments/aloha-agilex/meshes/link8.STL",
+        "role": "finger",
+        "T_tcp_mesh": [
+          [0.0, -1.0, 0.0, 0.024496],
+          [0.0, 0.0, -1.0, 0.00010354],
+          [1.0, 0.0, 0.0, -0.03543],
+          [0.0, 0.0, 0.0, 1.0]
+        ],
+        "slide_axis_tcp": [1.0, 0.0, 0.0]
       }
     ]
   },

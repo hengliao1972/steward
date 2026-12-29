@@ -112,6 +112,22 @@ class Box3D:
 
 
 @dataclass(frozen=True)
+class MeshPartSpec:
+    """Rigid mesh link in canonical TCP frame for voxel+EDT gripper collision checking."""
+
+    name: str
+    path: str
+    role: str = "static"  # "static" or "finger"
+    T_tcp_mesh: Tuple[Tuple[float, float, float, float], ...] = (
+        (1.0, 0.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0, 0.0),
+        (0.0, 0.0, 1.0, 0.0),
+        (0.0, 0.0, 0.0, 1.0),
+    )
+    slide_axis_tcp: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+
+@dataclass(frozen=True)
 class GripperGeometrySpec:
     """Parametric gripper geometry and finger encoder semantics in grip_site frame (+Z approach, +X opening)."""
 
@@ -131,6 +147,7 @@ class GripperGeometrySpec:
     min_hold_gap_m: float = 0.008
     width_grasp_check_reliable: bool = True
     static_boxes: Tuple[Box3D, ...] = ()
+    collision_meshes: Tuple[MeshPartSpec, ...] = ()
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "GripperGeometrySpec":
@@ -141,6 +158,18 @@ class GripperGeometrySpec:
                 maxs=np.asarray(b["maxs"], dtype=np.float64),
             )
             for b in (data.get("static_boxes") or [])
+        )
+        meshes = tuple(
+            MeshPartSpec(
+                name=str(m["name"]),
+                path=str(m["path"]),
+                role=str(m.get("role", "static")),
+                T_tcp_mesh=tuple(
+                    tuple(float(v) for v in row) for row in (m.get("T_tcp_mesh") or np.eye(4).tolist())
+                ),
+                slide_axis_tcp=tuple(float(v) for v in (m.get("slide_axis_tcp") or (0.0, 0.0, 0.0))),
+            )
+            for m in (data.get("collision_meshes") or [])
         )
         raw_stroke = data.get("opening_stroke_m")
         return cls(
@@ -160,6 +189,7 @@ class GripperGeometrySpec:
             min_hold_gap_m=float(data.get("min_hold_gap_m", 0.008)),
             width_grasp_check_reliable=bool(data.get("width_grasp_check_reliable", True)),
             static_boxes=boxes,
+            collision_meshes=meshes,
         )
 
     def compute_gap_m(self, finger_qpos: Sequence[float]) -> float:
@@ -333,6 +363,10 @@ class EmbodimentProfile:
             )
             for b in self.gripper.static_boxes
         )
+        cmeshes = tuple(
+            (m.name, m.path, m.role, m.T_tcp_mesh, m.slide_axis_tcp)
+            for m in self.gripper.collision_meshes
+        )
         return EmbodimentSpec(
             name=self.id,
             max_width_m=self.gripper.max_width_m,
@@ -377,6 +411,7 @@ class EmbodimentProfile:
             hold_flush_gap_m=self.hold_flush_gap_m,
             hold_wrist_min_gap_m=self.hold_wrist_min_gap_m,
             static_boxes=sboxes,
+            collision_meshes=cmeshes,
         )
 
 
