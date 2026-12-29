@@ -3,13 +3,35 @@
   "aliases": ["robotwin", "robotwin2", "robotwin-2.0"],
   "description": "RoboTwin 2.0 bimanual tabletop benchmark (robot egocentric head-camera frame anchored to left/right arms)",
   "default_embodiment": "robotwin_aloha_agilex",
-  "port_script": "robotwin_port.py",
-  "action_interface": "joint_qpos_14dof",
-  "ik_mode": "none",
-  "control_dt_s": 0.004,
-  "control_freq_hz": 250,
-  "max_steps": 800,
+  "port_script": "robotwin_ee_port.py",
+  "action_interface": "bimanual_tcp_6dof",
+  "ik_mode": "continuous_cpu_ik",
+  "control_dt_s": 0.05,
+  "wait_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 400,
   "default_resolution": [320, 240],
+  "launch": {
+    "python_env_var": "STEWARD_ROBOTWIN_PYTHON",
+    "default_python": "/public/apps/miniforge3/envs/cosmos/bin/python",
+    "task_flag": "--task",
+    "variant_flag": "--seed",
+    "max_steps_flag": "--max-steps",
+    "renderer_flag": "--renderer",
+    "frame_dt_flag": "--frame-dt",
+    "default_renderer": "t4",
+    "split_key": "robotwin",
+    "ld_preload_if_exists": "/usr/lib64/libLLVM-17.so",
+    "xdg_runtime_subdir": "xdg_runtime",
+    "env": {
+      "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
+      "OPENBLAS_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "4",
+      "LP_NUM_THREADS": "16",
+      "TORCH_DEVICE_BACKEND_AUTOLOAD": "0",
+      "RT_ROBOTWIN_ROOT": "/mnt/sfs_turbo/guzhai/code/RoboTwin"
+    }
+  },
   "cameras": {
     "primary": "head_camera",
     "wrist": "left_camera",
@@ -25,12 +47,24 @@
     "summary": "Task spatial words ('front/back/left/right') are robot-egocentric (head-camera perspective anchored to left/right arms): task-front = +X, task-back = -X, task-left = +Y (left arm side), task-right = -Y (right arm side), up = +Z."
   },
   "hidden_goal_tasks": [],
+  "vlm_prompt_hints": [
+    "This is a BIMANUAL robot with left arm (+Y side, left_camera) and right arm (-Y side, right_camera). Pick, press, reach, and place with the nearer arm (or pass optional 'arm': 'left'|'right').",
+    "For pick-up or handover tasks without a drop-off surface: once the designated/receiving arm grasps the object, do NOT place it back on the table — call move_held(dz_m=0.14, dy_m=...) to lift high (z >= 0.93 m) toward that arm's own side (+Y >= +0.15 for left, -Y <= -0.15 for right). For dual-arm pick-up, grasp one object with each arm then lift both with dual_arm_move(dz_m=0.14).",
+    "Staged handover order: pick with arm A -> place_at(table_center_xy) -> retract_home(arm=A) -> pick with arm B -> move_held high to arm B's side (never re-stage at center once arm B holds it).",
+    "Use move_held(dz_m=..., upright=True) to lift or stand a horizontally-grasped object upright, align_normal='up'|'front' for flipping/facing tasks, and shake(axis='horizontal'|'vertical') for shaking tasks.",
+    "On place/place_at, pass align_axis='match_dest' (or 'front'|'back'|'left'|'right' / yaw_deg) when aligning elongated objects to rectangular pads/mats/containers; ensure both grippers are open after final release.",
+    "When placing, pressing, or moving objects onto surfaces (unless the instruction asks to lift, hold, carry, or handover in the air), keep BOTH grippers open at finish.",
+    "Moving objects 'away' or 'outward' from the table means placing them well toward the outer lateral edge (|y| >= 0.25 m), not just a few centimeters.",
+    "After placing an item into a portable pan, basket, or container, lift the container off the table if the instruction requires lifting/carrying or the task has not yet completed.",
+    "For stamping or precise surface placement, place cleanly at the target center and release (keep gripper open) rather than lifting back off.",
+    "For dual-arm pick-up/lift tasks: pick each side's object with its matching arm (left for y > 0, right for y < 0), keep BOTH grippers closed, then call dual_arm_move to lift high (z >= 0.93 m) AND bring both held objects inward toward the front-center of the table (target x ≈ 0.55 m, |y| ≈ 0.08 m using negative dx_m when starting far back and small positive inward_y_m if |y| > 0.12 m)."
+  ],
   "quirks": [
-    "bimanual_14dof_direct_qpos_no_tcp_command",
-    "flange_to_pinch_84_6mm_along_l6_plus_x",
-    "dual_arm_base_mounts_x_pm_0.30_y_neg_0.42",
-    "sam3_prompt_cap_32_for_3_cameras",
-    "sapien_vulkan_renderer_slow_native_use_tex_lit_when_worker_ok",
-    "idle_clock_wait_frozen_zero_step_cost"
+    "bimanual_6dof_trajectory_mode_continuous_cpu_ik",
+    "flange_to_pinch_mapped_via_R_END_TO_GRIP_and_120mm_bias",
+    "wrist_camera_near_overridden_to_0_01m",
+    "cpu_sapien_depth_uses_position_w_lt_1",
+    "sapien_t4_ascendc_renderer_supported",
+    "low_object_top_down_ratio_1_15"
   ]
 }

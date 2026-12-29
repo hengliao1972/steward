@@ -134,6 +134,10 @@ def _build_port_launch(
         cmd.extend([str(launch["split_flag"]), str(split_val)])
     if launch.get("max_steps_flag"):
         cmd.extend([str(launch["max_steps_flag"]), str(max_steps)])
+    if launch.get("renderer_flag") and renderer:
+        cmd.extend([str(launch["renderer_flag"]), str(renderer)])
+    if launch.get("frame_dt_flag") and save_video:
+        cmd.extend([str(launch["frame_dt_flag"]), str(frame_dt)])
     cmd.extend(["--port", str(port), "--out", str(out_dir)])
 
     env = os.environ.copy()
@@ -171,8 +175,26 @@ def _build_port_launch(
         cur_opp = env.get("ASCEND_CUSTOM_OPP_PATH", "")
         if v_str not in cur_opp.split(os.pathsep):
             env["ASCEND_CUSTOM_OPP_PATH"] = f"{v_str}{os.pathsep}{cur_opp}" if cur_opp else v_str
-    for k, v in (launch.get("env") or {}).items():
-        env[str(k)] = str(v)
+    if launch.get("env"):
+        for k, v in (launch.get("env") or {}).items():
+            env[str(k)] = str(v)
+    if sim_spec.id == "robotwin":
+        env.setdefault("SAPIEN3_NPU_CACHE_DIR", str(out_dir.parent / "_sapien3_cache"))
+    ld_preload_cand = str(launch.get("ld_preload_if_exists") or "")
+    if ld_preload_cand and Path(ld_preload_cand).is_file():
+        env["LD_PRELOAD"] = ld_preload_cand
+    xdg_sub = str(launch.get("xdg_runtime_subdir") or "")
+    if xdg_sub:
+        xdg_dir = out_dir / xdg_sub
+        xdg_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(xdg_dir, 0o700)
+        except OSError:
+            pass
+        env["XDG_RUNTIME_DIR"] = str(xdg_dir)
+        mesa_dir = out_dir / "mesa_cache"
+        mesa_dir.mkdir(parents=True, exist_ok=True)
+        env.setdefault("MESA_SHADER_CACHE_DIR", str(mesa_dir))
     ld_prefix = [str(p) for p in (launch.get("ld_library_path_prefix") or []) if Path(p).exists()]
     if ld_prefix:
         env["LD_LIBRARY_PATH"] = ":".join(ld_prefix)
@@ -282,6 +304,7 @@ def _choose_skill_generic(
     wrist_som_rgb: Optional[np.ndarray] = None,
     extra_som_rgbs: Optional[Dict[str, np.ndarray]] = None,
     mobile_base: bool = False,
+    bimanual: bool = False,
     sim_hints: Sequence[str] = (),
     semantic_note: str = "",
 ) -> dict:
@@ -297,6 +320,42 @@ def _choose_skill_generic(
         "(move mobile base locally: +dx forward, +dy left, +dyaw CCW)\n"
         if mobile_base
         else ""
+    )
+    bimanual_skills = (
+        "- place_at: {\"x_m\": FLOAT, \"y_m\": FLOAT, \"yaw_deg\": FLOAT (optional), \"align_axis\": \"match_dest\"|\"front\"|\"back\"|\"left\"|\"right\"|\"keep\" (optional), \"arm\": \"left\"|\"right\" (optional)}  "
+        "(place held object onto an open tabletop coordinate [x_m, y_m] in base frame; use state.table_center_xy for central shared-zone staging/handover)\n"
+        "- move_held: {\"dx_m\": FLOAT, \"dy_m\": FLOAT, \"dz_m\": FLOAT, \"roll_deg\": FLOAT, \"pitch_deg\": FLOAT, \"yaw_deg\": FLOAT, \"upright\": BOOL, \"align_normal\": \"up\"|\"front\" (optional), \"arm\": \"left\"|\"right\" (optional)}  "
+        "(lift, translate, rotate, flip surface normal, or stand upright the held object; set upright=true to stand a horizontally-grasped object upright)\n"
+        "- shake: {\"axis\": \"horizontal\"|\"vertical\", \"amplitude_m\": FLOAT, \"cycles\": INT, \"arm\": \"left\"|\"right\" (optional)}  "
+        "(oscillate the held object back and forth)\n"
+        "- dual_arm_move: {\"dx_m\": FLOAT, \"dy_m\": FLOAT, \"dz_m\": FLOAT, \"inward_y_m\": FLOAT (optional)}  "
+        "(translate both arms simultaneously in base frame; positive inward_y_m converges left/right symmetrically toward centerline, e.g. lifting a two-handled object or both held objects)\n"
+        "- use_arm: {\"arm\": \"left\"|\"right\"}  (switch active arm and matching wrist camera; left=+Y, right=-Y)\n"
+        "- retract_home: {\"arm\": \"left\"|\"right\" (optional)}  (retract an arm safely home to clear workspace/camera)\n"
+        if bimanual
+        else ""
+    )
+    pick_sig = (
+        "- pick: {\"target_id\": INT, \"arm\": \"left\"|\"right\" (optional)}  (grasp a movable object)\n"
+        if bimanual
+        else "- pick: {\"target_id\": INT}  (grasp a movable object)\n"
+    )
+    place_sig = (
+        "- place: {\"dest_id\": INT, \"mode\": \"on\"|\"into\"|\"at\"|\"front\"|\"back\"|\"left\"|\"right\", \"yaw_deg\": FLOAT (optional), \"align_axis\": \"match_dest\"|\"front\"|\"back\"|\"left\"|\"right\"|\"keep\" (optional), \"arm\": \"left\"|\"right\" (optional)}\n"
+        if bimanual
+        else "- place: {\"dest_id\": INT, \"mode\": \"on\"|\"into\"|\"at\"|\"front\"|\"back\"|\"left\"|\"right\", \"yaw_deg\": FLOAT (optional), \"align_axis\": \"match_dest\"|\"front\"|\"back\"|\"left\"|\"right\"|\"keep\" (optional)}\n"
+    )
+    reach_sig = (
+        "- reach: {\"target_id\": INT, \"arm\": \"left\"|\"right\" (optional)}  (move TCP directly to a target object or visual goal marker without grasping)\n"
+        if bimanual
+        else "- reach: {\"target_id\": INT}  (move TCP directly to a target object or visual goal marker without grasping)\n"
+    )
+    press_sig = (
+        "- press: {\"target_id\": INT, \"direction\": \"down\"|\"push\"|\"auto\", \"arm\": \"left\"|\"right\" (optional)}  "
+        "(press a button/handle down vertically or push horizontally)\n"
+        if bimanual
+        else "- press: {\"target_id\": INT, \"direction\": \"down\"|\"push\"|\"auto\"}  "
+        "(press a button/handle down vertically or push horizontally)\n"
     )
     if mobile_base:
         extra_lines.append(
@@ -319,17 +378,17 @@ def _choose_skill_generic(
         "Do NOT output coordinates, waypoints, or raw actions.\n"
         'Reply with STRICT JSON only: {"skill": "...", "params": {...}}\n'
         "Allowed skills:\n"
-        "- pick: {\"target_id\": INT}  (grasp a movable object)\n"
-        "- place: {\"dest_id\": INT, \"mode\": \"on\"|\"into\"|\"at\"|\"front\"|\"back\"|\"left\"|\"right\"}\n"
+        f"{pick_sig}"
+        f"{place_sig}"
         "  ('on'=on top of surface; 'into'=inside container/cavity; 'at'=release directly at a floating 3D marker)\n"
         "- pour: {\"dest_id\": INT}  (while holding a container like a bowl/cup/pitcher, tilt it over dest_id to pour out its contents into dest_id while keeping hold of the container; includes visual before/after verification)\n"
-        "- reach: {\"target_id\": INT}  (move TCP directly to a target object or visual goal marker without grasping)\n"
-        "- press: {\"target_id\": INT, \"direction\": \"down\"|\"push\"|\"auto\"}  "
-        "(press a button/handle down vertically or push horizontally)\n"
+        f"{reach_sig}"
+        f"{press_sig}"
         "- push_to: {\"target_id\": INT, \"dest_id\": INT}  (push an object horizontally toward a destination)\n"
         "- open: {\"target_id\": INT}  (pull open a closed drawer/door handle)\n"
         "- close: {\"target_id\": INT}  (push closed an open drawer/door/window)\n"
         "- turn_on: {\"target_id\": INT} / turn_off: {\"target_id\": INT}  (rotate dials/faucets/knobs/locks; turn_on rotates on/up/unlock, turn_off rotates off/down/lock)\n"
+        f"{bimanual_skills}"
         f"{mobile_skills}"
         "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
         "- inspect: {\"target_id\": INT, \"prompts\": [...]} or {\"point_1000\": [u, v], \"prompts\": [...]}  "
@@ -414,6 +473,38 @@ def _view_counts_tag(objects: Sequence[dict], wrist_cam: Optional[str]) -> str:
     n_dual = sum(1 for o in objects if len(o.get("views") or ()) >= 2)
     n_wri = sum(1 for o in objects if wrist_cam and (o.get("views") or []) == [wrist_cam])
     return f"({n_dual} dual, {n_wri} wrist-only)"
+
+
+def _preflight_robotwin_assets(
+    tasks: Sequence[str],
+    robotwin_root: Path,
+) -> Tuple[List[str], List[Dict[str, str]]]:
+    """Filter RoboTwin tasks requiring uninstalled ``assets/objects/`` cleanly."""
+    objects_dir = robotwin_root / "assets" / "objects"
+    if objects_dir.is_dir() and any(objects_dir.iterdir()):
+        return list(tasks), []
+    envs_dir = robotwin_root / "envs"
+    markers = (
+        "create_actor",
+        "create_urdf_obj",
+        "rand_create_actor",
+        "rand_create_urdf_obj",
+        "create_sapien_urdf_obj",
+        "assets/objects",
+    )
+    runnable: List[str] = []
+    skipped: List[Dict[str, str]] = []
+    for t in tasks:
+        ep = envs_dir / f"{t}.py"
+        if not ep.is_file():
+            skipped.append({"task": t, "reason": f"missing_env_file: {ep}"})
+            continue
+        txt = ep.read_text(encoding="utf-8")
+        if any(m in txt for m in markers):
+            skipped.append({"task": t, "reason": "missing_assets_objects_dir"})
+        else:
+            runnable.append(t)
+    return runnable, skipped
 
 
 def _load_split_tasks(sim_spec: SimulatorSpec, split: str) -> List[str]:
@@ -585,6 +676,7 @@ def run_one_episode(
             extra_rgbs=cap0_extra_rgbs or None,
             hints=sim_spec.vlm_prompt_hints,
         )
+        base_prompts: List[str] = list(prompts)
         rec["prompts"] = prompts
         obs = rt.observe(prompts)
 
@@ -657,6 +749,7 @@ def run_one_episode(
                     wrist_som_rgb=rt.last_wrist_som_rgb,
                     extra_som_rgbs=getattr(rt, "last_extra_som_rgbs", None) or None,
                     mobile_base=bool(rt.embodiment.mobile_base),
+                    bimanual=bool(getattr(rt.embodiment, "bimanual", False)),
                     sim_hints=sim_spec.vlm_prompt_hints,
                     semantic_note=semantic_note,
                 )
@@ -675,8 +768,19 @@ def run_one_episode(
                     history.append({"skill": "observe", "ok": False, "message": "observe limit reached; act on current state.objects"})
                     continue
                 new_p = params.get("prompts") or []
-                merged_p = list(dict.fromkeys([*rt.last_prompts, *(str(x).strip() for x in new_p if str(x).strip())]))
-                obs = rt.observe(merged_p, active_recenter=True)
+                base_prompts = list(dict.fromkeys([*base_prompts, *(str(x).strip() for x in new_p if str(x).strip())]))
+                obs_p = list(base_prompts)
+                if (not rt.embodiment.bimanual) and rt.held_id is not None and rt.held_label:
+                    held_toks = set(_extract_core_tokens(str(rt.held_label)))
+                    if held_toks:
+                        filt_p = [
+                            p
+                            for p in obs_p
+                            if not (set(_extract_core_tokens(str(p))) and set(_extract_core_tokens(str(p))).issubset(held_toks))
+                        ]
+                        if filt_p:
+                            obs_p = filt_p
+                obs = rt.observe(obs_p, active_recenter=True)
                 cur_objs = list(rt.objects.values())
                 cur_corpus = _obj_label_corpus(cur_objs)
                 req_tokens = [t for ph in new_p for t in _extract_core_tokens(str(ph))]
@@ -722,7 +826,7 @@ def run_one_episode(
                     ir = rt.inspect_wrist(
                         target_id=tid_arg,
                         point_1000=params.get("point_1000"),
-                        prompts=params.get("prompts") or rt.last_prompts,
+                        prompts=params.get("prompts") or base_prompts,
                         vlm_ground_fn=_wri_ground_cb,
                     )
                 except Exception as exc:
@@ -742,11 +846,14 @@ def run_one_episode(
                     elif skill == "push_to" and params.get("dest_id") is None:
                         res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for push_to"}
                     elif skill == "pick":
-                        res = rt.pick(int(params["target_id"]))
+                        pick_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
+                        res = rt.pick(int(params["target_id"]), arm=pick_arm)
                     elif skill == "reach":
-                        res = rt.reach(int(params["target_id"]))
+                        r_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
+                        res = rt.reach(int(params["target_id"]), arm=r_arm)
                     elif skill == "press":
-                        res = rt.press(int(params["target_id"]), direction=str(params.get("direction") or "auto"))
+                        pr_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
+                        res = rt.press(int(params["target_id"]), direction=str(params.get("direction") or "auto"), arm=pr_arm)
                     elif skill == "push_to":
                         res = rt.push_to(int(params["target_id"]), int(params["dest_id"]))
                     elif skill == "open":
@@ -763,7 +870,61 @@ def run_one_episode(
                     if params.get("dest_id") is None:
                         res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for place"}
                     else:
-                        res = rt.place(int(params["dest_id"]), mode=str(params.get("mode") or "on"))
+                        place_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
+                        place_yaw = float(params["yaw_deg"]) if params.get("yaw_deg") is not None else None
+                        place_align = str(params["align_axis"]).strip().lower() if params.get("align_axis") else None
+                        res = rt.place(
+                            int(params["dest_id"]),
+                            mode=str(params.get("mode") or "on"),
+                            arm=place_arm,
+                            yaw_deg=place_yaw,
+                            align_axis=place_align,
+                        )
+                elif skill == "place_at":
+                    if params.get("x_m") is None or params.get("y_m") is None:
+                        res = {"ok": False, "skill": skill, "message": "missing required x_m/y_m parameter for place_at"}
+                    else:
+                        pa_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
+                        pa_yaw = float(params["yaw_deg"]) if params.get("yaw_deg") is not None else None
+                        pa_align = str(params["align_axis"]).strip().lower() if params.get("align_axis") else None
+                        res = rt.place_at(float(params["x_m"]), float(params["y_m"]), arm=pa_arm, yaw_deg=pa_yaw, align_axis=pa_align)
+                elif skill == "move_held":
+                    mh_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
+                    mh_norm = str(params["align_normal"]).strip().lower() if params.get("align_normal") else None
+                    res = rt.move_held(
+                        dx_m=float(params.get("dx_m", 0.0) or 0.0),
+                        dy_m=float(params.get("dy_m", 0.0) or 0.0),
+                        dz_m=float(params.get("dz_m", 0.0) or 0.0),
+                        roll_deg=float(params.get("roll_deg", 0.0) or 0.0),
+                        pitch_deg=float(params.get("pitch_deg", 0.0) or 0.0),
+                        yaw_deg=float(params.get("yaw_deg", 0.0) or 0.0),
+                        upright=bool(params.get("upright", False)),
+                        align_normal=mh_norm,
+                        arm=mh_arm,
+                    )
+                elif skill == "shake":
+                    sh_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
+                    res = rt.shake(
+                        axis=str(params.get("axis") or "horizontal"),
+                        amplitude_m=float(params.get("amplitude_m", 0.08) or 0.08),
+                        cycles=int(params.get("cycles", 2) or 2),
+                        arm=sh_arm,
+                    )
+                elif skill == "dual_arm_move":
+                    res = rt.dual_arm_move(
+                        dx_m=float(params.get("dx_m", 0.0) or 0.0),
+                        dy_m=float(params.get("dy_m", 0.0) or 0.0),
+                        dz_m=float(params.get("dz_m", 0.0) or 0.0),
+                        inward_y_m=float(params.get("inward_y_m", 0.0) or 0.0),
+                    )
+                elif skill == "use_arm":
+                    if not params.get("arm"):
+                        res = {"ok": False, "skill": skill, "message": "missing required arm parameter for use_arm"}
+                    else:
+                        res = rt.use_arm(str(params["arm"]))
+                elif skill == "retract_home":
+                    ret_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
+                    res = rt.retract_home(arm=ret_arm)
                 elif skill == "pour":
                     if params.get("dest_id") is None:
                         res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for pour"}
@@ -821,8 +982,8 @@ def run_one_episode(
             if ev_mid.get("success") or int(ev_mid.get("steps", 0)) >= ep_max_steps:
                 break
 
-            obs_prompts = list(rt.last_prompts)
-            if rt.held_id is not None and rt.held_label:
+            obs_prompts = list(base_prompts)
+            if (not rt.embodiment.bimanual) and rt.held_id is not None and rt.held_label:
                 held_toks = set(_extract_core_tokens(str(rt.held_label)))
                 if held_toks:
                     filtered = [
@@ -886,6 +1047,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
     ap.add_argument("--tasks", default=None)
     ap.add_argument("--split", choices=("train", "validation", "test"), default=None)
     ap.add_argument("--variant", type=int, default=0)
+    ap.add_argument("--seeds", default=None, help="Optional comma-separated seed/variant list (overrides --variant)")
     ap.add_argument("--img-size", type=int, default=None)
     ap.add_argument("--max-steps", type=int, default=None)
     ap.add_argument("--max-calls", type=int, default=None, help="Override adaptive action-call budget")
@@ -916,12 +1078,29 @@ def main(default_benchmark: Optional[str] = None) -> None:
     task_texts = sim_spec.load_task_texts()
     task_split_map = _load_task_split_map(sim_spec)
 
+    skipped_assets: List[Dict[str, str]] = []
     if args.split:
         tasks = _load_split_tasks(sim_spec, args.split)
+        if sim_spec.id == "robotwin":
+            rt_root = Path(str((sim_spec.launch or {}).get("env", {}).get("RT_ROBOTWIN_ROOT") or "/mnt/sfs_turbo/guzhai/code/RoboTwin"))
+            tasks, skipped_assets = _preflight_robotwin_assets(tasks, rt_root)
+            if skipped_assets:
+                print(
+                    f"[robotwin] preflight split={args.split}: {len(tasks)}/{len(tasks) + len(skipped_assets)} runnable, "
+                    f"skipping {len(skipped_assets)} missing assets/objects",
+                    flush=True,
+                )
     elif args.tasks:
         tasks = [t.strip() for t in args.tasks.split(",") if t.strip()]
     else:
         raise SystemExit("Pass either --tasks or --split")
+
+    seeds = (
+        [int(x) for x in str(args.seeds).split(",") if x.strip() != ""]
+        if args.seeds
+        else [int(args.variant)]
+    )
+    jobs: List[Tuple[str, int]] = [(t, s) for t in tasks for s in seeds]
 
     cards = (
         [int(x) for x in args.npu_cards.split(",") if x.strip() != ""]
@@ -952,6 +1131,8 @@ def main(default_benchmark: Optional[str] = None) -> None:
             "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),
             "results": cur_sorted,
         }
+        if skipped_assets:
+            summary["skipped_missing_assets"] = skipped_assets
         out_f = out_root / "summary.json"
         tmp_f = out_root / f".summary.{os.getpid()}.tmp"
         tmp_f.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -959,10 +1140,10 @@ def main(default_benchmark: Optional[str] = None) -> None:
         return out_f
 
     results: List[dict] = []
-    pending_tasks: List[str] = []
+    pending_jobs: List[Tuple[str, int]] = []
     if args.resume:
-        for task in tasks:
-            tag = f"{args.suite}_{task}_v{args.variant}" if args.suite else f"{task}_v{args.variant}"
+        for task, var in jobs:
+            tag = f"{args.suite}_{task}_v{var}" if args.suite else f"{task}_v{var}"
             res_path = out_root / tag / "result.json"
             loaded = _read_eval_json(res_path) if res_path.exists() else {}
             fr = str(loaded.get("failure_reason") or "")
@@ -977,24 +1158,24 @@ def main(default_benchmark: Optional[str] = None) -> None:
             ):
                 results.append(loaded)
             else:
-                pending_tasks.append(task)
+                pending_jobs.append((task, var))
         if results:
             print(
-                f"[{sim_spec.id}] resume: loaded {len(results)} done, running {len(pending_tasks)} remaining",
+                f"[{sim_spec.id}] resume: loaded {len(results)} done, running {len(pending_jobs)} remaining",
                 flush=True,
             )
             _write_summary(results)
     else:
-        pending_tasks = list(tasks)
+        pending_jobs = list(jobs)
 
     try:
         if args.workers <= 1:
-            for i, task in enumerate(pending_tasks):
+            for i, (task, var) in enumerate(pending_jobs):
                 r = run_one_episode(
                     sim_spec=sim_spec,
                     task=task,
                     suite=args.suite,
-                    variant=args.variant,
+                    variant=var,
                     npu_card=cards[i % len(cards)],
                     graspnet_url=graspnet_url,
                     sam3_url=args.sam3_url,
@@ -1014,10 +1195,10 @@ def main(default_benchmark: Optional[str] = None) -> None:
                 results.append(r)
                 _write_summary(results)
                 print(
-                    f"[{sim_spec.id}] {task}: success={r['success']} steps={r['steps']} wall={r['wall_s']}s | {r['failure_reason'][:90]}",
+                    f"[{sim_spec.id}] {task} v{var}: success={r['success']} steps={r['steps']} wall={r['wall_s']}s | {r['failure_reason'][:90]}",
                     flush=True,
                 )
-        elif pending_tasks:
+        elif pending_jobs:
             with ThreadPoolExecutor(max_workers=args.workers) as pool:
                 futs = [
                     pool.submit(
@@ -1025,7 +1206,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
                         sim_spec=sim_spec,
                         task=task,
                         suite=args.suite,
-                        variant=args.variant,
+                        variant=var,
                         npu_card=cards[i % len(cards)],
                         graspnet_url=graspnet_url,
                         sam3_url=args.sam3_url,
@@ -1043,14 +1224,14 @@ def main(default_benchmark: Optional[str] = None) -> None:
                         env_split=task_split_map.get(task),
                         start_delay_s=(i * 3.0) if i < args.workers else 0.0,
                     )
-                    for i, task in enumerate(pending_tasks)
+                    for i, (task, var) in enumerate(pending_jobs)
                 ]
                 for fut in as_completed(futs):
                     r = fut.result()
                     results.append(r)
                     _write_summary(results)
                     print(
-                        f"[{sim_spec.id}] {r['task']}: success={r['success']} steps={r['steps']} wall={r['wall_s']}s | {r['failure_reason'][:90]}",
+                        f"[{sim_spec.id}] {r['task']} v{r['variant']}: success={r['success']} steps={r['steps']} wall={r['wall_s']}s | {r['failure_reason'][:90]}",
                         flush=True,
                     )
         out_f = _write_summary(results)

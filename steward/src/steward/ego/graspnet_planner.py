@@ -42,6 +42,10 @@ class EmbodimentSpec:
     finger_thick_m: float = 0.018
     dof: int = 6
     mobile_base: bool = False
+    bimanual: bool = False
+    arms: Tuple[str, ...] = ()
+    bimanual_shared_y_band_m: Optional[Tuple[float, float]] = None
+    low_object_top_down_ratio: float = 0.0
     ws_x_range: Tuple[float, float] = (0.06, 0.95)
     ws_max_radius_m: float = 0.98
     ws_z_range: Tuple[float, float] = (-0.15, 0.62)
@@ -50,6 +54,7 @@ class EmbodimentSpec:
     base_exclusion_radius_m: float = 0.24
     base_exclusion_z_min_m: float = 0.04
     shoulder_z_m: float = 0.36
+    arm_shoulder_y_m: float = 0.0
     tcp_exclusion_radius_m: float = 0.14
     forearm_capsule_radius_m: float = 0.11
     ws_y_range: Tuple[float, float] = (-0.98, 0.98)

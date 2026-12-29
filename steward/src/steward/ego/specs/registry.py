@@ -239,11 +239,14 @@ class EmbodimentProfile:
     base_exclusion_radius_m: float = 0.24
     base_exclusion_z_min_m: float = 0.04
     shoulder_z_m: float = 0.36
+    arm_shoulder_y_m: float = 0.0
     tcp_exclusion_radius_m: float = 0.14
     forearm_capsule_radius_m: float = 0.11
     ws_inner_radius_m: float = 0.16
     inspect_margin_m: float = 0.12
     push_max_radius_m: Optional[float] = None
+    bimanual_shared_y_band_m: Optional[Tuple[float, float]] = None
+    low_object_top_down_ratio: float = 0.0
     default_down_rotation: Tuple[Tuple[float, float, float], ...] = _DEFAULT_DOWN_ROT
     hold_wide_gap_m: float = 0.015
     hold_flush_gap_m: float = 0.002
@@ -274,6 +277,12 @@ class EmbodimentProfile:
             else _DEFAULT_DOWN_ROT
         )
         raw_push_r = data.get("push_max_radius_m")
+        raw_shared_y = data.get("bimanual_shared_y_band_m")
+        shared_y_band = (
+            (float(raw_shared_y[0]), float(raw_shared_y[1]))
+            if isinstance(raw_shared_y, (list, tuple)) and len(raw_shared_y) == 2
+            else None
+        )
         raw_wrist = data.get("wrist_camera")
         wrist_cam = str(raw_wrist) if raw_wrist else None
         return cls(
@@ -297,11 +306,14 @@ class EmbodimentProfile:
             base_exclusion_radius_m=float(data.get("base_exclusion_radius_m", 0.24)),
             base_exclusion_z_min_m=float(data.get("base_exclusion_z_min_m", 0.04)),
             shoulder_z_m=float(data.get("shoulder_z_m", 0.36)),
+            arm_shoulder_y_m=float(data.get("arm_shoulder_y_m", 0.0)),
             tcp_exclusion_radius_m=float(data.get("tcp_exclusion_radius_m", 0.14)),
             forearm_capsule_radius_m=float(data.get("forearm_capsule_radius_m", 0.11)),
             ws_inner_radius_m=float(data.get("ws_inner_radius_m", 0.16)),
             inspect_margin_m=float(data.get("inspect_margin_m", 0.12)),
             push_max_radius_m=float(raw_push_r) if raw_push_r is not None else None,
+            bimanual_shared_y_band_m=shared_y_band,
+            low_object_top_down_ratio=float(data.get("low_object_top_down_ratio", 0.0)),
             default_down_rotation=down_mat,
             hold_wide_gap_m=float(data.get("hold_wide_gap_m", 0.015)),
             hold_flush_gap_m=float(data.get("hold_flush_gap_m", 0.002)),
@@ -327,6 +339,10 @@ class EmbodimentProfile:
             finger_thick_m=self.gripper.finger_thickness_m,
             dof=self.arm_dof,
             mobile_base=self.mobile_base,
+            bimanual=self.bimanual,
+            arms=self.arms,
+            bimanual_shared_y_band_m=self.bimanual_shared_y_band_m,
+            low_object_top_down_ratio=self.low_object_top_down_ratio,
             ws_x_range=self.workspace_xy_bounds[0],
             ws_y_range=self.workspace_xy_bounds[1],
             ws_max_radius_m=self.max_reach_xy_m,
@@ -336,6 +352,7 @@ class EmbodimentProfile:
             base_exclusion_radius_m=self.base_exclusion_radius_m,
             base_exclusion_z_min_m=self.base_exclusion_z_min_m,
             shoulder_z_m=self.shoulder_z_m,
+            arm_shoulder_y_m=self.arm_shoulder_y_m,
             tcp_exclusion_radius_m=self.tcp_exclusion_radius_m,
             forearm_capsule_radius_m=self.forearm_capsule_radius_m,
             orientation_controllable=self.orientation_controllable,

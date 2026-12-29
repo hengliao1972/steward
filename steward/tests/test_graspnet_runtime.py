@@ -5043,3 +5043,1103 @@ def test_press_down_triggers_base_shifted_ik_when_unreachable():
     rt.objects = {9: btn}
     rt.press(9, direction="down")
     assert len(shifted) == 1
+
+
+def test_continuous_ik_wrapper_tracks_linear_path():
+    from steward.ego.continuous_ik import ContinuousCartesianIKWrapper
+
+    class _Planar2Link:
+        indices = np.array([0, 1], dtype=int)
+        lower = np.array([-3.0, -3.0], dtype=np.float64)
+        upper = np.array([3.0, 3.0], dtype=np.float64)
+        revolute = np.array([True, True], dtype=bool)
+        dt = 0.01
+
+        def fk(self, q):
+            q0, q1 = float(q[0]), float(q[1])
+            T = np.eye(4, dtype=np.float64)
+            T[0, 3] = 0.4 * math.cos(q0) + 0.4 * math.cos(q0 + q1)
+            T[1, 3] = 0.4 * math.sin(q0) + 0.4 * math.sin(q0 + q1)
+            c, s = math.cos(q0 + q1), math.sin(q0 + q1)
+            T[:2, :2] = [[c, -s], [s, c]]
+            return T
+
+        def plan_grippers(self, a, b):
+            return {"num_step": 1, "result": [b]}
+
+    base = _Planar2Link()
+    wrap = ContinuousCartesianIKWrapper(base, joint_lower=[-2.0, -2.5], joint_upper=[2.0, 2.5])
+    assert np.allclose(wrap.lower, [-2.0, -2.5])
+    assert np.allclose(wrap.upper, [2.0, 2.5])
+    q0 = np.array([0.4, 0.6], dtype=np.float64)
+    q_tgt = np.array([0.55, 0.45], dtype=np.float64)
+    T_tgt = wrap.fk(q_tgt)
+    res = wrap.plan_path(q0, T_tgt, arms_tag="left")
+    assert res["status"] == "Success"
+    assert res["position"].shape[1] == 2
+    assert res["ik"]["position_error_m"] <= 0.002
+
+
+def test_robotwin_opencv_steward_pose_roundtrip_and_depth_mask():
+    sys.path.insert(0, str(ROOT / "benchmarks" / "robot_ports"))
+    from scipy.spatial.transform import Rotation
+    from steward.ego.graspnet_planner import steward_cam_pose_to_opencv_T
+    from robotwin_ee_port import extract_sapien_depth_m, opencv_T_to_steward_pose
+
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = Rotation.from_euler("xyz", [25.0, -18.0, 42.0], degrees=True).as_matrix()
+    T_bc[:3, 3] = [0.22, -0.14, 0.91]
+    pose = opencv_T_to_steward_pose(T_bc)
+    T_back = steward_cam_pose_to_opencv_T(pose)
+    assert np.allclose(T_back, T_bc, atol=1e-10)
+
+    pos_buf = np.zeros((2, 2, 4), dtype=np.float64)
+    pos_buf[0, 0] = [0.0, 0.0, -0.75, 0.5]   # valid hit at 0.75m
+    pos_buf[0, 1] = [0.0, 0.0, -1.20, 1.0]   # background w==1.0 -> masked
+    pos_buf[1, 0] = [0.0, 0.0, 0.30, 0.5]    # behind camera -> masked
+    pos_buf[1, 1] = [0.0, 0.0, -0.42, 0.0]   # valid hit at 0.42m
+    d = extract_sapien_depth_m(pos_buf)
+    assert np.allclose(d, [[0.75, 0.0], [0.0, 0.42]], atol=1e-12)
+
+
+def test_direct_port_trajectory_mode_and_bimanual():
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.40, 0.25, 0.85]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.40, -0.25, 0.85]
+    cmds: list[dict] = []
+    steps = {"n": 0}
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": False, "gap": 0.08},
+        "right": {"tcp": T_r.copy(), "closed": True, "gap": 0.045},
+    }
+
+    port = Direct6DoFPort("http://127.0.0.1:0")
+    port._trajectory_mode = True
+    port.active_arm = "left"
+
+    def _post(path, payload, timeout=None):
+        if path == "/command":
+            cmds.append(dict(payload))
+            arm = payload.get("arm", "left")
+            if "tcp" in payload:
+                arm_state[arm]["tcp"] = np.asarray(payload["tcp"], dtype=np.float64)
+            if "gripper" in payload:
+                arm_state[arm]["closed"] = payload["gripper"] == "close"
+                arm_state[arm]["gap"] = 0.045 if payload["gripper"] == "close" else 0.08
+            return {"ok": True}
+        if path == "/clock/wait":
+            steps["n"] += 1
+            return {"t": float(steps["n"]) * 0.05}
+        return {}
+
+    def _prop():
+        return {
+            "stamp": float(steps["n"]) * 0.05,
+            "controller_mode": "trajectory",
+            "arms": {
+                k: {
+                    "tcp_root": v["tcp"].tolist(),
+                    "gripper_closed_cmd": v["closed"],
+                    "gripper_width_m": v["gap"],
+                    "finger_qpos": [0.5 * v["gap"], -0.5 * v["gap"]],
+                }
+                for k, v in arm_state.items()
+            },
+            "grippers": {
+                k: {
+                    "state": "closed" if v["closed"] else "open",
+                    "fingerQpos": [0.5 * v["gap"], -0.5 * v["gap"]],
+                }
+                for k, v in arm_state.items()
+            },
+            "gripper": {"state": "closed" if arm_state["left"]["closed"] else "open", "fingerQpos": [0.5 * arm_state["left"]["gap"], -0.5 * arm_state["left"]["gap"]]},
+            "tcp": arm_state["left"]["tcp"].tolist(),
+        }
+
+    port._post = _post
+    port.proprioception = _prop
+
+    # 1 command + 1 step in trajectory mode
+    T_tgt = T_l.copy()
+    T_tgt[:3, 3] = [0.50, 0.25, 0.80]
+    ok, contact = port.move_tcp_6dof(T_tgt)
+    assert ok is True and contact is False
+    assert steps["n"] == 1 and cmds[-1]["arm"] == "left"
+
+    g_res = port.set_gripper("close")
+    assert steps["n"] == 2 and g_res["holding"] is True and np.isclose(g_res["gap_m"], 0.045)
+
+    # Switch to right arm and verify independent state reading
+    port.active_arm = "right"
+    assert np.allclose(port.tcp_pose()[:3, 3], [0.40, -0.25, 0.85])
+    assert np.isclose(port.finger_gap(port.proprioception(), arm="right"), 0.045)
+    assert port.gripper_state(port.proprioception(), arm="right") == "closed"
+    g_open = port.set_gripper("open")
+    assert steps["n"] == 3 and cmds[-1]["arm"] == "right" and g_open["holding"] is False
+    assert arm_state["left"]["closed"] is True  # left untouched
+
+
+def test_bimanual_use_arm_retract_home_and_adaptive_place_entry():
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.specs import get_embodiment
+
+    emb = get_embodiment("robotwin_aloha_agilex").to_planner_spec(control_dt_s=0.05)
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.42, 0.24, 0.86]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.42, -0.24, 0.86]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": True, "gap": 0.04},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+
+    port = Direct6DoFPort("http://127.0.0.1:0")
+    port._trajectory_mode = True
+    port.proprioception = lambda: {
+        "controller_mode": "trajectory",
+        "arms": {
+            k: {
+                "tcp_root": v["tcp"].tolist(),
+                "gripper_closed_cmd": v["closed"],
+                "gripper_width_m": v["gap"],
+                "finger_qpos": [0.5 * v["gap"], -0.5 * v["gap"]],
+            }
+            for k, v in arm_state.items()
+        },
+        "grippers": {
+            k: {"state": "closed" if v["closed"] else "open", "fingerQpos": [0.5 * v["gap"], -0.5 * v["gap"]]}
+            for k, v in arm_state.items()
+        },
+        "gripper": {"state": "open", "fingerQpos": [0.04, -0.04]},
+        "tcp": arm_state["left"]["tcp"].tolist(),
+    }
+
+    def _move(T_goal, **_kw):
+        arm_state[port.active_arm]["tcp"] = np.asarray(T_goal, dtype=np.float64).copy()
+        return True, False
+
+    port.move_tcp_6dof = _move
+    port.move_tcp_collision_free = lambda T_goal, *_a, **_kw: _move(T_goal)[0]
+    port.step = lambda *a, **kw: 0.05
+    port.set_gripper = lambda action, **_kw: (
+        arm_state[port.active_arm].__setitem__("closed", action == "close")
+        or {"state": action, "gap_m": 0.04 if action == "close" else 0.08, "holding": action == "close"}
+    )
+
+    rt = GraspNetRuntime(
+        port, None, None, primary_camera="head_camera", wrist_camera="left_camera", embodiment=emb, enable_dual_view=False
+    )
+    rt._arm_home_tcp = {"left": T_l.copy(), "right": T_r.copy()}
+    rt._home_tcp = T_l.copy()
+    rt.held_id = 1
+    rt.held_label = "red block"
+    rt.held_size = np.array([0.05, 0.05, 0.05])
+    rt._save_arm_held()
+
+    sw = rt.use_arm("right")
+    assert sw["ok"] and sw["active_arm"] == "right" and rt.wrist_camera == "right_camera" and rt.held_id is None
+    ss = rt.state_summary()
+    assert ss["active_arm"] == "right" and ss["arms"]["left"]["holding"] is True and ss["arms"]["right"]["holding"] is False
+
+    # Move right arm away and retract home
+    arm_state["right"]["tcp"][:3, 3] = [0.60, -0.05, 0.78]
+    rh = rt.retract_home()
+    assert rh["ok"] and np.allclose(arm_state["right"]["tcp"][:3, 3], T_r[:3, 3], atol=1e-4)
+
+    # Switch back to left and verify place() succeeds with adaptive approach-height step-down
+    rt.use_arm("left")
+    assert rt.held_id == 1 and rt.wrist_camera == "left_camera"
+    checked_app_zs: list[float] = []
+
+    def _ik_step_down(chains, **_kw):
+        res = []
+        for ch in chains:
+            app_z = float(ch[0][2][3])
+            checked_app_zs.append(app_z)
+            # Reject high approach >= 0.87, accept stepped-down approach
+            ok = app_z < 0.87
+            res.append([{"reachable": ok, "manipulability": 0.05, "joint_margin": 0.2} for _ in ch])
+        return {"results": res}
+
+    port.ik_check = _ik_step_down
+    dest = TrackedObj(
+        id=2, label="green block", score=0.9,
+        center=np.array([0.48, 0.05, 0.79]), size=np.array([0.05, 0.05, 0.05]),
+        top_z=0.815, bottom_z=0.765, pts_base=np.tile(np.array([0.48, 0.05, 0.79]), (12, 1)),
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+    rt.objects = {2: dest}
+    pl = rt.place(2, mode="on")
+    assert pl["ok"] is True
+    assert any(z >= 0.88 for z in checked_app_zs) and any(z < 0.87 for z in checked_app_zs)
+    assert rt.held_id is None and rt._arm_held["left"]["held_id"] is None
+
+
+def test_continuous_ik_check_pose_parity():
+    from steward.ego.continuous_ik import ContinuousCartesianIKWrapper
+
+    class _Planar2Link:
+        indices = np.array([0, 1], dtype=int)
+        lower = np.array([-3.0, -3.0], dtype=np.float64)
+        upper = np.array([3.0, 3.0], dtype=np.float64)
+        revolute = np.array([True, True], dtype=bool)
+        dt = 0.01
+
+        def fk(self, q):
+            q0, q1 = float(q[0]), float(q[1])
+            T = np.eye(4, dtype=np.float64)
+            T[0, 3] = 0.4 * math.cos(q0) + 0.4 * math.cos(q0 + q1)
+            T[1, 3] = 0.4 * math.sin(q0) + 0.4 * math.sin(q0 + q1)
+            c, s = math.cos(q0 + q1), math.sin(q0 + q1)
+            T[:2, :2] = [[c, -s], [s, c]]
+            return T
+
+        def plan_grippers(self, a, b):
+            return {"num_step": 1, "result": [b]}
+
+    wrap = ContinuousCartesianIKWrapper(_Planar2Link())
+    q0 = np.array([0.4, 0.6], dtype=np.float64)
+    q_tgt = np.array([0.55, 0.45], dtype=np.float64)
+    T_tgt = wrap.fk(q_tgt)
+    fast = wrap.check_pose_ik(q0, T_tgt)
+    full = wrap.plan_path(q0, T_tgt)
+    assert fast["status"] == "Success" and full["status"] == "Success"
+    assert np.allclose(fast["q_end"], full["position"][-1], atol=1e-2)
+    assert fast["pos_err_m"] <= 0.002
+
+    # Clearly unreachable target fails quickly
+    T_far = np.eye(4, dtype=np.float64)
+    T_far[:3, 3] = [2.5, 0.0, 0.0]
+    bad = wrap.check_pose_ik(q0, T_far)
+    assert bad["status"] == "Fail"
+
+
+def test_bimanual_place_at_and_table_center_xy():
+    from steward.ego.specs import get_embodiment
+
+    emb = get_embodiment("robotwin_aloha_agilex").to_planner_spec(control_dt_s=0.05)
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.42, 0.24, 0.86]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.42, -0.24, 0.86]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": True, "gap": 0.04},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+
+    port = Direct6DoFPort("http://127.0.0.1:0")
+    port._trajectory_mode = True
+    port.proprioception = lambda: {
+        "controller_mode": "trajectory",
+        "arms": {
+            k: {
+                "tcp_root": v["tcp"].tolist(),
+                "gripper_closed_cmd": v["closed"],
+                "gripper_width_m": v["gap"],
+                "finger_qpos": [0.5 * v["gap"], -0.5 * v["gap"]],
+            }
+            for k, v in arm_state.items()
+        },
+        "grippers": {
+            k: {"state": "closed" if v["closed"] else "open", "fingerQpos": [0.5 * v["gap"], -0.5 * v["gap"]]}
+            for k, v in arm_state.items()
+        },
+        "gripper": {"state": "open", "fingerQpos": [0.04, -0.04]},
+        "tcp": arm_state["left"]["tcp"].tolist(),
+    }
+    def _move(T_goal, **_kw):
+        arm_state[port.active_arm]["tcp"] = np.asarray(T_goal, dtype=np.float64).copy()
+        return True, False
+    port.move_tcp_6dof = _move
+    port.move_tcp_collision_free = lambda T_goal, *_a, **_kw: _move(T_goal)[0]
+    port.step = lambda *a, **kw: 0.05
+    port.set_gripper = lambda action, **_kw: (
+        arm_state[port.active_arm].__setitem__("closed", action == "close")
+        or {"state": action, "gap_m": 0.04 if action == "close" else 0.08, "holding": action == "close"}
+    )
+    ik_flags: list[bool] = []
+    port.ik_check = lambda chains, **kw: (
+        ik_flags.append(bool(kw.get("stop_on_first_reachable", False)))
+        or {"results": [[{"reachable": True, "manipulability": 0.05, "joint_margin": 0.2} for _ in ch] for ch in chains]}
+    )
+
+    rt = GraspNetRuntime(
+        port, None, None, primary_camera="head_camera", wrist_camera="left_camera", embodiment=emb, enable_dual_view=False
+    )
+    rt._arm_home_tcp = {"left": T_l.copy(), "right": T_r.copy()}
+    rt._home_tcp = T_l.copy()
+    rt.held_id = 1
+    rt.held_label = "red block"
+    rt.held_size = np.array([0.05, 0.05, 0.05])
+    rt._save_arm_held()
+    # Provide a flat tabletop cloud around z = 0.76m
+    gx, gy = np.meshgrid(np.linspace(0.45, 0.70, 6), np.linspace(-0.10, 0.10, 6))
+    rt.scene_pts_base = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, 0.76)])
+
+    ss = rt.state_summary()
+    assert ss["table_center_xy"] == [round(0.5 * (emb.ws_x_range[0] + emb.ws_x_range[1]), 2), 0.0]
+
+    res = rt.place_at(0.58, 0.0, arm="left")
+    assert res["ok"] is True and res["skill"] == "place_at"
+    assert abs(res["table_z"] - 0.76) < 0.01
+    assert res["target_xy"] == [0.58, 0.0]
+    assert rt.objects == {}  # temporary target cleanly removed
+    assert any(ik_flags)  # stop_on_first_reachable forwarded
+
+
+def _make_bimanual_mock(arm_state: dict):
+    from steward.ego.specs import get_embodiment
+
+    emb = get_embodiment("robotwin_aloha_agilex").to_planner_spec(control_dt_s=0.05)
+    port = Direct6DoFPort("http://127.0.0.1:0")
+    port._trajectory_mode = True
+    cmds: list[dict] = []
+
+    def _prop():
+        return {
+            "controller_mode": "trajectory",
+            "arms": {
+                k: {
+                    "tcp_root": v["tcp"].tolist(),
+                    "gripper_closed_cmd": v["closed"],
+                    "gripper_width_m": v["gap"],
+                    "finger_qpos": [0.5 * v["gap"], -0.5 * v["gap"]],
+                }
+                for k, v in arm_state.items()
+            },
+            "grippers": {
+                k: {"state": "closed" if v["closed"] else "open", "fingerQpos": [0.5 * v["gap"], -0.5 * v["gap"]]}
+                for k, v in arm_state.items()
+            },
+            "gripper": {"state": "open", "fingerQpos": [0.04, -0.04]},
+            "tcp": arm_state["left"]["tcp"].tolist(),
+        }
+
+    def _move(T_goal, **_kw):
+        cmds.append({"arm": port.active_arm, "tcp": np.asarray(T_goal, dtype=np.float64).copy()})
+        arm_state[port.active_arm]["tcp"] = np.asarray(T_goal, dtype=np.float64).copy()
+        return True, False
+
+    def _cmd(body):
+        cmds.append(dict(body))
+        if "arms" in body:
+            for s, sub in body["arms"].items():
+                if "tcp" in sub:
+                    arm_state[s]["tcp"] = np.asarray(sub["tcp"], dtype=np.float64).copy()
+        return {"ok": True}
+
+    port.proprioception = _prop
+    port.move_tcp_6dof = _move
+    port.move_tcp_collision_free = lambda T_goal, *_a, **_kw: _move(T_goal)[0]
+    port.command = _cmd
+    port.step = lambda *a, **kw: 0.05
+    port.set_gripper = lambda action, **_kw: (
+        arm_state[port.active_arm].__setitem__("closed", action == "close")
+        or {"state": action, "gap_m": 0.04 if action == "close" else 0.08, "holding": action == "close"}
+    )
+    port.ik_check = lambda chains, **_kw: {
+        "results": [[{"reachable": True, "manipulability": 0.05, "joint_margin": 0.2} for _ in ch] for ch in chains]
+    }
+    rt = GraspNetRuntime(
+        port, None, None, primary_camera="head_camera", wrist_camera="left_camera", embodiment=emb, enable_dual_view=False
+    )
+    rt._arm_home_tcp = {k: v["tcp"].copy() for k, v in arm_state.items()}
+    rt._home_tcp = arm_state["left"]["tcp"].copy()
+    return rt, port, cmds
+
+
+def test_move_held_lift_and_upright_pca():
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.45, 0.20, 0.78]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.45, -0.20, 0.78]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": True, "gap": 0.045},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+    rt, _port, _cmds = _make_bimanual_mock(arm_state)
+    rt.held_id = 1
+    rt.held_label = "bottle"
+    rt.held_size = np.array([0.18, 0.06, 0.06])
+    # Horizontal principal axis in world (+X) -> converted to TCP frame
+    axis_tcp = T_l[:3, :3].T @ np.array([1.0, 0.0, 0.0])
+    rt.held_principal_axis_tcp = axis_tcp
+    rt._save_arm_held()
+    rt.scene_pts_base = np.array([[0.45, 0.20, 0.74]] * 12)
+
+    r_lift = rt.move_held(dz_m=0.14)
+    assert r_lift["ok"] is True and r_lift["tcp_pos"][2] >= 0.91
+
+    r_up = rt.move_held(upright=True)
+    assert r_up["ok"] is True and r_up["holding"] is True
+    v_world_after = arm_state["left"]["tcp"][:3, :3] @ axis_tcp
+    assert abs(float(v_world_after[2])) > 0.98  # aligned to world +/-Z
+
+
+def test_shake_horizontal_oscillation():
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.45, 0.10, 0.85]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.45, -0.20, 0.85]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": True, "gap": 0.045},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+    rt, _port, cmds = _make_bimanual_mock(arm_state)
+    rt.held_id = 1
+    rt.held_label = "bottle"
+    rt.held_size = np.array([0.06, 0.06, 0.18])
+    rt._save_arm_held()
+    rt.scene_pts_base = np.array([[0.45, 0.10, 0.74]] * 12)
+
+    res = rt.shake(axis="horizontal", amplitude_m=0.08, cycles=2)
+    assert res["ok"] is True and res["cycles"] == 2 and res["amplitude_m"] == 0.08
+    ys = [float(c["tcp"][1, 3]) for c in cmds if "tcp" in c]
+    assert max(ys) >= 0.175 and min(ys) <= 0.025
+
+
+def test_dual_arm_move_simultaneous_command():
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.48, 0.22, 0.78]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.48, -0.22, 0.78]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": True, "gap": 0.03},
+        "right": {"tcp": T_r.copy(), "closed": True, "gap": 0.03},
+    }
+    rt, _port, cmds = _make_bimanual_mock(arm_state)
+    res = rt.dual_arm_move(dz_m=0.12)
+    assert res["ok"] is True and res["scale"] == 1.0
+    dual_cmds = [c for c in cmds if "arms" in c]
+    assert len(dual_cmds) == 1
+    assert np.isclose(dual_cmds[0]["arms"]["left"]["tcp"][2][3], 0.90, atol=1e-4)
+    assert np.isclose(dual_cmds[0]["arms"]["right"]["tcp"][2][3], 0.90, atol=1e-4)
+
+
+def test_press_and_reach_bimanual_auto_arm_and_place_yaw():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.45, 0.22, 0.85]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.45, -0.22, 0.85]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": False, "gap": 0.08},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+    rt, port, _cmds = _make_bimanual_mock(arm_state)
+    obj_r = TrackedObj(
+        id=1, label="bell", score=0.9,
+        center=np.array([0.48, -0.18, 0.77]), size=np.array([0.06, 0.06, 0.05]),
+        top_z=0.795, bottom_z=0.745, pts_base=np.tile(np.array([0.48, -0.18, 0.77]), (12, 1)),
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+    rt.objects = {1: obj_r}
+    pr = rt.press(1, direction="down")
+    assert pr["ok"] is True and rt.active_arm == "right"
+
+    rt.use_arm("left")
+    rr = rt.reach(1, arm="right")
+    assert rr["ok"] is True and rt.active_arm == "right"
+
+    # Verify place(..., yaw_deg=90) submits ~90 deg rotated first candidate
+    arm_state["right"]["closed"] = True
+    arm_state["right"]["gap"] = 0.04
+    rt.held_id = 2
+    rt.held_label = "pad"
+    rt.held_size = np.array([0.08, 0.08, 0.02])
+    rt._save_arm_held()
+    first_yaw_R: list[np.ndarray] = []
+
+    def _ik_cap(chains, **_kw):
+        if chains and chains[0]:
+            first_yaw_R.append(np.asarray(chains[0][1], dtype=np.float64)[:3, :3])
+        return {"results": [[{"reachable": True, "manipulability": 0.05, "joint_margin": 0.2} for _ in ch] for ch in chains]}
+
+    port.ik_check = _ik_cap
+    pl = rt.place(1, mode="on", yaw_deg=90.0)
+    assert pl["ok"] is True and len(first_yaw_R) >= 1
+    # Rotating _tool_down() by +90 deg around world Z maps +X axis ([0,1,0]) -> [-1,0,0]
+    assert np.allclose(first_yaw_R[0][:, 0], [-1.0, 0.0, 0.0], atol=1e-2)
+
+
+def test_robotwin_ee_port_clears_pending_tcp_and_preserves_gripper():
+    sys.path.insert(0, str(ROOT / "benchmarks" / "robot_ports"))
+    from types import SimpleNamespace
+    from robotwin_ee_port import RoboTwinEEPort
+
+    actions: list[np.ndarray] = []
+    cur_l = np.array([0.1, 0.2, 0.3, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    cur_r = np.array([0.4, 0.5, 0.6, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+
+    bot = RoboTwinEEPort.__new__(RoboTwinEEPort)
+    bot.steps = 0
+    bot.max_steps = 100
+    bot.success_step = None
+    bot.success_now = False
+    bot.settle_steps = 1
+    bot.dt = 0.05
+    bot.sim_t = 0.0
+    bot.frame_dt = 0.0
+    bot._dirty_cmd = False
+    bot._pending_arms = {"left": {}, "right": {}}
+    bot._last_gripper_cmd = {"left": None, "right": None}
+    bot._img_cache = {}
+    bot._render_synced_step = -1
+    bot._dump = lambda: None
+    bot._score = lambda: None
+    bot._select_best_sym_tcp_base = lambda _arm, T: T
+    bot._arm_ee_pose7_world_from_tcp_base = lambda arm, T: np.array([T[0, 3], T[1, 3], T[2, 3], 1.0, 0.0, 0.0, 0.0])
+    bot._gripper_val = lambda _arm: 1.0
+    bot.env = SimpleNamespace(
+        robot=SimpleNamespace(
+            get_left_ee_pose=lambda: cur_l.copy(),
+            get_right_ee_pose=lambda: cur_r.copy(),
+        ),
+        take_action=lambda act, action_type="ee": actions.append(np.asarray(act, dtype=np.float64).copy()),
+        scene=SimpleNamespace(step=lambda: None),
+    )
+
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, 3] = [0.5, 0.2, 0.8]
+    bot.command({"arm": "left", "tcp": T_l.tolist(), "gripper": "close"})
+    bot.wait_until(None, 0.05, 5.0)
+    assert bot._pending_arms["left"] == {} and bot._pending_arms["right"] == {}
+    assert np.allclose(actions[-1][:3], [0.5, 0.2, 0.8]) and actions[-1][7] == 0.0
+
+    # Right arm command must NOT replay stale left TCP, and MUST preserve left gripper=0.0
+    T_r = np.eye(4, dtype=np.float64)
+    T_r[:3, 3] = [0.6, -0.2, 0.8]
+    bot.command({"arm": "right", "tcp": T_r.tolist()})
+    bot.wait_until(None, 0.05, 5.0)
+    assert np.allclose(actions[-1][:3], cur_l[:3])  # live left EE pose, NOT stale [0.5, 0.2, 0.8]
+    assert actions[-1][7] == 0.0  # preserved closed left gripper
+    assert np.allclose(actions[-1][8:11], [0.6, -0.2, 0.8])
+
+
+def test_pca_axes_and_place_auto_align_axis_match_dest():
+    from steward.ego.graspnet_runtime import TrackedObj, _compute_obj_pca_axes
+
+    # Horizontal mouse (elongated along X) and vertical mat (elongated along Y)
+    gx_m, gy_m = np.meshgrid(np.linspace(-0.06, 0.06, 8), np.linspace(-0.025, 0.025, 4))
+    mouse_pts = np.column_stack([0.45 + gx_m.ravel(), 0.20 + gy_m.ravel(), np.full(gx_m.size, 0.76)])
+    gx_d, gy_d = np.meshgrid(np.linspace(-0.03, 0.03, 4), np.linspace(-0.10, 0.10, 8))
+    mat_pts = np.column_stack([0.52 + gx_d.ravel(), 0.15 + gy_d.ravel(), np.full(gx_d.size, 0.74)])
+
+    m_xy, m_yaw, m_el, _ = _compute_obj_pca_axes(mouse_pts)
+    d_xy, d_yaw, d_el, _ = _compute_obj_pca_axes(mat_pts)
+    assert m_xy is not None and abs(m_yaw) < 2.0 and m_el > 1.8
+    assert d_xy is not None and abs(abs(d_yaw) - 90.0) < 2.0 and d_el > 2.5
+
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.45, 0.20, 0.85]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.45, -0.20, 0.85]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": True, "gap": 0.045},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+    rt, port, _cmds = _make_bimanual_mock(arm_state)
+    rt.held_id = 1
+    rt.held_label = "mouse"
+    rt.held_size = np.array([0.12, 0.05, 0.04])
+    rt.held_major_axis_xy_tcp = T_l[:3, :3].T @ np.array([float(m_xy[0]), float(m_xy[1]), 0.0])
+    rt.held_elongation = m_el
+    rt._save_arm_held()
+
+    dest_mat = TrackedObj(
+        id=2, label="mat", score=0.95,
+        center=np.array([0.52, 0.15, 0.74]), size=np.array([0.06, 0.20, 0.01]),
+        top_z=0.745, bottom_z=0.735, pts_base=mat_pts,
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+        major_axis_xy=d_xy, axis_yaw_deg=d_yaw, elongation=d_el,
+    )
+    assert dest_mat.to_summary()["axis_yaw_deg"] == d_yaw
+    rt.objects = {2: dest_mat}
+
+    first_R: list[np.ndarray] = []
+    def _ik_rec(chains, **_kw):
+        if chains and chains[0]:
+            first_R.append(np.asarray(chains[0][1], dtype=np.float64)[:3, :3])
+        return {"results": [[{"reachable": True, "manipulability": 0.05, "joint_margin": 0.2} for _ in ch] for ch in chains]}
+    port.ik_check = _ik_rec
+
+    res = rt.place(2, mode="on")  # auto match_dest!
+    assert res["ok"] is True and len(first_R) >= 1
+    aligned_xy = (first_R[0] @ rt._arm_held["left"]["held_major_axis_xy_tcp"])[:2] if rt._arm_held["left"]["held_major_axis_xy_tcp"] is not None else (first_R[0] @ (T_l[:3, :3].T @ np.array([1.0, 0.0, 0.0])))[:2]
+    assert abs(float(np.dot(aligned_xy / np.linalg.norm(aligned_xy), d_xy))) > 0.995
+
+
+def test_move_held_align_normal_up():
+    from scipy.spatial.transform import Rotation
+
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.45, 0.20, 0.80]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.45, -0.20, 0.80]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": True, "gap": 0.03},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+    rt, _port, _cmds = _make_bimanual_mock(arm_state)
+    rt.held_id = 1
+    rt.held_label = "plate"
+    rt.held_size = np.array([0.15, 0.15, 0.02])
+    n_world_init = Rotation.from_euler("y", 45.0, degrees=True).apply([0.0, 0.0, 1.0])
+    n_tcp = T_l[:3, :3].T @ n_world_init
+    rt.held_normal_tcp = n_tcp
+    rt._save_arm_held()
+    rt.scene_pts_base = np.array([[0.45, 0.20, 0.74]] * 12)
+
+    res = rt.move_held(align_normal="up")
+    assert res["ok"] is True
+    n_after = arm_state["left"]["tcp"][:3, :3] @ n_tcp
+    assert abs(float(n_after[2])) > 0.998
+
+
+def test_side_grasp_fallback_uses_shoulder_azimuth_spread():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.45, 0.25, 0.85]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.45, -0.25, 0.85]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": False, "gap": 0.08},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+    rt, port, _cmds = _make_bimanual_mock(arm_state)
+    assert rt.embodiment.ws_max_radius_m >= 1.05
+    assert rt.embodiment.arm_shoulder_y_m == pytest.approx(0.30)
+
+    bottle_pos = np.array([0.90, 0.18, 0.85])
+    assert rt._in_workspace(bottle_pos) is True
+
+    class _EmptyGraspnet:
+        def propose(self, *_a, **_kw):
+            return []
+
+    rt.graspnet = _EmptyGraspnet()
+    # Provide sparse tall bottle cloud so geometric top-down grasps aren't feasible;
+    # record all side-grasp IK approach azimuths.
+    zs = np.linspace(0.75, 0.95, 6)
+    xs = np.linspace(0.88, 0.92, 3)
+    bpts = np.array([[x, 0.18 + (0.02 if i % 2 else -0.02), z] for i, (x, z) in enumerate((x, z) for x in xs for z in zs)])
+    rt.scene_pts_base = bpts.copy()
+    rt.T_base_cam_cv = np.eye(4, dtype=np.float64)
+    bottle = TrackedObj(
+        id=1, label="bottle", score=0.9,
+        center=bottle_pos, size=np.array([0.05, 0.05, 0.20]),
+        top_z=0.95, bottom_z=0.75, pts_base=bpts,
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+    rt.objects = {1: bottle}
+    seen_az_deg: list[float] = []
+    def _ik_fail_top_record_side(chains, **_kw):
+        res = []
+        for ch in chains:
+            T_g = np.asarray(ch[1], dtype=np.float64)
+            z_ax = T_g[:3, 2]
+            if z_ax[2] > -0.85:  # side grasp candidate
+                seen_az_deg.append(math.degrees(math.atan2(float(z_ax[1]), float(z_ax[0]))))
+            res.append([{"reachable": False, "manipulability": 0.0, "joint_margin": 0.0} for _ in ch])
+        return {"results": res}
+    port.ik_check = _ik_fail_top_record_side
+    rt.pick(1, arm="left")
+    assert len(seen_az_deg) >= 3
+    assert (max(seen_az_deg) - min(seen_az_deg)) >= 40.0  # -25..+25 deg azimuth spread survived NMS
+
+
+def test_wrist_refine_side_preserves_z_and_centers_laterally():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.38, 0.20, 0.84]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.38, -0.20, 0.84]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": False, "gap": 0.08},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+    rt, _port, _cmds = _make_bimanual_mock(arm_state)
+    rt.enable_dual_view = True
+    cap_calls = 0
+
+    def _cap_side(_cam):
+        nonlocal cap_calls
+        cap_calls += 1
+        # Synthetic forward-looking wrist camera at [0.35, 0.20, 0.84] seeing a vertical
+        # cylinder centered at [0.55, 0.215, 0.84] (shifted +15mm in Y relative to T_side).
+        h, w = 64, 64
+        fovy = 50.0
+        fy = (0.5 * h) / math.tan(math.radians(0.5 * fovy))
+        fx = fy
+        cx, cy = 0.5 * w, 0.5 * h
+        R_wc = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+        p_cam = np.array([0.35, 0.20, 0.84], dtype=np.float64)
+        T_wc = np.eye(4, dtype=np.float64)
+        T_wc[:3, :3] = R_wc
+        T_wc[:3, 3] = p_cam
+        d = np.full((h, w), 0.90, dtype=np.float64)
+        cyl_x, cyl_y, cyl_r = 0.55, 0.215, 0.025
+        for v in range(h):
+            for u in range(w):
+                dc = np.array([(u - cx) / fx, (v - cy) / fy, 1.0], dtype=np.float64)
+                dw = R_wc @ dc
+                a = dw[0] ** 2 + dw[1] ** 2
+                ox, oy = p_cam[0] - cyl_x, p_cam[1] - cyl_y
+                b = 2.0 * (ox * dw[0] + oy * dw[1])
+                c = ox ** 2 + oy ** 2 - cyl_r ** 2
+                disc = b * b - 4.0 * a * c
+                if a > 1e-9 and disc >= 0.0:
+                    t = (-b - math.sqrt(disc)) / (2.0 * a)
+                    pz = p_cam[2] + t * dw[2]
+                    if t > 0.05 and 0.74 <= pz <= 0.94:
+                        d[v, u] = t
+        return {"depth": d, "fovy": fovy, "T_base_cam_cv": T_wc, "header": _port.proprioception()}
+
+    rt.capture_raw = _cap_side
+    obj = TrackedObj(
+        id=1, label="bottle", score=0.9,
+        center=np.array([0.55, 0.20, 0.84]), size=np.array([0.05, 0.05, 0.20]),
+        top_z=0.94, bottom_z=0.74, pts_base=np.array([[0.55, 0.20, 0.84]] * 10),
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+
+    rad_p = math.radians(85.0)
+    z_app = np.array([math.sin(rad_p), 0.0, -math.cos(rad_p)], dtype=np.float64)
+    x_jaw = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    y_ax = np.cross(z_app, x_jaw)
+    T_side = np.eye(4, dtype=np.float64)
+    T_side[:3, :3] = np.column_stack([x_jaw, y_ax, z_app])
+    T_side[:3, 3] = [0.55, 0.20, 0.84]
+    T_ref, _cxy, delta_side = rt._refine_grasp_with_wrist(T_side, obj, False, 0.74)
+    assert cap_calls == 1
+    assert delta_side > 5.0
+    assert T_ref[2, 3] == pytest.approx(T_side[2, 3], abs=1e-9)  # Z strictly untouched!
+    assert (T_ref[1, 3] - T_side[1, 3]) == pytest.approx(0.015, abs=0.004)  # centered onto shifted cylinder
+
+    # Top-down branch still runs normally
+    T_top = np.eye(4, dtype=np.float64)
+    T_top[:3, :3] = _tool_down()
+    T_top[:3, 3] = [0.55, 0.20, 0.84]
+    rt._refine_grasp_with_wrist(T_top, obj, False, 0.74)
+    assert cap_calls == 2
+
+
+def test_side_grasp_open_air_lifts_vertically_while_roofed_retracts():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    def _run_case(with_roof: bool) -> np.ndarray:
+        T_l = np.eye(4, dtype=np.float64)
+        T_l[:3, :3] = _tool_down()
+        T_l[:3, 3] = [0.45, 0.25, 0.85]
+        T_r = T_l.copy()
+        T_r[:3, 3] = [0.45, -0.25, 0.85]
+        arm_state = {
+            "left": {"tcp": T_l.copy(), "closed": False, "gap": 0.08},
+            "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+        }
+        rt, port, _cmds = _make_bimanual_mock(arm_state)
+        rt.enable_dual_view = False
+
+        class _EmptyGraspnet:
+            def propose(self, *_a, **_kw):
+                return []
+
+        rt.graspnet = _EmptyGraspnet()
+        zs = np.linspace(0.75, 0.95, 6)
+        xs = np.linspace(0.68, 0.72, 3)
+        bpts = np.array([[x, 0.20 + (0.02 if i % 2 else -0.02), z] for i, (x, z) in enumerate((x, z) for x in xs for z in zs)])
+        if with_roof:
+            gx, gy = np.meshgrid(np.linspace(0.64, 0.76, 5), np.linspace(0.14, 0.26, 5))
+            roof = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, 1.05)])
+            rt.scene_pts_base = np.vstack([bpts, roof])
+        else:
+            rt.scene_pts_base = bpts.copy()
+        rt.T_base_cam_cv = np.eye(4, dtype=np.float64)
+        bottle = TrackedObj(
+            id=1, label="bottle", score=0.9,
+            center=np.array([0.70, 0.20, 0.85]), size=np.array([0.05, 0.05, 0.20]),
+            top_z=0.95, bottom_z=0.75, pts_base=bpts,
+            mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+        )
+        rt.objects = {1: bottle}
+        port.ik_check = lambda chains, **_kw: {
+            "results": [
+                [{"reachable": bool(np.asarray(ch[1], dtype=np.float64)[2, 2] > -0.50), "manipulability": 0.04, "joint_margin": 0.2} for _ in ch]
+                for ch in chains
+            ]
+        }
+        moves: list[np.ndarray] = []
+        orig_move = port.move_tcp_6dof
+
+        def _rec_move(T_goal, **kw):
+            moves.append(np.asarray(T_goal, dtype=np.float64).copy())
+            return orig_move(T_goal, **kw)
+
+        port.move_tcp_6dof = _rec_move
+        rt.port.set_gripper = lambda action, **_kw: (
+            arm_state[rt.active_arm].__setitem__("gap", 0.048 if action == "close" else 0.08)
+            or arm_state[rt.active_arm].__setitem__("closed", action == "close")
+            or {"state": action, "gap_m": 0.048 if action == "close" else 0.08, "holding": action == "close"}
+        )
+        res = rt.pick(1, arm="left")
+        assert res["ok"] is True
+        return moves[-1][:3, 3] - moves[0][:3, 3]
+
+    d_open = _run_case(with_roof=False)
+    assert abs(float(d_open[0])) < 1e-4 and abs(float(d_open[1])) < 1e-4
+    assert float(d_open[2]) >= 0.08
+
+    d_roof = _run_case(with_roof=True)
+    assert float(d_roof[0]) < -0.08
+
+
+def test_tilted_pca_grasp_fallback_for_far_lying_object():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.45, 0.25, 0.85]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.45, -0.25, 0.85]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": False, "gap": 0.08},
+        "right": {"tcp": T_r.copy(), "closed": False, "gap": 0.08},
+    }
+    rt, port, _cmds = _make_bimanual_mock(arm_state)
+
+    class _EmptyGraspnet:
+        def propose(self, *_a, **_kw):
+            return []
+
+    rt.graspnet = _EmptyGraspnet()
+    # Elongated lying bottle perpendicular to shoulder ray so w_perp > max_width_m (0.090)
+    ys = np.linspace(-0.10, 0.10, 10)
+    xs = np.linspace(0.86, 0.90, 3)
+    bpts = np.array([[x, -0.18 + y, 0.76 + (0.02 if i % 2 else 0.0)] for i, (x, y) in enumerate((x, y) for x in xs for y in ys)])
+    rt.scene_pts_base = bpts.copy()
+    rt.T_base_cam_cv = np.eye(4, dtype=np.float64)
+    bottle = TrackedObj(
+        id=2, label="green bottle", score=0.9,
+        center=np.array([0.88, -0.18, 0.77]), size=np.array([0.05, 0.20, 0.05]),
+        top_z=0.79, bottom_z=0.75, pts_base=bpts,
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+        major_axis_xy=np.array([0.0, 1.0], dtype=np.float64), axis_yaw_deg=90.0, elongation=4.0,
+    )
+    rt.objects = {2: bottle}
+    rt.port.set_gripper = lambda action, **_kw: (
+        arm_state[rt.active_arm].__setitem__("gap", 0.048 if action == "close" else 0.08)
+        or arm_state[rt.active_arm].__setitem__("closed", action == "close")
+        or {"state": action, "gap_m": 0.048 if action == "close" else 0.08, "holding": action == "close"}
+    )
+
+    def _ik_only_tilted(chains, **_kw):
+        res = []
+        for ch in chains:
+            T_g = np.asarray(ch[1], dtype=np.float64)
+            ok = bool(T_g[2, 2] > -0.90)  # reject pure top-down; accept tilted approaches
+            res.append([{"reachable": ok, "manipulability": 0.04, "joint_margin": 0.15} for _ in ch])
+        return {"results": res}
+
+    port.ik_check = _ik_only_tilted
+    res = rt.pick(2, arm="right")
+    assert res["ok"] is True
+    assert res["stats"].get("tilted_grasp_fallback") is True
+    assert "geometric_tilted" in res["message"]
+
+
+def test_move_held_free_yaw_tilt_relaxation_and_rotated_size():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.58, 0.0, 0.85]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.58, -0.02, 0.85]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": False, "gap": 0.08},
+        "right": {"tcp": T_r.copy(), "closed": True, "gap": 0.025},
+    }
+    rt, port, _cmds = _make_bimanual_mock(arm_state)
+    rt.use_arm("right")
+    rt.held_id = 1
+    rt.held_label = "microphone"
+    rt.held_size = np.array([0.04, 0.20, 0.04], dtype=np.float64)
+    rt.held_principal_axis_tcp = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    rt._save_arm_held()
+    rt.scene_pts_base = np.array([[0.58, -0.02, 0.74]] * 12)
+
+    # Reject straight-down poses at high Z (like ARX5 wrist limit), accept tilted >= 30 deg
+    def _ik_tilt_only(chains, **_kw):
+        res = []
+        for ch in chains:
+            T_c = np.asarray(ch[0], dtype=np.float64)
+            ok = bool(T_c[2, 2] > -0.88)
+            res.append([{"reachable": ok, "manipulability": 0.04, "joint_margin": 0.2} for _ in ch])
+        return {"results": res}
+
+    port.ik_check = _ik_tilt_only
+    res = rt.move_held(dy_m=-0.20, dz_m=0.14, arm="right")
+    assert res["ok"] is True
+    assert arm_state["right"]["tcp"][2, 3] >= 0.96
+    assert arm_state["right"]["tcp"][2, 2] > -0.88  # used wrist-tilt relaxation
+
+    # Now explicitly orient upright -> held_reoriented=True, held_size rotates, and place() preserves R_place
+    port.ik_check = lambda chains, **_kw: {
+        "results": [[{"reachable": True, "manipulability": 0.05, "joint_margin": 0.2} for _ in ch] for ch in chains]
+    }
+    arm_state["right"]["tcp"][:3, :3] = _tool_down()
+    rt.held_size = np.array([0.20, 0.04, 0.04], dtype=np.float64)
+    res_up = rt.move_held(upright=True, arm="right")
+    assert res_up["ok"] is True
+    assert rt.held_reoriented is True
+    assert float(rt.held_size[2]) > 0.15  # 20cm axis rotated into Z
+
+    R_held = arm_state["right"]["tcp"][:3, :3].copy()
+    dest_pts = np.array([[0.55, -0.20, 0.74], [0.59, -0.20, 0.74], [0.55, -0.16, 0.74], [0.59, -0.16, 0.74],
+                         [0.57, -0.18, 0.74], [0.57, -0.18, 0.74]])
+    rt.objects = {
+        5: TrackedObj(
+            id=5, label="pad", score=0.9,
+            center=np.array([0.57, -0.18, 0.74]), size=np.array([0.08, 0.08, 0.01]),
+            top_z=0.745, bottom_z=0.735, pts_base=dest_pts,
+            mask=np.zeros((2, 2), dtype=bool), box_xyxy=(0, 0, 1, 1),
+        )
+    }
+    placed_R: list[np.ndarray] = []
+    def _ik_rec_place(chains, **_kw):
+        if chains and chains[0]:
+            placed_R.append(np.asarray(chains[0][1], dtype=np.float64)[:3, :3])
+        return {"results": [[{"reachable": True, "manipulability": 0.05, "joint_margin": 0.2} for _ in ch] for ch in chains]}
+    port.ik_check = _ik_rec_place
+    res_pl = rt.place(5, mode="on", arm="right")
+    assert res_pl["ok"] is True
+    assert np.allclose(placed_R[0], R_held, atol=1e-4)  # NOT flattened back by level_approach_rotation
+    assert rt.held_reoriented is False
+
+
+def test_find_free_place_xy_avoids_occupied_center_and_keeps_empty_center():
+    from steward.ego.graspnet_runtime import TrackedObj, _find_free_place_xy
+
+    gx, gy = np.meshgrid(np.linspace(0.42, 0.70, 10), np.linspace(-0.18, 0.18, 12))
+    tray_pts = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, 0.74)])
+    # Add raised outer rims so old 70th-percentile logic would miss flat objects
+    rim_mask = (np.abs(tray_pts[:, 0] - 0.56) > 0.12) | (np.abs(tray_pts[:, 1]) > 0.16)
+    tray_pts[rim_mask, 2] = 0.765
+    tray = TrackedObj(
+        id=1, label="tray", score=0.95,
+        center=np.array([0.56, 0.0, 0.745]), size=np.array([0.28, 0.36, 0.03]),
+        top_z=0.765, bottom_z=0.735, pts_base=tray_pts,
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+    tcp = np.array([0.40, -0.25, 0.90])
+
+    # Empty tray -> dead center
+    ox0, oy0, sh0 = _find_free_place_xy(tray, tray_pts, tcp, 0.08, "on")
+    assert sh0 is False and abs(ox0 - 0.56) < 1e-6 and abs(oy0 - 0.0) < 1e-6
+
+    # Flat burger (2.5cm above tray interior) + prior placement at center -> shifts cleanly to right arm's side (-Y)
+    burger_pts = np.column_stack([
+        np.random.default_rng(0).uniform(0.53, 0.59, 30),
+        np.random.default_rng(1).uniform(-0.03, 0.03, 30),
+        np.full(30, 0.765),
+    ])
+    scene = np.vstack([tray_pts, burger_pts])
+    ox1, oy1, sh1 = _find_free_place_xy(
+        tray, scene, tcp, 0.08, "on",
+        occupied_xys=[np.array([0.56, 0.0])],
+        prefer_side_y=-1.0,
+    )
+    assert sh1 is True
+    assert math.hypot(ox1 - 0.56, oy1 - 0.0) >= 0.065
+    assert oy1 < -0.02  # prefers right side (-Y)
+
+    # Prior placement alone (even without scene points) triggers shifting
+    ox2, oy2, sh2 = _find_free_place_xy(
+        tray, np.zeros((0, 3)), tcp, 0.08, "on",
+        occupied_xys=[np.array([0.56, 0.0])],
+        prefer_side_y=1.0,
+    )
+    assert sh2 is True
+    assert math.hypot(ox2 - 0.56, oy2 - 0.0) >= 0.065
+    assert oy2 > 0.02  # prefers left side (+Y)
+
+
+def test_place_records_dest_id_zero_and_dual_arm_move_inward_y():
+    from steward.ego.graspnet_runtime import TrackedObj
+
+    gx, gy = np.meshgrid(np.linspace(0.42, 0.70, 8), np.linspace(-0.18, 0.18, 10))
+    tray_pts = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, 0.74)])
+    tray = TrackedObj(
+        id=0, label="tray", score=0.95,
+        center=np.array([0.56, 0.0, 0.74]), size=np.array([0.28, 0.36, 0.02]),
+        top_z=0.75, bottom_z=0.73, pts_base=tray_pts,
+        mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
+    )
+
+    T_l = np.eye(4, dtype=np.float64)
+    T_l[:3, :3] = _tool_down()
+    T_l[:3, 3] = [0.85, 0.16, 0.88]
+    T_r = T_l.copy()
+    T_r[:3, 3] = [0.85, -0.16, 0.88]
+    arm_state = {
+        "left": {"tcp": T_l.copy(), "closed": True, "gap": 0.04},
+        "right": {"tcp": T_r.copy(), "closed": True, "gap": 0.04},
+    }
+    rt, _port, _cmds = _make_bimanual_mock(arm_state)
+    rt.objects = {0: tray}
+
+    # First place on dest_id=0 must record [0.56, 0.0] in _placed_spots
+    rt.held_id = 1
+    rt.held_label = "burger"
+    rt.held_size = np.array([0.08, 0.08, 0.05])
+    rt._save_arm_held()
+    res1 = rt.place(0, mode="on", arm="left")
+    assert res1["ok"] is True
+    assert 0 in rt._placed_spots and len(rt._placed_spots[0]) == 1
+
+    # Second place on dest_id=0 must shift away from the recorded spot
+    rt.use_arm("right")
+    rt.held_id = 2
+    rt.held_label = "fries"
+    rt.held_size = np.array([0.08, 0.08, 0.08])
+    rt._save_arm_held()
+    res2 = rt.place(0, mode="on", arm="right")
+    assert res2["ok"] is True and res2["free_spot_shifted"] is True
+
+    # Reset arm poses and verify dual_arm_move inward_y_m converges symmetrically and clamps >= 0.04
+    arm_state["left"]["tcp"][:3, 3] = [0.85, 0.16, 0.88]
+    arm_state["right"]["tcp"][:3, 3] = [0.85, -0.16, 0.88]
+    res_mv = rt.dual_arm_move(dx_m=-0.30, dz_m=0.10, inward_y_m=0.08)
+    assert res_mv["ok"] is True
+    assert res_mv["left_pos"][0] == pytest.approx(0.55, abs=1e-2)
+    assert res_mv["right_pos"][0] == pytest.approx(0.55, abs=1e-2)
+    assert res_mv["left_pos"][1] == pytest.approx(0.08, abs=1e-2)
+    assert res_mv["right_pos"][1] == pytest.approx(-0.08, abs=1e-2)
+    assert res_mv["left_pos"][2] == pytest.approx(0.98, abs=1e-2)
+
+    # Excessive inward_y_m must clamp safely to y >= +0.04 / y <= -0.04
+    res_clamp = rt.dual_arm_move(inward_y_m=0.50)
+    assert res_clamp["ok"] is True
+    assert res_clamp["left_pos"][1] >= 0.04 - 1e-4
+    assert res_clamp["right_pos"][1] <= -0.04 + 1e-4
+
+
+
+
+
+
