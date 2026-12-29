@@ -15,6 +15,7 @@ import os
 import signal
 import sys
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -166,6 +167,23 @@ def _compute_joint_metrics(q_last: np.ndarray, lower: np.ndarray, upper: np.ndar
     return margin, posture_cost
 
 
+def _patch_transforms3d_numpy2() -> None:
+    """Work around NumPy 2.x ``copy=False`` ValueError in ``transforms3d.euler.mat2euler``."""
+    try:
+        import transforms3d.euler as t3d_euler
+    except ImportError:
+        return
+    orig = getattr(t3d_euler, "mat2euler", None)
+    if orig is None or getattr(orig, "_steward_np2_patched", False):
+        return
+
+    def _mat2euler_np2(mat: Any, axes: str = "sxyz") -> Tuple[float, float, float]:
+        return orig(np.asarray(mat, dtype=np.float64), axes)
+
+    _mat2euler_np2._steward_np2_patched = True  # type: ignore[attr-defined]
+    t3d_euler.mat2euler = _mat2euler_np2
+
+
 class RoboTwinEEPort:
     """Native SAPIEN 3 HTTP robot server exposing bimanual 6-DoF EE control for RoboTwin 2.0."""
 
@@ -212,6 +230,7 @@ class RoboTwinEEPort:
         root = Path(robotwin_root or os.environ.get("RT_ROBOTWIN_ROOT") or DEFAULT_ROBOTWIN_ROOT).resolve()
         if not root.is_dir():
             raise FileNotFoundError(f"RoboTwin root not found: {root}")
+        _patch_transforms3d_numpy2()
         self.robotwin_root = root
         os.chdir(str(root))
         if str(root) not in sys.path:
@@ -278,6 +297,22 @@ class RoboTwinEEPort:
                 raise
         if last_unstable is not None:
             raise last_unstable
+        # Some RoboTwin tasks (e.g. open_laptop) assign attributes like ``arm_tag`` inside
+        # ``play_once()`` rather than ``setup_demo()``; mimic official robotwin_port pre-init
+        # only when probing ``check_success()`` raises ``AttributeError``.
+        try:
+            self.env.check_success()
+        except AttributeError:
+            try:
+                self.env.play_once()
+            except Exception:
+                pass
+            try:
+                if hasattr(self.env, "close_env"):
+                    self.env.close_env()
+            except Exception:
+                pass
+            self.env.setup_demo(**cfg)
         self.env.step_lim = max(int(getattr(self.env, "step_lim", 0) or 0), int(self.max_steps) + 20)
         self._apply_physical_joint_limits()
 
@@ -1093,6 +1128,7 @@ def serve_ee(backend: RoboTwinEEPort, host: str = "127.0.0.1", port: int = 21021
             except KeyError as exc:
                 return self._send(404, json.dumps({"error": str(exc)}).encode(), "application/json")
             except Exception as exc:  # noqa: BLE001
+                traceback.print_exc(file=sys.stderr)
                 return self._send(500, json.dumps({"error": repr(exc)[:500]}).encode(), "application/json")
             if isinstance(out, tuple):
                 return self._send(200, out[0], out[1])

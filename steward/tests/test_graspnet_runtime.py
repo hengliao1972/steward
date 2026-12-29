@@ -6139,6 +6139,30 @@ def test_place_records_dest_id_zero_and_dual_arm_move_inward_y():
     assert res_clamp["right_pos"][1] <= -0.04 + 1e-4
 
 
+def test_patch_transforms3d_numpy2_handles_float32(monkeypatch):
+    import sys
+    import types
+    import robotwin_ee_port as rtp
+
+    def _strict_mat2euler(mat, axes="sxyz"):
+        if np.asarray(mat).dtype != np.float64:
+            raise ValueError("Unable to avoid copy while creating an array as requested.")
+        return (0.0, 0.0, 0.0)
+
+    fake_euler = types.SimpleNamespace(mat2euler=_strict_mat2euler)
+    fake_pkg = types.SimpleNamespace(euler=fake_euler)
+    monkeypatch.setitem(sys.modules, "transforms3d", fake_pkg)
+    monkeypatch.setitem(sys.modules, "transforms3d.euler", fake_euler)
+
+    rtp._patch_transforms3d_numpy2()
+    assert fake_euler.mat2euler(np.eye(3, dtype=np.float32)) == (0.0, 0.0, 0.0)
+    # Idempotent when called a second time
+    first_fn = fake_euler.mat2euler
+    rtp._patch_transforms3d_numpy2()
+    assert fake_euler.mat2euler is first_fn
+
+
+
 
 
 
