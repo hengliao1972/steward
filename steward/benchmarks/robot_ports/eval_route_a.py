@@ -43,6 +43,7 @@ from eval_libero_route_a import (  # noqa: E402
     _obj_label_corpus,
     _read_eval_json,
     _side_ld_library_path,
+    _validate_resume_record,
     _vlm_ground_missing_objects,
     _vlm_select_grasp_pose,
     _vlm_verify_holding,
@@ -1270,6 +1271,12 @@ def main(default_benchmark: Optional[str] = None) -> None:
         else [int(args.variant)]
     )
     jobs: List[Tuple[str, int]] = [(t, s) for t in tasks for s in seeds]
+    seen_tags: set[str] = set()
+    for task, var in jobs:
+        tag = f"{args.suite}_{task}_v{var}" if args.suite else f"{task}_v{var}"
+        if tag in seen_tags:
+            raise ValueError(f"Duplicate job output key detected: {tag!r} (check --tasks/--seeds)")
+        seen_tags.add(tag)
 
     cards = (
         [int(x) for x in args.npu_cards.split(",") if x.strip() != ""]
@@ -1315,17 +1322,18 @@ def main(default_benchmark: Optional[str] = None) -> None:
         for task, var in jobs:
             tag = f"{args.suite}_{task}_v{var}" if args.suite else f"{task}_v{var}"
             res_path = out_root / tag / "result.json"
-            loaded = _read_eval_json(res_path) if res_path.exists() else {}
-            fr = str(loaded.get("failure_reason") or "")
-            if (
-                loaded
-                and "task" in loaded
-                and "success" in loaded
-                and (int(loaded.get("steps") or 0) > 0 or len(loaded.get("skill_trace") or []) > 0)
-                and "port_exit_" not in fr
-                and "port_start_timeout" not in fr
-                and "episode_error" not in fr
-            ):
+            expected_proto = {
+                "benchmark": sim_spec.id,
+                "suite": args.suite,
+                "task": task,
+                "variant": int(var),
+                "blind_eval": bool(args.blind_eval),
+                "img_size": int(img_size),
+                "renderer": str(renderer),
+                "dual_view": bool(not args.no_dual_view),
+            }
+            loaded = _validate_resume_record(res_path, expected_proto, id_key="task")
+            if loaded is not None:
                 results.append(loaded)
             else:
                 pending_jobs.append((task, var))

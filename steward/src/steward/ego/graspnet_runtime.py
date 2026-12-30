@@ -2725,6 +2725,24 @@ class GraspNetRuntime:
                 normal_tcp = nt / nn
         return axis_tcp, major_xy_tcp, normal_tcp, float(elong_p), axis_reliable
 
+    def _clear_active_held_state(self) -> None:
+        """Clear held-object tracking fields for the active arm and persist."""
+        self.held_id = None
+        self.held_label = None
+        self.held_size = None
+        self.held_obj_offset_tcp = None
+        self.held_pts_tcp = None
+        self.held_principal_axis_tcp = None
+        self.held_major_axis_xy_tcp = None
+        self.held_normal_tcp = None
+        self.held_elongation = 1.0
+        self.held_reoriented = False
+        self.held_axis_reliable = False
+        self.held_grasp_gap_m = None
+        self.held_close_gap_m = None
+        self.held_lift_gap_m = None
+        self._save_arm_held()
+
     def _save_arm_held(self) -> None:
         if not self.active_arm:
             return
@@ -5214,10 +5232,15 @@ class GraspNetRuntime:
             yaw_err_deg = abs(dyaw)
         proj_m = ((dx * dx_act + dy * dy_act) / trans_d) if trans_d >= 1e-4 else 0.0
 
+        wants_trans = bool(trans_d >= 0.004)
+        wants_yaw = bool(abs(dyaw) >= 1.0)
+        pos_tol_req = max(0.04, 0.25 * trans_d) if wants_trans else 0.05
+        yaw_tol_req = max(6.0, 0.25 * abs(dyaw)) if wants_yaw else 12.0
+
         trans_ok = True
         trans_req_ok = True
         failed_stage: Optional[str] = None
-        if trans_d >= 0.02:
+        if wants_trans:
             if proj_m < -0.01:
                 trans_ok = False
                 trans_req_ok = False
@@ -5226,45 +5249,49 @@ class GraspNetRuntime:
                 trans_ok = False
                 trans_req_ok = False
                 failed_stage = "stalled"
-            elif proj_m < 0.50 * trans_d and pos_err_m > max(0.04, 0.25 * trans_d):
+            elif proj_m < 0.50 * trans_d and pos_err_m > pos_tol_req:
                 trans_ok = False
                 trans_req_ok = False
                 failed_stage = "insufficient_progress"
-            elif pos_err_m <= max(0.04, 0.25 * trans_d):
+            elif pos_err_m <= pos_tol_req:
                 trans_ok = True
                 trans_req_ok = True
             else:
                 trans_ok = True
                 trans_req_ok = False
+        elif pos_err_m > pos_tol_req:
+            trans_ok = False
+            trans_req_ok = False
+            failed_stage = "position_drift"
 
         yaw_ok = True
         yaw_req_ok = True
-        if abs(dyaw) >= 3.0:
+        if wants_yaw:
             yaw_proj = actual_dyaw_deg if dyaw > 0 else -actual_dyaw_deg
-            if yaw_proj < min(3.0, 0.5 * abs(dyaw)) and yaw_err_deg > max(6.0, 0.25 * abs(dyaw)):
+            if yaw_proj < min(1.0, 0.5 * abs(dyaw)):
                 yaw_ok = False
                 yaw_req_ok = False
                 if failed_stage is None:
                     failed_stage = "yaw_reversed" if yaw_proj < -2.0 else "yaw_stalled"
-            elif yaw_err_deg <= max(6.0, 0.25 * abs(dyaw)):
+            elif yaw_proj < min(3.0, 0.5 * abs(dyaw)) and yaw_err_deg > yaw_tol_req:
+                yaw_ok = False
+                yaw_req_ok = False
+                if failed_stage is None:
+                    failed_stage = "yaw_reversed" if yaw_proj < -2.0 else "yaw_stalled"
+            elif yaw_err_deg <= yaw_tol_req:
                 yaw_ok = True
                 yaw_req_ok = True
             else:
                 yaw_ok = True
                 yaw_req_ok = False
+        elif yaw_err_deg > yaw_tol_req:
+            yaw_ok = False
+            yaw_req_ok = False
+            if failed_stage is None:
+                failed_stage = "yaw_drift"
 
         if self.held_id is not None and not self.is_holding():
-            self.held_id = None
-            self.held_label = None
-            self.held_size = None
-            self.held_obj_offset_tcp = None
-            self.held_pts_tcp = None
-            self.held_principal_axis_tcp = None
-            self.held_axis_reliable = False
-            self.held_close_gap_m = None
-            self.held_lift_gap_m = None
-            self.held_grasp_gap_m = None
-            self._save_arm_held()
+            self._clear_active_held_state()
 
         ok_final = bool(trans_ok and yaw_ok and (port_ok or (trans_req_ok and yaw_req_ok)))
         reached_req = bool(trans_req_ok and yaw_req_ok)
@@ -5372,18 +5399,41 @@ class GraspNetRuntime:
             net_moved = math.hypot(dw_x, dw_y)
             proj_net = ((dx * dx_net + dy * dy_net) / req_d) if req_d >= 1e-4 else 0.0
             pos_err = math.hypot(dx - dx_net, dy - dy_net)
+            yaw_act_deg = math.degrees(
+                (float(odom_end[2]) - float(odom_start[2]) + math.pi) % (2.0 * math.pi) - math.pi
+            )
+            yaw_err_deg = abs(yaw_act_deg)
         else:
             dx_net, dy_net, net_moved, proj_net, pos_err = 0.0, 0.0, 0.0, 0.0, req_d
-        ok_net = bool(req_d < 0.03 or (proj_net >= max(0.02, 0.50 * req_d) or pos_err <= max(0.04, 0.25 * req_d)))
-        return {
+            yaw_act_deg, yaw_err_deg = 0.0, 0.0
+        pos_ok_net = bool(
+            (pos_err <= 0.05)
+            if req_d < 0.03
+            else (proj_net >= max(0.02, 0.50 * req_d) or pos_err <= max(0.04, 0.25 * req_d))
+        )
+        yaw_ok_net = bool(yaw_err_deg <= 12.0)
+        ok_net = bool(pos_ok_net and yaw_ok_net)
+        reached_net = bool(
+            yaw_ok_net
+            and ((pos_err <= 0.05) if req_d < 0.03 else (pos_err <= max(0.04, 0.25 * req_d)))
+        )
+        out_safe: Dict[str, Any] = {
             "ok": ok_net,
             "skill": "move_base",
             "moved_m": round(net_moved, 4),
             "proj_m": round(proj_net, 4),
             "pos_err_m": round(pos_err, 4),
-            "dyaw_deg": 0.0,
-            "message": f"move_base dx={dx:+.2f}m dy={dy:+.2f}m dyaw=+0.0deg (net_proj={proj_net:+.3f}m, moved={net_moved:.3f}m)",
+            "dyaw_deg": round(yaw_act_deg, 2),
+            "yaw_err_deg": round(yaw_err_deg, 2),
+            "reached_requested_target": reached_net,
+            "message": (
+                f"move_base dx={dx:+.2f}m dy={dy:+.2f}m dyaw=+0.0deg "
+                f"(net_proj={proj_net:+.3f}m, moved={net_moved:.3f}m, pos_err={pos_err:.3f}m, dyaw_act={yaw_act_deg:+.1f}deg)"
+            ),
         }
+        if not ok_net:
+            out_safe["failed_stage"] = "yaw_drift" if (pos_ok_net and not yaw_ok_net) else "position_drift"
+        return out_safe
 
     def approach_target(
         self,
@@ -7192,8 +7242,33 @@ class GraspNetRuntime:
         norm_an = str(align_normal).strip().lower() if align_normal else None
         if norm_an not in ("up", "front"):
             norm_an = None
-        wants_rot = bool(upright) or (norm_an is not None) or any(abs(float(a)) > 1e-3 for a in (roll_deg, pitch_deg, yaw_deg))
-        wants_euler = (not upright) and (norm_an is None) and any(abs(float(a)) > 1e-3 for a in (roll_deg, pitch_deg, yaw_deg))
+        has_euler = any(abs(float(a)) > 1e-3 for a in (roll_deg, pitch_deg, yaw_deg))
+        conflicts: List[str] = []
+        if upright and norm_an is not None:
+            conflicts.append(f"upright=True with align_normal={norm_an!r}")
+        if (upright or norm_an is not None) and has_euler:
+            conflicts.append("upright/align_normal with explicit roll/pitch/yaw")
+        if conflicts:
+            return {
+                "ok": False,
+                "skill": "move_held",
+                "arm": self.active_arm,
+                "failed_stage": "conflicting_orientation_constraints",
+                "tcp_pos": [round(float(v), 3) for v in p_cur],
+                "actual_disp_m": 0.0,
+                "actual_delta_m": [0.0, 0.0, 0.0],
+                "rot_deg": 0.0,
+                "pos_reached": False,
+                "reached_requested_target": False,
+                "holding": True,
+                "hold_src": hold_src,
+                "message": (
+                    f"move_held ({self.active_arm or 'arm'}) rejected conflicting orientation constraints: "
+                    + "; ".join(conflicts)
+                ),
+            }
+        wants_rot = bool(upright) or (norm_an is not None) or has_euler
+        wants_euler = (not upright) and (norm_an is None) and has_euler
         p_req = p_cur + np.array([float(dx_m), float(dy_m), float(dz_m)], dtype=np.float64)
         table_z = self._estimate_table_z()
         if norm_an is not None or upright:
@@ -7534,21 +7609,7 @@ class GraspNetRuntime:
             else:
                 failed_stage = "motion_incomplete"
         if not still_held:
-            self.held_id = None
-            self.held_label = None
-            self.held_size = None
-            self.held_obj_offset_tcp = None
-            self.held_pts_tcp = None
-            self.held_principal_axis_tcp = None
-            self.held_axis_reliable = False
-            self.held_major_axis_xy_tcp = None
-            self.held_normal_tcp = None
-            self.held_elongation = 1.0
-            self.held_reoriented = False
-            self.held_grasp_gap_m = None
-            self.held_close_gap_m = None
-            self.held_lift_gap_m = None
-            self._save_arm_held()
+            self._clear_active_held_state()
         ok = bool(pos_ok and still_held)
         req_tag = "" if reached_requested else f" reached_req={reached_requested}"
         stage_tag = f" stage={failed_stage}" if failed_stage else ""
@@ -7599,7 +7660,8 @@ class GraspNetRuntime:
                 self.use_arm(want_arm)
         held_ok, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=True)
         if not held_ok:
-            return {"ok": False, "skill": "shake", "message": f"gripper is empty before shake ({hold_src})"}
+            self._clear_active_held_state()
+            return {"ok": False, "skill": "shake", "holding": False, "hold_src": hold_src, "message": f"gripper is empty before shake ({hold_src})"}
 
         norm_axis = str(axis or "horizontal").strip().lower()
         amp = float(np.clip(float(amplitude_m), 0.03, 0.14))
@@ -7626,7 +7688,7 @@ class GraspNetRuntime:
         )
         chosen: Optional[Tuple[np.ndarray, np.ndarray, float]] = None
         for v in v_axes:
-            for a_try in (amp, 0.7 * amp):
+            for a_try in (amp, 0.7 * amp, 0.6 * amp):
                 p_plus = p_center + a_try * v
                 p_minus = p_center - a_try * v
                 if (
@@ -7654,38 +7716,78 @@ class GraspNetRuntime:
                 break
 
         if chosen is None:
-            v0 = v_axes[0]
-            a_try = 0.6 * amp
-            Tp = T_center.copy()
-            Tp[:3, 3] = np.clip(
-                p_center + a_try * v0,
-                [self.ws_x_range[0], self.ws_y_range[0], self.ws_z_range[0] + 0.05],
-                [self.ws_x_range[1], self.ws_y_range[1], self.embodiment.z_ceiling_m],
-            )
-            Tm = T_center.copy()
-            Tm[:3, 3] = np.clip(
-                p_center - a_try * v0,
-                [self.ws_x_range[0], self.ws_y_range[0], self.ws_z_range[0] + 0.05],
-                [self.ws_x_range[1], self.ws_y_range[1], self.embodiment.z_ceiling_m],
-            )
-            chosen = (Tp, Tm, a_try)
+            return {
+                "ok": False,
+                "skill": "shake",
+                "axis": norm_axis,
+                "cycles": cyc,
+                "cycles_completed": 0,
+                "amplitude_m": 0.0,
+                "max_swing_m": 0.0,
+                "holding": True,
+                "hold_src": hold_src,
+                "reached_requested_target": False,
+                "failed_stage": "ik_unreachable",
+                "message": f"shake refused ({norm_axis}): no reachable IK trajectory within workspace bounds",
+            }
 
         T_plus, T_minus, used_amp = chosen
+        min_eff_swing = max(0.015, 0.35 * 2.0 * float(used_amp))
         self.port.move_tcp_6dof(T_center, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=16)
+        cycles_completed = 0
+        max_swing_m = 0.0
+        still_held = True
+        dropped = False
         for _ in range(cyc):
             self.port.move_tcp_6dof(T_plus, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.10, max_steps_per_wp=14)
+            p_plus_act = self.port.tcp_pose()[:3, 3].copy()
             self.port.move_tcp_6dof(T_minus, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.10, max_steps_per_wp=14)
-        self.port.move_tcp_6dof(T_center, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=16)
-        still_held, _ = self.verify_holding(label=self.held_label or "", use_vlm=False)
-        return {
-            "ok": True,
+            p_minus_act = self.port.tcp_pose()[:3, 3].copy()
+            swing = float(np.linalg.norm(p_plus_act - p_minus_act))
+            if swing > max_swing_m:
+                max_swing_m = swing
+            still_held, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=False)
+            if not still_held:
+                dropped = True
+                self._clear_active_held_state()
+                break
+            if swing >= min_eff_swing:
+                cycles_completed += 1
+        if not dropped:
+            self.port.move_tcp_6dof(T_center, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=16)
+            still_held, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=False)
+            if not still_held:
+                dropped = True
+                self._clear_active_held_state()
+
+        failed_stage: Optional[str] = None
+        if dropped or not still_held:
+            failed_stage = "dropped"
+        elif cycles_completed == 0:
+            failed_stage = "stalled"
+        elif cycles_completed < cyc:
+            failed_stage = "incomplete"
+        ok_shake = bool(still_held and cycles_completed >= cyc)
+        out_sh: Dict[str, Any] = {
+            "ok": ok_shake,
             "skill": "shake",
             "axis": norm_axis,
             "cycles": cyc,
+            "cycles_completed": cycles_completed,
             "amplitude_m": round(float(used_amp), 3),
+            "max_swing_m": round(float(max_swing_m), 4),
             "holding": still_held,
-            "message": f"shook held object ({norm_axis}, amp={used_amp:.3f}m, cycles={cyc}, holding={still_held})",
+            "hold_src": hold_src,
+            "reached_requested_target": ok_shake,
+            "message": (
+                f"shook held object ({norm_axis}, amp={used_amp:.3f}m, cycles={cycles_completed}/{cyc}, "
+                f"max_swing={max_swing_m:.3f}m, holding={still_held})"
+                + (f" stage={failed_stage}" if failed_stage else "")
+            ),
         }
+        if failed_stage is not None:
+            out_sh["failed_stage"] = failed_stage
+        return out_sh
 
     def _plan_arm_grasps_for_bimanual(
         self,
@@ -8655,7 +8757,7 @@ class GraspNetRuntime:
         """Tilt a held container over ``dest_id`` to pour its contents out, keeping hold of the container."""
         held_ok, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=True)
         if not held_ok:
-            self.held_id = None
+            self._clear_active_held_state()
             return {"ok": False, "skill": "pour", "message": f"gripper is empty before pour ({hold_src})"}
         if not self.embodiment.orientation_controllable:
             return {"ok": False, "skill": "pour", "message": "embodiment does not support 6-DoF pouring tilt"}

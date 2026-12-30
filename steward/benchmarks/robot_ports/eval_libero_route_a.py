@@ -139,15 +139,89 @@ def _parse_indices(spec: str, n_total: int) -> List[int]:
 
 
 def _load_steward_split_tasks(suite: str, split: str) -> List[int]:
-    """Load official Steward v2.1 task IDs for a LIBERO suite and split."""
+    """Load official Steward v2.1 task IDs for base LIBERO suite and split."""
+    s = str(split or "").strip().lower()
+    if s == "test":
+        raise ValueError(
+            "base benchmark 'libero' has no standalone split='test' manifest; "
+            "use benchmark='libero_plus' or 'libero_pro' for test"
+        )
     if not DEFAULT_SPLITS_JSON.exists():
         raise FileNotFoundError(f"missing split manifest: {DEFAULT_SPLITS_JSON}")
     data = json.loads(DEFAULT_SPLITS_JSON.read_text(encoding="utf-8"))
     rows = ((data.get("benchmarks") or {}).get("libero") or {}).get(split) or []
-    tids = sorted({int(r["task-id"]) for r in rows if r.get("suite") == suite})
+    tids = sorted(
+        {
+            int(r["task-id"])
+            for r in rows
+            if r.get("suite") == suite and r.get("scenario") not in ("libero-plus", "libero-pro")
+        }
+    )
     if not tids:
         raise ValueError(f"no tasks found for suite={suite!r} split={split!r} in {DEFAULT_SPLITS_JSON.name}")
     return tids
+
+
+def _validate_resume_record(
+    res_path: Path,
+    expected: dict[str, Any],
+    *,
+    id_key: str,
+) -> Optional[dict]:
+    """Strictly validate an existing episode ``result.json`` before resuming.
+
+    Returns ``None`` when the file does not exist or represents a transient infra failure
+    (so the episode should be re-run). Raises ``ValueError`` for corrupt JSON, missing or
+    mismatched protocol fields, or records lacking execution evidence.
+    """
+    if not res_path.exists():
+        return None
+    try:
+        raw = res_path.read_text(encoding="utf-8")
+        loaded = json.loads(raw)
+    except Exception as exc:
+        raise ValueError(f"Corrupt resume record at {res_path}: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Corrupt resume record at {res_path}: expected JSON object")
+
+    mismatches: List[str] = []
+    for key, exp_val in expected.items():
+        if key not in loaded:
+            mismatches.append(f"{key} missing (expected {exp_val!r})")
+            continue
+        got_val = loaded[key]
+        if isinstance(exp_val, bool):
+            ok_match = isinstance(got_val, bool) and got_val == exp_val
+        elif isinstance(exp_val, int):
+            ok_match = isinstance(got_val, int) and not isinstance(got_val, bool) and got_val == exp_val
+        elif exp_val is None:
+            ok_match = got_val is None
+        else:
+            ok_match = got_val == exp_val
+        if not ok_match:
+            mismatches.append(f"{key}={got_val!r} != {exp_val!r}")
+    if mismatches:
+        raise ValueError(
+            f"Resume protocol mismatch at {res_path}: " + "; ".join(mismatches)
+        )
+
+    fr = str(loaded.get("failure_reason") or "")
+    if any(tok in fr for tok in ("port_exit_", "port_start_timeout", "episode_error")):
+        return None
+
+    has_trace = isinstance(loaded.get("skill_trace"), list) and len(loaded["skill_trace"]) > 0
+    steps_raw = loaded.get("steps")
+    steps_ok = isinstance(steps_raw, int) and not isinstance(steps_raw, bool) and steps_raw > 0
+    if (
+        id_key not in loaded
+        or not isinstance(loaded.get("success"), bool)
+        or not (steps_ok or has_trace)
+    ):
+        raise ValueError(
+            f"Incomplete resume record at {res_path}: missing {id_key}/bool success "
+            f"or zero execution evidence (steps={steps_raw!r}, trace_len={len(loaded.get('skill_trace') or [])})"
+        )
+    return loaded
 
 
 def _encode_frames_to_webm(
@@ -1250,12 +1324,22 @@ def main() -> None:
 
     task_specs: List[dict] = []
     summary_tag = benchmark
-    if benchmark in ("libero_pro", "libero_plus") and args.split is not None and args.split != "test":
-        raise ValueError(f"{benchmark} only defines split='test' (got --split {args.split!r})")
-    if benchmark == "libero" and args.split is not None and (
-        indices_arg is not None or (tasks_arg and tasks_arg.lower() != "split")
-    ):
-        raise ValueError(f"--split {args.split!r} conflicts with explicit --tasks/--indices")
+    if benchmark in ("libero_pro", "libero_plus"):
+        if args.split is not None and args.split != "test":
+            raise ValueError(f"{benchmark} only defines split='test' (got --split {args.split!r})")
+        if tasks_arg:
+            raise ValueError(
+                f"{benchmark} does not support --tasks (got --tasks {tasks_arg!r}); "
+                f"use --indices with --split test"
+            )
+    if benchmark == "libero" and args.split is not None:
+        if args.split == "test":
+            raise ValueError(
+                "base benchmark 'libero' has no standalone split='test' manifest; "
+                "use benchmark='libero_plus' or 'libero_pro' for test, or --split validation / explicit --tasks for libero"
+            )
+        if indices_arg is not None or (tasks_arg and tasks_arg.lower() != "split"):
+            raise ValueError(f"--split {args.split!r} conflicts with explicit --tasks/--indices")
     if benchmark in ("libero_pro", "libero_plus") and (
         args.split == "test" or indices_arg is not None or suite_arg is None or suite_arg.lower() == "all"
     ):
@@ -1264,6 +1348,8 @@ def main() -> None:
         if indices_arg is not None:
             chosen = _parse_indices(indices_arg, len(all_specs))
             task_specs = [all_specs[i] for i in chosen]
+            if not task_specs:
+                raise ValueError(f"No {benchmark} test tasks matched --indices {indices_arg!r}")
         else:
             task_specs = all_specs
         summary_tag = suite_filter or benchmark
@@ -1358,15 +1444,17 @@ def main() -> None:
     if args.resume:
         for spec in task_specs:
             res_path = out_root / f"{spec['suite']}_t{spec['task_id']}_i{spec['init']}" / "result.json"
-            loaded = _read_eval_json(res_path) if res_path.exists() else {}
-            fr = str(loaded.get("failure_reason") or "")
-            if (
-                loaded
-                and "task_id" in loaded
-                and "success" in loaded
-                and "port_exit_" not in fr
-                and "port_start_timeout" not in fr
-            ):
+            expected_proto = {
+                "benchmark": benchmark,
+                "suite": str(spec["suite"]),
+                "task_id": int(spec["task_id"]),
+                "init": int(spec["init"]),
+                "blind_eval": True,
+                "img_size": int(args.img_size),
+                "dual_view": bool(not args.no_dual_view),
+            }
+            loaded = _validate_resume_record(res_path, expected_proto, id_key="task_id")
+            if loaded is not None:
                 results.append(loaded)
             else:
                 pending_specs.append(spec)

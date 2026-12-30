@@ -2882,6 +2882,239 @@ def test_libero_split_isolation_and_unique_keys():
     assert ev._load_split_tasks(get_simulator("libero_pro"), "validation") == []
 
 
+def test_resume_record_strict_protocol_and_evidence_validation(tmp_path):
+    import json
+    import sys
+    from pathlib import Path
+    import pytest
+
+    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
+    if ports_dir not in sys.path:
+        sys.path.insert(0, ports_dir)
+    import eval_libero_route_a as lb
+
+    exp_mw = {
+        "benchmark": "metaworld",
+        "suite": None,
+        "task": "reach-v3",
+        "variant": 0,
+        "blind_eval": True,
+        "img_size": 360,
+        "renderer": "tex_lit",
+        "dual_view": True,
+    }
+    p_hit = tmp_path / "hit.json"
+    p_hit.write_text(json.dumps({**exp_mw, "success": True, "steps": 42, "skill_trace": []}), encoding="utf-8")
+    assert lb._validate_resume_record(p_hit, exp_mw, id_key="task")["steps"] == 42
+
+    p_miss_blind = tmp_path / "miss_blind.json"
+    p_miss_blind.write_text(json.dumps({**exp_mw, "blind_eval": False, "success": True, "steps": 42}), encoding="utf-8")
+    with pytest.raises(ValueError, match="blind_eval"):
+        lb._validate_resume_record(p_miss_blind, exp_mw, id_key="task")
+
+    p_corrupt = tmp_path / "corrupt.json"
+    p_corrupt.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(ValueError, match="Corrupt"):
+        lb._validate_resume_record(p_corrupt, exp_mw, id_key="task")
+
+    p_zero = tmp_path / "zero.json"
+    p_zero.write_text(json.dumps({**exp_mw, "success": True, "steps": 0, "skill_trace": []}), encoding="utf-8")
+    with pytest.raises(ValueError, match="execution evidence"):
+        lb._validate_resume_record(p_zero, exp_mw, id_key="task")
+
+    p_infra = tmp_path / "infra.json"
+    p_infra.write_text(
+        json.dumps({**exp_mw, "success": False, "steps": 0, "failure_reason": "port_start_timeout"}),
+        encoding="utf-8",
+    )
+    assert lb._validate_resume_record(p_infra, exp_mw, id_key="task") is None
+
+    exp_lb = {
+        "benchmark": "libero",
+        "suite": "libero_spatial",
+        "task_id": 0,
+        "init": 0,
+        "blind_eval": True,
+        "img_size": 128,
+        "dual_view": True,
+    }
+    p_cross = tmp_path / "cross.json"
+    p_cross.write_text(
+        json.dumps({**exp_lb, "benchmark": "libero_plus", "success": True, "steps": 12}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="benchmark"):
+        lb._validate_resume_record(p_cross, exp_lb, id_key="task_id")
+
+
+def test_cli_rejects_invalid_libero_combos_and_duplicate_seeds(tmp_path):
+    import contextlib
+    import io
+    import json
+    import sys
+    from pathlib import Path
+    from unittest.mock import patch
+    import pytest
+
+    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
+    if ports_dir not in sys.path:
+        sys.path.insert(0, ports_dir)
+    import eval_libero_route_a as lb
+    import eval_route_a as ev
+
+    def _run_cli(mod, argv):
+        with contextlib.ExitStack() as stack:
+            for fn in ("_load_env_file", "_side_ld_library_path", "_check_http_ready"):
+                stack.enter_context(patch.object(mod, fn, return_value=True, create=True))
+            stack.enter_context(patch.object(mod, "run_one_episode", side_effect=AssertionError("must not launch")))
+            stack.enter_context(patch.object(sys, "argv", ["cli", "--out", str(tmp_path), "--workers", "1"] + argv))
+            with contextlib.redirect_stdout(io.StringIO()):
+                mod.main()
+
+    for b in ("libero_plus", "libero_pro"):
+        with pytest.raises(ValueError, match="only defines split='test'"):
+            _run_cli(lb, ["--benchmark", b, "--split", "validation"])
+        with pytest.raises(ValueError, match="does not support --tasks"):
+            _run_cli(lb, ["--benchmark", b, "--split", "test", "--tasks", "0"])
+    with pytest.raises(ValueError, match="no standalone split='test'"):
+        _run_cli(lb, ["--benchmark", "libero", "--split", "test"])
+    with pytest.raises(ValueError, match="Duplicate job output key"):
+        _run_cli(ev, ["--benchmark", "metaworld", "--tasks", "reach-v3", "--seeds", "0,0"])
+
+    # Confirm mismatched existing record blocks --resume without overwriting it.
+    ep_dir = tmp_path / "reach-v3_v0"
+    ep_dir.mkdir(parents=True, exist_ok=True)
+    orig = json.dumps({"benchmark": "metaworld", "task": "reach-v3", "variant": 0, "steps": 50, "success": True, "blind_eval": False})
+    (ep_dir / "result.json").write_text(orig, encoding="utf-8")
+    with pytest.raises(ValueError, match="mismatch"):
+        _run_cli(ev, ["--benchmark", "metaworld", "--tasks", "reach-v3", "--variant", "0", "--blind-eval", "--resume"])
+    assert (ep_dir / "result.json").read_text(encoding="utf-8") == orig
+
+
+def test_shake_rejects_unreachable_ik_detects_stall_drop_and_counts_cycles():
+    import numpy as np
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime
+
+    emb = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _mk(ik_reach: bool, move_mode: str, hold_after: bool):
+        T = np.eye(4, dtype=np.float64)
+        T[:3, 3] = [0.40, 0.0, 0.30]
+        moves = []
+
+        class _SP(Direct6DoFPort):
+            def __init__(self):
+                super().__init__("http://127.0.0.1:0")
+            def tcp_pose(self):
+                return T.copy()
+            def ik_check(self, chains, **kw):
+                return {"results": [[{"reachable": ik_reach} for _ in c] for c in chains]}
+            def move_tcp_6dof(self, target, **kw):
+                moves.append(target.copy())
+                if move_mode == "move":
+                    T[:] = target
+                    return True, T.copy()
+                return False, T.copy()
+
+        rt = GraspNetRuntime(_SP(), None, None, embodiment=emb, enable_dual_view=False)
+        rt.held_id = 1
+        rt.held_label = "bottle"
+        rt.held_axis_reliable = True
+        rt.held_principal_axis_tcp = np.array([0.0, 0.0, 1.0])
+        rt.verify_holding = lambda **kw: (True if kw.get("use_vlm") else hold_after, "mock")
+        return rt, moves
+
+    rt_ik, m_ik = _mk(False, "stall", False)
+    r_ik = rt_ik.shake(cycles=2)
+    assert (not r_ik["ok"]) and r_ik["failed_stage"] == "ik_unreachable" and len(m_ik) == 0
+    assert rt_ik.held_id == 1
+
+    rt_dr, _ = _mk(True, "stall", False)
+    r_dr = rt_dr.shake(cycles=2)
+    assert (not r_dr["ok"]) and r_dr["failed_stage"] == "dropped" and r_dr["cycles_completed"] == 0
+    assert rt_dr.held_id is None and rt_dr.held_axis_reliable is False
+
+    rt_st, _ = _mk(True, "stall", True)
+    r_st = rt_st.shake(cycles=2)
+    assert (not r_st["ok"]) and r_st["failed_stage"] == "stalled" and r_st["cycles_completed"] == 0
+
+    rt_ok, _ = _mk(True, "move", True)
+    r_ok = rt_ok.shake(cycles=2)
+    assert r_ok["ok"] is True and r_ok["cycles_completed"] == 2 and r_ok["max_swing_m"] >= 0.10
+
+
+def test_move_held_rejects_conflicting_orientation_constraints_before_motion():
+    import numpy as np
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime
+
+    emb = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    moves = []
+    T = np.eye(4, dtype=np.float64)
+    T[:3, 3] = [0.40, 0.0, 0.30]
+
+    class _MP(Direct6DoFPort):
+        def __init__(self):
+            super().__init__("http://127.0.0.1:0")
+        def tcp_pose(self):
+            return T.copy()
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in c] for c in chains]}
+        def move_tcp_6dof(self, target, **kw):
+            moves.append(target.copy())
+            T[:] = target
+            return True, T.copy()
+
+    rt = GraspNetRuntime(_MP(), None, None, embodiment=emb, enable_dual_view=False)
+    rt.held_id = 1
+    rt.held_label = "bottle"
+    rt.held_normal_tcp = np.array([1.0, 0.0, 0.0])
+    rt.verify_holding = lambda **kw: (True, "mock")
+
+    r1 = rt.move_held(upright=True, align_normal="up")
+    assert (not r1["ok"]) and r1["failed_stage"] == "conflicting_orientation_constraints" and len(moves) == 0
+    r2 = rt.move_held(upright=True, yaw_deg=30.0)
+    assert (not r2["ok"]) and r2["failed_stage"] == "conflicting_orientation_constraints" and len(moves) == 0
+
+
+def test_move_base_local_verifies_unrequested_dofs_and_tiny_stall():
+    import math
+    from steward.ego.specs import get_embodiment, get_simulator
+    from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime
+
+    sim = get_simulator("robocasa")
+    emb = get_embodiment(sim.default_embodiment).to_planner_spec()
+
+    def _run(req, actual, port_ret=False):
+        class _BP(Direct6DoFPort):
+            step_dt_s = 0.02
+            def __init__(self):
+                super().__init__("http://127.0.0.1:0")
+                self._odom = (0.0, 0.0, 0.0)
+            def odometry(self):
+                return self._odom
+            def move_base(self, *a, **kw):
+                self._odom = actual
+                return port_ret
+
+        rt = GraspNetRuntime(_BP(), None, None, embodiment=emb, sim_spec=sim, enable_dual_view=False)
+        return rt.move_base_local(*req)
+
+    r_pos_drift = _run((0.0, 0.0, 90.0), (0.30, 0.0, math.pi / 2), False)
+    assert (not r_pos_drift["ok"]) and (not r_pos_drift["reached_requested_target"]) and r_pos_drift["failed_stage"] == "position_drift"
+
+    r_yaw_drift = _run((0.40, 0.0, 0.0), (0.40, 0.0, math.pi / 2), False)
+    assert (not r_yaw_drift["ok"]) and (not r_yaw_drift["reached_requested_target"]) and r_yaw_drift["failed_stage"] == "yaw_drift"
+
+    r_tiny = _run((0.01, 0.0, 0.0), (0.0, 0.0, 0.0), False)
+    assert (not r_tiny["ok"]) and (not r_tiny["reached_requested_target"]) and r_tiny["failed_stage"] == "stalled"
+
+    r_noop = _run((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), False)
+    assert r_noop["ok"] is True and r_noop["reached_requested_target"] is True
+
+
+
 
 
 
