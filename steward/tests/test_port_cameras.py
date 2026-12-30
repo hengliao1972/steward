@@ -59,6 +59,13 @@ def test_libero_plus_sensor_noise_tasks_keep_a_size_their_corruption_accepts(mon
         monkeypatch.setenv("LB_IMG", size)
         with pytest.raises(SystemExit, match="Sensor Noise"):
             plus._camera_size(noisy)
+    # Opt-in high-res flag allows square <=512px but still rejects rectangular sizes.
+    monkeypatch.setenv("LB_ALLOW_HI_RES_NOISE", "1")
+    monkeypatch.setenv("LB_IMG", "320")
+    assert plus._camera_size(noisy) == (320, 320)
+    monkeypatch.setenv("LB_IMG", "640x480")
+    with pytest.raises(SystemExit, match="square"):
+        plus._camera_size(noisy)
 
 
 def test_robotwin_camera_type_replaces_head_and_wrist_cameras(monkeypatch, tmp_path):

@@ -84,9 +84,11 @@ def _camera_size(bddl_file: str) -> tuple[int, int]:
     if "_noise_" not in init_state or int(init_state.split("_noise_", 1)[1]) == 0:
         return lb.IMG_W, lb.IMG_H
     w, h = rf.camera_size("LB_IMG", default="0") or lb.OFFICIAL_SIZE
+    if w != h:
+        raise SystemExit(f"LB_IMG={w}x{h}: LIBERO-Plus Sensor Noise tasks need a square size")
     allow_hires = os.environ.get("LB_ALLOW_HI_RES_NOISE", "").strip().lower() in ("1", "true", "yes")
-    if (not allow_hires) and (w != h or w > 256):
-        raise SystemExit(f"LB_IMG={w}x{h}: LIBERO-Plus Sensor Noise tasks need a square size of at most 256")
+    if (not allow_hires and w > 256) or (allow_hires and w > 512):
+        raise SystemExit(f"LB_IMG={w}x{h}: LIBERO-Plus Sensor Noise tasks need a square size of at most {512 if allow_hires else 256}")
     return w, h
 
 
@@ -269,6 +271,7 @@ class LiberoPlusPort(lb.LiberoPort):
                "renderer": rf.effective_renderer(self),
                "renderer_runtime": getattr(self.renderer, "info", None),
                "official_comparable": rf.is_native(), "noise": self.noise,
+               "nonstandard_hires_noise": bool(self.noise != 0 and max(self.size) > 256),
                "camera_perturbed": self.camera_perturbed, "camera_shift_mm": self.camera_shift_mm,
                "goal": self._goal_detail()}
         rec.update(self.plus_meta)

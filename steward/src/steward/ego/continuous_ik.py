@@ -141,6 +141,8 @@ class ContinuousCartesianIKWrapper:
         self._folded_kinds: Optional[List[tuple[int, bool]]] = None  # (loc_idx, is_rev)
         self._compile_fast_chain()
         self._cache: OrderedDict[tuple[bytes, bytes, bytes, bool], dict] = OrderedDict()
+        # One-shot handoff for an immediately preceding preflight plan_path(..., allow_single_shot_fallback=True).
+        self._pending_preflight: Optional[Tuple[Tuple[bytes, bytes, bytes], dict]] = None
 
     def _compile_fast_chain(self) -> None:
         """Fold ``CpuIKPlanner.chain`` into static 4x4 segments between active joints."""
@@ -535,22 +537,25 @@ class ContinuousCartesianIKWrapper:
             bool(solve_only),
             bool(allow_single_shot_fallback),
         )
+        base_key = (cache_key[0], cache_key[1], cache_key[2])
+        if solve_only:
+            self._pending_preflight = None
+        if not allow_single_shot_fallback and not solve_only:
+            pending = self._pending_preflight
+            self._pending_preflight = None
+            if pending is not None and pending[0] == base_key:
+                return pending[1]
         if cache_key in self._cache:
             self._cache.move_to_end(cache_key)
-            return self._cache[cache_key]
+            cached_res = self._cache[cache_key]
+            if allow_single_shot_fallback and not solve_only:
+                self._pending_preflight = (base_key, cached_res) if str(cached_res.get("status", "")) == "Success" else None
+            return cached_res
         if solve_only:
             full_key = (cache_key[0], cache_key[1], cache_key[2], False, bool(allow_single_shot_fallback))
             if full_key in self._cache:
                 self._cache.move_to_end(full_key)
                 return self._cache[full_key]
-        if not allow_single_shot_fallback:
-            # Consume an already-validated Success trajectory from preflight IK
-            # (allow_single_shot_fallback=True) so take_action executes the exact same path.
-            pre_key = (cache_key[0], cache_key[1], cache_key[2], False, True)
-            pre_res = self._cache.get(pre_key)
-            if pre_res is not None and str(pre_res.get("status", "")) == "Success":
-                self._cache.move_to_end(pre_key)
-                return pre_res
 
         T0 = self._fk_fast(T_root, q0[self.indices]) if T_root is not None else self.fk(q0)
         d_pos = float(np.linalg.norm(target[:3, 3] - T0[:3, 3]))
@@ -616,7 +621,11 @@ class ContinuousCartesianIKWrapper:
                         fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
                         if fb is not None:
                             self._store_cache(cache_key, fb)
+                            if not solve_only:
+                                self._pending_preflight = (base_key, fb)
                             return fb
+                    if allow_single_shot_fallback and not solve_only:
+                        self._pending_preflight = None
                     self.audit.append(audit)
                     out_fail = {"status": "Fail", "reason": "branch_jump_exceeded", "ik": audit}
                     self._store_cache(cache_key, out_fail)
@@ -636,7 +645,11 @@ class ContinuousCartesianIKWrapper:
                         fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
                         if fb is not None:
                             self._store_cache(cache_key, fb)
+                            if not solve_only:
+                                self._pending_preflight = (base_key, fb)
                             return fb
+                    if allow_single_shot_fallback and not solve_only:
+                        self._pending_preflight = None
                     self.audit.append(audit)
                     out_fail = {"status": "Fail", "reason": "substep_unreachable", "ik": audit}
                     self._store_cache(cache_key, out_fail)
@@ -670,7 +683,11 @@ class ContinuousCartesianIKWrapper:
                         fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
                         if fb is not None:
                             self._store_cache(cache_key, fb)
+                            if not solve_only:
+                                self._pending_preflight = (base_key, fb)
                             return fb
+                    if allow_single_shot_fallback and not solve_only:
+                        self._pending_preflight = None
                     self.audit.append(audit)
                     out_fail = {"status": "Fail", "reason": "branch_jump_exceeded", "ik": audit}
                     self._store_cache(cache_key, out_fail)
@@ -697,7 +714,11 @@ class ContinuousCartesianIKWrapper:
                 fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
                 if fb is not None:
                     self._store_cache(cache_key, fb)
+                    if not solve_only:
+                        self._pending_preflight = (base_key, fb)
                     return fb
+            if allow_single_shot_fallback and not solve_only:
+                self._pending_preflight = None
             self.audit.append(audit)
             out_fail = {"status": "Fail", "reason": "IK residual above tolerance", "ik": audit}
             self._store_cache(cache_key, out_fail)
@@ -726,6 +747,8 @@ class ContinuousCartesianIKWrapper:
             "ik": audit,
         }
         self._store_cache(cache_key, out_ok)
+        if allow_single_shot_fallback:
+            self._pending_preflight = (base_key, out_ok)
         return out_ok
 
     def check_pose_ik(
@@ -742,6 +765,7 @@ class ContinuousCartesianIKWrapper:
         allow_single_shot_fallback: bool = False,
     ) -> dict:
         """Fast feasibility IK using Cartesian path continuation without trajectory building."""
+        self._pending_preflight = None
         eff_pos_tol = self.pos_tol_m if pos_tol_m is None else float(pos_tol_m)
         eff_rot_tol = self.rot_tol_rad if rot_tol_rad is None else float(rot_tol_rad)
         q0 = np.asarray(curr_joint_pos, dtype=np.float64).copy()

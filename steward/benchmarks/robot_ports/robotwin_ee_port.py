@@ -1071,7 +1071,14 @@ class RoboTwinEEPort:
         raw_stop_after = int(req.get("stop_after_reachable", 0) or 0)
         stop_after = raw_stop_after if raw_stop_after > 0 else (12 if (len(chains) > 16 and not stop_first) else 0)
         raw_allow_ss = req.get("allow_single_shot", None)
-        use_fast_ik = hasattr(planner, "check_pose_ik")
+        strict_path = bool(req.get("strict_path", False)) or (raw_allow_ss is False)
+        eff_pos_tol = float(getattr(planner, "pos_tol_m", pos_tol)) if strict_path else pos_tol
+        eff_rot_tol_deg = (
+            math.degrees(float(getattr(planner, "rot_tol_rad", math.radians(rot_tol_deg))))
+            if strict_path
+            else rot_tol_deg
+        )
+        use_fast_ik = hasattr(planner, "check_pose_ik") and (not strict_path)
 
         def _unreach_entry() -> Dict[str, Any]:
             return {
@@ -1101,7 +1108,13 @@ class RoboTwinEEPort:
                 if str(r.get("status", "")) == "Success" and r.get("q_end") is not None:
                     return True, np.asarray(r["q_end"], dtype=np.float64)
                 return False, None
-            p = planner.plan_path(q_seed, self._sapien.Pose(T_ee_w), arms_tag=arm)
+            p_kw: Dict[str, Any] = {"arms_tag": arm}
+            if strict_path:
+                p_kw["allow_single_shot_fallback"] = bool(allow_single_shot)
+            try:
+                p = planner.plan_path(q_seed, self._sapien.Pose(T_ee_w), **p_kw)
+            except TypeError:
+                p = planner.plan_path(q_seed, self._sapien.Pose(T_ee_w), arms_tag=arm)
             if str(p.get("status", "")) == "Success" and p.get("position") is not None and len(p["position"]) > 0:
                 return True, np.asarray(p["position"][-1], dtype=np.float64)
             return False, None
@@ -1138,7 +1151,7 @@ class RoboTwinEEPort:
                         float(Rotation.from_matrix(T_ee_w[:3, :3].T @ T_fk[:3, :3]).magnitude())
                     )
                     j_margin, p_cost = _compute_joint_metrics(q_last, planner.lower, planner.upper)
-                    reachable = bool(pos_err <= pos_tol and rot_err_deg <= rot_tol_deg)
+                    reachable = bool(pos_err <= eff_pos_tol and rot_err_deg <= eff_rot_tol_deg)
                     chain_res.append(
                         {
                             "reachable": reachable,

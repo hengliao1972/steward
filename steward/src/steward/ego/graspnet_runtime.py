@@ -6529,16 +6529,36 @@ class GraspNetRuntime:
                         s_lim = min(s_lim, max(0.0, (float(lo[j]) - float(p0[j])) / dj))
             return max(0.0, float(s_lim))
 
+        has_ik = callable(getattr(self.port, "ik_check", None))
+
         def _chain_reachable(resp: Any) -> bool:
-            if not isinstance(resp, dict) or resp.get("results") is None:
+            if not has_ik:
                 return True
+            if not isinstance(resp, dict) or resp.get("results") is None:
+                return False
             rl = resp.get("results")
             if not isinstance(rl, list) or not rl or not isinstance(rl[0], list) or not rl[0]:
                 return False
             return all(bool(step_r.get("reachable")) for step_r in rl[0])
 
+        def _extract_finite_tcp(arms_map: Any, side: str) -> Optional[np.ndarray]:
+            if not isinstance(arms_map, dict):
+                return None
+            sub = arms_map.get(side)
+            if not isinstance(sub, dict) or sub.get("tcp_root") is None:
+                return None
+            try:
+                arr = np.asarray(sub["tcp_root"], dtype=np.float64)
+            except Exception:
+                return None
+            if arr.shape != (4, 4) or not np.all(np.isfinite(arr)):
+                return None
+            return arr
+
         chosen: Optional[Tuple[np.ndarray, np.ndarray, float]] = None
         dx_relaxes = (0.0, -0.05, -0.10) if float(dz_m) > 0.0 else (0.0,)
+        ik_kw = {"allow_single_shot": False, "skip_sym_fallback": True, "strict_path": True}
+        ik_error_seen = False
         for sc in (1.0, 0.75, 0.5):
             for dx_rel in dx_relaxes:
                 shift_x = np.array([float(dx_rel), 0.0, 0.0], dtype=np.float64)
@@ -6549,33 +6569,45 @@ class GraspNetRuntime:
                     continue
                 Tl = T_l0.copy()
                 Tr = T_r0.copy()
-                pl = T_l0[:3, 3] + s_lim * d_l
-                pr = T_r0[:3, 3] + s_lim * d_r
-                Tl[:3, 3] = pl
-                Tr[:3, 3] = pr
-                two_step = abs(float(pl[2] - T_l0[2, 3])) > 0.08 and abs(inw) < 1e-4
+                Tl[:3, 3] = T_l0[:3, 3] + s_lim * d_l
+                Tr[:3, 3] = T_r0[:3, 3] + s_lim * d_r
+                Tl = np.round(Tl, 5)
+                Tr = np.round(Tr, 5)
+                two_step = abs(float(Tl[2, 3] - T_l0[2, 3])) > 0.08 and abs(inw) < 1e-4
                 if two_step:
                     Tl_mid = T_l0.copy()
-                    Tl_mid[:3, 3] = 0.5 * (T_l0[:3, 3] + pl)
+                    Tl_mid[:3, 3] = 0.5 * (T_l0[:3, 3] + Tl[:3, 3])
                     Tr_mid = T_r0.copy()
-                    Tr_mid[:3, 3] = 0.5 * (T_r0[:3, 3] + pr)
+                    Tr_mid[:3, 3] = 0.5 * (T_r0[:3, 3] + Tr[:3, 3])
+                    Tl_mid = np.round(Tl_mid, 5)
+                    Tr_mid = np.round(Tr_mid, 5)
                     chain_l = [Tl_mid.tolist(), Tl.tolist()]
                     chain_r = [Tr_mid.tolist(), Tr.tolist()]
                 else:
                     chain_l = [Tl.tolist()]
                     chain_r = [Tr.tolist()]
-                ik_l = self.port.ik_check([chain_l], arm="left", allow_single_shot=False, skip_sym_fallback=True)
-                ik_r = self.port.ik_check([chain_r], arm="right", allow_single_shot=False, skip_sym_fallback=True)
-                if _chain_reachable(ik_l) and _chain_reachable(ik_r):
+                if has_ik:
+                    ik_l = self.port.ik_check([chain_l], arm="left", **ik_kw)
+                    ik_r = self.port.ik_check([chain_r], arm="right", **ik_kw)
+                    if (not isinstance(ik_l, dict) or ik_l.get("results") is None) or (
+                        not isinstance(ik_r, dict) or ik_r.get("results") is None
+                    ):
+                        ik_error_seen = True
+                        break
+                    ok_pair = _chain_reachable(ik_l) and _chain_reachable(ik_r)
+                else:
+                    ok_pair = True
+                if ok_pair:
                     chosen = (Tl, Tr, round(sc * s_lim, 3))
                     break
-            if chosen is not None:
+            if chosen is not None or ik_error_seen:
                 break
         if chosen is None:
+            reason_tag = "ik_check unavailable/error" if ik_error_seen else "unreachable by IK"
             return {
                 "ok": False,
                 "skill": "dual_arm_move",
-                "message": f"dual_arm_move delta={[float(dx_m), float(dy_m), float(dz_m)]} inward_y={inw} unreachable by IK",
+                "message": f"dual_arm_move delta={[float(dx_m), float(dy_m), float(dz_m)]} inward_y={inw} {reason_tag}",
             }
 
         T_l, T_r, used_scale = chosen
@@ -6585,15 +6617,34 @@ class GraspNetRuntime:
             Tl_mid[:3, 3] = 0.5 * (T_l0[:3, 3] + T_l[:3, 3])
             Tr_mid = T_r0.copy()
             Tr_mid[:3, 3] = 0.5 * (T_r0[:3, 3] + T_r[:3, 3])
-            sub_targets = ((Tl_mid, Tr_mid), (T_l, T_r))
+            sub_targets = ((np.round(Tl_mid, 5), np.round(Tr_mid, 5)), (T_l, T_r))
         else:
             sub_targets = ((T_l, T_r),)
-        for Tl_s, Tr_s in sub_targets:
+
+        prev_l = T_l0.copy()
+        prev_r = T_r0.copy()
+        z_skew = 0.0
+        lp = [round(float(v), 3) for v in T_l0[:3, 3]]
+        rp = [round(float(v), 3) for v in T_r0[:3, 3]]
+        for step_idx, (Tl_s, Tr_s) in enumerate(sub_targets):
+            if step_idx > 0 and has_ik:
+                ik_l_s = self.port.ik_check([[Tl_s.tolist()]], arm="left", **ik_kw)
+                ik_r_s = self.port.ik_check([[Tr_s.tolist()]], arm="right", **ik_kw)
+                if not (_chain_reachable(ik_l_s) and _chain_reachable(ik_r_s)):
+                    return {
+                        "ok": False,
+                        "skill": "dual_arm_move",
+                        "stage": f"substep_{step_idx}_preflight",
+                        "scale": used_scale,
+                        "left_pos": lp,
+                        "right_pos": rp,
+                        "message": f"dual_arm_move substep {step_idx} unreachable from live midpoint",
+                    }
             self.port.command(
                 {
                     "arms": {
-                        "left": {"tcp": np.round(Tl_s, 5).tolist()},
-                        "right": {"tcp": np.round(Tr_s, 5).tolist()},
+                        "left": {"tcp": Tl_s.tolist()},
+                        "right": {"tcp": Tr_s.tolist()},
                     }
                 }
             )
@@ -6606,50 +6657,64 @@ class GraspNetRuntime:
             lps = p_step.get("last_plan_status") if isinstance(p_step.get("last_plan_status"), dict) else {}
             l_st = str((lps.get("left") or {}).get("status", "")) if isinstance(lps.get("left"), dict) else ""
             r_st = str((lps.get("right") or {}).get("status", "")) if isinstance(lps.get("right"), dict) else ""
+            aa_s = p_step.get("arms") if isinstance(p_step.get("arms"), dict) else {}
+            mat_l = _extract_finite_tcp(aa_s, "left")
+            mat_r = _extract_finite_tcp(aa_s, "right")
             if l_st == "Fail" or r_st == "Fail":
-                aa_s = p_step.get("arms") if isinstance(p_step.get("arms"), dict) else {}
-                lp_s = [round(float(v), 3) for v in (np.asarray(aa_s["left"]["tcp_root"], dtype=np.float64)[:3, 3] if "left" in aa_s else T_l0[:3, 3])]
-                rp_s = [round(float(v), 3) for v in (np.asarray(aa_s["right"]["tcp_root"], dtype=np.float64)[:3, 3] if "right" in aa_s else T_r0[:3, 3])]
+                lp_s = [round(float(v), 3) for v in (mat_l[:3, 3] if mat_l is not None else prev_l[:3, 3])]
+                rp_s = [round(float(v), 3) for v in (mat_r[:3, 3] if mat_r is not None else prev_r[:3, 3])]
                 return {
                     "ok": False,
                     "skill": "dual_arm_move",
+                    "stage": f"substep_{step_idx}_plan",
                     "scale": used_scale,
                     "left_pos": lp_s,
                     "right_pos": rp_s,
                     "message": f"dual_arm_move aborted: IK plan failed ({lps})",
                 }
-        p_after = self.port.proprioception()
-        aa = p_after.get("arms") if isinstance(p_after.get("arms"), dict) else {}
-        if "left" not in aa or "right" not in aa or aa["left"].get("tcp_root") is None or aa["right"].get("tcp_root") is None:
-            return {
-                "ok": False,
-                "skill": "dual_arm_move",
-                "scale": used_scale,
-                "message": f"dual_arm_move missing arm feedback (arms={sorted(aa.keys())})",
-            }
-        lp_arr = np.asarray(aa["left"]["tcp_root"], dtype=np.float64)[:3, 3]
-        rp_arr = np.asarray(aa["right"]["tcp_root"], dtype=np.float64)[:3, 3]
-        lp = [round(float(v), 3) for v in lp_arr]
-        rp = [round(float(v), 3) for v in rp_arr]
-        z_skew = abs(float(lp_arr[2] - T_l0[2, 3]) - float(rp_arr[2] - T_r0[2, 3]))
-        err_l = float(np.linalg.norm(lp_arr - T_l[:3, 3]))
-        err_r = float(np.linalg.norm(rp_arr - T_r[:3, 3]))
-        req_l = float(np.linalg.norm(T_l[:3, 3] - T_l0[:3, 3]))
-        req_r = float(np.linalg.norm(T_r[:3, 3] - T_r0[:3, 3]))
-        stalled = (req_l > 0.01 and err_l > 0.5 * req_l) or (req_r > 0.01 and err_r > 0.5 * req_r)
-        if z_skew > 0.04 or max(err_l, err_r) > 0.045 or stalled:
-            return {
-                "ok": False,
-                "skill": "dual_arm_move",
-                "scale": used_scale,
-                "left_pos": lp,
-                "right_pos": rp,
-                "z_skew_m": round(z_skew, 4),
-                "message": (
-                    f"dual_arm_move skew/error too large "
-                    f"(z_skew={z_skew:.3f}m, err_l={err_l:.3f}m/{req_l:.3f}m, err_r={err_r:.3f}m/{req_r:.3f}m)"
-                ),
-            }
+            if mat_l is None or mat_r is None:
+                return {
+                    "ok": False,
+                    "skill": "dual_arm_move",
+                    "stage": f"substep_{step_idx}_feedback",
+                    "scale": used_scale,
+                    "message": f"dual_arm_move missing/nonfinite arm feedback at substep {step_idx} (arms={sorted(aa_s.keys())})",
+                }
+            lp_arr = mat_l[:3, 3]
+            rp_arr = mat_r[:3, 3]
+            lp = [round(float(v), 3) for v in lp_arr]
+            rp = [round(float(v), 3) for v in rp_arr]
+            dl_cmd = Tl_s[:3, 3] - prev_l[:3, 3]
+            dr_cmd = Tr_s[:3, 3] - prev_r[:3, 3]
+            dl_act = lp_arr - prev_l[:3, 3]
+            dr_act = rp_arr - prev_r[:3, 3]
+            req_l = float(np.linalg.norm(dl_cmd))
+            req_r = float(np.linalg.norm(dr_cmd))
+            err_l = float(np.linalg.norm(lp_arr - Tl_s[:3, 3]))
+            err_r = float(np.linalg.norm(rp_arr - Tr_s[:3, 3]))
+            prog_l = float(np.dot(dl_act, dl_cmd) / req_l) if req_l > 0.01 else req_l
+            prog_r = float(np.dot(dr_act, dr_cmd) / req_r) if req_r > 0.01 else req_r
+            z_skew = abs(float(dl_act[2]) - float(dr_act[2]))
+            stalled = (
+                (req_l > 0.01 and (err_l > 0.5 * req_l or prog_l < 0.4 * req_l))
+                or (req_r > 0.01 and (err_r > 0.5 * req_r or prog_r < 0.4 * req_r))
+            )
+            if (not math.isfinite(z_skew)) or (not math.isfinite(err_l)) or (not math.isfinite(err_r)) or z_skew > 0.04 or max(err_l, err_r) > 0.045 or stalled:
+                return {
+                    "ok": False,
+                    "skill": "dual_arm_move",
+                    "stage": f"substep_{step_idx}_tracking",
+                    "scale": used_scale,
+                    "left_pos": lp,
+                    "right_pos": rp,
+                    "z_skew_m": round(z_skew, 4) if math.isfinite(z_skew) else None,
+                    "message": (
+                        f"dual_arm_move skew/error too large at substep {step_idx} "
+                        f"(z_skew={z_skew:.3f}m, err_l={err_l:.3f}m/{req_l:.3f}m, err_r={err_r:.3f}m/{req_r:.3f}m)"
+                    ),
+                }
+            prev_l = mat_l.copy()
+            prev_r = mat_r.copy()
         return {
             "ok": True,
             "skill": "dual_arm_move",

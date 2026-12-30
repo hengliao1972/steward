@@ -296,3 +296,77 @@ def test_plan_path_single_shot_fallback_flag():
     assert res["position"].shape[0] >= 2
 
 
+def test_plan_path_one_shot_preflight_handoff_is_isolated():
+    base = _MockCpuIKPlanner()
+    w = ContinuousCartesianIKWrapper(base)
+    q0 = np.zeros(8, dtype=np.float64)
+    q0[w.indices] = np.array([0.0, 0.4, -0.5, 0.2, 0.3, -0.2], dtype=np.float64)
+    q_tgt = np.zeros(8, dtype=np.float64)
+    q_tgt[w.indices] = np.array([0.35, 0.60, -0.75, 0.35, -0.15, 0.25], dtype=np.float64)
+    T_tgt = w.fk(q_tgt)
+    orig_solve = w._solve_substep
+
+    def _mid_fail_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=None):
+        if w_reg > 0.005:
+            return q_prev.copy(), 0.20, 0.9, 0.0, 5
+        return orig_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=T_root)
+
+    w._solve_substep = _mid_fail_solve
+    pre = w.plan_path(q0, T_tgt, allow_single_shot_fallback=True)
+    assert pre["status"] == "Success"
+    # Immediate strict call consumes the one-shot preflight trajectory.
+    consumed = w.plan_path(q0, T_tgt, allow_single_shot_fallback=False)
+    assert consumed["status"] == "Success"
+    # A second strict call MUST NOT reuse the loose cached trajectory.
+    second = w.plan_path(q0, T_tgt, allow_single_shot_fallback=False)
+    assert second["status"] == "Fail"
+
+
+def test_dual_arm_move_ik_error_missing_midpoint_and_nan():
+    from types import SimpleNamespace as NS
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    def _run(mode):
+        arms = {}
+        for s, y in (("left", 0.12), ("right", -0.12)):
+            t = np.eye(4)
+            t[:3, 3] = [0.5, y, 0.85]
+            arms[s] = {"tcp_root": t}
+        cmds = []
+
+        def _send(cmd):
+            cmds.append(cmd)
+            for s in ("left", "right"):
+                arms[s] = {"tcp_root": np.asarray(cmd["arms"][s]["tcp"], dtype=np.float64).copy()}
+            if mode == "midpoint" and len(cmds) == 1:
+                arms.pop("right")
+            if mode == "nan":
+                arms["right"]["tcp_root"][2, 3] = np.nan
+
+        def _ik(chains, **kw):
+            assert kw.get("strict_path") is True
+            assert kw.get("allow_single_shot") is False
+            assert kw.get("skip_sym_fallback") is True
+            if mode == "timeout":
+                return None
+            return {"results": [[{"reachable": True} for _ in chains[0]]]}
+
+        rt = GraspNetRuntime.__new__(GraspNetRuntime)
+        rt._arm_names = ["left", "right"]
+        rt.ws_x_range = (0.0, 1.0)
+        rt.ws_y_range = (-1.0, 1.0)
+        rt.ws_z_range = (0.7, 1.18)
+        rt.embodiment = NS(z_ceiling_m=1.18)
+        rt.port = NS(_trajectory_mode=True, proprioception=lambda: {"arms": arms}, step=lambda: None, command=_send, ik_check=_ik)
+        res = rt.dual_arm_move(dz_m=0.14)
+        return res, len(cmds)
+
+    res_t, n_t = _run("timeout")
+    assert (not res_t["ok"]) and n_t == 0, (res_t, n_t)
+    res_m, n_m = _run("midpoint")
+    assert (not res_m["ok"]) and n_m == 1, (res_m, n_m)
+    res_n, n_n = _run("nan")
+    assert (not res_n["ok"]) and n_n == 1, (res_n, n_n)
+
+
+
