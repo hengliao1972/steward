@@ -102,9 +102,10 @@ def test_aliases_and_resolve_from_identity():
     b_rt = resolve_from_identity({"body": "robotwin-aloha-agilex"}, benchmark_hint="robotwin")
     assert b_rt.embodiment.id == "robotwin_aloha_agilex"
     assert b_rt.embodiment.bimanual is True
-    assert abs(b_rt.embodiment.gripper.flange_to_pinch_m - 0.0846) < 1e-6
+    assert abs(b_rt.embodiment.gripper.flange_to_pinch_m - 0.0) < 1e-6
+    assert abs(b_rt.embodiment.gripper.pinch_center_z_m - 0.016) < 1e-6
     assert b_rt.simulator is not None and b_rt.simulator.id == "robotwin"
-    assert abs(b_rt.simulator.control_dt_s - 0.004) < 1e-6
+    assert abs(b_rt.simulator.control_dt_s - 0.05) < 1e-6
 
     b_ms = resolve_from_identity({"body": "molmospaces-franka"}, benchmark_hint="molmospaces")
     assert b_ms.embodiment.id == "franka_robotiq_2f85"
@@ -259,7 +260,9 @@ def test_dynamic_gripper_obbs_and_pinch_flange_roundtrip():
     assert ok_p is False and hits_p == 5
     assert ok_w is True and hits_w == 0
 
-    # Round-trip pinch <-> flange for RoboTwin (84.6mm shift + R_hand_to_tool) and Sawyer.
+    # Round-trip pinch <-> flange for RoboTwin, Sawyer, Panda, plus explicit 84.6mm shift.
+    from dataclasses import replace
+
     for eid in ("robotwin_aloha_agilex", "metaworld_sawyer", "franka_panda"):
         spec = get_embodiment(eid).to_planner_spec()
         T_pinch = np.eye(4)
@@ -268,8 +271,14 @@ def test_dynamic_gripper_obbs_and_pinch_flange_roundtrip():
         T_flange = pinch_to_flange_pose(T_pinch, spec)
         T_back = flange_to_pinch_pose(T_flange, spec)
         assert np.allclose(T_back, T_pinch, atol=1e-9)
-        if eid == "robotwin_aloha_agilex":
-            assert abs(np.linalg.norm(T_pinch[:3, 3] - T_flange[:3, 3]) - 0.0846) < 1e-6
+        assert abs(np.linalg.norm(T_pinch[:3, 3] - T_flange[:3, 3]) - abs(spec.flange_to_pinch_m)) < 1e-6
+    shifted_spec = replace(get_embodiment("robotwin_aloha_agilex").to_planner_spec(), flange_to_pinch_m=0.0846)
+    T_pinch_s = np.eye(4)
+    T_pinch_s[:3, :3] = np.diag([1.0, -1.0, -1.0])
+    T_pinch_s[:3, 3] = [0.25, -0.10, 0.12]
+    T_flange_s = pinch_to_flange_pose(T_pinch_s, shifted_spec)
+    assert np.allclose(flange_to_pinch_pose(T_flange_s, shifted_spec), T_pinch_s, atol=1e-9)
+    assert abs(np.linalg.norm(T_pinch_s[:3, 3] - T_flange_s[:3, 3]) - 0.0846) < 1e-6
 
 
 class _FakePort:
@@ -382,6 +391,8 @@ def test_robocasa_port_command_mutex_and_camera_to_base():
     stub.base_goal = (1.0, 2.0, 0.5)
     stub.arm_goal = None
     stub.arm_cmd = {}
+    stub.arm_ctrls = {}
+    stub.real_joints = []
     stub.closed = None
     stub.d = SimpleNamespace(
         time=1.0,
