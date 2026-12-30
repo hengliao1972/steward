@@ -15,8 +15,9 @@ import argparse
 import io
 import json
 import sys
+import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
@@ -106,6 +107,7 @@ class CGNNPUService:
         self.extra_opening = float(self.cfg["TEST"].get("extra_opening", 0.005))
         self.gripper_width = float(self.cfg["DATA"].get("gripper_width", 0.08))
         self.rng = np.random.default_rng(0)
+        self._predict_lock = threading.Lock()
 
         t0 = time.monotonic()
         self.model = ContactGraspnetNvidia(self.cfg).to(self.device)
@@ -170,38 +172,39 @@ class CGNNPUService:
         )
         T_bc = np.asarray(T_base_cam, dtype=np.float64).reshape(4, 4)
 
-        work_pc = _extract_local_region(scene_pc, seed_pc) if local_region else scene_pc
-        n_obj_pts = 0
-        if seed_pc is not None and seed_pc.shape[0] > 0:
-            seed_keep = seed_pc
-            max_keep = min(4000, max(1, self.raw_num_points // 2))
-            if seed_keep.shape[0] > max_keep:
-                idx_ok = self.rng.choice(seed_keep.shape[0], size=max_keep, replace=False)
-                seed_keep = seed_keep[idx_ok]
-            n_obj_pts = int(seed_keep.shape[0])
-            n_bg = self.raw_num_points - n_obj_pts
-            bg_sub = _regularize_pc_point_count(work_pc, n_bg, self.rng)
-            pc = np.concatenate([seed_keep, bg_sub], axis=0)
-        else:
-            pc = _regularize_pc_point_count(work_pc, self.raw_num_points, self.rng)
+        with self._predict_lock:
+            work_pc = _extract_local_region(scene_pc, seed_pc) if local_region else scene_pc
+            n_obj_pts = 0
+            if seed_pc is not None and seed_pc.shape[0] > 0:
+                seed_keep = seed_pc
+                max_keep = min(4000, max(1, self.raw_num_points // 2))
+                if seed_keep.shape[0] > max_keep:
+                    idx_ok = self.rng.choice(seed_keep.shape[0], size=max_keep, replace=False)
+                    seed_keep = seed_keep[idx_ok]
+                n_obj_pts = int(seed_keep.shape[0])
+                n_bg = self.raw_num_points - n_obj_pts
+                bg_sub = _regularize_pc_point_count(work_pc, n_bg, self.rng)
+                pc = np.concatenate([seed_keep, bg_sub], axis=0)
+            else:
+                pc = _regularize_pc_point_count(work_pc, self.raw_num_points, self.rng)
 
-        # OpenCV (x right, y down, z forward) -> CGN internal coords (x left, y up, z forward).
-        pc[:, :2] *= -1.0
-        pc_mean = np.mean(pc, axis=0, keepdims=True)
-        pc -= pc_mean
+            # OpenCV (x right, y down, z forward) -> CGN internal coords (x left, y up, z forward).
+            pc[:, :2] *= -1.0
+            pc_mean = np.mean(pc, axis=0, keepdims=True)
+            pc -= pc_mean
 
-        pc_t = torch.from_numpy(pc[np.newaxis, :, :]).to(device=self.device, dtype=torch.float32)
-        with torch.no_grad():
-            pred = self.model(pc_t, n_obj_pts=n_obj_pts)
-        if self.device_str.startswith("cuda"):
-            torch.cuda.synchronize()
-        elif self.device_str.startswith("npu"):
-            torch.npu.synchronize()
+            pc_t = torch.from_numpy(pc[np.newaxis, :, :]).to(device=self.device, dtype=torch.float32)
+            with torch.no_grad():
+                pred = self.model(pc_t, n_obj_pts=n_obj_pts)
+            if self.device_str.startswith("cuda"):
+                torch.cuda.synchronize()
+            elif self.device_str.startswith("npu"):
+                torch.npu.synchronize()
 
-        grasps_cam = pred["pred_grasps_cam"][0].detach().cpu().numpy().astype(np.float64)
-        scores = pred["pred_scores"][0].detach().cpu().numpy().reshape(-1).astype(np.float64)
-        contacts_cam = pred["pred_points"][0].detach().cpu().numpy().astype(np.float64)
-        offsets = pred["offset_pred"][0].detach().cpu().numpy().reshape(-1).astype(np.float64)
+            grasps_cam = pred["pred_grasps_cam"][0].detach().cpu().numpy().astype(np.float64)
+            scores = pred["pred_scores"][0].detach().cpu().numpy().reshape(-1).astype(np.float64)
+            contacts_cam = pred["pred_points"][0].detach().cpu().numpy().astype(np.float64)
+            offsets = pred["offset_pred"][0].detach().cpu().numpy().reshape(-1).astype(np.float64)
 
         # Uncenter in CGN internal coords, then flip back to OpenCV camera coords.
         grasps_cam[:, :3, 3] += pc_mean
@@ -278,7 +281,7 @@ def serve(service: CGNNPUService, host: str, port: int) -> None:
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path == "/health":
+            if self.path in ("/health", "/api/health"):
                 return self._send_json(
                     200,
                     {
@@ -326,7 +329,8 @@ def serve(service: CGNNPUService, host: str, port: int) -> None:
             except Exception as exc:  # noqa: BLE001
                 return self._send_json(500, {"error": repr(exc)[:1000]})
 
-    server = HTTPServer((host, port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
     print(f"cgn_npu_sidecar up on {host}:{port} device={service.device_str}", flush=True)
     server.serve_forever()
 

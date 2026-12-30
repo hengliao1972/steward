@@ -875,3 +875,184 @@ def test_graspnet_client_crops_before_subsampling_and_sends_npz(monkeypatch):
     opts = json.loads(str(npz["opts"].item()))
     assert opts["local_region"] is True
 
+
+def test_universal_runtime_graspnet_hybrid_and_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Verify hybrid CGN+geometric merging, graceful CGN error fallback, geometric & off modes."""
+    import types
+    from steward.ego.universal_runtime import UniversalEgoRuntime, _SkillJob, _TrackedObject
+
+    def _make_rt(mode: str, url: str = ""):
+        monkeypatch.setenv("STEWARD_GRASPNET_MODE", mode)
+        if url:
+            monkeypatch.setenv("STEWARD_GRASPNET_URL", url)
+        else:
+            monkeypatch.delenv("STEWARD_GRASPNET_URL", raising=False)
+
+        T_cur = np.eye(4, dtype=np.float64)
+        T_cur[:3, :3] = _tool_down(0.0)
+        T_cur[:3, 3] = [0.40, 0.0, 0.25]
+
+        rt = object.__new__(UniversalEgoRuntime)
+        rt.body = "libero-mounted-panda"
+        rt._identity = {"robotId": "r1", "embodiment": "libero-mounted-panda"}
+        rt.is_dual_arm = False
+        rt.spec = types.SimpleNamespace(grid_arm=None, fixed_base=True)
+        rt.odometry = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+        rt.stamp = 0.0
+        rt.held_id = None
+        rt._lock = threading.RLock()
+        rt.objects = {}
+        rt._last_rgbd = {}
+        rt.link = types.SimpleNamespace(ik_check=None, sensors=None)
+        rt._graspnet_mode = mode
+        rt._graspnet_url = url
+        rt._graspnet_url_checked = bool(url)
+        rt._graspnet_embodiment = None
+        rt._graspnet_client = None
+        rt._last_grasp_T = None
+        rt._held_obj_offset_tcp = None
+        rt._current_tcp_pose = lambda header=None: T_cur.copy()
+        rt._live_scene_cloud = lambda cam_id=None: (
+            np.zeros((60, 3), dtype=np.float64),
+            np.array([[0.48, 0.0, 0.0]] * 60, dtype=np.float64),
+            np.eye(4, dtype=np.float64),
+        )
+        rt._set_gripper = lambda action, **kw: {"state": "closed" if action == "close" else "open", "holding": action == "close"}
+        rt._move_tcp_collision_free = lambda *a, **kw: True
+        rt._move_tcp_6dof = lambda *a, **kw: (True, False)
+        rt._arm_holding_check = lambda grip, arm: bool(grip.get("holding"))
+        rt._read_proprio = lambda: {"gripper": {"state": "closed", "holding": True}}
+        rt._step_clock = lambda dt: None
+        rt._safe_post_motion_reobserve = lambda **kw: None
+        rt._set_arm_held = lambda arm, tid, local: setattr(rt, "held_id", tid)
+        return rt
+
+    rng = np.random.default_rng(11)
+    cube_pts = rng.uniform([-0.025, -0.025, 0.0], [0.025, 0.025, 0.06], size=(80, 3)) + np.array([0.48, 0.02, 0.0])
+
+    def _mk_obj(oid: str):
+        return _TrackedObject(
+            id=oid, category="block", categories={"block": 1.0}, prompts=["block"], prompt_scores={"block": 1.0},
+            center=np.array([0.48, 0.02, 0.03]), size=np.array([0.05, 0.05, 0.06]), yaw=0.0,
+            top_z=0.06, bottom_z=0.0, interior_z=None, rim_z=None, color="red",
+            affordances=["graspable"], confidence=0.95, uncertainty_m=0.01, last_seen=0.0, points=cube_pts.copy(),
+        )
+
+    # 1. Mode=off disables even when URL is set.
+    rt_off = _make_rt("off", "http://127.0.0.1:9999")
+    assert rt_off._graspnet_enabled() is False
+
+    # 2. Mode=geometric enables with no URL and picks via geometric candidate.
+    rt_geo = _make_rt("geometric", "")
+    assert rt_geo._graspnet_enabled() is True
+    obj = _mk_obj("obj-1")
+    rt_geo.objects["obj-1"] = obj
+    job_geo = _SkillJob(id="j1", skill="pick", receipt="r1")
+    assert rt_geo._execute_pick_graspnet(job_geo, {}, "obj-1", obj) is True
+    assert job_geo.state == "succeeded"
+    assert job_geo.postcondition["hybrid"] is True
+    assert job_geo.postcondition["grasp_stats"]["cgn_raw"] == 0
+    assert job_geo.postcondition["grasp_stats"]["geo_raw"] > 0
+
+    # 3. Mode=hybrid merges CGN + geometric, and falls back gracefully if CGN raises.
+    T_cgn = np.eye(4, dtype=np.float64)
+    T_cgn[:3, :3] = _tool_down(0.0)
+    T_cgn[:3, 3] = [0.48, 0.02, 0.03]
+
+    rt_hyb = _make_rt("hybrid", "http://127.0.0.1:9999")
+    rt_hyb._graspnet_client = types.SimpleNamespace(
+        propose=lambda sc, ob, T_bc: [GraspCandidate(T_base_tcp=T_cgn.copy(), score=0.95, width_m=0.04, source="cgn")]
+    )
+    obj_h = _mk_obj("obj-2")
+    rt_hyb.objects["obj-2"] = obj_h
+    job_hyb = _SkillJob(id="j2", skill="pick", receipt="r2")
+    assert rt_hyb._execute_pick_graspnet(job_hyb, {}, "obj-2", obj_h) is True
+    assert job_hyb.state == "succeeded"
+    assert job_hyb.postcondition["grasp_stats"]["cgn_raw"] == 1
+    assert job_hyb.postcondition["grasp_stats"]["geo_raw"] > 0
+    assert job_hyb.postcondition["grasp_stats"]["embodiment"] != ""
+
+    # 4. CGN raising RuntimeError triggers geometric fallback without failing.
+    rt_fb = _make_rt("auto", "http://127.0.0.1:9999")
+
+    def _boom(*a, **kw):
+        raise RuntimeError("HTTP 500 boom")
+
+    rt_fb._graspnet_client = types.SimpleNamespace(propose=_boom)
+    obj_f = _mk_obj("obj-3")
+    rt_fb.objects["obj-3"] = obj_f
+    job_fb = _SkillJob(id="j3", skill="pick", receipt="r3")
+    assert rt_fb._execute_pick_graspnet(job_fb, {}, "obj-3", obj_f) is True
+    assert job_fb.state == "succeeded"
+    assert any("geometric fallback" in line for line in job_fb.log)
+
+
+def test_universal_runtime_graspnet_mobile_base_frame_transform():
+    """Verify world<->base transforms under non-zero odometry and _supports_tcp_6dof gating."""
+    import math
+    import types
+    from steward.ego.universal_runtime import UniversalEgoRuntime
+
+    rt = object.__new__(UniversalEgoRuntime)
+    rt.body = "robocasa-pandaomron"
+    rt._identity = {"robotId": "r1", "embodiment": "robocasa-pandaomron", "episode": "robocasa-TurnOnBlender"}
+    rt.is_dual_arm = False
+    rt.spec = types.SimpleNamespace(grid_arm=None, fixed_base=False)
+    rt.odometry = {"x": 1.25, "y": -0.75, "yaw": math.pi / 3.0}
+    rt._graspnet_mode = "auto"
+    rt._graspnet_url = "http://127.0.0.1:21501"
+    rt._graspnet_url_checked = True
+    rt._graspnet_embodiment = None
+
+    assert rt._supports_tcp_6dof() is True
+    assert rt._graspnet_enabled() is True
+
+    p_world = np.array([1.75, -0.25, 0.88], dtype=np.float64)
+    p_base = rt._graspnet_world_pos_to_base(p_world)
+    p_back = rt._graspnet_base_pos_to_world(p_base)
+    assert np.allclose(p_back, p_world, atol=1e-9)
+
+    pts_world = np.vstack([p_world, p_world + [0.1, -0.2, 0.05]])
+    pts_base = rt._graspnet_world_pts_to_base(pts_world)
+    assert np.allclose(pts_base[0], p_base, atol=1e-9)
+
+    # Linear-arm steward-bot must NOT enable 6-DoF TCP path.
+    rt_lin = object.__new__(UniversalEgoRuntime)
+    rt_lin.body = "steward-bot"
+    rt_lin._identity = {"embodiment": "steward-bot"}
+    rt_lin.is_dual_arm = False
+    rt_lin.spec = types.SimpleNamespace(grid_arm=object(), fixed_base=False)
+    rt_lin._graspnet_mode = "geometric"
+    rt_lin._graspnet_url = ""
+    rt_lin._graspnet_url_checked = True
+    rt_lin._graspnet_embodiment = None
+    assert rt_lin._supports_tcp_6dof() is False
+    assert rt_lin._graspnet_enabled() is False
+
+
+def test_download_cgn_weights_verify_only(tmp_path: Path):
+    """Verify scripts/download_cgn_weights.py SHA256 verification helper and --verify-only exit codes."""
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "download_cgn_weights.py"
+    spec = importlib.util.spec_from_file_location("download_cgn_weights", script_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    assert mod.main(["--verify-only", "--out-dir", str(tmp_path)]) == 1
+    ckpt_dir = Path(__file__).resolve().parents[1] / "checkpoints" / "cgn_nvidia" / "scene_test_2048_bs3_hor_sigma_001"
+    if (ckpt_dir / "model.pt").is_file():
+        assert mod.main(["--verify-only", "--out-dir", str(ckpt_dir)]) == 0
+
+
+def test_cgn_sidecar_api_health_alias():
+    """Verify cgn_npu_sidecar.py exposes /api/health alongside /health and guards predict with a lock."""
+    sidecar_path = Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports" / "cgn_npu_sidecar.py"
+    src = sidecar_path.read_text(encoding="utf-8")
+    assert 'if self.path in ("/health", "/api/health"):' in src
+    assert "self._predict_lock = threading.Lock()" in src
+    assert "with self._predict_lock:" in src
+    assert "ThreadingHTTPServer" in src
+
+

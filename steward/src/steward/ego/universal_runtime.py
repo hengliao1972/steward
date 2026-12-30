@@ -1968,7 +1968,10 @@ class NativeEgoRuntime:
         self._world_icl_mode_override: str | None = None
         self._world_icl_activation_override: str | None = None
         self._world_icl_auto_triggered: bool = False
+        self._graspnet_mode: str = os.environ.get("STEWARD_GRASPNET_MODE", "auto").strip().lower() or "auto"
         self._graspnet_url: str = os.environ.get("STEWARD_GRASPNET_URL", "").strip()
+        self._graspnet_url_checked: bool = bool(self._graspnet_url)
+        self._graspnet_embodiment: Any = None
         self._graspnet_client: Any = None
         self._last_grasp_T: np.ndarray | None = None
         self._held_obj_offset_tcp: np.ndarray | None = None
@@ -16466,14 +16469,103 @@ class NativeEgoRuntime:
         byaw = float(self.odometry.get("yaw", 0.0))
         return True, -math.cos(byaw), -math.sin(byaw)
 
-    # ------------------------------------------------------------------ optional GraspNet 6-DoF pipeline
+    # ------------------------------------------------------------------ optional GraspNet 6-DoF hybrid pipeline
+    def _resolve_graspnet_url(self) -> str:
+        if self._graspnet_url:
+            return self._graspnet_url
+        if not self._graspnet_url_checked:
+            self._graspnet_url_checked = True
+            try:
+                from steward import perception_services
+
+                svcs = perception_services.load()
+                for key in ("graspnet", "cgn"):
+                    svc = svcs.get(key)
+                    if svc is not None:
+                        self._graspnet_url = perception_services.resolve(svc, timeout=2.0)
+                        break
+            except Exception:
+                pass
+        return self._graspnet_url
+
+    def _resolve_graspnet_embodiment(self):
+        if self._graspnet_embodiment is None:
+            from steward.ego.graspnet_planner import DEFAULT_EMBODIMENT
+
+            try:
+                from steward.ego.specs import resolve_from_identity
+
+                ident = dict(self._identity) if isinstance(self._identity, dict) else {}
+                ident.setdefault("embodiment", self.body)
+                bundle = resolve_from_identity(ident)
+                self._graspnet_embodiment = bundle.embodiment.to_planner_spec()
+            except Exception:
+                self._graspnet_embodiment = DEFAULT_EMBODIMENT
+        return self._graspnet_embodiment
+
+    def _supports_tcp_6dof(self) -> bool:
+        if self.is_dual_arm:
+            return False
+        if self.fixed_base:
+            return True
+        if self.spec.grid_arm is not None or self.body in ("steward-bot", "steward_bot"):
+            return False
+        planner_spec = self._resolve_graspnet_embodiment()
+        return bool(planner_spec.use_cgn or self._graspnet_mode == "geometric")
+
     def _graspnet_enabled(self) -> bool:
-        return bool(self._graspnet_url) and self.fixed_base and not self.is_dual_arm
+        mode = self._graspnet_mode
+        if mode in ("off", "0", "false", "none", "disabled"):
+            return False
+        if not self._supports_tcp_6dof():
+            return False
+        if mode == "geometric":
+            return True
+        return bool(self._resolve_graspnet_url())
+
+    def _graspnet_world_pos_to_base(self, pos: np.ndarray) -> np.ndarray:
+        p = np.asarray(pos, dtype=np.float64).reshape(3)
+        if self.fixed_base:
+            return p.copy()
+        ox = float(self.odometry.get("x", 0.0))
+        oy = float(self.odometry.get("y", 0.0))
+        yaw = float(self.odometry.get("yaw", 0.0))
+        c, s = math.cos(yaw), math.sin(yaw)
+        dx, dy = p[0] - ox, p[1] - oy
+        return np.array([c * dx + s * dy, -s * dx + c * dy, p[2]], dtype=np.float64)
+
+    def _graspnet_base_pos_to_world(self, pos: np.ndarray) -> np.ndarray:
+        p = np.asarray(pos, dtype=np.float64).reshape(3)
+        if self.fixed_base:
+            return p.copy()
+        ox = float(self.odometry.get("x", 0.0))
+        oy = float(self.odometry.get("y", 0.0))
+        yaw = float(self.odometry.get("yaw", 0.0))
+        c, s = math.cos(yaw), math.sin(yaw)
+        return np.array([ox + c * p[0] - s * p[1], oy + s * p[0] + c * p[1], p[2]], dtype=np.float64)
+
+    def _graspnet_world_pts_to_base(self, pts: np.ndarray | None) -> np.ndarray | None:
+        if pts is None:
+            return None
+        arr = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+        if arr.shape[0] == 0 or self.fixed_base:
+            return arr.copy()
+        ox = float(self.odometry.get("x", 0.0))
+        oy = float(self.odometry.get("y", 0.0))
+        yaw = float(self.odometry.get("yaw", 0.0))
+        c, s = math.cos(yaw), math.sin(yaw)
+        dx = arr[:, 0] - ox
+        dy = arr[:, 1] - oy
+        out = arr.copy()
+        out[:, 0] = c * dx + s * dy
+        out[:, 1] = -s * dx + c * dy
+        return out
 
     def _get_graspnet_client(self):
         if self._graspnet_client is None:
             from steward.ego.graspnet_planner import GraspNetClient
-            self._graspnet_client = GraspNetClient(self._graspnet_url)
+
+            self._graspnet_client = GraspNetClient(self._resolve_graspnet_url())
         return self._graspnet_client
 
     def _current_tcp_pose(self, header: dict | None = None) -> np.ndarray:
@@ -16632,17 +16724,21 @@ class NativeEgoRuntime:
         return ok
 
     def _execute_pick_graspnet(self, job: _SkillJob, plan: dict, tid: str, obj: _TrackedObject) -> bool:
-        """Execute pick using Contact-GraspNet 6-DoF proposals + OBB collision + IK + 3D path planning.
+        """Execute pick using CGN + Geometry hybrid 6-DoF proposals, mesh collision, IK & 3D path planning.
 
-        Returns True if this method handled the job (succeeded or exhausted GraspNet attempts),
+        Returns True if this method handled the job (succeeded or exhausted 6-DoF attempts),
         or False to fall back to Steward's native planar pick.
         """
         from steward.ego.graspnet_planner import (
+            estimate_local_support_z,
             extract_background_cloud,
             plan_6dof_grasps,
+            propose_geometric_grasps,
             world_pts_to_opencv,
         )
 
+        planner_spec = self._resolve_graspnet_embodiment()
+        mode = self._graspnet_mode
         before_pos = obj.center.copy()
         obj_pts = obj.points.copy() if (obj.points is not None and len(obj.points) > 0) else None
         if callable(getattr(self.link, "sensors", None)) and (
@@ -16665,20 +16761,51 @@ class NativeEgoRuntime:
             job.log.append("graspnet: no RGB-D point cloud available; falling back to native pick")
             return False
         scene_pts_cv, scene_pts_base, T_bc = cloud
-        obj_pts_cv = world_pts_to_opencv(obj_pts, T_bc) if obj_pts is not None else None
-        bg_pts_base = extract_background_cloud(scene_pts_base, obj_pts, exclude_radius_m=0.015)
-
-        client = self._get_graspnet_client()
-        raw_cands = client.propose(scene_pts_cv, obj_pts_cv, T_bc)
+        obj_center_base = self._graspnet_world_pos_to_base(obj.center)
+        obj_pts_base = self._graspnet_world_pts_to_base(obj_pts)
+        obj_pts_cv = world_pts_to_opencv(obj_pts_base, T_bc) if obj_pts_base is not None else None
+        bg_pts_base = extract_background_cloud(scene_pts_base, obj_pts_base, exclude_radius_m=0.015)
+        support_z = (
+            estimate_local_support_z(bg_pts_base, obj_center_base, obj.size, float(obj.bottom_z))
+            if (obj_pts_base is not None and obj_pts_base.shape[0] >= 10)
+            else None
+        )
         T_cur = self._current_tcp_pose()
+
+        cgn_cands = []
+        if mode != "geometric" and planner_spec.use_cgn and self._resolve_graspnet_url():
+            try:
+                client = self._get_graspnet_client()
+                cgn_cands = client.propose(scene_pts_cv, obj_pts_cv, T_bc)
+            except Exception as exc:
+                job.log.append(f"graspnet: cgn unavailable ({exc}); using geometric fallback")
+                cgn_cands = []
+
+        geo_cands = []
+        if mode != "cgn" and obj_pts_base is not None and obj_pts_base.shape[0] >= 10:
+            geo_cands = propose_geometric_grasps(
+                obj_pts_base,
+                support_z=support_z,
+                embodiment=planner_spec,
+                R_locked=(T_cur[:3, :3] if not planner_spec.orientation_controllable else None),
+            )
+
+        raw_cands = list(cgn_cands) + list(geo_cands)
         ik_fn = self.link.ik_check if callable(getattr(self.link, "ik_check", None)) else None
         plans, stats = plan_6dof_grasps(
             raw_cands,
             bg_pts_base,
             R_ref=T_cur[:3, :3],
             ik_check_fn=ik_fn,
-            target_center=obj.center,
+            target_center=obj_center_base,
+            embodiment=planner_spec,
+            support_z=support_z,
+            eval_symmetric_roll=bool(planner_spec.orientation_controllable),
         )
+        stats["cgn_raw"] = len(cgn_cands)
+        stats["geo_raw"] = len(geo_cands)
+        stats["hybrid"] = bool(mode != "cgn")
+        stats["embodiment"] = str(getattr(planner_spec, "name", ""))
         job.log.append(f"graspnet: stats={stats} selected={len(plans)}")
         if not plans:
             job.log.append("graspnet: no feasible 6-DoF grasp plans; falling back to native pick")
@@ -16711,9 +16838,9 @@ class NativeEgoRuntime:
             self._move_tcp_6dof(gp.T_grasp, tol_pos=0.010, tol_rot_rad=0.10, step_m=0.04, max_steps_per_wp=22)
             grip = self._set_gripper("close")
             T_close = self._current_tcp_pose()
-            raw_off_tcp = T_close[:3, :3].T @ (before_pos - T_close[:3, 3])
+            raw_off_tcp = T_close[:3, :3].T @ (obj_center_base - T_close[:3, 3])
             cand_off_tcp = raw_off_tcp.copy() if float(np.linalg.norm(raw_off_tcp)) <= 0.15 else None
-            diff_xy_w = before_pos[:2] - T_close[:2, 3]
+            diff_xy_w = obj_center_base[:2] - T_close[:2, 3]
             cand_gl = (float(diff_xy_w[0]), float(diff_xy_w[1])) if float(np.linalg.norm(diff_xy_w)) <= 0.15 else None
             pre_lift_holding = bool(self._arm_holding_check(grip, None) or grip.get("holding") is True)
             self._move_tcp_6dof(gp.T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=20)
@@ -16751,6 +16878,7 @@ class NativeEgoRuntime:
                 "held": None,
                 "holding": False,
                 "grasp_mode": "graspnet_6dof",
+                "hybrid": bool(mode != "cgn"),
                 "grasp_stats": stats,
                 "attempts": len(plans),
                 "lifted_dz_m": lifted_dz,
@@ -16765,9 +16893,10 @@ class NativeEgoRuntime:
                 obj_cur = self.objects[tid]
                 T_now_p = self._current_tcp_pose()
                 if chosen_offset_tcp is not None:
-                    new_c = T_now_p[:3, 3] + T_now_p[:3, :3] @ chosen_offset_tcp
+                    new_c_base = T_now_p[:3, 3] + T_now_p[:3, :3] @ chosen_offset_tcp
                 else:
-                    new_c = T_now_p[:3, 3]
+                    new_c_base = T_now_p[:3, 3]
+                new_c = self._graspnet_base_pos_to_world(new_c_base)
                 delta_p = new_c - obj_cur.center
                 obj_cur.center = new_c
                 obj_cur.top_z += float(delta_p[2])
@@ -16782,15 +16911,25 @@ class NativeEgoRuntime:
             self._set_arm_held(None, tid, chosen_grasp_local)
         self._safe_post_motion_reobserve(run_vlm=False)
         with self._lock:
-            after_arr = self.objects[tid].center.copy() if tid in self.objects else self._current_tcp_pose()[:3, 3]
+            after_arr = (
+                self.objects[tid].center.copy()
+                if tid in self.objects
+                else self._graspnet_base_pos_to_world(self._current_tcp_pose()[:3, 3])
+            )
         lifted_dz = round(float(after_arr[2] - before_pos[2]), 4)
         after_pos = [round(float(v), 4) for v in after_arr]
+        grasp_source = str((chosen_plan.meta or {}).get("source", "cgn"))
         job.state = "succeeded"
-        job.message = f"picked {tid} via graspnet_6dof (holding=True, lifted_dz_m={lifted_dz:.3f}m, score={chosen_plan.score:.3f})"
+        job.message = (
+            f"picked {tid} via graspnet_6dof ({grasp_source}, holding=True, "
+            f"lifted_dz_m={lifted_dz:.3f}m, score={chosen_plan.score:.3f})"
+        )
         job.postcondition = {
             "held": tid,
             "holding": True,
             "grasp_mode": "graspnet_6dof",
+            "grasp_source": grasp_source,
+            "hybrid": bool(mode != "cgn"),
             "grasp_stats": stats,
             "grasp_score": round(chosen_plan.score, 4),
             "clearance_m": round(chosen_plan.clearance_m, 4),
@@ -16829,6 +16968,13 @@ class NativeEgoRuntime:
                 held_h = float(held_obj.size[2]) if held_obj is not None else 0.05
                 sz = float(dest_obj.top_z) + 0.015 + 0.4 * held_h
 
+        grip_base = self._graspnet_world_pos_to_base(np.array([sx, sy, sz], dtype=float))
+        obj_base = self._graspnet_world_pos_to_base(np.array([ox_tgt, oy_tgt, sz], dtype=float))
+        dest_pts_base = self._graspnet_world_pts_to_base(dest_pts)
+        sx_b, sy_b = float(grip_base[0]), float(grip_base[1])
+        ox_b, oy_b = float(obj_base[0]), float(obj_base[1])
+        sz_b = float(obj_base[2])
+
         T_cur = self._current_tcp_pose(hdr0)
         R_place = level_approach_rotation(T_cur[:3, :3], max_tilt_deg=40.0)
         offset_tcp = self._held_obj_offset_tcp.copy() if self._held_obj_offset_tcp is not None else None
@@ -16836,12 +16982,12 @@ class NativeEgoRuntime:
         def _build_place_poses(R_try: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             if offset_tcp is not None:
                 world_off = R_try @ offset_tcp
-                px = ox_tgt - float(world_off[0])
-                py = oy_tgt - float(world_off[1])
-                pz = sz - float(np.clip(world_off[2], -0.06, 0.035))
+                px = ox_b - float(world_off[0])
+                py = oy_b - float(world_off[1])
+                pz = sz_b - float(np.clip(world_off[2], -0.06, 0.035))
             else:
-                px, py, pz = sx, sy, sz
-                world_off = np.array([ox_tgt - sx, oy_tgt - sy, 0.0], dtype=float)
+                px, py, pz = sx_b, sy_b, sz_b
+                world_off = np.array([ox_b - sx_b, oy_b - sy_b, 0.0], dtype=float)
             T_pl = np.eye(4, dtype=float)
             T_pl[:3, :3] = R_try
             T_pl[:3, 3] = [px, py, pz]
@@ -16883,8 +17029,8 @@ class NativeEgoRuntime:
             if obs_pts.shape[0] > 0:
                 keep = np.linalg.norm(obs_pts - T_cur[:3, 3], axis=1) > max(0.08, 0.5 * held_xy_span + 0.04)
                 obs_pts = obs_pts[keep]
-            if dest_pts is not None and obs_pts.shape[0] > 0:
-                obs_pts = extract_background_cloud(obs_pts, dest_pts, exclude_radius_m=0.020)
+            if dest_pts_base is not None and obs_pts.shape[0] > 0:
+                obs_pts = extract_background_cloud(obs_pts, dest_pts_base, exclude_radius_m=0.020)
 
         horiz_r = max(0.06, 0.5 * held_xy_span + 0.02)
         job.log.append(
@@ -17003,7 +17149,7 @@ class NativeEgoRuntime:
             self._execute_bimanual_handover(job, tid, str(handover_from), arm, before_pos)
             return
 
-        if self._graspnet_enabled():
+        if self.fixed_base and self._graspnet_enabled():
             if self._execute_pick_graspnet(job, plan, tid, obj):
                 return
 
@@ -17083,6 +17229,12 @@ class NativeEgoRuntime:
                     if not self._check_mobile_base_reach(job, "pick", tid, tx, ty, gz, drive_ok2, arm=arm):
                         return
                     self._align_base_lateral(tx, ty, arm=arm)
+
+        if not self.fixed_base and self._graspnet_enabled():
+            with self._lock:
+                fresh_obj = self.objects.get(tid, obj)
+            if self._execute_pick_graspnet(job, plan, tid, fresh_obj):
+                return
 
         approach_z, carry_z, (app_x, app_y, app_z), (cry_x, cry_y, cry_z) = self._plan_pick_waypoints(
             tx, ty, gz, top_z, arm=arm
@@ -18159,7 +18311,7 @@ class NativeEgoRuntime:
                 self._execute_bimanual_mate(job, prev_held or "held", sup_id, arm, other_arm)
                 return
 
-        if self._graspnet_enabled():
+        if self.fixed_base and self._graspnet_enabled():
             self._execute_place_6dof(job, plan)
             return
         has_front = isinstance(front_normal, (list, tuple)) and len(front_normal) >= 2
@@ -18358,6 +18510,11 @@ class NativeEgoRuntime:
                                 cand_sy = oy_tgt - (s_p * lx_g + c_p * ly_g)
                             sx, sy = cand_sx, cand_sy
             self._align_base_lateral(sx, sy, arm=arm)
+
+        if not self.fixed_base and self._graspnet_enabled():
+            plan_6dof = dict(plan, objectSpot=[ox_tgt, oy_tgt, sz], gripSpot=[sx, sy, sz])
+            self._execute_place_6dof(job, plan_6dof)
+            return
 
         cur_tcp = self._tcp_map_pos(arm=arm)
         if not self.fixed_base and cur_tcp[2] < approach_z - 0.02 and not has_front and not (short_h_place and not self.is_dual_arm):
