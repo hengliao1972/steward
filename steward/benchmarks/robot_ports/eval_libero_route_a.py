@@ -823,6 +823,10 @@ def run_one_episode(
         "place_calls": 0,
         "place_succeeded": 0,
         "skill_trace": [],
+        "observe_diags": [],
+        "physical_obs": [],
+        "progress_metrics": {},
+        "blind_eval": True,
         "failure_reason": "",
         "dual_view": bool(enable_dual_view),
         "max_wrist_only": 0,
@@ -934,6 +938,7 @@ def run_one_episode(
         )
 
         history: List[dict] = []
+        actual_calls = 0
         for idx in range(max_calls):
             ev = _read_eval_json(ep_dir / "eval.json")
             if ev.get("success"):
@@ -944,10 +949,11 @@ def run_one_episode(
                 rec["failure_reason"] = f"horizon_reached_{max_steps}"
                 break
 
+            cur_state = rt.state_summary()
             try:
                 action = _choose_skill(
                     instruction, rt.last_som_rgb, rt.last_crop_grid_rgb,
-                    rt.state_summary(), history, max_calls - idx,
+                    cur_state, history, max_calls - idx,
                     wrist_som_rgb=rt.last_wrist_som_rgb,
                 )
             except Exception as exc:
@@ -1007,6 +1013,13 @@ def run_one_episode(
                 entry = {"skill": "observe", "params": {"prompts": new_p}, "objects_found": len(obs["objects"])}
                 history.append(entry)
                 rec["skill_trace"].append(entry)
+                if getattr(rt, "last_observe_diag", None):
+                    rec["observe_diags"].append({"step": idx + 1, "after_skill": "observe", **rt.last_observe_diag})
+                if hasattr(rt, "physical_obs_snapshot"):
+                    try:
+                        rec["physical_obs"].append({"step": idx + 1, "after_skill": "observe", **rt.physical_obs_snapshot()})
+                    except Exception as pexc:
+                        rec["physical_obs"].append({"step": idx + 1, "after_skill": "observe", "error": str(pexc)[:160]})
                 print(
                     f"  [route_a] {suite} t{task_id} #{idx} observe({new_p}) -> "
                     f"{len(obs['objects'])} objs {_view_counts_tag(obs['objects'])}",
@@ -1036,6 +1049,11 @@ def run_one_episode(
                 }
                 history.append(entry)
                 rec["skill_trace"].append(entry)
+                if hasattr(rt, "physical_obs_snapshot"):
+                    try:
+                        rec["physical_obs"].append({"step": idx + 1, "after_skill": "inspect", **rt.physical_obs_snapshot()})
+                    except Exception as pexc:
+                        rec["physical_obs"].append({"step": idx + 1, "after_skill": "inspect", "error": str(pexc)[:160]})
                 print(
                     f"  [route_a] {suite} t{task_id} #{idx} inspect({params}) -> ok={entry['ok']} {entry['message'][:110]}",
                     flush=True,
@@ -1080,9 +1098,11 @@ def run_one_episode(
                 rec["skill_trace"].append({"skill": skill, "params": params, "ok": False, "message": err_s})
                 history.append({"skill": skill, "params": params, "ok": False, "message": err_s})
                 if is_over:
+                    rec["failure_reason"] = f"env_terminated: {err_s[:140]}"
                     break
                 continue
 
+            actual_calls += 1
             entry = {
                 "skill": skill,
                 "params": params,
@@ -1090,8 +1110,32 @@ def run_one_episode(
                 "message": str(res.get("message") or "")[:220],
                 "stats": res.get("stats"),
             }
+            for dk in (
+                "failed_stage",
+                "reached_requested_target",
+                "rot_err_req_deg",
+                "unmet",
+                "skipped_small_angle",
+                "actual_disp_m",
+                "rot_deg",
+            ):
+                if dk in res:
+                    entry[dk] = res[dk]
             history.append({k: v for k, v in entry.items() if k != "stats"})
             rec["skill_trace"].append(entry)
+            try:
+                rt.record_skill_outcome(skill, params, res, before_state=cur_state)
+            except Exception:
+                pass
+            if hasattr(rt, "progress_tracker"):
+                pm = rt.progress_tracker.metrics()
+                pm["conflict_hold_checks"] = int(getattr(rt, "hold_conflict_count", 0))
+                rec["progress_metrics"] = pm
+            if hasattr(rt, "physical_obs_snapshot"):
+                try:
+                    rec["physical_obs"].append({"step": idx + 1, "after_skill": skill, **rt.physical_obs_snapshot()})
+                except Exception as pexc:
+                    rec["physical_obs"].append({"step": idx + 1, "after_skill": skill, "error": str(pexc)[:160]})
             print(
                 f"  [route_a] {suite} t{task_id} #{idx} {skill}({params}) -> ok={entry['ok']} {entry['message'][:110]}",
                 flush=True,
@@ -1143,9 +1187,13 @@ def run_one_episode(
         rec["success"] = bool(ev_final.get("success", False))
         rec["success_step"] = ev_final.get("success_step")
         rec["steps"] = int(ev_final.get("steps", 0))
-        if not rec["success"] and not rec["failure_reason"]:
-            last_m = str(rec["skill_trace"][-1].get("message") or "") if rec["skill_trace"] else "no_skills"
-            rec["failure_reason"] = f"unfinished_calls={max_calls}: {last_m[:180]}"
+        rec["actual_calls"] = int(actual_calls)
+        if not rec["success"] and (not rec["failure_reason"] or rec["failure_reason"].startswith("env_terminated:")):
+            if rec["steps"] >= max_steps:
+                rec["failure_reason"] = f"horizon_reached_{max_steps}"
+            elif not rec["failure_reason"]:
+                last_m = str(rec["skill_trace"][-1].get("message") or "") if rec["skill_trace"] else "no_skills"
+                rec["failure_reason"] = f"unfinished_calls={actual_calls}: {last_m[:180]}"
         return rec
     finally:
         rec["wall_s"] = round(time.monotonic() - t0, 1)
@@ -1202,6 +1250,12 @@ def main() -> None:
 
     task_specs: List[dict] = []
     summary_tag = benchmark
+    if benchmark in ("libero_pro", "libero_plus") and args.split is not None and args.split != "test":
+        raise ValueError(f"{benchmark} only defines split='test' (got --split {args.split!r})")
+    if benchmark == "libero" and args.split is not None and (
+        indices_arg is not None or (tasks_arg and tasks_arg.lower() != "split")
+    ):
+        raise ValueError(f"--split {args.split!r} conflicts with explicit --tasks/--indices")
     if benchmark in ("libero_pro", "libero_plus") and (
         args.split == "test" or indices_arg is not None or suite_arg is None or suite_arg.lower() == "all"
     ):
@@ -1237,6 +1291,12 @@ def main() -> None:
             raw_tasks = tasks_arg or "0,1,2,3,4"
             task_ids = [int(x) for x in raw_tasks.split(",") if x.strip() != ""]
         task_specs = [{"suite": eff_suite, "task_id": tid, "init": args.init} for tid in task_ids]
+    seen_keys: set[tuple] = set()
+    for sp in task_specs:
+        uk = (str(sp["suite"]), int(sp["task_id"]), int(sp.get("init", 0)))
+        if uk in seen_keys:
+            raise ValueError(f"Duplicate LIBERO task key detected: {uk}")
+        seen_keys.add(uk)
     cards = [int(x) for x in args.npu_cards.split(",") if x.strip() != ""]
 
     def _group_stats(rows: List[dict], key: str) -> dict[str, dict]:
@@ -1270,6 +1330,7 @@ def main() -> None:
             "benchmark": benchmark,
             "suite": summary_tag,
             "img_size": args.img_size,
+            "blind_eval": True,
             "total": len(cur_sorted),
             "success": n_ok,
             "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),

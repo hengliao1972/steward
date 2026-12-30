@@ -257,11 +257,48 @@ class ActionProgressTracker:
             rot_deg = abs(float(r.get("rot_deg", 0.0) or 0.0))
         except Exception:
             rot_deg = 0.0
+        base_disp = 0.0
+        base_dyaw = 0.0
+        for bk in ("moved_m", "proj_m"):
+            if r.get(bk) is not None:
+                try:
+                    fv = abs(float(r[bk]))
+                    if math.isfinite(fv):
+                        base_disp = max(base_disp, fv)
+                except Exception:
+                    pass
+        if r.get("dyaw_deg") is not None:
+            try:
+                fy = abs(float(r["dyaw_deg"]))
+                if math.isfinite(fy):
+                    base_dyaw = max(base_dyaw, fy)
+            except Exception:
+                pass
+        if isinstance(before_state, dict) and isinstance(after_state, dict):
+            bo0 = before_state.get("base_offset_from_start")
+            bo1 = after_state.get("base_offset_from_start")
+            if isinstance(bo0, dict) and isinstance(bo1, dict):
+                try:
+                    df = float(bo1.get("fwd_m", 0.0)) - float(bo0.get("fwd_m", 0.0))
+                    dl = float(bo1.get("left_m", 0.0)) - float(bo0.get("left_m", 0.0))
+                    base_disp = max(base_disp, math.hypot(df, dl))
+                    if bo0.get("dyaw_deg") is not None and bo1.get("dyaw_deg") is not None:
+                        dya = abs((float(bo1["dyaw_deg"]) - float(bo0["dyaw_deg"]) + 180.0) % 360.0 - 180.0)
+                        base_dyaw = max(base_dyaw, dya)
+                except Exception:
+                    pass
         made_real_progress = bool(
-            ok and ((hold_before != hold_after) or max_tcp_disp >= 0.015 or rot_deg >= 8.0)
+            ok
+            and (
+                (hold_before != hold_after)
+                or max_tcp_disp >= 0.015
+                or rot_deg >= 8.0
+                or base_disp >= 0.03
+                or base_dyaw >= 5.0
+            )
         )
 
-        # Clear stale warnings on real holding progress or real motion/rotation progress.
+        # Clear stale warnings on real holding progress or real motion/rotation/base progress.
         if ok and (hold_before != hold_after):
             self.last_sig = None
             self.consecutive_same_op = 1
@@ -279,9 +316,14 @@ class ActionProgressTracker:
                     self.same_op_loop_count += 1
                     loc_s = f" at ({xy_val[0]:.2f}, {xy_val[1]:.2f})" if xy_val is not None else ""
                     lbl_s = f" '{norm_label}'" if norm_label else ""
+                    advice = (
+                        "switch arm or try a different strategy."
+                        if len(self.arm_names) >= 2
+                        else "try a different target, viewpoint, or strategy."
+                    )
                     self.no_progress_warning = (
                         f"{eff_arm} arm repeated {sk}{lbl_s}{loc_s} {self.consecutive_same_op}x "
-                        "with no net progress; switch arm or try a different strategy."
+                        f"with no net progress; {advice}"
                     )
             else:
                 self.last_sig = sig
@@ -1591,7 +1633,17 @@ class Direct6DoFPort:
             if not fq:
                 return float("nan")
         else:
-            fq = (prop.get("gripper") or {}).get("fingerQpos") or ()
+            g_dict = prop.get("gripper")
+            if isinstance(g_dict, dict):
+                fq = g_dict.get("fingerQpos") or ()
+                if not fq and g_dict.get("gripper_width_m") is not None:
+                    try:
+                        w_val = float(g_dict["gripper_width_m"])
+                        return w_val if math.isfinite(w_val) else float("nan")
+                    except (TypeError, ValueError):
+                        return float("nan")
+            if not fq:
+                return float("nan")
         raw = sum(abs(float(q)) for q in fq)
         if not math.isfinite(raw):
             return float("nan")
@@ -2072,7 +2124,10 @@ class GraspNetRuntime:
         self.held_normal_tcp: Optional[np.ndarray] = None
         self.held_elongation: float = 1.0
         self.held_reoriented: bool = False
+        self.held_axis_reliable: bool = False
         self.held_grasp_gap_m: Optional[float] = None
+        self.held_close_gap_m: Optional[float] = None
+        self.held_lift_gap_m: Optional[float] = None
         self._placed_spots: Dict[int, List[np.ndarray]] = {}
         self._scene_arm_tcps: Dict[str, np.ndarray] = {}
         self._last_gripper_closed: bool = False
@@ -2634,6 +2689,42 @@ class GraspNetRuntime:
             return fn(prop, arm=eff_arm)
         return Direct6DoFPort.gripper_state(prop, arm=eff_arm)
 
+    @staticmethod
+    def _compute_held_geometry_in_tcp(
+        obj_pts: Optional[np.ndarray],
+        T_close: np.ndarray,
+    ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray], float, bool]:
+        """Compute object principal axis, major XY axis, normal, elongation, and reliability in closed-TCP frame."""
+        axis_tcp: Optional[np.ndarray] = None
+        axis_reliable = False
+        if obj_pts is not None and np.asarray(obj_pts).shape[0] >= 10:
+            pts_arr = np.asarray(obj_pts, dtype=np.float64).reshape(-1, 3)
+            centered = pts_arr - np.mean(pts_arr, axis=0, keepdims=True)
+            cov = (centered.T @ centered) / float(pts_arr.shape[0])
+            evals, evecs = np.linalg.eigh(cov)
+            if float(evals[-1]) / max(float(evals[-2]), 1e-8) >= 1.8:
+                v_w = evecs[:, -1]
+                v_t = T_close[:3, :3].T @ v_w
+                vn = float(np.linalg.norm(v_t))
+                if vn > 1e-6 and math.isfinite(vn):
+                    axis_tcp = v_t / vn
+                    axis_reliable = True
+        m_xy, _yd, elong_p, s_norm = _compute_obj_pca_axes(obj_pts) if obj_pts is not None and len(obj_pts) >= 6 else (None, None, 1.0, None)
+        major_xy_tcp: Optional[np.ndarray] = None
+        if m_xy is not None:
+            v_m3 = np.array([float(m_xy[0]), float(m_xy[1]), 0.0], dtype=np.float64)
+            mt = T_close[:3, :3].T @ v_m3
+            mn = float(np.linalg.norm(mt))
+            if mn > 1e-6 and math.isfinite(mn):
+                major_xy_tcp = mt / mn
+        normal_tcp: Optional[np.ndarray] = None
+        if s_norm is not None:
+            nt = T_close[:3, :3].T @ np.asarray(s_norm, dtype=np.float64).reshape(3)
+            nn = float(np.linalg.norm(nt))
+            if nn > 1e-6 and math.isfinite(nn):
+                normal_tcp = nt / nn
+        return axis_tcp, major_xy_tcp, normal_tcp, float(elong_p), axis_reliable
+
     def _save_arm_held(self) -> None:
         if not self.active_arm:
             return
@@ -2648,7 +2739,10 @@ class GraspNetRuntime:
             "held_normal_tcp": self.held_normal_tcp.copy() if self.held_normal_tcp is not None else None,
             "held_elongation": float(self.held_elongation),
             "held_reoriented": bool(self.held_reoriented),
+            "held_axis_reliable": bool(self.held_axis_reliable or (self.held_principal_axis_tcp is not None)),
             "held_grasp_gap_m": (float(self.held_grasp_gap_m) if self.held_grasp_gap_m is not None and math.isfinite(float(self.held_grasp_gap_m)) else None),
+            "held_close_gap_m": (float(self.held_close_gap_m) if self.held_close_gap_m is not None and math.isfinite(float(self.held_close_gap_m)) else None),
+            "held_lift_gap_m": (float(self.held_lift_gap_m) if self.held_lift_gap_m is not None and math.isfinite(float(self.held_lift_gap_m)) else None),
         }
 
     def _load_arm_held(self, arm: str) -> None:
@@ -2669,8 +2763,13 @@ class GraspNetRuntime:
         self.held_normal_tcp = hn.copy() if hn is not None else None
         self.held_elongation = float(st.get("held_elongation", 1.0))
         self.held_reoriented = bool(st.get("held_reoriented", False))
+        self.held_axis_reliable = bool(st.get("held_axis_reliable", False) or (self.held_principal_axis_tcp is not None))
         raw_gg = st.get("held_grasp_gap_m")
         self.held_grasp_gap_m = float(raw_gg) if raw_gg is not None and math.isfinite(float(raw_gg)) else None
+        raw_cg = st.get("held_close_gap_m")
+        self.held_close_gap_m = float(raw_cg) if raw_cg is not None and math.isfinite(float(raw_cg)) else None
+        raw_lg = st.get("held_lift_gap_m")
+        self.held_lift_gap_m = float(raw_lg) if raw_lg is not None and math.isfinite(float(raw_lg)) else None
 
     def _arm_shoulder_y(self, arm: Optional[str]) -> float:
         if not self._arm_names:
@@ -4582,7 +4681,7 @@ class GraspNetRuntime:
         prop = self.port.proprioception()
         gap = self._port_finger_gap(prop)
         st = self._port_gripper_state(prop)
-        return bool(st == "closed" and gap > float(self.embodiment.min_hold_gap_m))
+        return bool(st == "closed" and math.isfinite(gap) and gap > float(self.embodiment.min_hold_gap_m))
 
     def verify_holding(
         self,
@@ -4598,12 +4697,13 @@ class GraspNetRuntime:
         if st != "closed":
             return False, "open"
         width_reliable = bool(self.embodiment.width_grasp_check_reliable)
-        if width_reliable and (not skip_gap_wide) and math.isfinite(gap) and gap >= float(self.embodiment.hold_wide_gap_m):
+        gap_finite = math.isfinite(gap)
+        if width_reliable and (not skip_gap_wide) and gap_finite and gap >= float(self.embodiment.hold_wide_gap_m):
             return True, "gap_wide"
-        if width_reliable and (not math.isfinite(gap)):
+        if width_reliable and (not gap_finite):
             return False, "gap_missing"
         wrist_depth = self._has_wrist_held_points()
-        if width_reliable and gap <= float(self.embodiment.hold_flush_gap_m):
+        if width_reliable and gap_finite and gap <= float(self.embodiment.hold_flush_gap_m):
             # Reliable jaws closed flush at/near zero: never report holding=True from VLM/depth alone.
             if wrist_depth is True:
                 self.hold_conflict_count += 1
@@ -4626,10 +4726,12 @@ class GraspNetRuntime:
                     return verdict, "eih_vlm"
             except Exception:
                 pass
-        if wrist_depth is True and (not width_reliable or gap > float(self.embodiment.hold_wrist_min_gap_m)):
+        if wrist_depth is True and (not width_reliable or (gap_finite and gap > float(self.embodiment.hold_wrist_min_gap_m))):
             return True, "gap_wrist_depth"
         if wrist_depth is False:
             return False, "wrist_empty"
+        if not gap_finite:
+            return False, "gap_missing"
         return bool(gap > float(self.embodiment.min_hold_gap_m)), "gap_only"
 
     def record_skill_outcome(
@@ -4730,12 +4832,20 @@ class GraspNetRuntime:
                 hid = sh.get("held_id")
                 hlbl = sh.get("held_label")
                 axis_tcp = sh.get("held_principal_axis_tcp")
-                grasp_gap = sh.get("held_grasp_gap_m")
+                axis_rel = bool(sh.get("held_axis_reliable", False) or (axis_tcp is not None))
+                close_gap = sh.get("held_close_gap_m")
+                lift_gap = sh.get("held_lift_gap_m")
+                if close_gap is None:
+                    close_gap = sh.get("held_grasp_gap_m")
+                if lift_gap is None:
+                    lift_gap = sh.get("held_grasp_gap_m")
             else:
                 hid = self.held_id
                 hlbl = self.held_label
                 axis_tcp = self.held_principal_axis_tcp
-                grasp_gap = self.held_grasp_gap_m
+                axis_rel = bool(self.held_axis_reliable or (axis_tcp is not None))
+                close_gap = self.held_close_gap_m if self.held_close_gap_m is not None else self.held_grasp_gap_m
+                lift_gap = self.held_lift_gap_m if self.held_lift_gap_m is not None else self.held_grasp_gap_m
             sgap = self._port_finger_gap(prop, arm=side if self._arm_names else None)
             sst = self._port_gripper_state(prop, arm=side if self._arm_names else None)
             is_h = bool(hid is not None and sst == "closed" and math.isfinite(sgap) and sgap > float(self.embodiment.min_hold_gap_m))
@@ -4748,7 +4858,7 @@ class GraspNetRuntime:
                 except Exception:
                     T_s = None
             tilt_deg: Optional[float] = None
-            if is_h and T_s is not None and axis_tcp is not None:
+            if is_h and T_s is not None and axis_tcp is not None and axis_rel:
                 try:
                     v_w = T_s[:3, :3] @ np.asarray(axis_tcp, dtype=np.float64).reshape(3)
                     vn = float(np.linalg.norm(v_w))
@@ -4756,9 +4866,12 @@ class GraspNetRuntime:
                         tilt_deg = _safe_round(math.degrees(math.acos(min(1.0, abs(float(v_w[2]) / vn)))), 2)
                 except Exception:
                     tilt_deg = None
-            gap_delta: Optional[float] = None
-            if is_h and grasp_gap is not None and math.isfinite(float(grasp_gap)) and math.isfinite(sgap):
-                gap_delta = _safe_round(float(sgap) - float(grasp_gap), 5)
+            gap_d_close: Optional[float] = None
+            if is_h and close_gap is not None and math.isfinite(float(close_gap)) and math.isfinite(sgap):
+                gap_d_close = _safe_round(float(sgap) - float(close_gap), 5)
+            gap_d_lift: Optional[float] = None
+            if is_h and lift_gap is not None and math.isfinite(float(lift_gap)) and math.isfinite(sgap):
+                gap_d_lift = _safe_round(float(sgap) - float(lift_gap), 5)
             pos_list = None
             if T_s is not None:
                 arm_pos[side] = T_s[:3, 3].copy()
@@ -4770,8 +4883,14 @@ class GraspNetRuntime:
                 "holding": is_h,
                 "held_id": hid,
                 "held_label": hlbl,
+                "held_axis_reliable": bool(axis_rel and axis_tcp is not None) if is_h else None,
                 "held_tilt_deg": tilt_deg,
-                "held_gap_delta_m": gap_delta,
+                "held_tilt_source": ("pca_rigid_estimate" if tilt_deg is not None else None),
+                "held_close_gap_m": _safe_round(close_gap, 5) if is_h and close_gap is not None else None,
+                "held_lift_gap_m": _safe_round(lift_gap, 5) if is_h and lift_gap is not None else None,
+                "held_gap_delta_from_close_m": gap_d_close,
+                "held_gap_delta_from_lift_m": gap_d_lift,
+                "held_gap_delta_m": gap_d_close,
             }
         out: Dict[str, Any] = {"active_arm": self.active_arm, "arms": arms_out}
         if "left" in arm_pos and "right" in arm_pos:
@@ -5063,10 +5182,10 @@ class GraspNetRuntime:
                 int(math.ceil(trans_d / 0.12)) if trans_d > 0.14 else 1,
                 int(math.ceil(abs(dyaw) / 30.0)) if abs(dyaw) > 35.0 else 1,
             )
-            ok = True
+            port_ok = True
             for k in range(1, n_sub + 1):
                 frac = k / float(n_sub)
-                ok = bool(
+                port_ok = bool(
                     self.port.move_base(
                         x0 + frac * (tx - x0),
                         y0 + frac * (ty - y0),
@@ -5074,23 +5193,103 @@ class GraspNetRuntime:
                         dt_s=self.port.step_dt_s,
                     )
                 )
+                if not port_ok:
+                    break
         else:
-            ok = bool(self.port.move_base(tx, ty, tyaw, dt_s=self.port.step_dt_s))
+            port_ok = bool(self.port.move_base(tx, ty, tyaw, dt_s=self.port.step_dt_s))
         odom1 = self.port.odometry()
         self._rigid_transform_scene_after_base_move(odom0, odom1)
-        moved_m = math.hypot(odom1[0] - x0, odom1[1] - y0) if odom1 is not None else 0.0
-        actual_dyaw_deg = (
-            math.degrees((odom1[2] - yaw0 + math.pi) % (2.0 * math.pi) - math.pi)
-            if odom1 is not None
-            else 0.0
-        )
-        return {
-            "ok": ok or moved_m >= 0.03 or abs(actual_dyaw_deg) >= 3.0,
+        if odom1 is not None:
+            dw_x = float(odom1[0]) - x0
+            dw_y = float(odom1[1]) - y0
+            dx_act = c0 * dw_x + s0 * dw_y
+            dy_act = -s0 * dw_x + c0 * dw_y
+            moved_m = math.hypot(dw_x, dw_y)
+            actual_dyaw_deg = math.degrees((float(odom1[2]) - yaw0 + math.pi) % (2.0 * math.pi) - math.pi)
+            pos_err_m = math.hypot(dx - dx_act, dy - dy_act)
+            yaw_err_deg = abs((math.radians(dyaw) - math.radians(actual_dyaw_deg) + math.pi) % (2.0 * math.pi) - math.pi) * (180.0 / math.pi)
+        else:
+            dx_act, dy_act, moved_m, actual_dyaw_deg = 0.0, 0.0, 0.0, 0.0
+            pos_err_m = trans_d
+            yaw_err_deg = abs(dyaw)
+        proj_m = ((dx * dx_act + dy * dy_act) / trans_d) if trans_d >= 1e-4 else 0.0
+
+        trans_ok = True
+        trans_req_ok = True
+        failed_stage: Optional[str] = None
+        if trans_d >= 0.02:
+            if proj_m < -0.01:
+                trans_ok = False
+                trans_req_ok = False
+                failed_stage = "reversed"
+            elif proj_m < min(0.02, 0.25 * trans_d):
+                trans_ok = False
+                trans_req_ok = False
+                failed_stage = "stalled"
+            elif proj_m < 0.50 * trans_d and pos_err_m > max(0.04, 0.25 * trans_d):
+                trans_ok = False
+                trans_req_ok = False
+                failed_stage = "insufficient_progress"
+            elif pos_err_m <= max(0.04, 0.25 * trans_d):
+                trans_ok = True
+                trans_req_ok = True
+            else:
+                trans_ok = True
+                trans_req_ok = False
+
+        yaw_ok = True
+        yaw_req_ok = True
+        if abs(dyaw) >= 3.0:
+            yaw_proj = actual_dyaw_deg if dyaw > 0 else -actual_dyaw_deg
+            if yaw_proj < min(3.0, 0.5 * abs(dyaw)) and yaw_err_deg > max(6.0, 0.25 * abs(dyaw)):
+                yaw_ok = False
+                yaw_req_ok = False
+                if failed_stage is None:
+                    failed_stage = "yaw_reversed" if yaw_proj < -2.0 else "yaw_stalled"
+            elif yaw_err_deg <= max(6.0, 0.25 * abs(dyaw)):
+                yaw_ok = True
+                yaw_req_ok = True
+            else:
+                yaw_ok = True
+                yaw_req_ok = False
+
+        if self.held_id is not None and not self.is_holding():
+            self.held_id = None
+            self.held_label = None
+            self.held_size = None
+            self.held_obj_offset_tcp = None
+            self.held_pts_tcp = None
+            self.held_principal_axis_tcp = None
+            self.held_axis_reliable = False
+            self.held_close_gap_m = None
+            self.held_lift_gap_m = None
+            self.held_grasp_gap_m = None
+            self._save_arm_held()
+
+        ok_final = bool(trans_ok and yaw_ok and (port_ok or (trans_req_ok and yaw_req_ok)))
+        reached_req = bool(trans_req_ok and yaw_req_ok)
+        if not ok_final and failed_stage is None:
+            failed_stage = "incomplete"
+        out_mb: Dict[str, Any] = {
+            "ok": ok_final,
             "skill": "move_base",
+            "requested_delta": [round(dx, 4), round(dy, 4), round(dyaw, 2)],
+            "actual_delta": [round(dx_act, 4), round(dy_act, 4), round(actual_dyaw_deg, 2)],
+            "proj_m": round(proj_m, 4),
+            "pos_err_m": round(pos_err_m, 4),
+            "yaw_err_deg": round(yaw_err_deg, 2),
             "moved_m": round(moved_m, 4),
             "dyaw_deg": round(actual_dyaw_deg, 2),
-            "message": f"move_base dx={dx:+.2f}m dy={dy:+.2f}m dyaw={dyaw:+.1f}deg (moved={moved_m:.3f}m)",
+            "reached_requested_target": reached_req,
+            "message": (
+                f"move_base dx={dx:+.2f}m dy={dy:+.2f}m dyaw={dyaw:+.1f}deg "
+                f"(proj={proj_m:+.3f}m, moved={moved_m:.3f}m, pos_err={pos_err_m:.3f}m, dyaw_act={actual_dyaw_deg:+.1f}deg)"
+                + (f" stage={failed_stage}" if failed_stage else "")
+            ),
         }
+        if failed_stage is not None:
+            out_mb["failed_stage"] = failed_stage
+        return out_mb
 
     def _front_obstacle_x(self, *, y_half: float = 0.32, z_hi: Optional[float] = None) -> Optional[float]:
         """Return leading X distance of front corridor obstacles below countertop height."""
@@ -5121,25 +5320,19 @@ class GraspNetRuntime:
 
     def _move_base_safe_xy(self, dx: float, dy: float) -> dict:
         """Decoupled counter-safe base motion: slide laterally first, step back if snagged, then clamp forward."""
+        odom_start = self.port.odometry()
         dx_f = float(np.clip(dx, -0.80, 0.80))
         dy_f = float(np.clip(dy, -0.80, 0.80))
-        total_moved = 0.0
-        any_ok = False
         if abs(dy_f) >= 0.03:
             r_y = self.move_base_local(0.0, dy_f, 0.0)
-            my = float(r_y.get("moved_m", 0.0))
-            total_moved += my
-            any_ok = any_ok or bool(r_y.get("ok"))
-            if my < min(0.05, 0.40 * abs(dy_f)):
+            my = float(r_y.get("proj_m", r_y.get("moved_m", 0.0)))
+            if abs(my) < min(0.05, 0.40 * abs(dy_f)):
                 r_back = self.move_base_local(-0.12, 0.0, 0.0)
-                mb = float(r_back.get("moved_m", 0.0))
-                total_moved += mb
+                mb = abs(float(r_back.get("proj_m", r_back.get("moved_m", 0.0))))
                 if mb >= 0.03:
-                    dy_rem = float(np.sign(dy_f) * max(0.0, abs(dy_f) - my))
+                    dy_rem = float(np.sign(dy_f) * max(0.0, abs(dy_f) - abs(my)))
                     if abs(dy_rem) >= 0.02:
-                        r_y2 = self.move_base_local(0.0, dy_rem, 0.0)
-                        total_moved += float(r_y2.get("moved_m", 0.0))
-                        any_ok = any_ok or bool(r_y2.get("ok"))
+                        self.move_base_local(0.0, dy_rem, 0.0)
                     if dx_f >= 0.0:
                         dx_f = float(np.clip(dx_f + 0.12, -0.80, 0.80))
         if dx_f > 0.03:
@@ -5167,15 +5360,29 @@ class GraspNetRuntime:
                         if float(T_up[2, 3]) > float(T_now[2, 3]) + 0.02:
                             self.port.move_tcp_6dof(T_up, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
         if abs(dx_f) >= 0.03:
-            r_x = self.move_base_local(dx_f, 0.0, 0.0)
-            total_moved += float(r_x.get("moved_m", 0.0))
-            any_ok = any_ok or bool(r_x.get("ok"))
+            self.move_base_local(dx_f, 0.0, 0.0)
+        odom_end = self.port.odometry()
+        req_d = math.hypot(dx, dy)
+        if odom_start is not None and odom_end is not None:
+            c0, s0 = math.cos(float(odom_start[2])), math.sin(float(odom_start[2]))
+            dw_x = float(odom_end[0]) - float(odom_start[0])
+            dw_y = float(odom_end[1]) - float(odom_start[1])
+            dx_net = c0 * dw_x + s0 * dw_y
+            dy_net = -s0 * dw_x + c0 * dw_y
+            net_moved = math.hypot(dw_x, dw_y)
+            proj_net = ((dx * dx_net + dy * dy_net) / req_d) if req_d >= 1e-4 else 0.0
+            pos_err = math.hypot(dx - dx_net, dy - dy_net)
+        else:
+            dx_net, dy_net, net_moved, proj_net, pos_err = 0.0, 0.0, 0.0, 0.0, req_d
+        ok_net = bool(req_d < 0.03 or (proj_net >= max(0.02, 0.50 * req_d) or pos_err <= max(0.04, 0.25 * req_d)))
         return {
-            "ok": bool(any_ok or total_moved >= 0.03),
+            "ok": ok_net,
             "skill": "move_base",
-            "moved_m": round(total_moved, 4),
+            "moved_m": round(net_moved, 4),
+            "proj_m": round(proj_net, 4),
+            "pos_err_m": round(pos_err, 4),
             "dyaw_deg": 0.0,
-            "message": f"move_base dx={dx:+.2f}m dy={dy:+.2f}m dyaw=+0.0deg (moved={total_moved:.3f}m)",
+            "message": f"move_base dx={dx:+.2f}m dy={dy:+.2f}m dyaw=+0.0deg (net_proj={proj_net:+.3f}m, moved={net_moved:.3f}m)",
         }
 
     def approach_target(
@@ -6178,35 +6385,17 @@ class GraspNetRuntime:
                 self.held_size = obj.size.copy()
                 self.held_obj_offset_tcp = cand_off
                 self.held_pts_tcp = cand_pts_tcp
-                axis_tcp: Optional[np.ndarray] = None
-                if obj_pts is not None and obj_pts.shape[0] >= 10:
-                    centered = obj_pts - np.mean(obj_pts, axis=0, keepdims=True)
-                    cov = (centered.T @ centered) / float(obj_pts.shape[0])
-                    evals, evecs = np.linalg.eigh(cov)
-                    if float(evals[-1]) / max(float(evals[-2]), 1e-8) >= 1.8:
-                        v_w = evecs[:, -1]
-                        v_t = T_close[:3, :3].T @ v_w
-                        vn = float(np.linalg.norm(v_t))
-                        if vn > 1e-6:
-                            axis_tcp = v_t / vn
+                axis_tcp, major_xy_tcp, normal_tcp, elong_p, axis_rel = self._compute_held_geometry_in_tcp(obj_pts, T_close)
                 self.held_principal_axis_tcp = axis_tcp
-                m_xy, _yd, elong_p, s_norm = _compute_obj_pca_axes(obj_pts)
-                if m_xy is not None:
-                    v_m3 = np.array([float(m_xy[0]), float(m_xy[1]), 0.0], dtype=np.float64)
-                    mt = T_close[:3, :3].T @ v_m3
-                    mn = float(np.linalg.norm(mt))
-                    self.held_major_axis_xy_tcp = (mt / mn) if mn > 1e-6 else None
-                else:
-                    self.held_major_axis_xy_tcp = None
-                if s_norm is not None:
-                    nt = T_close[:3, :3].T @ s_norm
-                    nn = float(np.linalg.norm(nt))
-                    self.held_normal_tcp = (nt / nn) if nn > 1e-6 else None
-                else:
-                    self.held_normal_tcp = None
+                self.held_axis_reliable = bool(axis_rel)
+                self.held_major_axis_xy_tcp = major_xy_tcp
+                self.held_normal_tcp = normal_tcp
                 self.held_elongation = float(elong_p)
                 self.held_reoriented = False
-                self.held_grasp_gap_m = float(lift_gap) if math.isfinite(float(lift_gap)) else None
+                cg_val = grip_close.get("gap_m")
+                self.held_close_gap_m = float(cg_val) if cg_val is not None and math.isfinite(float(cg_val)) else None
+                self.held_lift_gap_m = float(lift_gap) if math.isfinite(float(lift_gap)) else None
+                self.held_grasp_gap_m = self.held_close_gap_m if self.held_close_gap_m is not None else self.held_lift_gap_m
                 self._save_arm_held()
                 self._invalidated_sticky_ids.add(target_id)
                 if target_id in self.objects:
@@ -7124,12 +7313,29 @@ class GraspNetRuntime:
                     t2.append(Tb)
             cand_tiers.extend([t1, t2])
         elif upright:
+            if self.held_principal_axis_tcp is None:
+                return {
+                    "ok": False,
+                    "skill": "move_held",
+                    "arm": self.active_arm,
+                    "failed_stage": "unknown_object_axis",
+                    "tcp_pos": [round(float(v), 3) for v in p_cur],
+                    "requested_target": [round(float(v), 4) for v in p_req],
+                    "clipped_target": [round(float(v), 4) for v in p_tgt],
+                    "actual_disp_m": 0.0,
+                    "actual_delta_m": [0.0, 0.0, 0.0],
+                    "rot_deg": 0.0,
+                    "clipped": is_clipped,
+                    "pos_reached": False,
+                    "reached_requested_target": False,
+                    "holding": True,
+                    "hold_src": hold_src,
+                    "message": (
+                        f"move_held ({self.active_arm or 'arm'}) upright refused: held object principal axis is unknown/unreliable"
+                    ),
+                }
             p_tgt[2] = float(np.clip(max(float(p_tgt[2]), table_z + 0.16), z_lo, z_hi))
-            axis_tcp = (
-                self.held_principal_axis_tcp
-                if self.held_principal_axis_tcp is not None
-                else np.array([0.0, 1.0, 0.0], dtype=np.float64)
-            )
+            axis_tcp = np.asarray(self.held_principal_axis_tcp, dtype=np.float64).reshape(3)
             v_now = R_cur @ axis_tcp
             t1 = []
             t2 = []
@@ -7262,24 +7468,25 @@ class GraspNetRuntime:
         wants_trans = bool(req_disp >= 0.004)
         proj_disp = float(np.dot(actual_delta, (p_req - p_cur) / req_disp)) if wants_trans else 0.0
         min_proj = min(0.012, max(0.003, 0.35 * req_disp))
-        pos_tol_chosen = min(0.045, max(0.004, 0.35 * chosen_disp)) if chosen_disp >= 0.004 else 0.025
-        pos_tol_req = min(0.045, max(0.004, 0.35 * req_disp)) if req_disp >= 0.004 else 0.025
-        trans_ok = (not wants_trans) or ((proj_disp >= min_proj) and (reached or err <= pos_tol_chosen))
-        trans_req_ok = (not wants_trans) or (
-            (proj_disp >= min_proj)
-            and (err_req <= pos_tol_req)
-            and ((not target_reduced) or err_req <= min(0.025, pos_tol_req))
-        )
+        pos_tol_chosen = min(0.045, max(0.004, 0.35 * chosen_disp)) if chosen_disp >= 0.004 else 0.030
+        pos_tol_req = min(0.045, max(0.004, 0.35 * req_disp)) if req_disp >= 0.004 else 0.030
+        if wants_trans:
+            trans_ok = bool((proj_disp >= min_proj) and (reached or err <= pos_tol_chosen))
+            trans_req_ok = bool(
+                (proj_disp >= min_proj)
+                and (err_req <= pos_tol_req)
+                and ((not target_reduced) or err_req <= min(0.025, pos_tol_req))
+            )
+        else:
+            # Pure rotation must also preserve TCP position against both chosen pose and requested pose.
+            trans_ok = bool(err <= 0.030)
+            trans_req_ok = bool(err <= 0.030 and err_req <= 0.030)
 
         if wants_euler:
             rot_err_req_deg = float(rot_diff_deg(R_after, R_req))
             req_rot_mag = float(rot_diff_deg(R_before, R_req))
         elif upright:
-            axis_tcp_chk = (
-                self.held_principal_axis_tcp
-                if self.held_principal_axis_tcp is not None
-                else np.array([0.0, 1.0, 0.0], dtype=np.float64)
-            )
+            axis_tcp_chk = np.asarray(self.held_principal_axis_tcp, dtype=np.float64).reshape(3)
             rot_err_req_deg = math.degrees(math.acos(min(1.0, abs(float((R_after @ axis_tcp_chk)[2])))))
             req_rot_mag = math.degrees(math.acos(min(1.0, abs(float((R_before @ axis_tcp_chk)[2])))))
         elif norm_an is not None and norm_tgts:
@@ -7301,13 +7508,16 @@ class GraspNetRuntime:
         else:
             rot_err_req_deg = 0.0
             req_rot_mag = 0.0
-        rot_tol_deg = min(15.0, max(5.0, 0.30 * req_rot_mag)) if req_rot_mag >= 5.0 else 15.0
+        skipped_small_angle = bool(wants_rot and req_rot_mag <= 0.5)
+        rot_tol_deg = min(15.0, max(1.5, 0.30 * req_rot_mag)) if req_rot_mag > 0.5 else 15.0
         rot_ok = (not wants_rot) or (rot_err_chosen_deg <= rot_tol_deg)
         rot_req_ok = (not wants_rot) or (rot_err_req_deg <= rot_tol_deg)
 
         unmet: List[str] = []
         if wants_trans and not trans_req_ok:
             unmet.append("translation")
+        elif (not wants_trans) and not trans_req_ok:
+            unmet.append("position_offset")
         if wants_rot and not rot_req_ok:
             unmet.append("rotation")
 
@@ -7315,7 +7525,9 @@ class GraspNetRuntime:
         reached_requested = bool(pos_ok and trans_req_ok and rot_req_ok)
         failed_stage: Optional[str] = None
         if not pos_ok:
-            if wants_trans and proj_disp < min_proj and ((not wants_rot) or rot_ang_deg < 3.0):
+            if (not wants_trans) and (not trans_ok):
+                failed_stage = "position_drift"
+            elif wants_trans and proj_disp < min_proj and ((not wants_rot) or rot_ang_deg < 3.0):
                 failed_stage = "workspace_limit" if is_clipped else "no_motion"
             elif wants_rot and not rot_ok:
                 failed_stage = "rotation_incomplete"
@@ -7328,10 +7540,14 @@ class GraspNetRuntime:
             self.held_obj_offset_tcp = None
             self.held_pts_tcp = None
             self.held_principal_axis_tcp = None
+            self.held_axis_reliable = False
             self.held_major_axis_xy_tcp = None
             self.held_normal_tcp = None
             self.held_elongation = 1.0
             self.held_reoriented = False
+            self.held_grasp_gap_m = None
+            self.held_close_gap_m = None
+            self.held_lift_gap_m = None
             self._save_arm_held()
         ok = bool(pos_ok and still_held)
         req_tag = "" if reached_requested else f" reached_req={reached_requested}"
@@ -7360,6 +7576,8 @@ class GraspNetRuntime:
                 f"holding={still_held}{req_tag}{stage_tag}{unmet_tag}"
             ),
         }
+        if skipped_small_angle:
+            out_mh["skipped_small_angle"] = True
         if unmet:
             out_mh["unmet"] = unmet
         if failed_stage is not None:
@@ -7787,6 +8005,8 @@ class GraspNetRuntime:
             T_cl: np.ndarray,
             pts_s: np.ndarray,
             grasp_gap_m: Optional[float] = None,
+            close_gap_m: Optional[float] = None,
+            lift_gap_m: Optional[float] = None,
         ) -> None:
             self.use_arm(side)
             ref_c3 = np.asarray(obj_s.center, dtype=np.float64)
@@ -7802,10 +8022,18 @@ class GraspNetRuntime:
                 self.held_pts_tcp = (pts_s[sel] - T_cl[:3, 3]) @ T_cl[:3, :3]
             else:
                 self.held_pts_tcp = None
+            axis_tcp, major_xy_tcp, normal_tcp, elong_p, axis_rel = self._compute_held_geometry_in_tcp(pts_s, T_cl)
+            self.held_principal_axis_tcp = axis_tcp
+            self.held_axis_reliable = bool(axis_rel)
+            self.held_major_axis_xy_tcp = major_xy_tcp
+            self.held_normal_tcp = normal_tcp
+            self.held_elongation = float(elong_p)
             self.held_reoriented = False
-            self.held_grasp_gap_m = (
-                float(grasp_gap_m) if grasp_gap_m is not None and math.isfinite(float(grasp_gap_m)) else None
-            )
+            cg = close_gap_m if close_gap_m is not None else grasp_gap_m
+            lg = lift_gap_m if lift_gap_m is not None else grasp_gap_m
+            self.held_close_gap_m = float(cg) if cg is not None and math.isfinite(float(cg)) else None
+            self.held_lift_gap_m = float(lg) if lg is not None and math.isfinite(float(lg)) else None
+            self.held_grasp_gap_m = self.held_close_gap_m if self.held_close_gap_m is not None else self.held_lift_gap_m
             self._save_arm_held()
 
         def _clear_arm_held_state(side: str) -> None:
@@ -8039,11 +8267,11 @@ class GraspNetRuntime:
 
             # Store local object geometry in the EXACT frame where obj_l/obj_r and pts_l/pts_r were measured (mat_cl/mat_cr).
             if hold_la:
-                _store_arm_held_state("left", l_id, obj_l, mat_cl, pts_l, grasp_gap_m=gap_la)
+                _store_arm_held_state("left", l_id, obj_l, mat_cl, pts_l, close_gap_m=gap_l, lift_gap_m=gap_la)
             else:
                 _clear_arm_held_state("left")
             if hold_ra:
-                _store_arm_held_state("right", r_id, obj_r, mat_cr, pts_r, grasp_gap_m=gap_ra)
+                _store_arm_held_state("right", r_id, obj_r, mat_cr, pts_r, close_gap_m=gap_r, lift_gap_m=gap_ra)
             else:
                 _clear_arm_held_state("right")
             holding_both = bool(hold_la and hold_ra)
@@ -9793,16 +10021,38 @@ class GraspNetRuntime:
                 _pose(p_pre), bg_pts, prefer_high_transit=True, z_ceiling_m=z_hi, step_m=0.09, tol_pos=0.018,
             )
             self.port.move_tcp_6dof(_pose(p_start), tol_pos=0.012, tol_rot_rad=0.18, step_m=0.045, max_steps_per_wp=18)
+            p_at_start = np.asarray(self.port.tcp_pose()[:3, 3], dtype=np.float64).copy()
+            err_start = float(np.linalg.norm(p_at_start - p_start))
             self.port.move_tcp_6dof(_pose(p_mid), tol_pos=0.014, tol_rot_rad=0.20, step_m=0.035, max_steps_per_wp=20)
             self.port.move_tcp_6dof(_pose(p_end), tol_pos=0.014, tol_rot_rad=0.20, step_m=0.035, max_steps_per_wp=22)
+            p_at_end = np.asarray(self.port.tcp_pose()[:3, 3], dtype=np.float64).copy()
+            sweep_vec = p_end - p_start
+            sweep_len = float(np.linalg.norm(sweep_vec))
+            proj_sweep = float(np.dot(p_at_end - p_at_start, sweep_vec / sweep_len)) if sweep_len > 1e-4 else 0.0
             self.port.move_tcp_6dof(_pose(p_ret), tol_pos=0.022, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
-            return {
-                "ok": True,
+            reached_start = bool(err_start <= 0.045)
+            min_sweep = min(0.030, max(0.015, 0.35 * sweep_len))
+            swept_ok = bool(reached_start and proj_sweep >= min_sweep)
+            contact_stopped = bool(reached_start and (0.015 <= proj_sweep < min_sweep))
+            stage_v = None if swept_ok else ("start_unreachable" if not reached_start else ("no_motion" if abs(proj_sweep) < 0.010 else "sweep_incomplete"))
+            out_v: Dict[str, Any] = {
+                "ok": swept_ok,
                 "skill": skill_name,
                 "target_id": target_id,
                 "mode": "vertical_arc_sweep",
-                "message": f"{skill_name} [{target_id}] {obj.label} via vertical_arc_sweep",
+                "reached_start": reached_start,
+                "err_start_m": round(err_start, 4),
+                "swept_m": round(proj_sweep, 4),
+                "contact_stopped": contact_stopped,
+                "message": (
+                    f"{skill_name} [{target_id}] {obj.label} via vertical_arc_sweep "
+                    f"(swept={proj_sweep:.3f}m, err_start={err_start:.3f}m)"
+                    + (f" stage={stage_v}" if stage_v else "")
+                ),
             }
+            if stage_v is not None:
+                out_v["failed_stage"] = stage_v
+            return out_v
 
         # Phase B2: closed-gripper horizontal tangential sweep for flush knobs/levers/switches.
         s_xy = sign * right_xy
@@ -9835,15 +10085,37 @@ class GraspNetRuntime:
         self.port.move_tcp_6dof(
             T_sw_start, tol_pos=0.012, tol_rot_rad=0.15, step_m=0.045, max_steps_per_wp=16, contact_stop_z=z_sw
         )
+        p_sw_start = np.asarray(self.port.tcp_pose()[:3, 3], dtype=np.float64).copy()
+        err_sw_start = float(np.linalg.norm(p_sw_start - T_sw_start[:3, 3]))
         self.port.move_tcp_6dof(T_sw_end, tol_pos=0.015, tol_rot_rad=0.20, step_m=0.035, max_steps_per_wp=16)
+        p_sw_end = np.asarray(self.port.tcp_pose()[:3, 3], dtype=np.float64).copy()
+        sw_vec = T_sw_end[:3, 3] - T_sw_start[:3, 3]
+        sw_len = float(np.linalg.norm(sw_vec))
+        proj_sw = float(np.dot(p_sw_end - p_sw_start, sw_vec / sw_len)) if sw_len > 1e-4 else 0.0
         self.port.move_tcp_6dof(T_sw_lift, tol_pos=0.022, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
-        return {
-            "ok": True,
+        reached_sw_start = bool(err_sw_start <= 0.045)
+        min_sw = min(0.030, max(0.015, 0.35 * sw_len))
+        sw_ok = bool(reached_sw_start and proj_sw >= min_sw)
+        sw_contact = bool(reached_sw_start and (0.015 <= proj_sw < min_sw))
+        stage_sw = None if sw_ok else ("start_unreachable" if not reached_sw_start else ("no_motion" if abs(proj_sw) < 0.010 else "sweep_incomplete"))
+        out_sw: Dict[str, Any] = {
+            "ok": sw_ok,
             "skill": skill_name,
             "target_id": target_id,
             "mode": "tangential_sweep",
-            "message": f"{skill_name} [{target_id}] {obj.label} via tangential_sweep",
+            "reached_start": reached_sw_start,
+            "err_start_m": round(err_sw_start, 4),
+            "swept_m": round(proj_sw, 4),
+            "contact_stopped": sw_contact,
+            "message": (
+                f"{skill_name} [{target_id}] {obj.label} via tangential_sweep "
+                f"(swept={proj_sw:.3f}m, err_start={err_sw_start:.3f}m)"
+                + (f" stage={stage_sw}" if stage_sw else "")
+            ),
         }
+        if stage_sw is not None:
+            out_sw["failed_stage"] = stage_sw
+        return out_sw
 
     def reach(self, target_id: int, close_gripper: bool = True, arm: Optional[str] = None) -> dict:
         """Move TCP directly to a target object or visual goal marker center."""
@@ -10063,11 +10335,13 @@ class GraspNetRuntime:
                         self.port.step()
                     p_end = self.port.tcp_pose()[:3, 3].copy()
                     pushed_m = max(0.0, float(np.dot(p_end - p_start, -n_out_u)))
+                    err_end = float(np.linalg.norm(p_end - T_prs_f[:3, 3]))
+                    press_ok = bool(pushed_m >= 0.02 or err_end <= 0.04)
                     self.port.move_tcp_6dof(
                         T_ret_f, tol_pos=0.022, tol_rot_rad=0.22, step_m=0.08, max_steps_per_wp=14
                     )
-                    return {
-                        "ok": True,
+                    out_pr: Dict[str, Any] = {
+                        "ok": press_ok,
                         "skill": "press",
                         "target_id": target_id,
                         "direction": "push",
@@ -10077,6 +10351,9 @@ class GraspNetRuntime:
                         "pushed_m": round(pushed_m, 4),
                         "message": f"press [{target_id}] {obj.label} (push, forward_pitch={pitch_deg:.0f}deg, roll={roll_deg:.0f}deg) pushed={pushed_m:.3f}m",
                     }
+                    if not press_ok:
+                        out_pr["failed_stage"] = "no_motion"
+                    return out_pr
             res = self.push_object(obj, -n_out_u[:2], distance_m=0.10, clearance_m=0.045)
             return {
                 "ok": bool(res["ok"]),

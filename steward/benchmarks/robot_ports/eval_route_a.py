@@ -515,15 +515,31 @@ def _preflight_robotwin_assets(
 
 def _load_split_tasks(sim_spec: SimulatorSpec, split: str) -> List[str]:
     split_key = str((sim_spec.launch or {}).get("split_key") or sim_spec.id)
+    if sim_spec.id in ("libero_plus", "libero_pro") and split != "test":
+        return []
     data = json.loads(DEFAULT_SPLITS_JSON.read_text(encoding="utf-8"))
     rows = ((data.get("benchmarks") or {}).get(split_key) or {}).get(split) or []
+    want_scen = sim_spec.id.replace("_", "-").lower()
     out: List[str] = []
     for r in rows:
         if isinstance(r, dict):
+            if split_key == "libero":
+                row_scen = str(r.get("scenario") or "").replace("_", "-").lower()
+                if sim_spec.id in ("libero_plus", "libero_pro") and row_scen != want_scen:
+                    continue
+                if sim_spec.id == "libero" and split == "test" and row_scen:
+                    continue
+                if r.get("suite") is not None and r.get("task-id") is not None:
+                    scen_pref = f"{row_scen}:" if row_scen else ""
+                    out.append(f"{scen_pref}{r['suite']}:t{r['task-id']}:i{r.get('init', 0)}")
+                    continue
             out.append(str(r.get("task") or r.get("task-id") or r.get("task_name") or ""))
         else:
             out.append(str(r))
-    return [t for t in out if t]
+    out = [t for t in out if t]
+    if len(out) != len(set(out)):
+        raise ValueError(f"Duplicate task keys in split {sim_spec.id}/{split}: {len(out)} rows, {len(set(out))} unique")
+    return out
 
 
 def _load_task_split_map(sim_spec: SimulatorSpec) -> Dict[str, str]:
@@ -870,6 +886,13 @@ def run_one_episode(
                 entry = {"skill": "observe", "params": {"prompts": new_p}, "objects_found": len(obs["objects"])}
                 history.append(entry)
                 rec["skill_trace"].append(entry)
+                if getattr(rt, "last_observe_diag", None):
+                    rec["observe_diags"].append({"step": idx + 1, "after_skill": "observe", **rt.last_observe_diag})
+                if hasattr(rt, "physical_obs_snapshot"):
+                    try:
+                        rec["physical_obs"].append({"step": idx + 1, "after_skill": "observe", **rt.physical_obs_snapshot()})
+                    except Exception as pexc:
+                        rec["physical_obs"].append({"step": idx + 1, "after_skill": "observe", "error": str(pexc)[:160]})
                 print(
                     f"  [{sim_spec.id}] {tag} #{idx} observe({new_p}) -> {len(obs['objects'])} objs "
                     f"{_view_counts_tag(obs['objects'], rt.wrist_camera)}",
@@ -893,6 +916,11 @@ def run_one_episode(
                 entry = {"skill": "inspect", "params": params, "ok": bool(ir.get("ok")), "message": str(ir.get("message") or "")[:200]}
                 history.append(entry)
                 rec["skill_trace"].append(entry)
+                if hasattr(rt, "physical_obs_snapshot"):
+                    try:
+                        rec["physical_obs"].append({"step": idx + 1, "after_skill": "inspect", **rt.physical_obs_snapshot()})
+                    except Exception as pexc:
+                        rec["physical_obs"].append({"step": idx + 1, "after_skill": "inspect", "error": str(pexc)[:160]})
                 print(f"  [{sim_spec.id}] {tag} #{idx} inspect({params}) -> ok={entry['ok']} {entry['message'][:110]}", flush=True)
                 continue
 
@@ -1059,6 +1087,12 @@ def run_one_episode(
                 "actual_disp_m",
                 "actual_delta_m",
                 "rot_deg",
+                "rot_err_req_deg",
+                "unmet",
+                "skipped_small_angle",
+                "proj_m",
+                "pos_err_m",
+                "yaw_err_deg",
                 "clipped",
                 "requested_lift_dz_m",
                 "total_lift_dz_m",
@@ -1084,8 +1118,8 @@ def run_one_episode(
             if hasattr(rt, "physical_obs_snapshot"):
                 try:
                     rec["physical_obs"].append({"step": idx + 1, "after_skill": skill, **rt.physical_obs_snapshot()})
-                except Exception:
-                    pass
+                except Exception as pexc:
+                    rec["physical_obs"].append({"step": idx + 1, "after_skill": skill, "error": str(pexc)[:160]})
 
             ev_mid = _read_eval_json(ep_dir / "eval.json")
             if ev_mid.get("success") or int(ev_mid.get("steps", 0)) >= ep_max_steps:
@@ -1199,6 +1233,10 @@ def main(default_benchmark: Optional[str] = None) -> None:
 
     _load_env_file(DEFAULT_GY_ENV)
     sim_spec = get_simulator(args.benchmark)
+    if sim_spec.id in ("libero", "libero_plus", "libero_pro"):
+        raise SystemExit(
+            f"Use eval_libero_route_a.py for {sim_spec.id} (handles (suite, task_id, init) keys and strict split isolation)."
+        )
     side_ld = _side_ld_library_path()
     out_root = Path(args.out)
     out_root.mkdir(parents=True, exist_ok=True)

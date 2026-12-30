@@ -2112,6 +2112,9 @@ def test_action_progress_tracker_detects_cross_id_donor_loop_and_clears_on_recei
         def gripper_state(self, prop, arm=None):
             return "closed" if prop["arms"][arm or self.active_arm]["gripper_closed_cmd"] else "open"
 
+        def step(self, *a, **k):
+            return 0.05
+
     spec = EmbodimentSpec(name="aloha_loop_test", max_width_m=0.08, min_hold_gap_m=0.004, bimanual=True, arms=("left", "right"))
     p = _MiniPort()
     rt = GraspNetRuntime(p, None, None, embodiment=spec, enable_dual_view=False)
@@ -2301,6 +2304,9 @@ def test_ground_vlm_targets_respects_other_holding_arm_and_allows_distant_or_ove
 
         def gripper_state(self, prop, arm=None):
             return "closed" if prop["arms"][arm or self.active_arm]["gripper_closed_cmd"] else "open"
+
+        def step(self, *a, **k):
+            return 0.05
 
     p = _GPort()
     rt = GraspNetRuntime(p, None, None, embodiment=spec, enable_dual_view=False)
@@ -2591,6 +2597,9 @@ def test_physical_obs_snapshot_and_observe_diag_strict_json():
         def gripper_state(self, prop, arm=None):
             return "closed" if prop["arms"][arm or self.active_arm]["gripper_closed_cmd"] else "open"
 
+        def step(self, *a, **k):
+            return 0.05
+
     rt = GraspNetRuntime(_PhysPort(), None, None, embodiment=spec, enable_dual_view=False)
     rt.held_id, rt.held_label = 1, "bottle"
     rt.held_principal_axis_tcp = np.array([0.0, 0.0, 1.0], dtype=np.float64)
@@ -2602,6 +2611,275 @@ def test_physical_obs_snapshot_and_observe_diag_strict_json():
     assert snap["arms"]["right"]["gripper_gap_m"] is None
     assert abs(snap["inter_arm_dy_m"] - 0.32) < 1e-4
     json.dumps(snap, allow_nan=False)
+
+
+def test_bimanual_pick_stores_axis_upright_preserves_vertical_and_dual_gap_baselines():
+    import numpy as np
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_planner import GraspPlan
+    from steward.ego.graspnet_runtime import GraspNetRuntime, TrackedObj
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _pose(y, z):
+        T = np.eye(4, dtype=np.float64)
+        T[:3, 3] = [0.55, y, z]
+        return T
+
+    def _mk_plan(T_g, T_p):
+        return GraspPlan(T_grasp=T_g, T_pre=T_p, T_lift=T_p, width_m=0.025, score=0.9, clearance_m=0.05, ik_ok=True, meta={"source": "geo"})
+
+    class _DualPort:
+        def __init__(self, drop_lift_gap=False):
+            self.active_arm = "left"
+            self.drop_lift_gap = drop_lift_gap
+            self.arms = {
+                "left": {"tcp_root": _pose(0.14, 0.96), "gripper_closed_cmd": False, "gripper_width_m": 0.08},
+                "right": {"tcp_root": _pose(-0.14, 0.96), "gripper_closed_cmd": False, "gripper_width_m": 0.08},
+            }
+
+        def proprioception(self):
+            return {"arms": {k: dict(v) for k, v in self.arms.items()}}
+
+        def tcp_pose(self, *a):
+            return self.arms[self.active_arm]["tcp_root"].copy()
+
+        def finger_gap(self, prop, mode=None, max_width_m=0.08, arm=None):
+            return float(prop["arms"][arm or self.active_arm]["gripper_width_m"])
+
+        def gripper_state(self, prop, arm=None):
+            return "closed" if prop["arms"][arm or self.active_arm]["gripper_closed_cmd"] else "open"
+
+        def step(self, *a, **k):
+            return 0.05
+
+        def ik_check(self, chains, **k):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def move_tcp_6dof(self, t, **k):
+            self.arms[self.active_arm]["tcp_root"] = np.asarray(t, dtype=np.float64).copy()
+            return True, None
+
+        def command(self, cmd):
+            for s, u in (cmd.get("arms") or {}).items():
+                a = self.arms[s]
+                if "tcp" in u:
+                    a["tcp_root"] = np.asarray(u["tcp"], dtype=np.float64).copy()
+                if "gripper" in u:
+                    cl = u["gripper"] == "close"
+                    a["gripper_closed_cmd"] = cl
+                    a["gripper_width_m"] = 0.025 if cl else 0.08
+                if self.drop_lift_gap and a["gripper_closed_cmd"] and a["tcp_root"][2, 3] > 0.99:
+                    a["gripper_width_m"] = 0.021
+
+    def _run_case(pts_offset):
+        p = _DualPort(drop_lift_gap=True)
+        rt = GraspNetRuntime(p, None, None, embodiment=spec, enable_dual_view=False)
+        rt._plan_arm_grasps_for_bimanual = lambda obj, pts, arm, **kw: ([_mk_plan(_pose(obj.center[1], 0.88), _pose(obj.center[1], 0.96))], {}, np.empty((0, 3)))
+        for i, y in enumerate((0.14, -0.14), 1):
+            c = np.array([0.55, y, 0.88])
+            rt.objects[i] = TrackedObj(id=i, label="bottle", score=0.95, center=c, size=np.array([0.024, 0.024, 0.16]), top_z=0.96, bottom_z=0.80, pts_base=c + pts_offset, mask=np.ones((10, 10), bool), box_xyxy=(0, 0, 10, 10))
+        res = rt.bimanual_pick(1, 2, lift_dz_m=0.14)
+        assert res["ok"]
+        return rt, p
+
+    # 1. Vertical objects: held_tilt_deg ~0°, upright preserves vertical (does NOT tip 90°!), dual gap baseline shows -4mm!
+    v_pts = np.array([[x, y0, z] for x in (-0.012, 0.012) for y0 in (-0.012, 0.012) for z in np.linspace(-0.08, 0.08, 40)])
+    rt_v, p_v = _run_case(v_pts)
+    snap_v = rt_v.physical_obs_snapshot()
+    assert snap_v["arms"]["left"]["held_tilt_deg"] < 1.0
+    assert snap_v["arms"]["right"]["held_tilt_deg"] < 1.0
+    assert abs(snap_v["arms"]["left"]["held_gap_delta_from_close_m"] - (-0.004)) < 1e-5
+    assert abs(snap_v["arms"]["left"]["held_gap_delta_from_lift_m"]) < 1e-5
+    rt_v.use_arm("left")
+    rt_v.verify_holding = lambda **k: (True, "mock")
+    axis_tcp_l = p_v.tcp_pose()[:3, :3].T @ np.array([0.0, 0.0, 1.0])
+    r_up = rt_v.move_held(upright=True)
+    assert r_up["ok"] is True
+    tilt_after = float(np.degrees(np.arccos(np.clip(abs((p_v.tcp_pose()[:3, :3] @ axis_tcp_l)[2]), 0.0, 1.0))))
+    assert tilt_after < 2.0
+
+    # 2. Horizontal objects: upright rotates ~90° to stand them vertical.
+    h_pts = np.array([[x, y0, z] for x in np.linspace(-0.08, 0.08, 40) for y0 in (-0.012, 0.012) for z in (-0.012, 0.012)])
+    rt_h, p_h = _run_case(h_pts)
+    rt_h.use_arm("right")
+    rt_h.verify_holding = lambda **k: (True, "mock")
+    axis_tcp_r = p_h.tcp_pose()[:3, :3].T @ np.array([1.0, 0.0, 0.0])
+    assert rt_h.move_held(upright=True)["ok"] is True
+    tilt_h_after = float(np.degrees(np.arccos(np.clip(abs((p_h.tcp_pose()[:3, :3] @ axis_tcp_r)[2]), 0.0, 1.0))))
+    assert tilt_h_after < 5.0
+
+    # 3. Ambiguous cube: upright MUST refuse with unknown_object_axis instead of substituting TCP Y-axis.
+    c_pts = np.array([[x, y0, z] for x in (-0.03, 0.03) for y0 in (-0.03, 0.03) for z in (-0.03, 0.03)])
+    rt_c, _ = _run_case(c_pts)
+    rt_c.use_arm("left")
+    rt_c.verify_holding = lambda **k: (True, "mock")
+    r_cu = rt_c.move_held(upright=True)
+    assert (not r_cu["ok"]) and r_cu["failed_stage"] == "unknown_object_axis"
+
+
+def test_move_held_pure_rotation_checks_position_drift_bump_and_small_angle():
+    import numpy as np
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _run(mode, yaw):
+        class _P:
+            def __init__(self):
+                self.active_arm = "left"
+                T = np.eye(4, dtype=np.float64)
+                T[:3, 3] = [0.55, 0.14, 0.96]
+                self.arms = {"left": {"tcp_root": T}}
+
+            def tcp_pose(self, *a):
+                return self.arms["left"]["tcp_root"].copy()
+
+            def ik_check(self, chains, **k):
+                return {"results": [[{"reachable": (mode != "bump" or float(c[0][2][3]) > 0.99)}] for c in chains]}
+
+            def move_tcp_6dof(self, t, **k):
+                out = np.asarray(t, dtype=np.float64).copy()
+                if mode == "drift":
+                    out[0, 3] += 0.12
+                elif mode == "stuck":
+                    out = self.tcp_pose()
+                self.arms["left"]["tcp_root"] = out
+                return mode not in ("drift", "stuck"), None
+
+        rt = GraspNetRuntime(_P(), None, None, embodiment=spec, enable_dual_view=False)
+        rt.held_id, rt.held_label = 5, "bottle"
+        rt.verify_holding = lambda **k: (True, "mock")
+        return rt.move_held(yaw_deg=yaw)
+
+    rn = _run("normal", 90)
+    assert rn["ok"] is True and rn["reached_requested_target"] is True
+    rd = _run("drift", 90)
+    assert (not rd["ok"]) and rd["failed_stage"] == "position_drift" and rd["reached_requested_target"] is False
+    rb = _run("bump", 90)
+    assert rb["ok"] is True and rb["reached_requested_target"] is False and "position_offset" in (rb.get("unmet") or [])
+    rs = _run("stuck", 4)
+    assert (not rs["ok"]) and rs["failed_stage"] == "rotation_incomplete"
+
+
+def test_toggle_control_sweeps_reject_stationary_port():
+    import numpy as np
+    from steward.ego.specs import get_simulator, get_embodiment
+    from steward.ego.graspnet_runtime import GraspNetRuntime, TrackedObj
+
+    sim = get_simulator("metaworld")
+    emb = get_embodiment(sim.default_embodiment).to_planner_spec()
+    for wall in (False, True):
+        class _MWPort:
+            def tcp_pose(self, *a):
+                return np.array([[1., 0, 0, 0], [0, -1., 0, .50], [0, 0, -1., .35], [0, 0, 0, 1.]])
+            def set_gripper(self, *a, **k):
+                return None
+            def ik_check(self, chains, **k):
+                return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+            def move_tcp_6dof(self, *a, **k):
+                return False, self.tcp_pose()
+            def move_tcp_collision_free(self, *a, **k):
+                return False, self.tcp_pose()
+
+        rt = GraspNetRuntime(_MWPort(), None, None, embodiment=emb, sim_spec=sim, enable_dual_view=False)
+        rt.T_base_cam_cv = np.eye(4)
+        rt.T_base_cam_cv[:3, 3] = [0.0, 0.20, 0.35]
+        pts = np.array([[x, y, z] for x in np.linspace(-.02, .06, 5) for y in np.linspace(.68, .70, 3) for z in np.linspace(.19, .23, 3)])
+        rt.objects[3] = TrackedObj(id=3, label="lever", score=0.95, center=np.array([.02, .69, .21]), size=np.array([.08, .02, .04]), top_z=.23, bottom_z=.19, pts_base=pts, mask=np.zeros((64, 64), bool), box_xyxy=(20, 20, 30, 30))
+        rt.scene_pts_base = (
+            np.vstack([pts, np.array([[x, .73, z] for x in np.linspace(-.08, .08, 9) for z in np.linspace(.05, .28, 12)])])
+            if wall
+            else pts.copy()
+        )
+        res = rt.toggle_control(3, state="off")
+        assert (not res["ok"]) and res["failed_stage"] == "start_unreachable"
+
+
+def test_move_base_local_rejects_reversed_and_short_moves_and_single_arm_tracker():
+    from steward.ego.specs import get_simulator, get_embodiment
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    sim = get_simulator("robocasa")
+    emb = get_embodiment(sim.default_embodiment).to_planner_spec()
+
+    def _run_base(x_after, ok_ret):
+        class _BP:
+            step_dt_s = 0.05
+            def __init__(self):
+                self._odom = (0.0, 0.0, 0.0)
+            def odometry(self):
+                return self._odom
+            def move_base(self, *a, **k):
+                self._odom = (x_after, 0.0, 0.0)
+                return ok_ret
+        rt = GraspNetRuntime(_BP(), None, None, embodiment=emb, sim_spec=sim, enable_dual_view=False)
+        return rt.move_base_local(0.40)
+
+    assert _run_base(0.40, True)["ok"] is True
+    r_rev = _run_base(-0.04, False)
+    assert (not r_rev["ok"]) and r_rev["failed_stage"] == "reversed"
+    r_short = _run_base(0.04, False)
+    assert (not r_short["ok"]) and r_short["failed_stage"] == "insufficient_progress"
+
+    # Two successful 20cm base moves must NOT trigger a loop warning or say "switch arm".
+    rt_t = GraspNetRuntime(None, None, None, embodiment=emb, sim_spec=sim, enable_dual_view=False)
+    for i in range(2):
+        rt_t.record_skill_outcome(
+            "move_base", {"dx_m": 0.2}, {"ok": True, "moved_m": 0.2, "dyaw_deg": 0.0},
+            before_state={"holding": False, "base_offset_from_start": {"fwd_m": i * 0.2}},
+            after_state={"holding": False, "base_offset_from_start": {"fwd_m": (i + 1) * 0.2}},
+        )
+    assert rt_t.progress_tracker.summary() is None
+    for _ in range(2):
+        rt_t.record_skill_outcome("move_base", {"dx_m": 0.2}, {"ok": False, "moved_m": 0.0}, before_state={"holding": False}, after_state={"holding": False})
+    w = rt_t.progress_tracker.summary()["no_progress_warning"]
+    assert "switch arm" not in w.lower()
+
+
+def test_single_arm_missing_finger_qpos_returns_null_and_never_confirms_holding():
+    import json
+    from steward.ego.specs import get_simulator, get_embodiment
+    from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime
+
+    for name in ("libero", "metaworld", "robocasa"):
+        sim = get_simulator(name)
+        emb = get_embodiment(sim.default_embodiment).to_planner_spec()
+
+        class _P(Direct6DoFPort):
+            def __init__(self):
+                super().__init__("http://127.0.0.1:0")
+            def proprioception(self):
+                return {"gripper": {"state": "closed"}}
+
+        rt = GraspNetRuntime(_P(), None, None, embodiment=emb, sim_spec=sim, enable_dual_view=False)
+        rt.held_id, rt.held_label = 2, "cup"
+        rt._has_wrist_held_points = lambda: None
+        s = rt.state_summary()
+        assert s["gripper_gap_m"] is None
+        assert rt.verify_holding(use_vlm=False)[0] is False
+        assert rt.is_holding() is False
+        json.dumps(s, allow_nan=False)
+        json.dumps(rt.physical_obs_snapshot(), allow_nan=False)
+
+
+def test_libero_split_isolation_and_unique_keys():
+    import sys
+    from pathlib import Path
+    import pytest
+
+    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
+    if ports_dir not in sys.path:
+        sys.path.insert(0, ports_dir)
+    import eval_route_a as ev
+    from steward.ego.specs import get_simulator
+
+    assert len(ev._load_split_tasks(get_simulator("libero"), "validation")) == 26
+    assert len(ev._load_split_tasks(get_simulator("libero_plus"), "test")) == 200
+    assert len(ev._load_split_tasks(get_simulator("libero_pro"), "test")) == 150
+    assert ev._load_split_tasks(get_simulator("libero_plus"), "validation") == []
+    assert ev._load_split_tasks(get_simulator("libero_pro"), "validation") == []
 
 
 

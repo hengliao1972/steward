@@ -3245,7 +3245,7 @@ def test_libero_drawer_not_roofed_mw_lock_vertical_arc_and_base_stepback():
         def move_tcp_6dof(self, T_tgt, *a, **kw):
             T_n = T_tgt.copy()
             # Stall drawer arm pull at 0.20m to test mobile-base step-back extension.
-            if st["holding"] and T_n[0, 3] < 0.30:
+            if st.get("clamp_x", True) and st["holding"] and T_n[0, 3] < 0.30:
                 T_n[0, 3] = 0.30
                 st["T"] = T_n
                 return False, {}
@@ -3303,7 +3303,9 @@ def test_libero_drawer_not_roofed_mw_lock_vertical_arc_and_base_stepback():
         )
     }
     st["holding"] = False
+    st["clamp_x"] = False
     res_lk = rt_mw.toggle_control(0, state="on")
+    st["clamp_x"] = True
     assert res_lk["ok"] is True and res_lk["mode"] == "vertical_arc_sweep", res_lk
 
     # 3. Mobile-base open_articulated steps base back when arm stalls at ~0.20m while gripping handle.
