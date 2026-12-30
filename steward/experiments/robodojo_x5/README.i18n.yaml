@@ -1,0 +1,37 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write steward/experiments/robodojo_x5/README.md
+/joint-grasp-and-hanging-planning-for-robodojo-x5:
+  en: bb7718fa0bc6e42d
+  zh: 31fe6fddb7fac48b
+/joint-grasp-and-hanging-planning-for-robodojo-x5/offline-checks:
+  en: 1cae81edb058f5ad
+  zh: cc5d953673df9167
+/joint-grasp-and-hanging-planning-for-robodojo-x5/simulation:
+  en: e6b25e92b0f19eab
+  zh: 9a1d807dbbf28355
+/joint-grasp-and-hanging-planning-for-robodojo-x5/instruction-flow:
+  en: b2ccc6998d93551a
+  zh: 8d5c3826656ebbeb
+/joint-grasp-and-hanging-planning-for-robodojo-x5/separate-motion-instructions:
+  en: 5216b729808dee83
+  zh: dba4a16d6ead2192
+/joint-grasp-and-hanging-planning-for-robodojo-x5/offline-execution-monitor:
+  en: ffa797dcc7bef43f
+  zh: cbc622f0286fcaa8
+/joint-grasp-and-hanging-planning-for-robodojo-x5/asking-system-2-for-a-view:
+  en: 7a07b7cb34648daf
+  zh: 2ef154387952f43b
+/joint-grasp-and-hanging-planning-for-robodojo-x5/asking-system-2-for-a-view/confirming-tilt-and-recovering-from-a-stalled-approach:
+  en: d1863be7f51a1987
+  zh: 67c0045a8c282b30
+/joint-grasp-and-hanging-planning-for-robodojo-x5/asking-system-2-for-a-view/avoiding-unselected-rack-surfaces:
+  en: 64e0e1e7d4bca336
+  zh: 99db5c32b3deb142
+/joint-grasp-and-hanging-planning-for-robodojo-x5/asking-system-2-for-a-view/confirming-the-opening-after-transport:
+  en: 3dcd37940a0ce25b
+  zh: 6f45e7544060d615
+/joint-grasp-and-hanging-planning-for-robodojo-x5/asking-system-2-for-a-view/registering-sparse-handle-edges-across-frames:
+  en: 29ea94b699c3c0c0
+  zh: 0ca4a61c25f75133

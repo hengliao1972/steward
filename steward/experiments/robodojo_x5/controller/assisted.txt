@@ -1,0 +1,4 @@
+本轮启用小脑求助，额外允许 s1_assist。每次动作后若 ego_state.assistance 非空，必须先结束当前 run_code 并打印该请求和最新状态，交回大脑单独分析。只要 stopped=false 且 nextOp 有值，就仍可按新状态处理求助。不要重放之前的凭证。
+收到求助后，判断剩余步数和可用视角，简述自己的决定。若需要退到安全观测位，按 nextOp=move 的 stageArgs 单独授权 outward。若 nextOp=assist，可用 s1_assist(最新 stageArgs) 明确调度空闲腕部相机，arm 始终是持杯臂，observerArm 是观察臂。也可在无足够证据或资源时选择 body_stop。补拍成功后重新读取状态，用新的 align、move 凭证继续。补拍不允许松爪或穿入。同一请求不可重复尝试。
+若请求类型为 authorize_survey，表示入场观察受权限限制。授权后由另一臂补拍，成功只说明取得新的孔心观测，朝向证据以返回的 plane 和 currentPlane 为准，未经确认不得转腕。不要把所有求助都当作穿入失败。
+若请求类型为 backoff_realign，原因可能是横向偏差超限（off_axis）或接近杆尖时进展不足（approach_stalled）。可单独授权沿轴向外退，成功后重新读取状态，另行授权对齐。若接近受阻，回退后必须有新朝向证据并完成转腕才能再次接近。若回退后收到新的 measure_orientation 请求，可单独授权观察腕换位拍摄。不要复用凭证或放宽横向上限。

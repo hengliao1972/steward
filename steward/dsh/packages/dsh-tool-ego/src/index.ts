@@ -612,6 +612,10 @@ export async function apply(ctx: Context): Promise<void> {
     console.error('STEWARD_HARNESS_INTERFACE ' + JSON.stringify({ profile: 'toy', module: import.meta.url,
       tools: tools.map(tool => tool.name), predict: tools.find(tool => tool.name === 'ego_predict')?.parameters }))
   }
+  if (process.env.STEWARD_SYSTEM1_TOOLS === '1' && profile === 'off') {
+    const { system1Tools } = await import('./system1.js')
+    tools.push(...await system1Tools(ctx.ego, receiptView))
+  }
   for (const tool of tools) ctx.tools.register(tool)
 }
 

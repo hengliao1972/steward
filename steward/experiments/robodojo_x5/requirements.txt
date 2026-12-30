@@ -1,0 +1,7 @@
+# Python 3.12, XR-Harness 6865484c
+grpcio==1.86.1
+numpy==2.5.5
+pillow==12.3.0
+protobuf==6.33.6
+pydantic==2.14.4
+scipy==1.18.1
