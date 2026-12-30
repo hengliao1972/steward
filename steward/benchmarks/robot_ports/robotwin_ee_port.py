@@ -1070,6 +1070,7 @@ class RoboTwinEEPort:
         stop_first = bool(req.get("stop_on_first_reachable", False))
         raw_stop_after = int(req.get("stop_after_reachable", 0) or 0)
         stop_after = raw_stop_after if raw_stop_after > 0 else (12 if (len(chains) > 16 and not stop_first) else 0)
+        raw_allow_ss = req.get("allow_single_shot", None)
         use_fast_ik = hasattr(planner, "check_pose_ik")
 
         def _unreach_entry() -> Dict[str, Any]:
@@ -1118,7 +1119,7 @@ class RoboTwinEEPort:
             for i_pose, T_raw in enumerate(chain):
                 T_b = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
                 T_ee_w = self._ee_link_pose_world_from_tcp_base(arm, T_b)
-                allow_ss = i_pose == 0
+                allow_ss = (i_pose == 0) if raw_allow_ss is None else bool(raw_allow_ss)
                 ok_plan, q_last = _eval_one(q_seed, T_ee_w, allow_single_shot=allow_ss)
                 if (not ok_plan) and (not skip_sym):
                     T_sym = T_b @ _Z_FLIP_180_4X4

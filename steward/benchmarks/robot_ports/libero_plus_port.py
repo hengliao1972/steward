@@ -84,7 +84,8 @@ def _camera_size(bddl_file: str) -> tuple[int, int]:
     if "_noise_" not in init_state or int(init_state.split("_noise_", 1)[1]) == 0:
         return lb.IMG_W, lb.IMG_H
     w, h = rf.camera_size("LB_IMG", default="0") or lb.OFFICIAL_SIZE
-    if w != h or w > 256:
+    allow_hires = os.environ.get("LB_ALLOW_HI_RES_NOISE", "").strip().lower() in ("1", "true", "yes")
+    if (not allow_hires) and (w != h or w > 256):
         raise SystemExit(f"LB_IMG={w}x{h}: LIBERO-Plus Sensor Noise tasks need a square size of at most 256")
     return w, h
 

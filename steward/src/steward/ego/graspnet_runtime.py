@@ -6564,8 +6564,8 @@ class GraspNetRuntime:
                 else:
                     chain_l = [Tl.tolist()]
                     chain_r = [Tr.tolist()]
-                ik_l = self.port.ik_check([chain_l], arm="left")
-                ik_r = self.port.ik_check([chain_r], arm="right")
+                ik_l = self.port.ik_check([chain_l], arm="left", allow_single_shot=False, skip_sym_fallback=True)
+                ik_r = self.port.ik_check([chain_r], arm="right", allow_single_shot=False, skip_sym_fallback=True)
                 if _chain_reachable(ik_l) and _chain_reachable(ik_r):
                     chosen = (Tl, Tr, round(sc * s_lim, 3))
                     break
@@ -6620,14 +6620,24 @@ class GraspNetRuntime:
                 }
         p_after = self.port.proprioception()
         aa = p_after.get("arms") if isinstance(p_after.get("arms"), dict) else {}
-        lp_arr = np.asarray(aa["left"]["tcp_root"], dtype=np.float64)[:3, 3] if "left" in aa else T_l[:3, 3]
-        rp_arr = np.asarray(aa["right"]["tcp_root"], dtype=np.float64)[:3, 3] if "right" in aa else T_r[:3, 3]
+        if "left" not in aa or "right" not in aa or aa["left"].get("tcp_root") is None or aa["right"].get("tcp_root") is None:
+            return {
+                "ok": False,
+                "skill": "dual_arm_move",
+                "scale": used_scale,
+                "message": f"dual_arm_move missing arm feedback (arms={sorted(aa.keys())})",
+            }
+        lp_arr = np.asarray(aa["left"]["tcp_root"], dtype=np.float64)[:3, 3]
+        rp_arr = np.asarray(aa["right"]["tcp_root"], dtype=np.float64)[:3, 3]
         lp = [round(float(v), 3) for v in lp_arr]
         rp = [round(float(v), 3) for v in rp_arr]
         z_skew = abs(float(lp_arr[2] - T_l0[2, 3]) - float(rp_arr[2] - T_r0[2, 3]))
         err_l = float(np.linalg.norm(lp_arr - T_l[:3, 3]))
         err_r = float(np.linalg.norm(rp_arr - T_r[:3, 3]))
-        if z_skew > 0.04 or max(err_l, err_r) > 0.045:
+        req_l = float(np.linalg.norm(T_l[:3, 3] - T_l0[:3, 3]))
+        req_r = float(np.linalg.norm(T_r[:3, 3] - T_r0[:3, 3]))
+        stalled = (req_l > 0.01 and err_l > 0.5 * req_l) or (req_r > 0.01 and err_r > 0.5 * req_r)
+        if z_skew > 0.04 or max(err_l, err_r) > 0.045 or stalled:
             return {
                 "ok": False,
                 "skill": "dual_arm_move",
@@ -6635,7 +6645,10 @@ class GraspNetRuntime:
                 "left_pos": lp,
                 "right_pos": rp,
                 "z_skew_m": round(z_skew, 4),
-                "message": f"dual_arm_move skew/error too large (z_skew={z_skew:.3f}m, err_l={err_l:.3f}m, err_r={err_r:.3f}m)",
+                "message": (
+                    f"dual_arm_move skew/error too large "
+                    f"(z_skew={z_skew:.3f}m, err_l={err_l:.3f}m/{req_l:.3f}m, err_r={err_r:.3f}m/{req_r:.3f}m)"
+                ),
             }
         return {
             "ok": True,
