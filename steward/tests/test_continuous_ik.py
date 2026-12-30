@@ -369,4 +369,41 @@ def test_dual_arm_move_ik_error_missing_midpoint_and_nan():
     assert (not res_n["ok"]) and n_n == 1, (res_n, n_n)
 
 
+def test_strict_check_ik_and_select_ignore_prior_loose_preflight():
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace as NS
+
+    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
+    if ports_dir not in sys.path:
+        sys.path.insert(0, ports_dir)
+    from robotwin_ee_port import RoboTwinEEPort
+
+    w = ContinuousCartesianIKWrapper(_MockCpuIKPlanner())
+    q = np.zeros(8, dtype=np.float64)
+    q[w.indices] = np.array([0.0, 0.4, -0.5, 0.2, 0.3, -0.2], dtype=np.float64)
+    q_tgt = q.copy()
+    q_tgt[w.indices] = np.array([0.35, 0.60, -0.75, 0.35, -0.15, 0.25], dtype=np.float64)
+    T_tgt = w.fk(q_tgt)
+    orig_solve = w._solve_substep
+
+    def _mid_fail(q_full, q_prev, target, w_reg, max_nfev, T_root=None):
+        if w_reg > 0.005:
+            return q_prev.copy(), 0.20, 0.9, 0.0, 5
+        return orig_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=T_root)
+
+    w._solve_substep = _mid_fail
+    p = RoboTwinEEPort.__new__(RoboTwinEEPort)
+    p.env = NS(robot=NS(left_entity=NS(get_qpos=lambda: q), left_planner=w))
+    p._sapien = NS(Pose=lambda x: x)
+    p._ee_link_pose_world_from_tcp_base = lambda _arm, t: t
+
+    assert w.plan_path(q, T_tgt, allow_single_shot_fallback=True)["status"] == "Success"
+    pre = p.check_ik({"chains": [[T_tgt.tolist()]], "arm": "left", "strict_path": True, "allow_single_shot": False, "skip_sym_fallback": True})
+    actual = p._select_best_sym_tcp_base("left", T_tgt, allow_single_shot=False, allow_sym_flip=False)
+    assert pre["results"][0][0]["reachable"] is False
+    assert actual[1] is False
+
+
+
 

@@ -6604,6 +6604,25 @@ class GraspNetRuntime:
                 "skill": "bimanual_pick",
                 "message": f"unknown target id(s) left={left_target_id} right={right_target_id}",
             }
+        # Refuse to overwrite or implicitly release an already-occupied arm.
+        self._save_arm_held()
+        prop0 = self.port.proprioception()
+        occupied: List[str] = []
+        for s_chk in ("left", "right"):
+            rec_s = self._arm_held.get(s_chk) if isinstance(self._arm_held.get(s_chk), dict) else {}
+            if rec_s.get("held_id") is not None:
+                occupied.append(f"{s_chk}:held_id={rec_s['held_id']}")
+            elif self.active_arm == s_chk and self.held_id is not None:
+                occupied.append(f"{s_chk}:active_held_id={self.held_id}")
+            elif self._port_gripper_state(prop0, arm=s_chk) == "closed":
+                occupied.append(f"{s_chk}:gripper_closed")
+        if occupied:
+            return {
+                "ok": False,
+                "skill": "bimanual_pick",
+                "stage": "occupied",
+                "message": f"bimanual_pick refused: arm(s) occupied or conflicting state ({', '.join(occupied)})",
+            }
         l_id, r_id = int(left_target_id), int(right_target_id)
         if l_id != r_id:
             obj_l, obj_r = self.objects[l_id], self.objects[r_id]
@@ -6721,7 +6740,13 @@ class GraspNetRuntime:
                     self.port.step()
             return self.port.proprioception()
 
-        def _tcp_ok(prop_d: dict, side: str, T_tgt: np.ndarray, tol_m: float) -> Tuple[bool, Optional[np.ndarray]]:
+        def _tcp_ok(
+            prop_d: dict,
+            side: str,
+            T_tgt: np.ndarray,
+            tol_m: float,
+            max_rot_deg: Optional[float] = 20.0,
+        ) -> Tuple[bool, Optional[np.ndarray]]:
             lps = prop_d.get("last_plan_status") if isinstance(prop_d.get("last_plan_status"), dict) else {}
             st_s = str((lps.get(side) or {}).get("status", "")) if isinstance(lps.get(side), dict) else ""
             if st_s == "Fail":
@@ -6734,7 +6759,13 @@ class GraspNetRuntime:
             if mat.shape != (4, 4) or not np.all(np.isfinite(mat)):
                 return False, None
             err = float(np.linalg.norm(mat[:3, 3] - T_tgt[:3, 3]))
-            return err <= float(tol_m), mat
+            if err > float(tol_m):
+                return False, mat
+            if max_rot_deg is not None:
+                r_err = float(rot_diff_deg(mat[:3, :3], T_tgt[:3, :3]))
+                if (not math.isfinite(r_err)) or r_err > float(max_rot_deg):
+                    return False, mat
+            return True, mat
 
         def _retreat_open(T_pre_l: np.ndarray, T_pre_r: np.ndarray) -> None:
             self.port.command({"arms": {"left": {"gripper": "open"}, "right": {"gripper": "open"}}})
@@ -6783,6 +6814,41 @@ class GraspNetRuntime:
             self.held_reoriented = False
             self._save_arm_held()
 
+        def _clear_arm_held_state(side: str) -> None:
+            self._arm_held[side] = {
+                "held_id": None,
+                "held_label": None,
+                "held_size": None,
+                "held_obj_offset_tcp": None,
+                "held_pts_tcp": None,
+                "held_principal_axis_tcp": None,
+                "held_major_axis_xy_tcp": None,
+                "held_normal_tcp": None,
+                "held_elongation": 1.0,
+                "held_reoriented": False,
+            }
+            if self.active_arm == side:
+                self.held_id = None
+                self.held_label = None
+                self.held_size = None
+                self.held_obj_offset_tcp = None
+                self.held_pts_tcp = None
+                self.held_principal_axis_tcp = None
+                self.held_major_axis_xy_tcp = None
+                self.held_normal_tcp = None
+                self.held_elongation = 1.0
+                self.held_reoriented = False
+
+        def _check_closed_holding(side: str, obj_s: TrackedObj, prop_d: dict, pred_w: float) -> Tuple[bool, str, float]:
+            gap_m = self._port_finger_gap(prop_d, arm=side)
+            if self._port_gripper_state(prop_d, arm=side) != "closed":
+                return False, "open", gap_m
+            max_closed_gap = max(0.0, float(self.embodiment.max_width_m) - 0.004)
+            if bool(self.embodiment.width_grasp_check_reliable) and gap_m >= max_closed_gap:
+                return False, "gap_too_wide_open", gap_m
+            ok_h, src_h = _check_arm_hold(side, obj_s, gap_m, pred_w)
+            return ok_h, src_h, gap_m
+
         attempts_log: List[dict] = []
         for idx, (pscore, pl, pr, pmeta, T_pre_l, T_gr_l, T_pre_r, T_gr_r) in enumerate(feasible_pairs, start=1):
             # 1. Open both grippers synchronously.
@@ -6803,7 +6869,7 @@ class GraspNetRuntime:
             if not (ok_pl and ok_pr):
                 attempts_log.append({"attempt": idx, "stage": "pre_grasp", "ok_l": ok_pl, "ok_r": ok_pr, "pair": pmeta})
                 continue
-            # 3. Synchronized approach.
+            # 3. Synchronized approach (strict position + orientation check before closing).
             self.port.command(
                 {
                     "arms": {
@@ -6813,13 +6879,13 @@ class GraspNetRuntime:
                 }
             )
             prop_app = _sync_step()
-            ok_al, mat_al = _tcp_ok(prop_app, "left", T_gr_l, 0.045)
-            ok_ar, mat_ar = _tcp_ok(prop_app, "right", T_gr_r, 0.045)
+            ok_al, mat_al = _tcp_ok(prop_app, "left", T_gr_l, 0.045, max_rot_deg=20.0)
+            ok_ar, mat_ar = _tcp_ok(prop_app, "right", T_gr_r, 0.045, max_rot_deg=20.0)
             if not (ok_al and ok_ar and mat_al is not None and mat_ar is not None):
                 attempts_log.append({"attempt": idx, "stage": "approach", "ok_l": ok_al, "ok_r": ok_ar, "pair": pmeta})
                 _retreat_open(T_pre_l, T_pre_r)
                 continue
-            # 4. Synchronized close pinned at grasp pose.
+            # 4. Synchronized close pinned at grasp pose, then verify post-close status/feedback.
             self.port.command(
                 {
                     "arms": {
@@ -6829,10 +6895,14 @@ class GraspNetRuntime:
                 }
             )
             prop_cl = _sync_step()
-            gap_l = self._port_finger_gap(prop_cl, arm="left")
-            gap_r = self._port_finger_gap(prop_cl, arm="right")
-            hold_l, hsrc_l = _check_arm_hold("left", obj_l, gap_l, float(pl.width_m))
-            hold_r, hsrc_r = _check_arm_hold("right", obj_r, gap_r, float(pr.width_m))
+            ok_cl, mat_cl = _tcp_ok(prop_cl, "left", T_gr_l, 0.045, max_rot_deg=20.0)
+            ok_cr, mat_cr = _tcp_ok(prop_cl, "right", T_gr_r, 0.045, max_rot_deg=20.0)
+            if not (ok_cl and ok_cr and mat_cl is not None and mat_cr is not None):
+                attempts_log.append({"attempt": idx, "stage": "close_pose", "ok_l": ok_cl, "ok_r": ok_cr, "pair": pmeta})
+                _retreat_open(T_pre_l, T_pre_r)
+                continue
+            hold_l, hsrc_l, gap_l = _check_closed_holding("left", obj_l, prop_cl, float(pl.width_m))
+            hold_r, hsrc_r, gap_r = _check_closed_holding("right", obj_r, prop_cl, float(pr.width_m))
             self._save_grasp_pose_vis(
                 T_gr_l, pl.T_grasp, T_pre_l, pl.width_m, obj_l,
                 attempt_idx=idx, source=f"bi_l_{pmeta['source_l']}", score=float(pl.score),
@@ -6858,21 +6928,23 @@ class GraspNetRuntime:
                 _retreat_open(T_pre_l, T_pre_r)
                 continue
 
-            # 5. Optional 2.5cm mini test-lift to confirm both arms carry before committing full lift.
+            # 5. Optional 2.5cm mini test-lift measured from post-close TCP baseline.
             want_lift = max(0.0, float(lift_dz_m))
             test_dz = min(max(0.0, float(test_lift_dz_m)), want_lift) if want_lift > 0.0 else 0.0
             actual_test_dz = 0.0
             if test_dz > 0.005:
                 tl_res = self.dual_arm_move(dz_m=test_dz)
                 prop_tl = self.port.proprioception()
-                tl_gap_l = self._port_finger_gap(prop_tl, arm="left")
-                tl_gap_r = self._port_finger_gap(prop_tl, arm="right")
-                tl_ok_l, tl_mat_l = _tcp_ok(prop_tl, "left", T_gr_l + np.array([[0,0,0,0],[0,0,0,0],[0,0,0,test_dz],[0,0,0,0]]), 0.05)
-                tl_ok_r, tl_mat_r = _tcp_ok(prop_tl, "right", T_gr_r + np.array([[0,0,0,0],[0,0,0,0],[0,0,0,test_dz],[0,0,0,0]]), 0.05)
+                T_tl_l = mat_cl.copy()
+                T_tl_l[2, 3] += test_dz
+                T_tl_r = mat_cr.copy()
+                T_tl_r[2, 3] += test_dz
+                tl_ok_l, tl_mat_l = _tcp_ok(prop_tl, "left", T_tl_l, 0.05)
+                tl_ok_r, tl_mat_r = _tcp_ok(prop_tl, "right", T_tl_r, 0.05)
                 if tl_mat_l is not None and tl_mat_r is not None:
-                    actual_test_dz = float(0.5 * (tl_mat_l[2, 3] + tl_mat_r[2, 3]) - 0.5 * (mat_al[2, 3] + mat_ar[2, 3]))
-                hold_tl_l, hsrc_tl_l = _check_arm_hold("left", obj_l, tl_gap_l, float(pl.width_m))
-                hold_tl_r, hsrc_tl_r = _check_arm_hold("right", obj_r, tl_gap_r, float(pr.width_m))
+                    actual_test_dz = float(0.5 * (tl_mat_l[2, 3] + tl_mat_r[2, 3]) - 0.5 * (mat_cl[2, 3] + mat_cr[2, 3]))
+                hold_tl_l, hsrc_tl_l, _ = _check_closed_holding("left", obj_l, prop_tl, float(pl.width_m))
+                hold_tl_r, hsrc_tl_r, _ = _check_closed_holding("right", obj_r, prop_tl, float(pr.width_m))
                 if (not tl_res.get("ok")) or (not (tl_ok_l and tl_ok_r and hold_tl_l and hold_tl_r)) or actual_test_dz < 0.010:
                     attempts_log.append({
                         "attempt": idx,
@@ -6889,8 +6961,8 @@ class GraspNetRuntime:
                     self.port.command(
                         {
                             "arms": {
-                                "left": {"tcp": T_gr_l.tolist(), "gripper": "close"},
-                                "right": {"tcp": T_gr_r.tolist(), "gripper": "close"},
+                                "left": {"tcp": mat_cl.tolist(), "gripper": "close"},
+                                "right": {"tcp": mat_cr.tolist(), "gripper": "close"},
                             }
                         }
                     )
@@ -6898,38 +6970,69 @@ class GraspNetRuntime:
                     _retreat_open(T_pre_l, T_pre_r)
                     continue
 
-            # 6. Record held state for BOTH arms.
-            _store_arm_held_state("left", l_id, obj_l, mat_al, pts_l)
-            _store_arm_held_state("right", r_id, obj_r, mat_ar, pts_r)
-            self._miss_spots.clear()
-            self._invalidated_sticky_ids.add(l_id)
-            self._invalidated_sticky_ids.add(r_id)
-
-            # 7. Remaining coordinated lift.
+            # 6. Remaining coordinated lift (sync _arm_held strictly AFTER final lift check).
             rem_dz = want_lift - actual_test_dz if test_dz > 0.005 else want_lift
             lift_res: dict = {"ok": True, "scale": 1.0}
             if rem_dz > 0.005:
                 lift_res = self.dual_arm_move(dz_m=rem_dz)
             prop_after = self.port.proprioception()
-            gap_la = self._port_finger_gap(prop_after, arm="left")
-            gap_ra = self._port_finger_gap(prop_after, arm="right")
+            hold_la, hsrc_la, gap_la = _check_closed_holding("left", obj_l, prop_after, float(pl.width_m))
+            hold_ra, hsrc_ra, gap_ra = _check_closed_holding("right", obj_r, prop_after, float(pr.width_m))
             aa_a = prop_after.get("arms") if isinstance(prop_after.get("arms"), dict) else {}
-            lp_a = [round(float(v), 3) for v in np.asarray(aa_a["left"]["tcp_root"], dtype=np.float64)[:3, 3]] if "left" in aa_a else None
-            rp_a = [round(float(v), 3) for v in np.asarray(aa_a["right"]["tcp_root"], dtype=np.float64)[:3, 3]] if "right" in aa_a else None
-            z_diff = abs(float(lp_a[2]) - float(rp_a[2])) if (lp_a and rp_a) else None
-            flush_m = float(self.embodiment.hold_flush_gap_m)
-            still_closed = bool(gap_la >= flush_m and gap_ra >= flush_m)
-            lift_ok = bool(lift_res.get("ok")) and still_closed
+            mat_la = np.asarray(aa_a["left"]["tcp_root"], dtype=np.float64) if ("left" in aa_a and aa_a["left"].get("tcp_root") is not None) else None
+            mat_ra = np.asarray(aa_a["right"]["tcp_root"], dtype=np.float64) if ("right" in aa_a and aa_a["right"].get("tcp_root") is not None) else None
+            finite_after = bool(
+                mat_la is not None and mat_la.shape == (4, 4) and np.all(np.isfinite(mat_la))
+                and mat_ra is not None and mat_ra.shape == (4, 4) and np.all(np.isfinite(mat_ra))
+            )
+            if finite_after:
+                lp_a: Optional[List[float]] = [round(float(v), 3) for v in mat_la[:3, 3]]
+                rp_a: Optional[List[float]] = [round(float(v), 3) for v in mat_ra[:3, 3]]
+                z_diff: Optional[float] = abs(float(mat_la[2, 3]) - float(mat_ra[2, 3]))
+                total_lift_dz = float(0.5 * (mat_la[2, 3] + mat_ra[2, 3]) - 0.5 * (mat_cl[2, 3] + mat_cr[2, 3]))
+            else:
+                lp_a, rp_a, z_diff, total_lift_dz = None, None, None, actual_test_dz
+
+            if hold_la:
+                _store_arm_held_state("left", l_id, obj_l, mat_la if (mat_la is not None and finite_after) else mat_cl, pts_l)
+            else:
+                _clear_arm_held_state("left")
+            if hold_ra:
+                _store_arm_held_state("right", r_id, obj_r, mat_ra if (mat_ra is not None and finite_after) else mat_cr, pts_r)
+            else:
+                _clear_arm_held_state("right")
+            holding_both = bool(hold_la and hold_ra)
+            if holding_both:
+                self._miss_spots.clear()
+                self._invalidated_sticky_ids.add(l_id)
+                self._invalidated_sticky_ids.add(r_id)
+            reached_target = bool(want_lift <= 0.005 or (finite_after and total_lift_dz >= want_lift - 0.015))
+            lift_ok = bool(lift_res.get("ok")) and holding_both and finite_after and reached_target
+            failed_stage: Optional[str] = None
+            if not holding_both:
+                failed_stage = "lift_hold"
+            elif not finite_after:
+                failed_stage = "lift_feedback"
+            elif not (bool(lift_res.get("ok")) and reached_target):
+                failed_stage = "lift_incomplete"
             attempts_log.append({
                 "attempt": idx,
-                "stage": "done",
+                "stage": failed_stage or "done",
                 "ok": lift_ok,
+                "holding": holding_both,
+                "holding_left": hold_la,
+                "holding_right": hold_ra,
+                "hold_src_l": hsrc_la,
+                "hold_src_r": hsrc_ra,
                 "pair": pmeta,
                 "close_gap_l_m": round(gap_l, 5),
                 "close_gap_r_m": round(gap_r, 5),
                 "after_gap_l_m": round(gap_la, 5),
                 "after_gap_r_m": round(gap_ra, 5),
                 "test_lift_dz_m": round(actual_test_dz, 4),
+                "total_lift_dz_m": round(total_lift_dz, 4),
+                "requested_lift_dz_m": round(want_lift, 4),
+                "reached_requested_target": reached_target,
                 "lift_ok": lift_ok,
                 "left_pos": lp_a,
                 "right_pos": rp_a,
@@ -6940,22 +7043,34 @@ class GraspNetRuntime:
                 "skill": "bimanual_pick",
                 "left_target_id": l_id,
                 "right_target_id": r_id,
+                "holding": holding_both,
+                "holding_left": hold_la,
+                "holding_right": hold_ra,
+                "hold_src_l": hsrc_la,
+                "hold_src_r": hsrc_ra,
                 "pair_meta": pmeta,
                 "close_gap_l_m": round(gap_l, 5),
                 "close_gap_r_m": round(gap_r, 5),
+                "after_gap_l_m": round(gap_la, 5),
+                "after_gap_r_m": round(gap_ra, 5),
                 "pred_width_l_m": round(float(pl.width_m), 5),
                 "pred_width_r_m": round(float(pr.width_m), 5),
                 "test_lift_dz_m": round(actual_test_dz, 4),
+                "total_lift_dz_m": round(total_lift_dz, 4),
+                "requested_lift_dz_m": round(want_lift, 4),
+                "reached_requested_target": reached_target,
+                "failed_stage": failed_stage,
                 "lift_ok": lift_ok,
                 "lift_scale": lift_res.get("scale"),
+                "lift_res": lift_res,
                 "left_pos": lp_a,
                 "right_pos": rp_a,
                 "z_diff_m": round(z_diff, 4) if z_diff is not None else None,
                 "attempts": attempts_log,
                 "message": (
-                    f"bimanual_pick L=[{l_id}]({pmeta['source_l']}, w={pl.width_m:.3f}m, gap={gap_l:.3f}m) "
-                    f"R=[{r_id}]({pmeta['source_r']}, w={pr.width_m:.3f}m, gap={gap_r:.3f}m) "
-                    f"test_dz={actual_test_dz:.3f}m lift_ok={lift_ok} -> left={lp_a} right={rp_a}"
+                    f"bimanual_pick L=[{l_id}]({pmeta['source_l']}, w={pl.width_m:.3f}m, gap={gap_l:.3f}->{gap_la:.3f}m, h={hold_la}) "
+                    f"R=[{r_id}]({pmeta['source_r']}, w={pr.width_m:.3f}m, gap={gap_r:.3f}->{gap_ra:.3f}m, h={hold_ra}) "
+                    f"tcp_dz={total_lift_dz:.3f}/{want_lift:.3f}m reached={reached_target} -> left={lp_a} right={rp_a}"
                 ),
             }
 

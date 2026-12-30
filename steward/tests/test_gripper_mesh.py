@@ -1611,6 +1611,108 @@ def test_bimanual_pick_sync_flow_test_lift_and_recovery():
     assert rt_rec._arm_held["left"]["held_id"] == 1 and rt_rec._arm_held["right"]["held_id"] == 2
 
 
+def test_bimanual_pick_edge_cases_occupied_crossed_yaw_slip_open_limited():
+    from steward.ego.graspnet_planner import GraspPlan, rank_bimanual_grasp_pairs
+    from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime, TrackedObj
+
+    names = ("left", "right")
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _pose(y, z):
+        t = np.diag([1.0, -1.0, -1.0, 1.0])
+        t[:3, 3] = [0.55, y, z]
+        return t
+
+    def _mk_plan(t, pre):
+        return GraspPlan(T_pre=pre, T_grasp=t, T_lift=pre, score=0.6, width_m=0.025, clearance_m=0.02, ik_ok=True, meta={"source": "geo"})
+
+    # 1. Crossed/converging T_pre paths rejected even when grasp endpoints are 12cm apart.
+    cross_plans = []
+    for sign in (1, -1):
+        t = _pose(sign * 0.06, 0.88)
+        t[:3, :3] = np.array([[1.0, 0.0, 0.0], [0.0, -0.8, 0.6 * sign], [0.0, -0.6 * sign, -0.8]])
+        pre = t.copy()
+        pre[:3, 3] -= 0.10 * t[:3, 2]
+        cross_plans.append(_mk_plan(t, pre))
+    assert not rank_bimanual_grasp_pairs([cross_plans[0]], [cross_plans[1]])
+
+    class _EdgePort:
+        _trajectory_mode = True
+        active_arm = "left"
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_gap = staticmethod(Direct6DoFPort.finger_gap)
+        gripper_state = staticmethod(Direct6DoFPort.gripper_state)
+
+        def __init__(self, mode):
+            self.mode = mode
+            self.arms = {
+                s: {"tcp_root": _pose(y, 0.96), "gripper_closed_cmd": False, "gripper_width_m": 0.09}
+                for s, y in zip(names, (0.14, -0.14))
+            }
+            self.cmds = []
+
+        def odometry(self):
+            return None
+
+        def step(self, *a, **kw):
+            pass
+
+        def proprioception(self):
+            return {"arms": self.arms, "last_plan_status": {s: {"status": "Success"} for s in names}}
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": (self.mode != "limited" or t[2][3] <= 0.995)} for t in chains[0]]]}
+
+        def command(self, cmd):
+            self.cmds.append(cmd)
+            for s, u in cmd["arms"].items():
+                a = self.arms[s]
+                if "tcp" in u:
+                    t = np.array(u["tcp"], dtype=np.float64)
+                    if self.mode == "yaw" and abs(t[2, 3] - 0.88) < 1e-4:
+                        t[:3, :3] = t[:3, :3] @ np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+                    a["tcp_root"] = t
+                    if t[2, 3] > 0.99 and s == "right":
+                        if self.mode == "open":
+                            a.update(gripper_closed_cmd=False, gripper_width_m=0.09)
+                        if self.mode == "slip":
+                            a.update(gripper_closed_cmd=True, gripper_width_m=0.0)
+                if "gripper" in u:
+                    closed = u["gripper"] == "close"
+                    a.update(gripper_closed_cmd=closed, gripper_width_m=0.025 if closed else 0.09)
+
+    def _run(mode):
+        port = _EdgePort(mode)
+        rt = GraspNetRuntime(port, None, None, embodiment=spec, enable_dual_view=False)
+        rt._plan_arm_grasps_for_bimanual = lambda obj, pts, arm, **kw: ([_mk_plan(_pose(obj.center[1], 0.88), _pose(obj.center[1], 0.96))], {}, np.empty((0, 3)))
+        for i, y in enumerate((0.14, -0.14), 1):
+            c = np.array([0.55, y, 0.88])
+            rt.objects[i] = TrackedObj(id=i, label="handle", score=0.95, center=c, size=np.full(3, 0.04), top_z=0.90, bottom_z=0.86, pts_base=np.tile(c, (20, 1)), mask=np.ones((10, 10), bool), box_xyxy=(0, 0, 10, 10))
+        if mode == "occupied":
+            rt.use_arm("left")
+            rt.held_id = 99
+            rt.held_label = "other"
+            rt._save_arm_held()
+            port.arms["left"].update(gripper_closed_cmd=True, gripper_width_m=0.025)
+        r = rt.bimanual_pick(1, 2, lift_dz_m=0.14)
+        held = [rt._arm_held.get(s, {}).get("held_id") for s in names]
+        closed_any = any(u.get("gripper") == "close" for cmd in port.cmds for u in cmd["arms"].values())
+        return r, held, port.cmds, closed_any
+
+    r_occ, h_occ, cmds_occ, _ = _run("occupied")
+    assert (not r_occ["ok"]) and (not cmds_occ) and h_occ[0] == 99
+    r_yaw, _, _, closed_yaw = _run("yaw")
+    assert (not r_yaw["ok"]) and (not closed_yaw)
+    r_slip, h_slip, _, _ = _run("slip")
+    assert (not r_slip["ok"]) and h_slip == [1, None]
+    r_open, h_open, _, _ = _run("open")
+    assert (not r_open["ok"]) and h_open == [1, None]
+    r_lim, h_lim, _, _ = _run("limited")
+    assert (not r_lim["ok"]) and (r_lim["reached_requested_target"] is False) and h_lim == [1, 2]
+
+
+
 
 
 

@@ -512,6 +512,9 @@ class ContinuousCartesianIKWrapper:
             "ik": audit,
         }
 
+    def clear_pending_preflight(self) -> None:
+        self._pending_preflight = None
+
     def plan_path(
         self,
         curr_joint_pos: np.ndarray,
@@ -520,6 +523,8 @@ class ContinuousCartesianIKWrapper:
         arms_tag: Optional[str] = None,
         solve_only: bool = False,
         allow_single_shot_fallback: bool = False,
+        consume_pending_preflight: bool = True,
+        record_pending_preflight: bool = True,
     ) -> dict:
         if constraint_pose is not None:
             raise NotImplementedError("continuous_ik does not implement constrained/collision-aware paths")
@@ -538,9 +543,9 @@ class ContinuousCartesianIKWrapper:
             bool(allow_single_shot_fallback),
         )
         base_key = (cache_key[0], cache_key[1], cache_key[2])
-        if solve_only:
+        if solve_only and consume_pending_preflight:
             self._pending_preflight = None
-        if not allow_single_shot_fallback and not solve_only:
+        if consume_pending_preflight and (not allow_single_shot_fallback) and (not solve_only):
             pending = self._pending_preflight
             self._pending_preflight = None
             if pending is not None and pending[0] == base_key:
@@ -548,7 +553,7 @@ class ContinuousCartesianIKWrapper:
         if cache_key in self._cache:
             self._cache.move_to_end(cache_key)
             cached_res = self._cache[cache_key]
-            if allow_single_shot_fallback and not solve_only:
+            if record_pending_preflight and allow_single_shot_fallback and not solve_only:
                 self._pending_preflight = (base_key, cached_res) if str(cached_res.get("status", "")) == "Success" else None
             return cached_res
         if solve_only:
@@ -621,10 +626,10 @@ class ContinuousCartesianIKWrapper:
                         fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
                         if fb is not None:
                             self._store_cache(cache_key, fb)
-                            if not solve_only:
+                            if record_pending_preflight and not solve_only:
                                 self._pending_preflight = (base_key, fb)
                             return fb
-                    if allow_single_shot_fallback and not solve_only:
+                    if record_pending_preflight and allow_single_shot_fallback and not solve_only:
                         self._pending_preflight = None
                     self.audit.append(audit)
                     out_fail = {"status": "Fail", "reason": "branch_jump_exceeded", "ik": audit}
@@ -645,10 +650,10 @@ class ContinuousCartesianIKWrapper:
                         fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
                         if fb is not None:
                             self._store_cache(cache_key, fb)
-                            if not solve_only:
+                            if record_pending_preflight and not solve_only:
                                 self._pending_preflight = (base_key, fb)
                             return fb
-                    if allow_single_shot_fallback and not solve_only:
+                    if record_pending_preflight and allow_single_shot_fallback and not solve_only:
                         self._pending_preflight = None
                     self.audit.append(audit)
                     out_fail = {"status": "Fail", "reason": "substep_unreachable", "ik": audit}
@@ -683,10 +688,10 @@ class ContinuousCartesianIKWrapper:
                         fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
                         if fb is not None:
                             self._store_cache(cache_key, fb)
-                            if not solve_only:
+                            if record_pending_preflight and not solve_only:
                                 self._pending_preflight = (base_key, fb)
                             return fb
-                    if allow_single_shot_fallback and not solve_only:
+                    if record_pending_preflight and allow_single_shot_fallback and not solve_only:
                         self._pending_preflight = None
                     self.audit.append(audit)
                     out_fail = {"status": "Fail", "reason": "branch_jump_exceeded", "ik": audit}
@@ -714,10 +719,10 @@ class ContinuousCartesianIKWrapper:
                 fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
                 if fb is not None:
                     self._store_cache(cache_key, fb)
-                    if not solve_only:
+                    if record_pending_preflight and not solve_only:
                         self._pending_preflight = (base_key, fb)
                     return fb
-            if allow_single_shot_fallback and not solve_only:
+            if record_pending_preflight and allow_single_shot_fallback and not solve_only:
                 self._pending_preflight = None
             self.audit.append(audit)
             out_fail = {"status": "Fail", "reason": "IK residual above tolerance", "ik": audit}
@@ -747,7 +752,7 @@ class ContinuousCartesianIKWrapper:
             "ik": audit,
         }
         self._store_cache(cache_key, out_ok)
-        if allow_single_shot_fallback:
+        if record_pending_preflight and allow_single_shot_fallback:
             self._pending_preflight = (base_key, out_ok)
         return out_ok
 

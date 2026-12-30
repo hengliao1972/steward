@@ -445,6 +445,9 @@ class RoboTwinEEPort:
         entity = self.env.robot.left_entity if arm == "left" else self.env.robot.right_entity
         q_cur = np.asarray(entity.get_qpos(), dtype=np.float64)
 
+        if (not allow_single_shot) and hasattr(planner, "clear_pending_preflight"):
+            planner.clear_pending_preflight()
+
         def _plan(T_tcp: np.ndarray) -> dict:
             T_ee = self._ee_link_pose_world_from_tcp_base(arm, T_tcp)
             pose = self._sapien.Pose(T_ee)
@@ -454,9 +457,19 @@ class RoboTwinEEPort:
                     pose,
                     arms_tag=arm,
                     allow_single_shot_fallback=allow_single_shot,
+                    consume_pending_preflight=False,
+                    record_pending_preflight=bool(allow_single_shot),
                 )
             except TypeError:
-                return planner.plan_path(q_cur, pose, arms_tag=arm)
+                try:
+                    return planner.plan_path(
+                        q_cur,
+                        pose,
+                        arms_tag=arm,
+                        allow_single_shot_fallback=allow_single_shot,
+                    )
+                except TypeError:
+                    return planner.plan_path(q_cur, pose, arms_tag=arm)
 
         plan_prim = _plan(T_prim)
         if str(plan_prim.get("status", "")) == "Success":
@@ -961,6 +974,10 @@ class RoboTwinEEPort:
 
             # Atomic fail-safe: abort entire take_action if any commanded arm fails IK.
             if any_fail:
+                for s in ("left", "right"):
+                    pl_s = getattr(self.env.robot, f"{s}_planner", None)
+                    if pl_s is not None and hasattr(pl_s, "clear_pending_preflight"):
+                        pl_s.clear_pending_preflight()
                 self._pending_arms["left"].clear()
                 self._pending_arms["right"].clear()
                 self._dirty_cmd = False
@@ -1111,10 +1128,17 @@ class RoboTwinEEPort:
             p_kw: Dict[str, Any] = {"arms_tag": arm}
             if strict_path:
                 p_kw["allow_single_shot_fallback"] = bool(allow_single_shot)
+                p_kw["consume_pending_preflight"] = False
+                p_kw["record_pending_preflight"] = False
             try:
                 p = planner.plan_path(q_seed, self._sapien.Pose(T_ee_w), **p_kw)
             except TypeError:
-                p = planner.plan_path(q_seed, self._sapien.Pose(T_ee_w), arms_tag=arm)
+                p_kw.pop("consume_pending_preflight", None)
+                p_kw.pop("record_pending_preflight", None)
+                try:
+                    p = planner.plan_path(q_seed, self._sapien.Pose(T_ee_w), **p_kw)
+                except TypeError:
+                    p = planner.plan_path(q_seed, self._sapien.Pose(T_ee_w), arms_tag=arm)
             if str(p.get("status", "")) == "Success" and p.get("position") is not None and len(p["position"]) > 0:
                 return True, np.asarray(p["position"][-1], dtype=np.float64)
             return False, None

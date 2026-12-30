@@ -1656,30 +1656,68 @@ def rank_bimanual_grasp_pairs(
     *,
     min_sep_m: float = 0.08,
     min_y_gap_m: float = 0.04,
+    min_path_sep_m: float = 0.08,
+    min_path_y_gap_m: float = 0.02,
+    palm_offset_m: float = 0.06,
     max_pairs: int = 6,
 ) -> List[Tuple[float, GraspPlan, GraspPlan, dict]]:
     """Rank symmetric/balanced left-right grasp pairs using pure 3D geometry and posture.
 
     Hard safety filters keep the left arm on the ``+Y`` side of the right arm and
-    separate both grasp centers by at least ``min_sep_m``. Balance penalties are soft
-    so asymmetric objects remain graspable while preferring level, width-matched pairs.
+    separate both grasp centers AND sampled ``T_pre -> T_grasp`` TCP/palm envelopes.
+    Balance penalties are soft so asymmetric objects remain graspable while preferring
+    level, width-matched pairs.
     """
     scored: List[Tuple[float, GraspPlan, GraspPlan, dict]] = []
     for pl in plans_left:
         T_l = np.asarray(pl.T_grasp, dtype=np.float64).reshape(4, 4)
+        Tp_l = np.asarray(pl.T_pre, dtype=np.float64).reshape(4, 4)
         p_l = T_l[:3, 3]
+        pp_l = Tp_l[:3, 3]
         z_l = T_l[:3, 2]
+        zp_l = Tp_l[:3, 2]
         w_l = float(pl.width_m)
         meta_l = pl.meta or {}
         jm_l = float(meta_l.get("joint_margin", 0.0) or 0.0)
         pc_l = float(meta_l.get("posture_cost", 0.0) or 0.0)
         for pr in plans_right:
             T_r = np.asarray(pr.T_grasp, dtype=np.float64).reshape(4, 4)
+            Tp_r = np.asarray(pr.T_pre, dtype=np.float64).reshape(4, 4)
             p_r = T_r[:3, 3]
+            pp_r = Tp_r[:3, 3]
             z_r = T_r[:3, 2]
+            zp_r = Tp_r[:3, 2]
             y_gap = float(p_l[1] - p_r[1])
             sep = float(np.linalg.norm(p_l - p_r))
             if y_gap < float(min_y_gap_m) or sep < float(min_sep_m):
+                continue
+            # Sample T_pre -> T_grasp paths to reject crossing/converging approaches and palm collisions.
+            path_clear = True
+            min_psep = sep
+            for u in (0.0, 0.25, 0.5, 0.75, 1.0):
+                ql = (1.0 - u) * pp_l + u * p_l
+                qr = (1.0 - u) * pp_r + u * p_r
+                zlu = (1.0 - u) * zp_l + u * z_l
+                zru = (1.0 - u) * zp_r + u * z_r
+                n_zl = float(np.linalg.norm(zlu))
+                n_zr = float(np.linalg.norm(zru))
+                if n_zl > 1e-6:
+                    zlu = zlu / n_zl
+                if n_zr > 1e-6:
+                    zru = zru / n_zr
+                palm_l = ql - float(palm_offset_m) * zlu
+                palm_r = qr - float(palm_offset_m) * zru
+                tcp_d = float(np.linalg.norm(ql - qr))
+                palm_d = float(np.linalg.norm(palm_l - palm_r))
+                min_psep = min(min_psep, tcp_d, palm_d)
+                if (
+                    float(ql[1] - qr[1]) < float(min_path_y_gap_m)
+                    or tcp_d < float(min_path_sep_m)
+                    or palm_d < float(min_path_sep_m)
+                ):
+                    path_clear = False
+                    break
+            if not path_clear:
                 continue
             w_r = float(pr.width_m)
             meta_r = pr.meta or {}
@@ -1709,6 +1747,7 @@ def rank_bimanual_grasp_pairs(
                 "dw_m": round(dw, 4),
                 "dx_m": round(dx, 4),
                 "sep_m": round(sep, 4),
+                "min_path_sep_m": round(min_psep, 4),
                 "y_gap_m": round(y_gap, 4),
                 "width_l_m": round(w_l, 4),
                 "width_r_m": round(w_r, 4),
