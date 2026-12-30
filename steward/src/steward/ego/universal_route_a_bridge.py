@@ -422,8 +422,8 @@ class UniversalLinkAs6DoFPort:
         *,
         tol_pos: float = 0.015,
         tol_rot_rad: float = 0.18,
-        step_m: float = 0.06,
-        max_steps_per_wp: int = 36,
+        step_m: float = 0.085,
+        max_steps_per_wp: int = 18,
         contact_stop_z: float | None = None,
         orientation_controllable: bool | None = None,
     ) -> tuple[bool, bool]:
@@ -991,6 +991,9 @@ class UniversalRouteABridge:
             if not isinstance(res, dict):
                 return False
             if res.get("fallback") or res.get("reason") in ("no_handle_plan", "no_grasps"):
+                return False
+            msg_str = str(res.get("message") or res.get("reason") or "")
+            if not res.get("ok") and "could not reach handle" in msg_str.lower():
                 return False
             ok = bool(res.get("ok"))
             job.state = "succeeded" if ok else "failed"

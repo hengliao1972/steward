@@ -501,6 +501,8 @@ def test_metaworld_place_envelope_guard_and_trajectory_move_ticks(tmp_path, monk
     T_goal[:3, 3] = [0.30, 0.10, 0.20]
     counts = {"cmd": 0, "tick": 0}
     rt_t = object.__new__(UniversalEgoRuntime)
+    rt_t.body = "robotwin_aloha_agilex"
+    rt_t._graspnet_embodiment = None
     rt_t._identity = {"controller_mode": "trajectory", "arms": ["left", "right"]}
     rt_t.is_dual_arm = True
     rt_t._dual_arm_cmd_mode = "tcp"
@@ -511,3 +513,178 @@ def test_metaworld_place_envelope_guard_and_trajectory_move_ticks(tmp_path, monk
     ok, cs = rt_t._move_tcp_6dof(T_goal, arm="right")
     assert ok is True and cs is False
     assert counts["cmd"] == 1 and counts["tick"] == 1
+
+    # Dual-arm _current_tcp_pose accepts tcp_root (RoboTwin EE port format)
+    T_rt = np.eye(4, dtype=np.float64)
+    T_rt[:3, 3] = [0.45, -0.20, 0.80]
+    rt_tr_p = object.__new__(UniversalEgoRuntime)
+    rt_tr_p.is_dual_arm = True
+    rt_tr_p._identity = {"arms": ["left", "right"], "controller_mode": "trajectory"}
+    assert np.allclose(
+        rt_tr_p._current_tcp_pose({"arms": {"right": {"tcp_root": T_rt.tolist()}}}, arm="right"),
+        T_rt,
+        atol=1e-6,
+    )
+
+
+def test_set_gripper_trajectory_and_finger_gap_settle():
+    """Trajectory ports always tick once on close; 6-DoF finger_gap ports settle by gap delta."""
+    # 1. Dual-arm trajectory port (holding=False must STILL execute 1 tick!)
+    rt_tr = object.__new__(UniversalEgoRuntime)
+    rt_tr._identity = {"controller_mode": "trajectory", "arms": ["left", "right"]}
+    rt_tr.is_dual_arm = True
+    rt_tr._dual_grip_mode = "gripper_side_map"
+    rt_tr.arm_grippers = {"left": "fl_link6", "right": "fr_link6"}
+    rt_tr.gripper_states = {"left": {"state": "open", "holding": False}, "right": {"state": "open", "holding": False}}
+    rt_tr._in_planned_dwell = False
+    rt_tr._episode_horizon = lambda: 400
+    rt_tr._canon_arm = lambda a: a
+    tr_events = []
+    rt_tr._send_cmd = lambda c: tr_events.append(("cmd", c))
+    rt_tr._step_clock = lambda dt: tr_events.append(("tick", dt))
+    rt_tr._read_proprio = lambda: {"arms": {"right": {"gripper": {"state": "closed", "holding": False}}}}
+    rt_tr._extract_side_gripper = lambda hdr, s: hdr["arms"][s]["gripper"]
+    g = rt_tr._set_gripper("close", arm="right")
+    assert g["state"] == "closed"
+    assert [e[0] for e in tr_events] == ["cmd", "tick"]
+
+    # 2. Single-arm finger_gap 6-DoF port settles after min_steps=4 + 2 flat ticks (not 0 or 12)
+    rt_fg = object.__new__(UniversalEgoRuntime)
+    rt_fg._identity = {"embodiment": "libero-mounted-panda"}
+    rt_fg.is_dual_arm = False
+    rt_fg._in_planned_dwell = False
+    rt_fg.gripper_state = {"state": "open", "holding": False}
+    rt_fg._episode_horizon = lambda: 600
+    rt_fg._canon_arm = lambda a: None
+    rt_fg._graspnet_enabled = lambda arm=None: True
+    rt_fg._resolve_graspnet_embodiment = lambda: SimpleNamespace(
+        hold_feedback_mode="finger_gap", max_width_m=0.08, finger_qpos_mode="opening_sum"
+    )
+    fg_gaps = [0.06, 0.04, 0.03, 0.03, 0.03, 0.03, 0.03]
+    fg_ticks = {"n": 0}
+    rt_fg._send_cmd = lambda c: None
+
+    def _tick_fg(dt):
+        fg_ticks["n"] += 1
+
+    rt_fg._step_clock = _tick_fg
+    rt_fg._read_proprio = lambda: {
+        "gripper": {
+            "state": "closed",
+            "holding": None,
+            "fingerQpos": [fg_gaps[min(fg_ticks["n"] - 1, len(fg_gaps) - 1)] * 0.5] * 2,
+        }
+    }
+    rt_fg._set_gripper("close")
+    assert 4 <= fg_ticks["n"] <= 6, f"unexpected settle ticks: {fg_ticks['n']}"
+
+
+def test_move_tcp_6dof_sawyer_ignores_rotation_and_flies_through():
+    """orientation_controllable=False (MetaWorld Sawyer) skips SLERP & ignores da."""
+    T_cur = np.eye(4, dtype=np.float64)
+    T_cur[:3, 3] = [0.0, 0.5, 0.2]
+    # Rotate goal by 90 deg around Z — Sawyer cannot actuate rotation, must still succeed fast
+    T_goal = np.eye(4, dtype=np.float64)
+    T_goal[:3, :3] = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    T_goal[:3, 3] = [0.16, 0.5, 0.2]
+    sent_rots = []
+    pos_state = {"p": T_cur[:3, 3].copy(), "ticks": 0}
+
+    rt = object.__new__(UniversalEgoRuntime)
+    rt._identity = {"embodiment": "metaworld-sawyer"}
+    rt.is_dual_arm = False
+    rt._resolve_graspnet_embodiment = lambda: SimpleNamespace(
+        orientation_controllable=False, R_hand_to_tool=None, flange_to_pinch_m=0.0
+    )
+
+    def _send(cmd):
+        T = np.asarray(cmd["tcp"], dtype=np.float64)
+        sent_rots.append(T[:3, :3].copy())
+        pos_state["target"] = T[:3, 3].copy()
+
+    def _tick(dt):
+        pos_state["ticks"] += 1
+        d = pos_state["target"] - pos_state["p"]
+        n = float(np.linalg.norm(d))
+        if n > 1e-6:
+            pos_state["p"] = pos_state["p"] + d * min(1.0, 0.09 / n)
+
+    rt._send_cmd = _send
+    rt._step_clock = _tick
+    rt._read_proprio = lambda: {}
+    rt._current_tcp_pose = lambda hdr=None, arm=None: np.vstack([
+        np.hstack([np.eye(3), pos_state["p"].reshape(3, 1)]),
+        np.array([[0.0, 0.0, 0.0, 1.0]]),
+    ])
+    ok, cs = rt._move_tcp_6dof(T_goal)
+    assert ok is True and cs is False
+    assert pos_state["ticks"] <= 4
+    for R in sent_rots:
+        assert np.allclose(R, np.eye(3), atol=1e-5)
+
+
+def test_place_6dof_mobile_redock_when_out_of_reach():
+    """Mobile base place_6dof re-docks before building T_place when r_xy_b > 0.72m."""
+    from steward.ego.universal_runtime import _SkillJob, _TrackedObject
+
+    rt = object.__new__(UniversalEgoRuntime)
+    rt.body = "robocasa-panda-omron"
+    rt._identity = {"embodiment": "robocasa-panda-omron", "tcpControl": "absolute"}
+    rt.is_dual_arm = False
+    rt.spec = SimpleNamespace(grid_arm=None, fixed_base=False, lift_min=0.02)
+    rt.odometry = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+    rt._lock = threading.RLock()
+    rt.held_id = "e:1"
+    rt._last_grasp_T = None
+    rt._last_grasp_T_by_arm = {}
+    rt._held_obj_offset_tcp = None
+    rt._held_obj_offset_tcp_by_arm = {}
+    rt._graspnet_embodiment = None
+    rt._primary_camera = "agentview"
+    rt._cameras = {}
+    rt._last_rgbd = {}
+    rt.objects = {
+        "e:1": _TrackedObject(
+            id="e:1", category="mango", categories={"mango": 1.0}, prompts=["mango"], prompt_scores={"mango": 1.0},
+            center=np.array([0.5, 0.0, 0.9]), size=np.array([0.08, 0.06, 0.06]), yaw=0.0,
+            top_z=0.93, bottom_z=0.87, interior_z=None, rim_z=None, color="orange",
+            affordances=["graspable"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+        ),
+        "e:2": _TrackedObject(
+            id="e:2", category="cutting_board", categories={"cutting_board": 1.0}, prompts=["cutting board"], prompt_scores={"cutting board": 1.0},
+            center=np.array([2.5, 0.0, 0.85]), size=np.array([0.3, 0.2, 0.02]), yaw=0.0,
+            top_z=0.86, bottom_z=0.84, interior_z=None, rim_z=None, color="brown",
+            affordances=["support-surface"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+        ),
+    }
+    rt.link = SimpleNamespace(ik_check=None)
+    rt._read_proprio = lambda: {"gripper": {"state": "closed", "holding": True}}
+    rt._arm_holding_check = lambda g, a: bool(g.get("holding"))
+    rt._arm_held = lambda a: "e:1"
+    rt._current_tcp_pose = lambda h=None, arm=None: np.array([[0, 1, 0, 0.4], [1, 0, 0, 0.0], [0, 0, -1, 1.0], [0, 0, 0, 1]], dtype=float)
+    rt._live_scene_cloud = lambda cam_id=None: None
+    rt._compute_stand_base = lambda x, y, target_z=None, arm=None: (x - 0.55, y, 0.0)
+    rt._nav_step_cap = lambda n: n
+    drives = []
+
+    def _drive(bx, by, byaw, max_steps=80):
+        drives.append((bx, by, byaw))
+        rt.odometry = {"x": bx, "y": by, "yaw": byaw}
+        return True
+
+    rt._drive_base = _drive
+    moves = []
+    rt._move_tcp_collision_free = lambda T_g, *a, **kw: moves.append(("hov", T_g.copy())) or True
+    rt._move_tcp_6dof = lambda T_g, *a, **kw: moves.append(("mv", T_g.copy())) or (True, False)
+    rt._set_gripper = lambda action, **kw: {"state": "open", "holding": False}
+    rt._step_clock = lambda dt: None
+    rt._set_arm_held = lambda arm, tid, local: setattr(rt, "held_id", tid)
+    rt._safe_post_motion_reobserve = lambda **kw: None
+    job = _SkillJob(id="jp", skill="place", receipt="rp")
+    rt._execute_place_6dof(
+        job,
+        {"support": "e:2", "into": False, "objectSpot": [2.5, 0.0, 0.90], "gripSpot": [2.5, 0.0, 0.90], "spot": [2.5, 0.0, 0.90]},
+    )
+    assert len(drives) == 1
+    T_pl = next(T for tag, T in moves if tag == "mv")
+    assert abs(float(T_pl[0, 3]) - 0.55) < 1e-3
