@@ -543,6 +543,14 @@ class ContinuousCartesianIKWrapper:
             if full_key in self._cache:
                 self._cache.move_to_end(full_key)
                 return self._cache[full_key]
+        if not allow_single_shot_fallback:
+            # Consume an already-validated Success trajectory from preflight IK
+            # (allow_single_shot_fallback=True) so take_action executes the exact same path.
+            pre_key = (cache_key[0], cache_key[1], cache_key[2], False, True)
+            pre_res = self._cache.get(pre_key)
+            if pre_res is not None and str(pre_res.get("status", "")) == "Success":
+                self._cache.move_to_end(pre_key)
+                return pre_res
 
         T0 = self._fk_fast(T_root, q0[self.indices]) if T_root is not None else self.fk(q0)
         d_pos = float(np.linalg.norm(target[:3, 3] - T0[:3, 3]))

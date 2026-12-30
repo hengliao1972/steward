@@ -1694,6 +1694,7 @@ class GraspNetRuntime:
         self._initial_odom: Optional[Tuple[float, float, float]] = None
         self._joint_limits: Dict[str, Tuple[float, float]] = {}
         self._initial_joints: Dict[str, float] = {}
+        self._miss_spots: Dict[Tuple[str, int, int, int], int] = {}
 
     def _ensure_initial_odom(self) -> None:
         if not self.embodiment.mobile_base or self._initial_odom is not None:
@@ -3902,7 +3903,13 @@ class GraspNetRuntime:
         st = self._port_gripper_state(prop)
         return bool(st == "closed" and gap > float(self.embodiment.min_hold_gap_m))
 
-    def verify_holding(self, *, label: str = "", use_vlm: bool = True) -> Tuple[bool, str]:
+    def verify_holding(
+        self,
+        *,
+        label: str = "",
+        use_vlm: bool = True,
+        skip_gap_wide: bool = False,
+    ) -> Tuple[bool, str]:
         """3-tier grasp verification: fast gap -> wrist depth -> EIH+VLM for ambiguous thin rims."""
         prop = self.port.proprioception()
         gap = self._port_finger_gap(prop)
@@ -3910,7 +3917,7 @@ class GraspNetRuntime:
         if st != "closed":
             return False, "open"
         width_reliable = bool(self.embodiment.width_grasp_check_reliable)
-        if width_reliable and gap >= float(self.embodiment.hold_wide_gap_m):
+        if width_reliable and (not skip_gap_wide) and gap >= float(self.embodiment.hold_wide_gap_m):
             return True, "gap_wide"
         wrist_depth = self._has_wrist_held_points()
         if width_reliable and gap <= float(self.embodiment.hold_flush_gap_m) and wrist_depth is not True:
@@ -4472,23 +4479,36 @@ class GraspNetRuntime:
             k for k in joints
             if k in self._joint_limits and not any(tok in k.lower() for tok in skip_tokens)
         ]
+        if self._arm_names and self.active_arm:
+            pref = f"{str(self.active_arm).lower()}_"
+            active_keys = [k for k in arm_keys if k.lower().startswith(pref)]
+            if active_keys:
+                arm_keys = active_keys
         if len(arm_keys) < 4:
             return False, "few_joints"
         margins: List[float] = []
         devs: List[float] = []
+        near_limit = 0
         for k in arm_keys:
             q = float(joints[k])
             lo, hi = self._joint_limits[k]
             span = max(hi - lo, 1e-6)
-            margins.append(min((q - lo) / span, (hi - q) / span))
+            m = min((q - lo) / span, (hi - q) / span)
+            margins.append(m)
+            at_home = False
             if k in self._initial_joints:
-                devs.append(abs(q - float(self._initial_joints[k])))
-        near_limit = sum(1 for m in margins if m < 0.05)
+                d_init = abs(q - float(self._initial_joints[k]))
+                devs.append(d_init)
+                if d_init < 0.25:
+                    at_home = True
+            if m < 0.05 and not at_home:
+                near_limit += 1
         mean_dev = float(np.mean(devs)) if devs else 0.0
+        has_init = len(devs) > 0
         if near_limit >= 2 and mean_dev >= 0.95:
             return True, f"near_limit={near_limit},dev={mean_dev:.2f}rad"
-        if near_limit >= 3:
-            return True, f"near_limit={near_limit}"
+        if near_limit >= 3 and ((not has_init) or mean_dev >= 0.60):
+            return True, f"near_limit={near_limit},dev={mean_dev:.2f}rad"
         return False, "ok"
 
     def unwind_arm(self, *, allow_base_backoff: bool = True) -> bool:
@@ -4499,8 +4519,13 @@ class GraspNetRuntime:
             or self._home_tcp is None
         ):
             return False
-        self.port.set_gripper("open")
         T_now = self.port.tcp_pose()
+        if (
+            float(np.linalg.norm(T_now[:3, 3] - self._home_tcp[:3, 3])) < 0.08
+            and not self._is_arm_knotted()[0]
+        ):
+            return True
+        self.port.set_gripper("open")
         if (
             allow_base_backoff
             and self.embodiment.mobile_base
@@ -4510,14 +4535,21 @@ class GraspNetRuntime:
             T_now = self.port.tcp_pose()
         T_mid = np.eye(4, dtype=np.float64)
         T_mid[:3, :3] = self._default_down_rotation()
+        z_hi_mid = min(float(self._home_tcp[2, 3]) + 0.06, float(self.embodiment.z_ceiling_m) - 0.06)
         z_mid = float(
             np.clip(
                 max(float(T_now[2, 3]) + 0.08, float(self._home_tcp[2, 3])),
                 float(self.ws_z_range[0]) + 0.14,
-                float(self.embodiment.z_ceiling_m) - 0.03,
+                max(float(self.ws_z_range[0]) + 0.14, z_hi_mid),
             )
         )
-        if float(T_now[0, 3]) < 0.28:
+        if self._arm_names and self.active_arm:
+            sh_y = abs(float(getattr(self.embodiment, "arm_shoulder_y_m", 0.0) or 0.0))
+            side_mag = min(max(sh_y, 0.18), 0.28)
+            y_side = side_mag if str(self.active_arm).lower() == "left" else -side_mag
+            x_mid = max(0.42, float(T_now[0, 3]) + 0.12) if float(T_now[0, 3]) < 0.28 else max(0.42, float(self._home_tcp[0, 3]))
+            T_mid[:3, 3] = [x_mid, y_side, z_mid]
+        elif float(T_now[0, 3]) < 0.28:
             y_clear = 0.22 if float(T_now[1, 3]) >= 0.0 else -0.22
             T_mid[:3, 3] = [max(0.42, float(T_now[0, 3]) + 0.16), y_clear, z_mid]
         else:
@@ -5180,17 +5212,26 @@ class GraspNetRuntime:
                 # Cooperative two-arm grasp: stay anchored in place until the partner arm closes.
                 prop_lift = self.port.proprioception()
                 lift_gap = self._port_finger_gap(prop_lift)
-                holding, hold_src = self.verify_holding(label=obj.label, use_vlm=True)
+                close_gap = float(grip_close.get("gap_m", 0.0))
+                pred_w = float(gp.width_m)
+                width_overshoot = bool(pred_w > 0.0 and close_gap > max(pred_w + 0.015, 2.0 * pred_w))
+                holding, hold_src = self.verify_holding(
+                    label=obj.label,
+                    use_vlm=True,
+                    skip_gap_wide=width_overshoot,
+                )
+                if width_overshoot and hold_src != "gap_wide":
+                    hold_src = f"{hold_src}_overshoot"
                 # Trust eih_vlm on thin handles (e.g. ~5mm wire handles): only override if jaws closed flush on air.
                 flush_thr = (
                     float(self.embodiment.hold_flush_gap_m)
-                    if hold_src == "eih_vlm"
+                    if hold_src.startswith("eih_vlm")
                     else float(self.embodiment.min_hold_gap_m)
                 )
                 if (
                     holding
                     and bool(self.embodiment.width_grasp_check_reliable)
-                    and float(grip_close.get("gap_m", 0.0)) < flush_thr
+                    and close_gap < flush_thr
                 ):
                     holding = False
                     hold_src = "gap_flush_no_lift"
@@ -5327,6 +5368,7 @@ class GraspNetRuntime:
                 self._invalidated_sticky_ids.add(target_id)
                 if target_id in self.objects:
                     self.objects[target_id].sticky_grounded = False
+                self._miss_spots.clear()
                 return {
                     "ok": True,
                     "skill": "pick",
@@ -5364,11 +5406,24 @@ class GraspNetRuntime:
             ik_chains_fb = [[gp.T_pre, gp.T_grasp] for gp in plans[:4]]
             if ik_chains_fb and self._solve_base_shifted_ik(ik_chains_fb) is not None:
                 return self.pick(target_id, _allow_base_ik=False)
+        miss_key = (
+            str(self.active_arm or "arm"),
+            int(round(float(obj.center[0]) / 0.03)),
+            int(round(float(obj.center[1]) / 0.03)),
+            int(round(float(obj.center[2]) / 0.03)),
+        )
+        miss_n = int(self._miss_spots.get(miss_key, 0)) + 1
+        self._miss_spots[miss_key] = miss_n
+        evict_hint = ""
+        if miss_n >= 2:
+            self.objects.pop(target_id, None)
+            self._invalidated_sticky_ids.add(target_id)
+            evict_hint = "; target evicted after repeated misses — call observe/inspect before retrying"
         return {
             "ok": False,
             "skill": "pick",
             "target_id": target_id,
-            "message": f"missed [{target_id}] {obj.label} after {len(plans)} 6-DoF attempts",
+            "message": f"missed [{target_id}] {obj.label} after {len(plans)} 6-DoF attempts{evict_hint}",
             "stats": stats,
             "attempts": attempts_log,
         }
@@ -5978,6 +6033,7 @@ class GraspNetRuntime:
                 self.port.move_tcp_6dof(T_far, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.09, max_steps_per_wp=14)
 
         prev_lbl = self.held_label
+        self._miss_spots.clear()
         if dest_id >= 0:
             self._placed_spots.setdefault(dest_id, []).append(np.array([ox, oy], dtype=np.float64))
         self.held_id = None

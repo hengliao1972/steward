@@ -1048,7 +1048,7 @@ def plan_6dof_grasps(
                 aug_cands.append(
                     GraspCandidate(
                         T_base_tcp=T_new,
-                        score=0.95 * float(c.score),
+                        score=0.72 * float(c.score),
                         width_m=float(c.width_m),
                         contact_pt=None if c.contact_pt is None else np.asarray(c.contact_pt, dtype=np.float64).copy(),
                         clearance_m=float(c.clearance_m),

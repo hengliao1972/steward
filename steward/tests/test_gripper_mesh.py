@@ -1224,7 +1224,9 @@ def test_aloha_j4_j5_limits_and_cgn_forward_cone_sweep():
 
 
 def test_dual_arm_move_shared_scale_and_skew_failure():
-    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    from dataclasses import replace
+
+    spec = replace(get_embodiment("robotwin_aloha_agilex").to_planner_spec(), z_ceiling_m=1.04)
     R_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
     T_l = np.eye(4, dtype=np.float64); T_l[:3, :3] = R_down; T_l[:3, 3] = [0.50, 0.20, 0.90]
     T_r = np.eye(4, dtype=np.float64); T_r[:3, :3] = R_down; T_r[:3, 3] = [0.50, -0.20, 0.98]
@@ -1327,6 +1329,138 @@ def test_move_tcp_6dof_sym_flipped_and_ik_fail_abort():
     ok_path = port.move_path_6dof([T_tgt, T_tgt, T_tgt])
     assert ok_path is False and st["cmds"] == 1
     assert port.last_move_info["reason"] == "branch_jump_exceeded"
+
+
+def test_is_arm_knotted_aloha_home_and_active_arm_filter():
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    profile = get_embodiment("robotwin_aloha_agilex")
+    spec = profile.to_planner_spec()
+    j_lo = profile.source_metadata["joint_lower_rad"]
+    j_hi = profile.source_metadata["joint_upper_rad"]
+    limits = {}
+    init_q = {}
+    for side in ("left", "right"):
+        for k in range(6):
+            jn = f"{side}_joint{k+1}"
+            limits[jn] = (float(j_lo[k]), float(j_hi[k]))
+            init_q[jn] = 0.0
+
+    class _DummyPort:
+        _trajectory_mode = True
+        step_dt_s = 0.05
+        active_arm = "left"
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {"joints": dict(init_q)}
+
+    rt = GraspNetRuntime(_DummyPort(), None, None, embodiment=spec, enable_dual_view=False)
+    rt._joint_limits = limits
+    rt._initial_joints = dict(init_q)
+    # 1. Resting ALOHA at home (J2=J3=0 are <5% from -0.10 lower bound) MUST NOT be flagged knotted.
+    knotted_home, _ = rt._is_arm_knotted()
+    assert knotted_home is False
+
+    # 2. If only the INACTIVE right arm is driven near limits, active left arm MUST remain unknotted.
+    q_right_knotted = dict(init_q)
+    q_right_knotted.update({"right_joint1": 2.55, "right_joint2": 2.95, "right_joint3": 2.85, "right_joint4": 2.55})
+    assert rt._is_arm_knotted({"joints": q_right_knotted})[0] is False
+
+    # 3. If the ACTIVE left arm itself is far from home and near >=3 limits, it IS knotted.
+    q_left_knotted = dict(init_q)
+    q_left_knotted.update({"left_joint1": 2.55, "left_joint2": 2.95, "left_joint3": 2.85, "left_joint4": 2.55})
+    assert rt._is_arm_knotted({"joints": q_left_knotted})[0] is True
+
+
+def test_verify_holding_skip_gap_wide_delegates_to_vlm():
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    class _WideGapPort:
+        _trajectory_mode = True
+        step_dt_s = 0.05
+        active_arm = "left"
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {
+                "arms": {"left": {"gripper_val": 0.0, "finger_qpos": [0.018, 0.018]}},
+                "gripper": {"state": "closed", "val": 0.0, "fingerQpos": [0.018, 0.018]},
+            }
+
+        def finger_gap(self, prop, mode="opening_sum", max_width_m=0.09, arm=None):
+            return 0.036
+
+    vlm_calls = []
+
+    def _fake_vlm(w_rgb, p_rgb, label):
+        vlm_calls.append(label)
+        return False
+
+    rt = GraspNetRuntime(
+        _WideGapPort(),
+        None,
+        None,
+        embodiment=spec,
+        enable_dual_view=True,
+        vlm_hold_fn=_fake_vlm,
+    )
+    rt._has_wrist_held_points = lambda: None
+    rt.capture_raw = lambda cam=None, kin=None: {"rgb": np.zeros((32, 32, 3), dtype=np.uint8)}
+    # Default behavior keeps fast gap_wide shortcut (gap=0.036 >= hold_wide_gap_m).
+    ok_fast, src_fast = rt.verify_holding(label="pot handle", use_vlm=True, skip_gap_wide=False)
+    assert ok_fast is True and src_fast == "gap_wide" and len(vlm_calls) == 0
+
+    # Overshoot guard (skip_gap_wide=True) bypasses gap_wide and trusts VLM verdict.
+    ok_vlm, src_vlm = rt.verify_holding(label="pot handle", use_vlm=True, skip_gap_wide=True)
+    assert ok_vlm is False and src_vlm == "eih_vlm" and vlm_calls == ["pot handle"]
+
+
+def test_robotwin_port_gripper_two_phase_commit():
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
+    if ports_dir not in sys.path:
+        sys.path.insert(0, ports_dir)
+    from robotwin_ee_port import RoboTwinEEPort
+
+    port = RoboTwinEEPort.__new__(RoboTwinEEPort)
+    port.steps, port.max_steps, port.success_step = 0, 100, None
+    port.sim_t, port.dt, port.settle_steps, port.frame_dt = 0.0, 0.05, 1, 0.0
+    port._img_cache = {}
+    port._render_synced_step = -1
+    port._pending_arms = {"left": {}, "right": {}}
+    port._last_gripper_cmd = {"left": None, "right": None}
+    port._last_plan_status = {k: {"status": "idle"} for k in port._pending_arms}
+    port._dirty_cmd = False
+    port._gripper_val = lambda side: 1.0
+    calls = []
+    pose = lambda: np.array([0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0])
+    robot = SimpleNamespace(get_left_ee_pose=pose, get_right_ee_pose=pose)
+    port.env = SimpleNamespace(
+        robot=robot,
+        scene=SimpleNamespace(step=lambda: None),
+        take_action=lambda a, action_type: calls.append(a),
+    )
+    port._score = port._dump = lambda: None
+    port._arm_ee_pose7_world_from_tcp_base = lambda side, T: pose()
+    port._select_best_sym_tcp_base = lambda arm, T, **kw: (T, False, False, "unreachable")
+    port.command({"arm": "left", "tcp": np.eye(4).tolist(), "gripper": "close"})
+    assert port._last_gripper_cmd["left"] is None
+    port.wait_until(None, 0.05, 1)
+    assert not calls and port._last_gripper_cmd["left"] is None
+    port.command({"arm": "right", "gripper": "open"})
+    port.wait_until(None, 0.05, 1)
+    assert calls[-1][7] == 1.0 and port._last_gripper_cmd["right"] == 1.0
+
 
 
 

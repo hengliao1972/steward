@@ -205,7 +205,10 @@ class RoboTwinEEPort:
 
         self._sapien = sapien
         self.task = str(task)
+        self.requested_seed = int(seed)
+        self.reset_retries = 0
         self.seed = int(seed)
+        self.actual_seed = int(seed)
         self.out = str(Path(out or ".").resolve())
         self.max_steps = int(max_steps) if int(max_steps) > 0 else DEFAULT_MAX_STEPS
         self.settle_steps = max(10, int(settle_steps))
@@ -293,8 +296,10 @@ class RoboTwinEEPort:
                     except Exception:
                         pass
                     cur_seed += 1
+                    self.reset_retries += 1
                     continue
                 raise
+        self.actual_seed = int(self.seed)
         if last_unstable is not None:
             raise last_unstable
         # Some RoboTwin tasks (e.g. open_laptop) assign attributes like ``arm_tag`` inside
@@ -711,6 +716,9 @@ class RoboTwinEEPort:
             "suite": "robotwin",
             "task": self.task,
             "seed": self.seed,
+            "requested_seed": self.requested_seed,
+            "actual_seed": self.actual_seed,
+            "reset_retries": self.reset_retries,
             "episode": self.episode,
             "lang": self.instruction,
             "cameras": list(self.cameras),
@@ -895,7 +903,6 @@ class RoboTwinEEPort:
                     if "gripper" in sub:
                         gv = _gripper_cmd_to_val(sub["gripper"], self._gripper_val(side))
                         self._pending_arms[side]["gripper"] = gv
-                        self._last_gripper_cmd[side] = gv
                     self._dirty_cmd = True
         else:
             side = str(cmd.get("arm", "left")).strip().lower()
@@ -912,7 +919,6 @@ class RoboTwinEEPort:
             if "gripper" in cmd:
                 gv = _gripper_cmd_to_val(cmd["gripper"], self._gripper_val(side))
                 self._pending_arms[side]["gripper"] = gv
-                self._last_gripper_cmd[side] = gv
                 self._dirty_cmd = True
         return {"ok": True, "t": float(self.sim_t)}
 
@@ -983,6 +989,9 @@ class RoboTwinEEPort:
                 right_g = self._gripper_val("right")
             action = np.concatenate([left_ee, [float(left_g)], right_ee, [float(right_g)]])
             self.env.take_action(action, action_type="ee")
+            for s in ("left", "right"):
+                if "gripper" in self._pending_arms[s]:
+                    self._last_gripper_cmd[s] = float(self._pending_arms[s]["gripper"])
             self._pending_arms["left"].clear()
             self._pending_arms["right"].clear()
             for _ in range(self.settle_steps):
@@ -1025,6 +1034,9 @@ class RoboTwinEEPort:
             "suite": "robotwin",
             "task": self.task,
             "seed": self.seed,
+            "requested_seed": self.requested_seed,
+            "actual_seed": self.actual_seed,
+            "reset_retries": self.reset_retries,
             "lang": self.instruction,
             "horizon_steps": self.max_steps,
             "steps": self.steps,

@@ -18,8 +18,8 @@
     [0.18, 0.98],
     [-0.55, 0.55]
   ],
-  "workspace_z_bounds": [0.70, 1.12],
-  "z_ceiling_m": 1.04,
+  "workspace_z_bounds": [0.70, 1.18],
+  "z_ceiling_m": 1.18,
   "base_exclusion_radius_m": 0.22,
   "base_exclusion_z_min_m": 0.72,
   "shoulder_z_m": 0.90,

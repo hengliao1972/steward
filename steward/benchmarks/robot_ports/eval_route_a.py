@@ -564,6 +564,7 @@ def run_one_episode(
     task_texts: Dict[str, str],
     env_split: Optional[str] = None,
     start_delay_s: float = 0.0,
+    blind_eval: bool = False,
 ) -> dict:
     if start_delay_s > 0.0:
         time.sleep(float(start_delay_s))
@@ -616,6 +617,10 @@ def run_one_episode(
         "success": False,
         "success_step": None,
         "steps": 0,
+        "requested_seed": variant,
+        "actual_seed": variant,
+        "reset_retries": 0,
+        "blind_eval": bool(blind_eval),
         "skill_trace": [],
         "failure_reason": "",
         "dual_view": bool(enable_dual_view),
@@ -636,6 +641,14 @@ def run_one_episode(
             return rec
 
         ev0 = _read_eval_json(ep_dir / "eval.json")
+        if "requested_seed" in ev0:
+            rec["requested_seed"] = int(ev0["requested_seed"])
+        if "actual_seed" in ev0:
+            rec["actual_seed"] = int(ev0["actual_seed"])
+        elif "seed" in ev0:
+            rec["actual_seed"] = int(ev0["seed"])
+        if "reset_retries" in ev0:
+            rec["reset_retries"] = int(ev0["reset_retries"])
         if not instruction:
             instruction = str(ev0.get("lang") or task.replace("-v3", "").replace("-", " "))
             rec["lang"] = instruction
@@ -770,7 +783,7 @@ def run_one_episode(
                     rec["success"] = True
                     rec["success_step"] = ev_done.get("success_step")
                     break
-                if done_rejects < 3:
+                if (not blind_eval) and done_rejects < 3:
                     done_rejects += 1
                     rej_msg = (
                         "Environment reports task is NOT yet complete. Inspect the latest image carefully "
@@ -1042,7 +1055,22 @@ def run_one_episode(
         rec["success"] = bool(ev_final.get("success", False))
         rec["success_step"] = ev_final.get("success_step")
         rec["steps"] = int(ev_final.get("steps", 0))
+        if "requested_seed" in ev_final:
+            rec["requested_seed"] = int(ev_final["requested_seed"])
+        if "actual_seed" in ev_final:
+            rec["actual_seed"] = int(ev_final["actual_seed"])
+        elif "seed" in ev_final:
+            rec["actual_seed"] = int(ev_final["seed"])
+        if "reset_retries" in ev_final:
+            rec["reset_retries"] = int(ev_final["reset_retries"])
         rec["rot_ignored_deg"] = ev_final.get("rot_ignored_deg", 0.0)
+        if not rec["success"] and not rec.get("failure_reason"):
+            if rec["steps"] >= ep_max_steps:
+                rec["failure_reason"] = f"horizon_reached_{ep_max_steps}"
+            elif action_calls >= eff_max_calls:
+                rec["failure_reason"] = f"action_budget_exhausted_{eff_max_calls}"
+            else:
+                rec["failure_reason"] = f"max_iters_exhausted_{max_iters}"
         return rec
     except Exception as exc:
         rec["failure_reason"] = f"episode_error: {type(exc).__name__}: {str(exc)[:140]}"
@@ -1091,6 +1119,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
     ap.add_argument("--spawn-cgn", action="store_true")
     ap.add_argument("--sam3-url", default=DEFAULT_SAM3_URL)
     ap.add_argument("--no-dual-view", action="store_true")
+    ap.add_argument("--blind-eval", action="store_true", help="Do not feed done-rejection back to the agent")
     ap.add_argument("--save-video", action="store_true")
     ap.add_argument("--frame-dt", type=float, default=0.25)
     ap.add_argument("--video-fps", type=float, default=8.0)
@@ -1157,6 +1186,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
             "benchmark": sim_spec.id,
             "img_size": img_size,
             "renderer": renderer,
+            "blind_eval": bool(args.blind_eval),
             "total": len(cur_sorted),
             "success": n_ok,
             "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),
@@ -1222,6 +1252,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
                     video_fps=args.video_fps,
                     task_texts=task_texts,
                     env_split=task_split_map.get(task),
+                    blind_eval=bool(args.blind_eval),
                 )
                 results.append(r)
                 _write_summary(results)
@@ -1254,6 +1285,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
                         task_texts=task_texts,
                         env_split=task_split_map.get(task),
                         start_delay_s=(i * 3.0) if i < args.workers else 0.0,
+                        blind_eval=bool(args.blind_eval),
                     )
                     for i, (task, var) in enumerate(pending_jobs)
                 ]
