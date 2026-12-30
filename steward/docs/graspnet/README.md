@@ -195,5 +195,6 @@ predict = "POST /predict"
 ### Supported Robot Scope
 
 - **Single-arm fixed-base 6-DoF TCP** (e.g. LIBERO, Meta-World, ManiSkill, CALVIN): enabled directly at pick/place.
-- **Single-arm mobile-base 6-DoF TCP** (e.g. RoboCasa `PandaOmron`): docks base first, then runs hybrid 6-DoF pick/place with world <-> base frame transforms.
-- **Linear-arm `steward-bot`** and **joint-only dual-arm ports** (e.g. official `robotwin_port.py`): kept on native planar / dual-arm paths.
+- **Single-arm mobile-base 6-DoF TCP** (e.g. RoboCasa `PandaOmron`, `tcpControl="absolute"`): docks base first, then runs hybrid 6-DoF pick/place with world <-> base frame transforms.
+- **Bimanual dual-arm** (e.g. RoboTwin `robotwin_port.py` `aloha-agilex` via URDF 6-DoF damped least-squares IK, and `tcp_{side}` ports): enabled per selected arm with shoulder-aware reachability ranking and 180° parallel-jaw symmetry.
+- **Linear-arm `steward-bot`**: kept on native planar path.

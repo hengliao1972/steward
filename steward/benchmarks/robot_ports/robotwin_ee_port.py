@@ -930,8 +930,14 @@ class RoboTwinEEPort:
             if "allow_sym_flip" in cmd and cmd["allow_sym_flip"] is not None:
                 self._pending_arms[side]["allow_sym_flip"] = bool(cmd["allow_sym_flip"])
             if "gripper" in cmd:
-                gv = _gripper_cmd_to_val(cmd["gripper"], self._gripper_val(side))
-                self._pending_arms[side]["gripper"] = gv
+                g_in = cmd["gripper"]
+                if isinstance(g_in, dict):
+                    for s in ("left", "right"):
+                        if s in g_in:
+                            self._pending_arms[s]["gripper"] = _gripper_cmd_to_val(g_in[s], self._gripper_val(s))
+                else:
+                    gv = _gripper_cmd_to_val(g_in, self._gripper_val(side))
+                    self._pending_arms[side]["gripper"] = gv
                 self._dirty_cmd = True
         return {"ok": True, "t": float(self.sim_t)}
 

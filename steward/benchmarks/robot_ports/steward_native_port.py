@@ -594,6 +594,23 @@ def make_http_server(port_obj: StewardNativePort, host: str = "127.0.0.1", port:
             try:
                 if path == "/identity":
                     return self._send(200, port_obj.identity())
+                if path == "/sensors":
+                    p_info = dict(port_obj.proprioception())
+                    k_info = port_obj.kinematics()
+                    views = k_info.get("views") or {}
+                    p_info["cameras"] = [
+                        {
+                            "id": cid,
+                            "intrinsics": {
+                                "width": int(v.get("width", 480)),
+                                "height": int(v.get("height", 360)),
+                                "fovy": float(v.get("fovy", 60.0)),
+                            },
+                        }
+                        for cid, v in views.items()
+                    ]
+                    p_info["imaging"] = "rgbd"
+                    return self._send(200, p_info)
                 if path == "/sensors/proprioception":
                     return self._send(200, port_obj.proprioception())
                 if path == "/sensors/kinematics":

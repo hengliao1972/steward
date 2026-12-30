@@ -740,7 +740,7 @@ def resolve_from_identity(
                 break
 
     emb_candidates: List[str] = []
-    for raw in (identity.get("body"), identity.get("embodiment")):
+    for raw in (identity.get("body"), identity.get("embodiment"), identity.get("benchmarkRobot")):
         s = str(raw or "").strip().lower()
         if s:
             emb_candidates.append(s)

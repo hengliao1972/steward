@@ -1,6 +1,6 @@
 {
   "id": "robocasa_panda_omron",
-  "aliases": ["robocasa-panda-omron", "panda-omron", "panda_omron"],
+  "aliases": ["robocasa-panda-omron", "panda-omron", "panda_omron", "pandaomron", "robocasa-pandaomron"],
   "description": "RoboCasa PandaOmron mobile manipulator (Omron mobile base + 7-DoF Franka Panda arm + Panda Hand)",
   "arm_dof": 7,
   "orientation_controllable": true,

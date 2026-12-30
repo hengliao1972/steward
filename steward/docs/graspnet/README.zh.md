@@ -195,5 +195,6 @@ predict = "POST /predict"
 ### 当前支持范围
 
 - **单臂固定基座 6-DoF TCP**（如 LIBERO、Meta-World、ManiSkill、CALVIN）：直接在 `pick`/`place` 触发。
-- **单臂移动基座 6-DoF TCP**（如 RoboCasa `PandaOmron`）：先完成底盘停靠（docking），再自动做 world <-> base 坐标变换并执行 Hybrid 6-DoF 抓取/放置。
-- **线性臂 `steward-bot`** 与 **纯关节双臂端口**（如官方 `robotwin_port.py`）：保留原有平面 / 双臂路径不受影响。
+- **单臂移动基座 6-DoF TCP**（如 RoboCasa `PandaOmron`，`tcpControl="absolute"`）：先完成底盘停靠（docking），再自动做 world <-> base 坐标变换并执行 Hybrid 6-DoF 抓取/放置。
+- **双臂平台**（如 RoboTwin 官方 `robotwin_port.py` `aloha-agilex`，内置 URDF 6-DoF 阻尼最小二乘 IK；以及支持 `tcp_{side}` 的双臂端口）：按所选机械臂执行肩部可达性排序与 180° 对称夹爪 Hybrid 抓取/放置。
+- **线性臂 `steward-bot`**：保留原有平面路径不受影响。

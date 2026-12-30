@@ -911,7 +911,9 @@ def test_universal_runtime_graspnet_hybrid_and_fallback(tmp_path: Path, monkeypa
         rt._graspnet_client = None
         rt._last_grasp_T = None
         rt._held_obj_offset_tcp = None
-        rt._current_tcp_pose = lambda header=None: T_cur.copy()
+        rt._last_grasp_T_by_arm = {}
+        rt._held_obj_offset_tcp_by_arm = {}
+        rt._current_tcp_pose = lambda header=None, arm=None: T_cur.copy()
         rt._live_scene_cloud = lambda cam_id=None: (
             np.zeros((60, 3), dtype=np.float64),
             np.array([[0.48, 0.0, 0.0]] * 60, dtype=np.float64),
@@ -1054,5 +1056,73 @@ def test_cgn_sidecar_api_health_alias():
     assert "self._predict_lock = threading.Lock()" in src
     assert "with self._predict_lock:" in src
     assert "ThreadingHTTPServer" in src
+
+
+def test_universal_runtime_all5_env_routing_and_dual_arm_ik():
+    """Verify RoboCasa tcpControl, benchmarkRobot/pandaomron aliases, and dual-arm 6-DoF routing/IK."""
+    import types
+    from steward.ego.specs import resolve_from_identity
+    from steward.ego.universal_runtime import UniversalEgoRuntime
+
+    # 1. Spec registry alias lookups
+    b_rt = resolve_from_identity({"benchmarkRobot": "aloha-agilex"})
+    assert b_rt.embodiment.id == "robotwin_aloha_agilex"
+    b_rc = resolve_from_identity({"embodiment": "pandaomron"})
+    assert b_rc.embodiment.id == "robocasa_panda_omron"
+
+    # 2. RoboCasa tcpControl="absolute" enables 6-DoF even when spec.grid_arm is non-None
+    rt_rc = object.__new__(UniversalEgoRuntime)
+    rt_rc.body = "robocasa-panda-omron"
+    rt_rc._identity = {"embodiment": "robocasa-panda-omron", "tcpControl": "absolute"}
+    rt_rc.is_dual_arm = False
+    rt_rc.spec = types.SimpleNamespace(grid_arm=object(), fixed_base=False)
+    rt_rc._graspnet_mode = "auto"
+    rt_rc._graspnet_url = "http://127.0.0.1:21501"
+    rt_rc._graspnet_url_checked = True
+    rt_rc._graspnet_embodiment = None
+    assert rt_rc._supports_tcp_6dof() is True
+    assert rt_rc._graspnet_enabled() is True
+
+    # 3. Dual-arm _current_tcp_pose reads header["arms"][arm]["tcp"] and _move_tcp_6dof sends {"arms": {arm: {"tcp": ...}}}
+    sent = []
+    T_left = np.eye(4, dtype=np.float64)
+    T_left[:3, :3] = _tool_down(0.0)
+    T_left[:3, 3] = [0.45, 0.25, 0.90]
+    rt_da = object.__new__(UniversalEgoRuntime)
+    rt_da.body = "robotwin_aloha_agilex"
+    rt_da._identity = {"embodiment": "robotwin_aloha_agilex", "arms": ["left", "right"]}
+    rt_da.is_dual_arm = True
+    rt_da._dual_arm_cmd_mode = "tcp"
+    rt_da.spec = types.SimpleNamespace(grid_arm=None, fixed_base=True)
+    rt_da._graspnet_mode = "auto"
+    rt_da._graspnet_url = "http://127.0.0.1:21501"
+    rt_da._graspnet_url_checked = True
+    rt_da._graspnet_embodiment = None
+    rt_da._read_proprio = lambda: {"arms": {"left": {"tcp": T_left.tolist(), "gripper": {"state": "open", "holding": False}}}}
+    rt_da._send_cmd = lambda cmd: sent.append(cmd)
+    rt_da._step_clock = lambda dt: None
+
+    assert rt_da._supports_tcp_6dof(arm="left") is True
+    got_T = rt_da._current_tcp_pose(arm="left")
+    assert np.allclose(got_T, T_left, atol=1e-6)
+    T_goal = T_left.copy()
+    T_goal[2, 3] = 0.88
+    rt_da._move_tcp_6dof(T_goal, arm="left", max_steps_per_wp=1)
+    assert sent and "arms" in sent[0] and "left" in sent[0]["arms"] and "tcp" in sent[0]["arms"]["left"]
+
+    # 4. Dual-arm _dual_arm_ik_check_fn returns structured results for chains
+    rt_ik = object.__new__(UniversalEgoRuntime)
+    rt_ik.is_dual_arm = True
+    rt_ik.arm_joints = {"left": ("j1", "j2", "j3")}
+    rt_ik._arm_flange_link_and_bias = lambda side: (None, [0.0, 0.0, 0.0])
+    fn = rt_ik._dual_arm_ik_check_fn("left")
+    out = fn([[T_left.tolist(), T_goal.tolist()]])
+    assert "results" in out and len(out["results"]) == 1 and len(out["results"][0]) == 2
+    assert out["results"][0][0]["reachable"] is False
+
+    # 5. robotwin_ee_port command() handles dict {"gripper": {"left": "open"}} cleanly
+    ee_src = (Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports" / "robotwin_ee_port.py").read_text(encoding="utf-8")
+    assert "if isinstance(g_in, dict):" in ee_src
+
 
 
