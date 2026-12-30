@@ -34,16 +34,24 @@ from eval_libero_route_a import (  # noqa: E402
     DEFAULT_SAM3_URL,
     DEFAULT_SIDE_PY,
     DEFAULT_SPLITS_JSON,
+    _archive_prior_attempt,
     _atomic_write_json,
     _call_deepseek_vision_json,
+    _compute_eval_summary_counts,
     _extract_core_tokens,
     _free_port,
     _load_env_file,
     _make_sam_client,
     _needs_tier2_grounding,
     _obj_label_corpus,
+    _parse_enum,
+    _parse_strict_bool,
+    _parse_strict_float,
+    _parse_strict_int,
     _read_eval_json,
+    _read_eval_json_strict,
     _side_ld_library_path,
+    _update_attempt_index,
     _validate_resume_record,
     _vlm_ground_missing_objects,
     _vlm_select_grasp_pose,
@@ -626,12 +634,16 @@ def run_one_episode(
         stdin=subprocess.DEVNULL,
     )
 
+    attempt_id = f"{int(time.time() * 1000)}_{os.getpid()}"
+    _archive_prior_attempt(ep_dir, attempt_id)
+    _update_attempt_index(ep_dir, attempt_id, "running")
     rec: dict[str, Any] = {
         "mode": "route_a",
         "benchmark": sim_spec.id,
         "suite": suite,
         "task": task,
         "variant": variant,
+        "attempt_id": attempt_id,
         "lang": instruction,
         "npu_card": npu_card,
         "img_size": img_size,
@@ -690,6 +702,12 @@ def run_one_episode(
             rec["lang"] = instruction
         ep_max_steps = int(ev0.get("horizon_steps") or max_steps or sim_spec.max_steps)
         rec["effective_max_steps"] = int(ep_max_steps)
+        if ev0.get("horizon_steps") is not None and int(max_steps) != int(ep_max_steps):
+            rec["requested_max_steps_effective"] = False
+            print(
+                f"  [{sim_spec.id}] {tag} [warn] requested_max_steps={max_steps} overridden by port horizon_steps={ep_max_steps}",
+                flush=True,
+            )
 
         from steward.ego.graspnet_planner import GraspNetClient
         from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime, render_coord_grid
@@ -787,12 +805,22 @@ def run_one_episode(
         rec["effective_max_calls"] = int(eff_max_calls)
         max_iters = eff_max_calls + 10
         action_calls = 0
+        policy_attempts = 0
+        llm_errors = 0
         observe_calls = 0
         done_rejects = 0
+        last_valid_eval: Optional[dict] = None
+        ev_init_ok, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=1, delay_s=0.0)
+        if ev_init_ok is not None:
+            last_valid_eval = ev_init_ok
         for idx in range(max_iters):
             if action_calls >= eff_max_calls:
                 break
-            ev = _read_eval_json(ep_dir / "eval.json")
+            ev, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=1, delay_s=0.0)
+            if ev is not None:
+                last_valid_eval = ev
+            else:
+                ev = last_valid_eval or {}
             if ev.get("success"):
                 rec["success"] = True
                 rec["success_step"] = ev.get("success_step")
@@ -803,6 +831,7 @@ def run_one_episode(
 
             semantic_note = _build_spatial_frame_note(sim_spec, rt)
             cur_state = rt.state_summary()
+            policy_attempts += 1
             try:
                 action = _choose_skill_generic(
                     instruction,
@@ -819,10 +848,11 @@ def run_one_episode(
                     semantic_note=semantic_note,
                 )
             except Exception as exc:
+                llm_errors += 1
                 history.append({"skill": "llm_error", "error": str(exc)[:160]})
                 continue
 
-            skill, params = action["skill"], action["params"]
+            skill, params = str(action.get("skill") or "").strip(), dict(action.get("params") or {})
             if skill == "done":
                 ev_done = _read_eval_json(ep_dir / "eval.json")
                 if ev_done.get("success"):
@@ -916,11 +946,26 @@ def run_one_episode(
                 continue
 
             if skill == "inspect":
-                tid_arg = int(params["target_id"]) if params.get("target_id") is not None else None
+                try:
+                    tid_arg = _parse_strict_int(params.get("target_id"), "target_id", allow_none=True, min_val=0)
+                    pt_arg = params.get("point_1000")
+                    if pt_arg is not None and (not isinstance(pt_arg, (list, tuple)) or len(pt_arg) != 2):
+                        raise ValueError(f"invalid point_1000={pt_arg!r} (expected [x, y])")
+                except ValueError as vexc:
+                    entry = {
+                        "skill": "inspect",
+                        "params": params,
+                        "ok": False,
+                        "failed_stage": "invalid_params",
+                        "message": f"invalid inspect parameters: {vexc}",
+                    }
+                    history.append(entry)
+                    rec["skill_trace"].append(entry)
+                    continue
                 try:
                     ir = rt.inspect_wrist(
                         target_id=tid_arg,
-                        point_1000=params.get("point_1000"),
+                        point_1000=pt_arg,
                         prompts=params.get("prompts") or base_prompts,
                         vlm_ground_fn=_wri_ground_cb,
                     )
@@ -939,121 +984,204 @@ def run_one_episode(
                 print(f"  [{sim_spec.id}] {tag} #{idx} inspect({params}) -> ok={entry['ok']} {entry['message'][:110]}", flush=True)
                 continue
 
+            # Strict parameter validation before counting or dispatching any robot action.
             try:
+                validated: Dict[str, Any] = {}
                 if skill in ("pick", "reach", "press", "push_to", "open", "close", "turn_on", "turn_off", "approach"):
                     if params.get("target_id") is None:
-                        res = {"ok": False, "skill": skill, "message": f"missing required target_id parameter for {skill}"}
-                    elif skill == "push_to" and params.get("dest_id") is None:
-                        res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for push_to"}
-                    elif skill == "pick":
-                        pick_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                        pick_lift = bool(params.get("lift", True)) if "lift" in params and params.get("lift") is not None else True
-                        res = rt.pick(int(params["target_id"]), arm=pick_arm, lift=pick_lift)
+                        raise ValueError(f"missing required target_id parameter for {skill}")
+                    validated["target_id"] = _parse_strict_int(params.get("target_id"), "target_id", min_val=0)
+                    if skill == "push_to":
+                        if params.get("dest_id") is None:
+                            raise ValueError("missing required dest_id parameter for push_to")
+                        validated["dest_id"] = _parse_strict_int(params.get("dest_id"), "dest_id", min_val=0)
+                    if skill == "pick":
+                        validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
+                        validated["lift"] = _parse_strict_bool(params.get("lift"), "lift", default=True)
                     elif skill == "reach":
-                        r_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                        res = rt.reach(int(params["target_id"]), arm=r_arm)
+                        validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
                     elif skill == "press":
-                        pr_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                        res = rt.press(int(params["target_id"]), direction=str(params.get("direction") or "auto"), arm=pr_arm)
-                    elif skill == "push_to":
-                        res = rt.push_to(int(params["target_id"]), int(params["dest_id"]))
+                        validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
+                        validated["direction"] = _parse_enum(
+                            params.get("direction"), "direction",
+                            ("auto", "down", "top", "topdown", "vertical", "push", "side", "forward", "horizontal", "in"),
+                            default="auto",
+                        )
                     elif skill == "open":
-                        op_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                        res = rt.open_articulated(int(params["target_id"]), arm=op_arm)
-                    elif skill == "close":
-                        res = rt.close_articulated(int(params["target_id"]))
-                    elif skill == "turn_on":
-                        res = rt.toggle_control(int(params["target_id"]), state="on")
-                    elif skill == "turn_off":
-                        res = rt.toggle_control(int(params["target_id"]), state="off")
-                    else:
-                        res = rt.approach_target(int(params["target_id"]))
+                        validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
+                    elif skill in ("turn_on", "turn_off"):
+                        validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
                 elif skill == "place":
                     if params.get("dest_id") is None:
-                        res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for place"}
-                    else:
-                        place_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                        place_yaw = float(params["yaw_deg"]) if params.get("yaw_deg") is not None else None
-                        place_align = str(params["align_axis"]).strip().lower() if params.get("align_axis") else None
-                        res = rt.place(
-                            int(params["dest_id"]),
-                            mode=str(params.get("mode") or "on"),
-                            arm=place_arm,
-                            yaw_deg=place_yaw,
-                            align_axis=place_align,
-                        )
+                        raise ValueError("missing required dest_id parameter for place")
+                    validated["dest_id"] = _parse_strict_int(params.get("dest_id"), "dest_id", min_val=0)
+                    validated["mode"] = _parse_enum(params.get("mode"), "mode", ("on", "into", "in", "inside", "at", "top"), default="on")
+                    validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
+                    validated["yaw_deg"] = _parse_strict_float(params.get("yaw_deg"), "yaw_deg", allow_none=True)
+                    validated["align_axis"] = _parse_enum(params.get("align_axis"), "align_axis", ("match", "x", "y", "perp"), allow_none=True)
                 elif skill == "place_at":
                     if params.get("x_m") is None or params.get("y_m") is None:
-                        res = {"ok": False, "skill": skill, "message": "missing required x_m/y_m parameter for place_at"}
-                    else:
-                        pa_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                        pa_yaw = float(params["yaw_deg"]) if params.get("yaw_deg") is not None else None
-                        pa_align = str(params["align_axis"]).strip().lower() if params.get("align_axis") else None
-                        res = rt.place_at(float(params["x_m"]), float(params["y_m"]), arm=pa_arm, yaw_deg=pa_yaw, align_axis=pa_align)
+                        raise ValueError("missing required x_m/y_m parameter for place_at")
+                    validated["x_m"] = _parse_strict_float(params.get("x_m"), "x_m")
+                    validated["y_m"] = _parse_strict_float(params.get("y_m"), "y_m")
+                    validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
+                    validated["yaw_deg"] = _parse_strict_float(params.get("yaw_deg"), "yaw_deg", allow_none=True)
+                    validated["align_axis"] = _parse_enum(params.get("align_axis"), "align_axis", ("match", "x", "y", "perp"), allow_none=True)
                 elif skill == "move_held":
-                    mh_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                    mh_norm = str(params["align_normal"]).strip().lower() if params.get("align_normal") else None
-                    res = rt.move_held(
-                        dx_m=float(params.get("dx_m", 0.0) or 0.0),
-                        dy_m=float(params.get("dy_m", 0.0) or 0.0),
-                        dz_m=float(params.get("dz_m", 0.0) or 0.0),
-                        roll_deg=float(params.get("roll_deg", 0.0) or 0.0),
-                        pitch_deg=float(params.get("pitch_deg", 0.0) or 0.0),
-                        yaw_deg=float(params.get("yaw_deg", 0.0) or 0.0),
-                        upright=bool(params.get("upright", False)),
-                        align_normal=mh_norm,
-                        arm=mh_arm,
-                    )
+                    for nk in ("dx_m", "dy_m", "dz_m", "roll_deg", "pitch_deg", "yaw_deg"):
+                        validated[nk] = _parse_strict_float(params.get(nk), nk, default=0.0)
+                    validated["upright"] = _parse_strict_bool(params.get("upright"), "upright", default=False)
+                    validated["align_normal"] = _parse_enum(params.get("align_normal"), "align_normal", ("up", "front"), allow_none=True)
+                    validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
                 elif skill == "shake":
-                    sh_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                    res = rt.shake(
-                        axis=str(params.get("axis") or "horizontal"),
-                        amplitude_m=float(params.get("amplitude_m", 0.08) or 0.08),
-                        cycles=int(params.get("cycles", 2) or 2),
-                        arm=sh_arm,
-                    )
+                    validated["axis"] = _parse_enum(params.get("axis"), "axis", ("horizontal", "vertical", "horz", "vert"), default="horizontal")
+                    validated["amplitude_m"] = _parse_strict_float(params.get("amplitude_m"), "amplitude_m", default=0.08)
+                    validated["cycles"] = _parse_strict_int(params.get("cycles"), "cycles", min_val=1) if params.get("cycles") is not None else 2
+                    validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
                 elif skill == "bimanual_pick":
                     l_tid = params.get("left_target_id", params.get("target_id"))
                     r_tid = params.get("right_target_id", params.get("target_id"))
                     if l_tid is None or r_tid is None:
-                        res = {"ok": False, "skill": skill, "message": "missing left_target_id/right_target_id (or target_id) for bimanual_pick"}
-                    else:
-                        bp_dz = float(params.get("lift_dz_m", 0.14) if params.get("lift_dz_m") is not None else 0.14)
-                        res = rt.bimanual_pick(int(l_tid), int(r_tid), lift_dz_m=bp_dz)
+                        raise ValueError("missing left_target_id/right_target_id (or target_id) for bimanual_pick")
+                    validated["left_target_id"] = _parse_strict_int(l_tid, "left_target_id", min_val=0)
+                    validated["right_target_id"] = _parse_strict_int(r_tid, "right_target_id", min_val=0)
+                    validated["lift_dz_m"] = _parse_strict_float(params.get("lift_dz_m"), "lift_dz_m", default=0.14)
                 elif skill == "dual_arm_move":
-                    res = rt.dual_arm_move(
-                        dx_m=float(params.get("dx_m", 0.0) or 0.0),
-                        dy_m=float(params.get("dy_m", 0.0) or 0.0),
-                        dz_m=float(params.get("dz_m", 0.0) or 0.0),
-                        inward_y_m=float(params.get("inward_y_m", 0.0) or 0.0),
-                    )
+                    for nk in ("dx_m", "dy_m", "dz_m", "inward_y_m"):
+                        validated[nk] = _parse_strict_float(params.get(nk), nk, default=0.0)
                 elif skill == "use_arm":
                     if not params.get("arm"):
-                        res = {"ok": False, "skill": skill, "message": "missing required arm parameter for use_arm"}
-                    else:
-                        res = rt.use_arm(str(params["arm"]))
+                        raise ValueError("missing required arm parameter for use_arm")
+                    validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"))
                 elif skill == "retract_home":
-                    ret_arm = str(params["arm"]).strip().lower() if params.get("arm") else None
-                    res = rt.retract_home(arm=ret_arm)
+                    validated["arm"] = _parse_enum(params.get("arm"), "arm", ("left", "right"), allow_none=True)
                 elif skill == "pour":
                     if params.get("dest_id") is None:
-                        res = {"ok": False, "skill": skill, "message": "missing required dest_id parameter for pour"}
-                    else:
-                        res = rt.pour(int(params["dest_id"]))
+                        raise ValueError("missing required dest_id parameter for pour")
+                    validated["dest_id"] = _parse_strict_int(params.get("dest_id"), "dest_id", min_val=0)
+                elif skill == "move_base":
+                    for nk in ("dx_m", "dy_m", "dyaw_deg"):
+                        validated[nk] = _parse_strict_float(params.get(nk), nk, default=0.0)
+                else:
+                    entry = {"skill": skill, "params": params, "ok": False, "failed_stage": "unknown_skill", "message": f"unknown skill {skill}"}
+                    history.append(entry)
+                    rec["skill_trace"].append(entry)
+                    continue
+            except ValueError as vexc:
+                entry = {
+                    "skill": skill,
+                    "params": params,
+                    "ok": False,
+                    "failed_stage": "invalid_params",
+                    "message": str(vexc),
+                }
+                history.append(entry)
+                rec["skill_trace"].append(entry)
+                continue
+
+            # Charge action_calls at dispatch point so exceptions after execution cannot bypass max_calls.
+            action_calls += 1
+            try:
+                if skill == "pick":
+                    res = rt.pick(validated["target_id"], arm=validated["arm"], lift=validated["lift"])
+                elif skill == "reach":
+                    res = rt.reach(validated["target_id"], arm=validated["arm"])
+                elif skill == "press":
+                    res = rt.press(validated["target_id"], direction=str(validated["direction"]), arm=validated["arm"])
+                elif skill == "push_to":
+                    res = rt.push_to(validated["target_id"], validated["dest_id"])
+                elif skill == "open":
+                    res = rt.open_articulated(validated["target_id"], arm=validated["arm"])
+                elif skill == "close":
+                    res = rt.close_articulated(validated["target_id"])
+                elif skill == "turn_on":
+                    res = rt.toggle_control(validated["target_id"], state="on", arm=validated["arm"])
+                elif skill == "turn_off":
+                    res = rt.toggle_control(validated["target_id"], state="off", arm=validated["arm"])
+                elif skill == "approach":
+                    res = rt.approach_target(validated["target_id"])
+                elif skill == "place":
+                    res = rt.place(
+                        validated["dest_id"],
+                        mode=str(validated["mode"]),
+                        arm=validated["arm"],
+                        yaw_deg=validated["yaw_deg"],
+                        align_axis=validated["align_axis"],
+                    )
+                elif skill == "place_at":
+                    res = rt.place_at(
+                        float(validated["x_m"]),
+                        float(validated["y_m"]),
+                        arm=validated["arm"],
+                        yaw_deg=validated["yaw_deg"],
+                        align_axis=validated["align_axis"],
+                    )
+                elif skill == "move_held":
+                    res = rt.move_held(
+                        dx_m=float(validated["dx_m"]),
+                        dy_m=float(validated["dy_m"]),
+                        dz_m=float(validated["dz_m"]),
+                        roll_deg=float(validated["roll_deg"]),
+                        pitch_deg=float(validated["pitch_deg"]),
+                        yaw_deg=float(validated["yaw_deg"]),
+                        upright=bool(validated["upright"]),
+                        align_normal=validated["align_normal"],
+                        arm=validated["arm"],
+                    )
+                elif skill == "shake":
+                    res = rt.shake(
+                        axis=str(validated["axis"]),
+                        amplitude_m=float(validated["amplitude_m"]),
+                        cycles=int(validated["cycles"]),
+                        arm=validated["arm"],
+                    )
+                elif skill == "bimanual_pick":
+                    res = rt.bimanual_pick(
+                        validated["left_target_id"],
+                        validated["right_target_id"],
+                        lift_dz_m=float(validated["lift_dz_m"]),
+                    )
+                elif skill == "dual_arm_move":
+                    res = rt.dual_arm_move(
+                        dx_m=float(validated["dx_m"]),
+                        dy_m=float(validated["dy_m"]),
+                        dz_m=float(validated["dz_m"]),
+                        inward_y_m=float(validated["inward_y_m"]),
+                    )
+                elif skill == "use_arm":
+                    res = rt.use_arm(str(validated["arm"]))
+                elif skill == "retract_home":
+                    res = rt.retract_home(arm=validated["arm"])
+                elif skill == "pour":
+                    res = rt.pour(validated["dest_id"])
                 elif skill == "move_base":
                     res = rt.move_base_local(
-                        dx_m=float(params.get("dx_m", 0.0)),
-                        dy_m=float(params.get("dy_m", 0.0)),
-                        dyaw_deg=float(params.get("dyaw_deg", 0.0)),
+                        dx_m=float(validated["dx_m"]),
+                        dy_m=float(validated["dy_m"]),
+                        dyaw_deg=float(validated["dyaw_deg"]),
                     )
                 else:
                     res = {"ok": False, "skill": skill, "message": f"unknown skill {skill}"}
             except Exception as exc:
                 err_s = str(exc)[:200]
-                is_over = "409" in err_s or "conflict" in err_s.lower() or "episode" in err_s.lower()
+                is_conn = isinstance(exc, (ConnectionError, TimeoutError, OSError)) or any(
+                    tok in err_s.lower() for tok in ("connection", "disconnected", "refused", "timed out", "remote end closed")
+                )
+                is_over = (not is_conn) and ("409" in err_s or "conflict" in err_s.lower() or "episode" in err_s.lower())
+                if is_conn:
+                    rec["infra_error"] = True
+                    rec["interrupted"] = True
+                    rec["completed"] = False
+                    rec["failure_reason"] = f"port_connection_error: {err_s[:140]}"
+                    rec["skill_trace"].append({"skill": skill, "params": params, "ok": False, "failed_stage": "port_connection_error", "message": err_s})
+                    history.append({"skill": skill, "params": params, "ok": False, "message": err_s})
+                    print(f"  [{sim_spec.id}] {tag} #{idx} {skill}({params}) -> CONN_EXC {err_s[:120]}", flush=True)
+                    break
                 if is_over:
-                    ev_now = _read_eval_json(ep_dir / "eval.json")
-                    if ev_now.get("success"):
+                    ev_now, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=2, delay_s=0.05)
+                    if ev_now is not None:
+                        last_valid_eval = ev_now
+                    if ev_now and ev_now.get("success"):
                         ok_msg = "succeeded (episode completed with success=True)"
                         rec["skill_trace"].append({"skill": skill, "params": params, "ok": True, "message": ok_msg})
                         history.append({"skill": skill, "params": params, "ok": True, "message": ok_msg})
@@ -1064,6 +1192,11 @@ def run_one_episode(
                 print(f"  [{sim_spec.id}] {tag} #{idx} {skill}({params}) -> EXC {err_s[:120]}", flush=True)
                 if is_over:
                     break
+                ev_after_exc, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=1, delay_s=0.0)
+                if ev_after_exc is not None:
+                    last_valid_eval = ev_after_exc
+                    if ev_after_exc.get("success") or int(ev_after_exc.get("steps", 0)) >= ep_max_steps:
+                        break
                 continue
 
             entry = {
@@ -1072,13 +1205,6 @@ def run_one_episode(
                 "ok": bool(res.get("ok")),
                 "message": str(res.get("message") or "")[:220],
             }
-            msg_lo = entry["message"].lower()
-            if (
-                "unknown target id" not in msg_lo
-                and "unknown destination id" not in msg_lo
-                and "missing required" not in msg_lo
-            ):
-                action_calls += 1
             history.append(entry)
             if res.get("failed_stage") is not None:
                 entry["failed_stage"] = res["failed_stage"]
@@ -1091,9 +1217,22 @@ def run_one_episode(
                 trace_entry["attempts"] = res["attempts"]
             for diag_k in (
                 "failed_stage",
+                "stage",
                 "holding",
+                "held_status",
                 "holding_left",
                 "holding_right",
+                "hold_lost",
+                "hold_lost_arms",
+                "hold_unknown_arms",
+                "motion_ok",
+                "release_status",
+                "cycles_completed",
+                "actual_rot_deg",
+                "max_tilt_deg",
+                "hover_err_m",
+                "xy_err_m",
+                "z_err_m",
                 "pos_reached",
                 "reached_requested_target",
                 "requested_target",
@@ -1167,7 +1306,31 @@ def run_one_episode(
             if obs.get("wrist_som_rgb") is not None:
                 Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")
 
-        ev_final = _read_eval_json(ep_dir / "eval.json")
+        rec["action_calls"] = int(action_calls)
+        rec["policy_attempts"] = int(policy_attempts)
+        rec["llm_errors"] = int(llm_errors)
+        if rec.get("interrupted") is True or rec.get("infra_error") is True:
+            ev_opt, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=2, delay_s=0.05)
+            ev_use = ev_opt if ev_opt is not None else (last_valid_eval or {})
+            if ev_use:
+                rec["success"] = bool(ev_use.get("success", rec["success"]))
+                rec["success_step"] = ev_use.get("success_step", rec["success_step"])
+                rec["steps"] = int(ev_use.get("steps", rec["steps"]))
+            rec["completed"] = False
+            return rec
+
+        ev_final, ev_err = _read_eval_json_strict(ep_dir / "eval.json", retries=4, delay_s=0.05)
+        if ev_final is None:
+            if last_valid_eval is not None:
+                rec["success"] = bool(last_valid_eval.get("success", False))
+                rec["success_step"] = last_valid_eval.get("success_step")
+                rec["steps"] = int(last_valid_eval.get("steps", 0))
+            rec["completed"] = False
+            rec["interrupted"] = True
+            rec["infra_error"] = True
+            rec["failure_reason"] = f"corrupt_or_missing_eval_json: {ev_err}"
+            return rec
+
         rec["success"] = bool(ev_final.get("success", False))
         rec["success_step"] = ev_final.get("success_step")
         rec["steps"] = int(ev_final.get("steps", 0))
@@ -1180,6 +1343,12 @@ def run_one_episode(
         if "reset_retries" in ev_final:
             rec["reset_retries"] = int(ev_final["reset_retries"])
         rec["rot_ignored_deg"] = ev_final.get("rot_ignored_deg", 0.0)
+        if action_calls == 0 and llm_errors > 0 and (not rec["success"]):
+            rec["completed"] = False
+            rec["interrupted"] = True
+            rec["infra_error"] = True
+            rec["failure_reason"] = f"policy_service_unavailable: {llm_errors} consecutive llm errors"
+            return rec
         if not rec["success"] and not rec.get("failure_reason"):
             if rec["steps"] >= ep_max_steps:
                 rec["failure_reason"] = f"horizon_reached_{ep_max_steps}"
@@ -1192,11 +1361,12 @@ def run_one_episode(
         rec["interrupted"] = False
         return rec
     except Exception as exc:
-        ev_err = _read_eval_json(ep_dir / "eval.json")
-        if ev_err:
-            rec["success"] = bool(ev_err.get("success", rec["success"]))
-            rec["success_step"] = ev_err.get("success_step", rec["success_step"])
-            rec["steps"] = int(ev_err.get("steps", rec["steps"]))
+        ev_err_d, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=1, delay_s=0.0)
+        ev_use = ev_err_d if ev_err_d is not None else (last_valid_eval if "last_valid_eval" in locals() else None)
+        if isinstance(ev_use, dict):
+            rec["success"] = bool(ev_use.get("success", rec["success"]))
+            rec["success_step"] = ev_use.get("success_step", rec["success_step"])
+            rec["steps"] = int(ev_use.get("steps", rec["steps"]))
         rec["completed"] = False
         rec["interrupted"] = True
         rec["failure_reason"] = f"episode_error: {type(exc).__name__}: {str(exc)[:140]}"
@@ -1228,8 +1398,10 @@ def run_one_episode(
             rec["progress_metrics"] = pm
         if completed_normally:
             _atomic_write_json(ep_dir / "result.json", rec)
+            _update_attempt_index(ep_dir, attempt_id, "completed", artifact="result.json")
         else:
             _atomic_write_json(ep_dir / "interrupted_result.json", rec)
+            _update_attempt_index(ep_dir, attempt_id, "interrupted", artifact="interrupted_result.json")
 
 
 def main(default_benchmark: Optional[str] = None) -> None:
@@ -1275,6 +1447,12 @@ def main(default_benchmark: Optional[str] = None) -> None:
     task_texts = sim_spec.load_task_texts()
     task_split_map = _load_task_split_map(sim_spec)
 
+    if args.max_steps is not None and int(args.max_steps) <= 0:
+        raise ValueError(f"--max-steps must be positive (got {args.max_steps})")
+    if args.max_calls is not None and int(args.max_calls) <= 0:
+        raise ValueError(f"--max-calls must be positive (got {args.max_calls})")
+    if args.split and args.tasks:
+        raise ValueError(f"--split {args.split!r} conflicts with explicit --tasks {args.tasks!r}")
     skipped_assets: List[Dict[str, str]] = []
     if args.split:
         tasks = _load_split_tasks(sim_spec, args.split)
@@ -1297,6 +1475,8 @@ def main(default_benchmark: Optional[str] = None) -> None:
         if args.seeds
         else [int(args.variant)]
     )
+    if any(s < 0 for s in seeds):
+        raise ValueError(f"Negative seed/variant not allowed (got {seeds})")
     jobs: List[Tuple[str, int]] = [(t, s) for t in tasks for s in seeds]
     seen_tags: set[str] = set()
     for task, var in jobs:
@@ -1323,17 +1503,14 @@ def main(default_benchmark: Optional[str] = None) -> None:
 
     def _write_summary(cur_results: List[dict]) -> Path:
         cur_sorted = sorted(cur_results, key=lambda x: (str(x.get("task", "")), int(x.get("variant", 0))))
-        n_ok = sum(1 for x in cur_sorted if x.get("success"))
+        counts = _compute_eval_summary_counts(cur_sorted)
         summary = {
             "mode": "route_a",
             "benchmark": sim_spec.id,
             "img_size": img_size,
             "renderer": renderer,
             "blind_eval": bool(args.blind_eval),
-            "total": len(cur_sorted),
-            "infra_errors": sum(1 for x in cur_sorted if x.get("infra_error")),
-            "success": n_ok,
-            "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),
+            **counts,
             "results": cur_sorted,
         }
         if skipped_assets:
@@ -1366,7 +1543,9 @@ def main(default_benchmark: Optional[str] = None) -> None:
                 res_path, expected_proto, id_key="task", require_effective_budget=True
             )
             if loaded is not None:
-                results.append(loaded)
+                loaded_copy = dict(loaded)
+                loaded_copy["resumed"] = True
+                results.append(loaded_copy)
             else:
                 pending_jobs.append((task, var))
         if results:

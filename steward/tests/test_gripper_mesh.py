@@ -2780,6 +2780,10 @@ def test_toggle_control_sweeps_reject_stationary_port():
         class _MWPort:
             def tcp_pose(self, *a):
                 return np.array([[1., 0, 0, 0], [0, -1., 0, .50], [0, 0, -1., .35], [0, 0, 0, 1.]])
+            def proprioception(self):
+                return {"gripper": {"state": "open", "fingerQpos": [0.04, -0.04]}}
+            def finger_gap(self, prop, **kw):
+                return 0.08
             def set_gripper(self, *a, **k):
                 return None
             def ik_check(self, chains, **k):
@@ -2910,7 +2914,7 @@ def test_resume_record_strict_protocol_and_evidence_validation(tmp_path):
         "dual_view": True,
     }
     p_hit = tmp_path / "hit.json"
-    p_hit.write_text(json.dumps({**exp_mw, "success": True, "steps": 42, "skill_trace": []}), encoding="utf-8")
+    p_hit.write_text(json.dumps({**exp_mw, "success": True, "steps": 42, "success_step": 42, "skill_trace": []}), encoding="utf-8")
     assert lb._validate_resume_record(p_hit, exp_mw, id_key="task")["steps"] == 42
 
     p_miss_blind = tmp_path / "miss_blind.json"
@@ -2925,7 +2929,7 @@ def test_resume_record_strict_protocol_and_evidence_validation(tmp_path):
 
     p_zero = tmp_path / "zero.json"
     p_zero.write_text(json.dumps({**exp_mw, "success": True, "steps": 0, "skill_trace": []}), encoding="utf-8")
-    with pytest.raises(ValueError, match="success_step=0"):
+    with pytest.raises(ValueError, match="success_step"):
         lb._validate_resume_record(p_zero, exp_mw, id_key="task")
 
     p_infra = tmp_path / "infra.json"
@@ -3196,16 +3200,19 @@ def test_place_verifies_gripper_release_across_platforms():
                 self.max_width_m = 0.08
                 self.active_arm = "left" if is_bi else None
                 self.jammed = True
+                self.opened = False
             def proprioception(self):
-                st = "closed" if self.jammed else "open"
-                w = 0.025 if self.jammed else 0.080
+                st = "open" if (self.opened and not self.jammed) else "closed"
+                w = 0.080 if (self.opened and not self.jammed) else 0.025
                 if is_bi:
-                    return {"arms": {"left": {"tcp_root": T.copy(), "gripper_closed_cmd": self.jammed, "gripper_width_m": w}}}
+                    return {"arms": {"left": {"tcp_root": T.copy(), "gripper_closed_cmd": not (self.opened and not self.jammed), "gripper_width_m": w}}}
                 return {"gripper": {"state": st, "fingerQpos": [w / 2.0, -w / 2.0]}}
             def tcp_pose(self):
                 return T.copy()
             def command(self, cmd):
                 events.append(cmd)
+                if isinstance(cmd, dict) and cmd.get("gripper") == "open":
+                    self.opened = True
             def step(self, *a, **kw):
                 return None
             def move_tcp_6dof(self, target, **kw):
@@ -3233,6 +3240,7 @@ def test_place_verifies_gripper_release_across_platforms():
         assert 3 not in rt._placed_spots
 
         p.jammed = False
+        p.opened = False
         r_ok = rt.place(3)
         assert r_ok["ok"] is True and r_ok["release_status"] == "confirmed"
         assert rt.held_id is None and 3 in rt._placed_spots
@@ -3279,12 +3287,12 @@ def test_interrupted_episode_quarantine_and_strict_trace_validation(tmp_path):
         url_m = stack.enter_context(patch.object(lb.urllib.request, "urlopen", return_value=MagicMock()))
         url_m.return_value.__enter__.return_value.status = 200
         stack.enter_context(patch("steward.ego.graspnet_runtime.GraspNetRuntime", return_value=agent))
-        with pytest.raises(RuntimeError, match="synthetic post-action observer failure"):
-            lb.run_one_episode(
-                suite="libero_spatial", task_id=1, init=0, npu_card=0,
-                graspnet_url="http://localhost", sam3_url="", img_size=128,
-                max_steps=600, max_calls=3, out_root=tmp_path, side_ld="", enable_dual_view=False,
-            )
+        rec_int = lb.run_one_episode(
+            suite="libero_spatial", task_id=1, init=0, npu_card=0,
+            graspnet_url="http://localhost", sam3_url="", img_size=128,
+            max_steps=600, max_calls=3, out_root=tmp_path, side_ld="", enable_dual_view=False,
+        )
+        assert rec_int["completed"] is False and rec_int["interrupted"] is True and rec_int["steps"] == 78
 
     assert not (ep_dir / "result.json").exists()
     q_row = json.loads((ep_dir / "interrupted_result.json").read_text(encoding="utf-8"))
@@ -3303,7 +3311,7 @@ def test_interrupted_episode_quarantine_and_strict_trace_validation(tmp_path):
 
     p_zero_ok = tmp_path / "zero_ok.json"
     p_zero_ok.write_text(json.dumps({**exp, "effective_max_steps": 500, "effective_max_calls": 15, "steps": 0, "success": True, "success_step": None, "skill_trace": []}), encoding="utf-8")
-    with pytest.raises(ValueError, match="success_step=0"):
+    with pytest.raises(ValueError, match="success_step"):
         lb._validate_resume_record(p_zero_ok, exp, id_key="task", require_effective_budget=True)
 
     p_int = tmp_path / "int.json"
@@ -3445,6 +3453,8 @@ def test_skill_preconditions_residuals_and_drop_cleanup():
             self.T[:3, 3] = c.copy()
         def tcp_pose(self):
             return self.T.copy()
+        def proprioception(self):
+            return {"gripper": {"state": "open", "fingerQpos": [0.04, -0.04]}}
         def set_gripper(self, action, **kw):
             return {"state": action, "gap_m": 0.025, "holding": True}
         def ik_check(self, chains, **kw):
@@ -3479,6 +3489,16 @@ def test_skill_preconditions_residuals_and_drop_cleanup():
     p_lb = _P()
     p_lb.T[:3, 3] = c_lb + [0.0, 0.0, 0.12]
     p_lb.ik_check = lambda chains, **kw: {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+    _orig_m = p_lb.move_tcp_6dof
+    _rot_calls = [0]
+    def _approach_then_freeze(t, *a, **kw):
+        _rot_calls[0] += 1
+        if _rot_calls[0] <= 2:
+            p_lb.T = np.asarray(t, dtype=np.float64).copy()
+            return True, False
+        return _orig_m(t, **kw)
+    p_lb.move_tcp_6dof = _approach_then_freeze
+    p_lb.move_tcp_collision_free = _approach_then_freeze
     rt_lb = GraspNetRuntime(p_lb, None, None, embodiment=emb_lb, sim_spec=sim_lb, enable_dual_view=False)
     rt_lb.scene_pts_base = pts_lb.copy()
     rt_lb.T_base_cam_cv = np.eye(4)
@@ -3574,6 +3594,422 @@ def test_skill_preconditions_residuals_and_drop_cleanup():
         else:
             assert r_dm["failed_stage"] == "hold_lost" and r_dm["hold_lost_arms"] == ["right"]
             assert rt_dm._arm_held["right"]["held_id"] is None
+
+
+def test_review_787_a1_a8_runtime_regressions():
+    """Formal regression tests for review_full_787.md groups A1-A8."""
+    import numpy as np
+    from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime, TrackedObj
+    from steward.ego.specs import get_embodiment, get_simulator
+
+    def _make_rt(sim_name, xyz, *, trajectory=False):
+        sim = get_simulator(sim_name)
+        emb = get_embodiment(sim.default_embodiment).to_planner_spec()
+        c = np.asarray(xyz, dtype=np.float64)
+        events = []
+
+        class _MockP(Direct6DoFPort):
+            def __init__(self):
+                super().__init__("http://127.0.0.1:0")
+                self._trajectory_mode = trajectory
+                self.min_hold_gap_m = 0.006
+                self.finger_qpos_mode = "opening_sum"
+                self.max_width_m = 0.08
+                self.active_arm = "left" if emb.bimanual else None
+                self.arms = {
+                    "left": {"tcp_root": np.eye(4), "gripper_closed_cmd": False, "gripper_width_m": 0.08},
+                    "right": {"tcp_root": np.eye(4), "gripper_closed_cmd": False, "gripper_width_m": 0.08},
+                }
+                self.arms["left"]["tcp_root"][:3, 3] = c + [0.0, 0.0, 0.12]
+                self.arms["right"]["tcp_root"][:3, 3] = np.array([c[0], -0.14, c[2] + 0.12])
+                self.prop_fn = None
+                self.move_fn = None
+                self.grip_fn = None
+                self.step_fn = None
+
+            def odometry(self):
+                return (0.0, 0.0, 0.0)
+
+            def tcp_pose(self, *a):
+                side = self.active_arm or "left"
+                return self.arms[side]["tcp_root"].copy()
+
+            def proprioception(self):
+                if self.prop_fn is not None:
+                    return self.prop_fn()
+                side = self.active_arm or "left"
+                st = "closed" if self.arms[side]["gripper_closed_cmd"] else "open"
+                w = self.arms[side]["gripper_width_m"]
+                return {"arms": self.arms, "gripper": {"state": st, "fingerQpos": [] if w is None else [w / 2.0, -w / 2.0]}}
+
+            def ik_check(self, chains, **kw):
+                return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+            def command(self, cmd):
+                events.append(cmd)
+
+            def step(self, *a, **kw):
+                if self.step_fn is not None:
+                    self.step_fn()
+                return 0.05
+
+            def move_tcp_6dof(self, t, *a, **kw):
+                if self.move_fn is not None:
+                    return self.move_fn(t, *a, **kw)
+                events.append("move")
+                side = self.active_arm or "left"
+                self.arms[side]["tcp_root"] = np.asarray(t, dtype=np.float64).copy()
+                return True, {}
+
+            def move_tcp_collision_free(self, t, *a, **kw):
+                return self.move_tcp_6dof(t, *a, **kw)
+
+            def set_gripper(self, action, **kw):
+                if self.grip_fn is not None:
+                    return self.grip_fn(action, **kw)
+                events.append(action)
+                side = self.active_arm or "left"
+                self.arms[side]["gripper_closed_cmd"] = (action == "close")
+                return {"state": action, "gap_m": self.arms[side]["gripper_width_m"], "holding": action == "close"}
+
+        p = _MockP()
+        rt = GraspNetRuntime(p, None, None, embodiment=emb, sim_spec=sim, enable_dual_view=False)
+        pts = c + np.array([[x, y, z] for x in np.linspace(-0.02, 0.02, 5) for y in np.linspace(-0.02, 0.02, 5) for z in (-0.015, 0.015)])
+        rt.scene_pts_base = pts.copy()
+        rt.T_base_cam_cv = np.eye(4)
+        rt.T_base_cam_cv[:3, 3] = [0.0, 0.0, 0.35]
+        rt.objects[3] = TrackedObj(
+            id=3, label="bowl", score=0.95, center=c, size=np.array([0.06, 0.06, 0.04]),
+            top_z=c[2] + 0.02, bottom_z=c[2] - 0.02, pts_base=pts, mask=np.zeros((16, 16), bool), box_xyxy=(1, 1, 8, 8),
+        )
+        return rt, p, events
+
+    # A1: gap_missing -> unverified, retains held_id across move_held/place/shake/pour; no open command sent.
+    for sim_name in ("libero", "robocasa", "metaworld", "robotwin"):
+        for skill in ("move_held", "place", "shake", "pour"):
+            rt, p, ev = _make_rt(sim_name, [0.55, 0.0, 0.1 if sim_name == "libero" else 0.9])
+            p.arms["left"].update(gripper_closed_cmd=True, gripper_width_m=None)
+            rt.held_id, rt.held_label, rt.held_status = 1, "cup", "holding"
+            rt._save_arm_held()
+            assert rt.verify_holding() == (False, "gap_missing")
+            res = getattr(rt, skill)(*([3] if skill in ("place", "pour") else []))
+            assert (not res["ok"]) and rt.held_id == 1 and rt.held_label == "cup"
+            assert rt.held_status == "unverified" and "open" not in ev
+
+    # A1: open + missing / 66->66 / 25->25 -> unverified, retains held_id on next skill.
+    for case, init_w, post_w in [("missing", 0.025, None), ("unchanged_wide", 0.066, 0.066), ("jam_25", 0.025, 0.025)]:
+        rt, p, ev = _make_rt("robotwin", [0.55, 0.14, 0.85], trajectory=True)
+        rt.held_id, rt.held_label, rt.held_size, rt.held_status = 1, "cup", np.array([0.04, 0.04, 0.06]), "holding"
+        rt._save_arm_held()
+        p.arms["left"].update(gripper_closed_cmd=True, gripper_width_m=init_w)
+        def _g_open(action, _pw=post_w, **kw):
+            ev.append(action)
+            p.arms["left"].update(gripper_closed_cmd=(action == "close"), gripper_width_m=_pw)
+            return {"state": action, "gap_m": _pw}
+        p.grip_fn = _g_open
+        r_pl = rt.place(3)
+        assert (not r_pl["ok"]) and r_pl["release_status"] == "unverified", (case, r_pl)
+        assert rt.held_id == 1 and rt.held_status == "unverified" and 3 not in rt._placed_spots
+        r_mv = rt.move_held(dz_m=0.1)
+        assert (not r_mv["ok"]) and rt.held_id == 1 and rt.held_status == "unverified"
+
+    # A1: bounded settle wait confirms slow-opening jaw (0.022 -> 0.023 -> 0.088), normal 25->80 confirms immediately.
+    for seq in ([0.023, 0.023, 0.088], [0.080]):
+        rt, p, ev = _make_rt("robotwin", [0.55, 0.14, 0.85], trajectory=True)
+        rt.held_id, rt.held_label, rt.held_size, rt.held_status = 1, "cup", np.array([0.04, 0.04, 0.06]), "holding"
+        rt._save_arm_held()
+        p.arms["left"].update(gripper_closed_cmd=True, gripper_width_m=0.022 if len(seq) > 1 else 0.025)
+        idx = [0]
+        def _g_seq(action, **kw):
+            ev.append(action)
+            p.arms["left"]["gripper_closed_cmd"] = (action == "close")
+            if action == "open":
+                p.arms["left"]["gripper_width_m"] = seq[0]
+        def _step_seq():
+            if not p.arms["left"]["gripper_closed_cmd"]:
+                idx[0] = min(idx[0] + 1, len(seq) - 1)
+                p.arms["left"]["gripper_width_m"] = seq[idx[0]]
+        p.grip_fn = _g_seq
+        p.step_fn = _step_seq
+        r_ok = rt.place(3)
+        assert r_ok["ok"] is True and r_ok["release_status"] == "confirmed", (seq, r_ok)
+        assert rt.held_id is None and 3 in rt._placed_spots
+
+    # A2: dual_arm_move substep-0 drop halts before substep-1; tracking fail + drop keeps motion stage & clears only lost arm.
+    for mode in ("lost_at_mid", "lost_and_stalled"):
+        rt, p, ev = _make_rt("robotwin", [0.55, 0.14, 0.85], trajectory=True)
+        for i, side in enumerate(("left", "right")):
+            rt.use_arm(side)
+            rt.held_id, rt.held_label, rt.held_status = i + 1, "bottle", "holding"
+            rt._save_arm_held()
+            p.arms[side].update(gripper_closed_cmd=True, gripper_width_m=0.025)
+        cmds = []
+        def _cmd(c, _m=mode):
+            cmds.append(c)
+            if _m != "lost_and_stalled":
+                for s in ("left", "right"):
+                    if s in (c.get("arms") or {}):
+                        p.arms[s]["tcp_root"] = np.asarray(c["arms"][s]["tcp"], dtype=np.float64)
+            p.arms["right"].update(gripper_closed_cmd=False, gripper_width_m=0.09)
+        p.command = _cmd
+        r_dm = rt.dual_arm_move(dz_m=0.12)
+        assert (not r_dm["ok"]) and len(cmds) == 1
+        assert r_dm["hold_lost_arms"] == ["right"]
+        assert rt._arm_held["left"]["held_id"] == 1 and rt._arm_held["right"]["held_id"] is None
+        assert r_dm["stage"] == ("substep_0_hold_lost" if mode == "lost_at_mid" else "substep_0_tracking")
+
+    # A3: open_articulated & toggle_control resolve executing arm BEFORE occupancy check (left/right swap, 0 opens).
+    for occ_side in ("right", "left"):
+        rt, p, ev = _make_rt("robotwin", [0.55, -0.14, 0.85], trajectory=True)
+        rt.use_arm(occ_side)
+        rt.held_id, rt.held_label, rt.held_status = 1, "cup", "holding"
+        rt._save_arm_held()
+        p.arms[occ_side].update(gripper_closed_cmd=True, gripper_width_m=0.025)
+        rt.use_arm("left")
+        from types import SimpleNamespace
+        rt.graspnet = SimpleNamespace(propose=lambda *a, **kw: [])
+        rt._augment_with_wrist_view = lambda obj: obj.pts_base
+        r_op = rt.open_articulated(3, arm="right")
+        if occ_side == "right":
+            assert (not r_op["ok"]) and r_op["failed_stage"] == "occupied" and r_op["held_status"] == "holding"
+            assert "open" not in ev
+        else:
+            assert r_op.get("failed_stage") != "occupied"
+
+    rt_tc, p_tc, ev_tc = _make_rt("libero", [0.55, 0.0, 0.10])
+    rt_tc.held_id, rt_tc.held_label, rt_tc.held_status = 1, "cup", "holding"
+    p_tc.arms["left"].update(gripper_closed_cmd=True, gripper_width_m=0.025)
+    r_tc = rt_tc.toggle_control(3, state="on")
+    assert (not r_tc["ok"]) and r_tc["failed_stage"] == "occupied" and rt_tc.held_id == 1 and "open" not in ev_tc
+
+    # A4: pick rejects lateral 5cm drift with 0 Z lift.
+    rt_pk, p_pk, ev_pk = _make_rt("robotwin", [0.55, 0.14, 0.85], trajectory=True)
+    T_pre_pk = np.eye(4); T_pre_pk[:3, 3] = [0.55, 0.14, 0.96]
+    T_g_pk = np.eye(4); T_g_pk[:3, 3] = [0.55, 0.14, 0.873]
+    rt_pk.graspnet = SimpleNamespace(propose=lambda *a, **kw: [])
+    rt_pk._augment_with_wrist_view = lambda obj: obj.pts_base
+    from steward.ego.graspnet_planner import GraspPlan
+    rt_pk._plan_with_relax = lambda *a, **kw: ([GraspPlan(T_pre=T_pre_pk, T_grasp=T_g_pk, T_lift=T_pre_pk, width_m=0.05, score=0.9, clearance_m=0.05, ik_ok=True)], {})
+    def _mv_drift(t, *a, **kw):
+        if "close" in ev_pk:
+            p_pk.arms["left"]["tcp_root"][0, 3] = 0.60
+            return False, {}
+        p_pk.arms["left"]["tcp_root"] = np.asarray(t, dtype=np.float64).copy()
+        return True, {}
+    p_pk.move_fn = _mv_drift
+    p_pk.grip_fn = lambda a, **kw: (ev_pk.append(a), p_pk.arms["left"].update(gripper_closed_cmd=(a == "close"), gripper_width_m=0.025 if a == "close" else 0.09), {"state": a, "gap_m": 0.025})[2]
+    r_pk = rt_pk.pick(3, arm="left")
+    assert (not r_pk["ok"]) and rt_pk.held_id is None
+
+    # A5: place refuses off-target open across into/at/on.
+    for mode in ("into", "at", "on"):
+        rt_pl, p_pl, ev_pl = _make_rt("libero", [0.55, 0.0, 0.10])
+        rt_pl.held_id, rt_pl.held_label, rt_pl.held_size, rt_pl.held_status = 1, "cup", np.array([0.04, 0.04, 0.06]), "holding"
+        p_pl.arms["left"].update(gripper_closed_cmd=True, gripper_width_m=0.025)
+        def _mv_off(t, *a, **kw):
+            p_pl.arms["left"]["tcp_root"] = np.asarray(t, dtype=np.float64).copy()
+            p_pl.arms["left"]["tcp_root"][0, 3] += 0.135
+            return False, {}
+        p_pl.move_fn = _mv_off
+        r_pl = rt_pl.place(3, mode=mode)
+        assert (not r_pl["ok"]) and r_pl["failed_stage"] == "place_not_reached" and "open" not in ev_pl
+
+    # A6: toggle_control pinch_rotate refuses close/rotate on failed approach.
+    rt_a6, p_a6, ev_a6 = _make_rt("libero", [0.55, 0.0, 0.10])
+    p_a6.move_fn = lambda t, *a, **kw: (False, {})
+    r_a6 = rt_a6.toggle_control(3, state="on")
+    assert (not r_a6["ok"]) and r_a6["failed_stage"] == "approach_failed" and "close" not in ev_a6
+
+    # A7: pour refuses hover miss and zero-tilt motion.
+    rt_pr, p_pr, ev_pr = _make_rt("robotwin", [0.55, 0.14, 0.85], trajectory=True)
+    rt_pr.held_id, rt_pr.held_label, rt_pr.held_status = 1, "cup", "holding"
+    p_pr.arms["left"].update(gripper_closed_cmd=True, gripper_width_m=0.025)
+    p_pr.move_fn = lambda t, *a, **kw: (False, {})
+    r_pr = rt_pr.pour(3)
+    assert (not r_pr["ok"]) and r_pr["status"] == "not_executed" and r_pr["motion_ok"] is False
+
+    # A8: _rigid_transform_scene_after_base_move transforms _wrist_inspect_pts and _placed_spots (translation + 90deg yaw) & clears _miss_spots.
+    rt_a8, p_a8, _ = _make_rt("robocasa", [0.55, 0.14, 0.85])
+    rt_a8._wrist_inspect_pts = [np.array([0.55, 0.14, 0.85])]
+    rt_a8._placed_spots = {3: [np.array([0.55, 0.14])]}
+    rt_a8._miss_spots = {3: [np.array([0.55, 0.14, 0.85])]}
+    rt_a8._rigid_transform_scene_after_base_move((0.0, 0.0, 0.0), (0.20, 0.0, 0.0))
+    assert np.allclose(rt_a8._wrist_inspect_pts[0], [0.35, 0.14, 0.85], atol=1e-6)
+    assert np.allclose(rt_a8._placed_spots[3][0], [0.35, 0.14], atol=1e-6)
+    assert rt_a8._miss_spots == {}
+    import math
+    rt_a8._rigid_transform_scene_after_base_move((0.20, 0.0, 0.0), (0.20, 0.0, math.pi / 2.0))
+    assert np.allclose(rt_a8._wrist_inspect_pts[0], [0.14, -0.35, 0.85], atol=1e-5)
+    assert np.allclose(rt_a8._placed_spots[3][0], [0.14, -0.35], atol=1e-5)
+
+
+def test_review_787_b1_b7_eval_and_retry_regressions(tmp_path):
+    """Formal regression tests for review_full_787.md groups B1-B7."""
+    import contextlib
+    import io
+    import json
+    import sys
+    from pathlib import Path
+    from unittest.mock import MagicMock, patch
+    import numpy as np
+    import pytest
+
+    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
+    if ports_dir not in sys.path:
+        sys.path.insert(0, ports_dir)
+    import eval_libero_route_a as lb
+    import eval_route_a as g
+    import steward.ego.graspnet_runtime as gr
+    from steward.ego.specs import get_embodiment, get_simulator
+
+    def _run_generic(case, out_dir):
+        tag = out_dir / "task_v0"
+        tag.mkdir(parents=True, exist_ok=True)
+        ep = tag / "eval.json"
+        ep.write_text(json.dumps({"lang": "turn", "success": False, "steps": 0, "horizon_steps": 600}), encoding="utf-8")
+        agent = MagicMock()
+        agent.capture_raw.return_value = {"rgb": None}
+        agent.last_som_rgb = agent.last_rgb = agent.last_observe_diag = None
+        agent.last_extra_som_rgbs = {}
+        agent.observe.return_value = {"objects": [], "som_rgb": np.zeros((16, 16, 3), dtype=np.uint8)}
+        agent.state_summary.return_value = {}
+        agent.progress_tracker.metrics.return_value = {}
+        agent.physical_obs_snapshot.return_value = {}
+        actions = []
+
+        def _act(*a, **kw):
+            actions.append(kw)
+            ep.write_text(json.dumps({"lang": "turn", "success": False, "steps": 15 * len(actions), "horizon_steps": 600}), encoding="utf-8")
+            if case == "missing_final":
+                ep.unlink()
+            elif case == "bad_final":
+                ep.write_text("{", encoding="utf-8")
+            elif case == "action_error":
+                raise RuntimeError("boom after move")
+            elif case == "connection":
+                raise ConnectionError("port disconnected")
+            return {"ok": True, "message": "done"}
+
+        agent.toggle_control.side_effect = agent.pick.side_effect = agent.press.side_effect = _act
+
+        def _choose(*a, **kw):
+            if case == "llm_down":
+                raise RuntimeError("llm offline")
+            if case == "bad_bool":
+                return {"skill": "pick", "params": {"target_id": 3, "lift": "false"}}
+            if case == "invalid_inspect":
+                return {"skill": "inspect", "params": {"target_id": "oops"}}
+            return {"skill": "turn_on", "params": {"target_id": 3}}
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(g, "_free_port", return_value=1234))
+            stack.enter_context(patch.object(g, "_make_sam_client", return_value=None))
+            stack.enter_context(patch.object(g.subprocess, "Popen", return_value=MagicMock(poll=lambda: None)))
+            stack.enter_context(patch.object(g, "_propose_prompts_generic", return_value=[]))
+            stack.enter_context(patch.object(g, "_choose_skill_generic", side_effect=_choose))
+            stack.enter_context(patch.object(g, "_check_http_ready", return_value=True))
+            stack.enter_context(patch.object(g, "_build_spatial_frame_note", return_value=""))
+            stack.enter_context(patch.object(gr.GraspNetRuntime, "from_port_identity", return_value=agent))
+            with contextlib.redirect_stdout(io.StringIO()):
+                rec = g.run_one_episode(
+                    sim_spec=get_simulator("metaworld"), task="task", variant=0, suite=None,
+                    renderer="tex_lit", save_video=False, frame_dt=0.1, video_fps=10,
+                    task_texts={}, blind_eval=True, npu_card=0, graspnet_url="http://localhost",
+                    sam3_url="", img_size=128, max_steps=600, max_calls=1, out_root=out_dir,
+                    side_ld="", enable_dual_view=False,
+                )
+        return rec, actions, tag
+
+    # B1: action_calls charged at dispatch so max_calls=1 stops after 1 exception.
+    rec_b1, acts_b1, _ = _run_generic("action_error", tmp_path / "b1")
+    assert len(acts_b1) == 1 and rec_b1["steps"] == 15
+
+    # B2: missing/corrupt eval.json quarantines as interrupted, never completed=True.
+    for b2_case in ("missing_final", "bad_final"):
+        rec_b2, _, tag_b2 = _run_generic(b2_case, tmp_path / f"b2_{b2_case}")
+        assert rec_b2["completed"] is False and rec_b2["steps"] == 0
+        assert not (tag_b2 / "result.json").exists() and (tag_b2 / "interrupted_result.json").exists()
+
+    # B3: attempt archiving + attempt_index.json prevents stale 47-step resume after interrupted rerun; rejects invalid success_step.
+    b3_dir = tmp_path / "b3"
+    b3_tag = b3_dir / "libero_spatial_t1_i0"
+    b3_tag.mkdir(parents=True, exist_ok=True)
+    proto = dict(
+        benchmark="libero", suite="libero_spatial", task_id=1, init=0, blind_eval=True,
+        img_size=128, dual_view=False, requested_max_steps=600, effective_max_steps=600,
+        requested_max_calls=3, effective_max_calls=3,
+    )
+    old_p = b3_tag / "result.json"
+    old_p.write_text(json.dumps({**proto, "success": True, "steps": 47, "success_step": 47, "skill_trace": [], "completed": True, "interrupted": False, "infra_error": False}), encoding="utf-8")
+    (b3_tag / "eval.json").write_text(json.dumps({"lang": "turn", "success": False, "steps": 0}), encoding="utf-8")
+    ag3 = MagicMock()
+    ag3.capture_raw.return_value = {"rgb": None}
+    ag3.last_rgb = None
+    ag3.observe.side_effect = [{"objects": []}, RuntimeError("obs fail")]
+    ag3.toggle_control.side_effect = lambda *a, **kw: ((b3_tag / "eval.json").write_text(json.dumps({"success": False, "steps": 78})), {"ok": True, "message": "t"})[1]
+    ag3.state_summary.return_value = {}; ag3.progress_tracker.metrics.return_value = {}; ag3.physical_obs_snapshot.return_value = {}
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(lb.importlib.util, "find_spec", return_value=object()))
+        stack.enter_context(patch.object(lb, "_free_port", return_value=1234))
+        stack.enter_context(patch.object(lb, "_make_sam_client", return_value=None))
+        stack.enter_context(patch.object(lb, "_propose_prompts", return_value=[]))
+        stack.enter_context(patch.object(lb, "_choose_skill", return_value={"skill": "turn_on", "params": {"target_id": 3}}))
+        stack.enter_context(patch.object(lb.subprocess, "Popen", return_value=MagicMock(poll=lambda: None)))
+        u_m = stack.enter_context(patch.object(lb.urllib.request, "urlopen", return_value=MagicMock()))
+        u_m.return_value.__enter__.return_value.status = 200
+        stack.enter_context(patch.object(gr, "GraspNetRuntime", return_value=ag3))
+        rec_b3 = lb.run_one_episode(
+            suite="libero_spatial", task_id=1, init=0, npu_card=0,
+            graspnet_url="http://localhost", sam3_url="", img_size=128,
+            max_steps=600, max_calls=3, out_root=b3_dir, side_ld="", enable_dual_view=False,
+        )
+    assert rec_b3["completed"] is False and rec_b3["interrupted"] is True and rec_b3["steps"] == 78
+    assert lb._validate_resume_record(old_p, proto, id_key="task_id", require_effective_budget=True) is None
+    b3_clean = tmp_path / "b3_clean"
+    b3_clean.mkdir()
+    for bad_ss in (None, 99, -1):
+        p_ss = b3_clean / "r.json"
+        p_ss.write_text(json.dumps({**proto, "success": True, "steps": 47, "success_step": bad_ss, "skill_trace": [], "completed": True, "interrupted": False, "infra_error": False}), encoding="utf-8")
+        with pytest.raises(ValueError, match="success_step"):
+            lb._validate_resume_record(p_ss, proto, id_key="task_id", require_effective_budget=True)
+
+    # B4: policy down & connection error marked infra_error=True, completed=False; summary separates interrupted/incomplete/raw_env_success.
+    rec_llm, acts_llm, _ = _run_generic("llm_down", tmp_path / "b4_llm")
+    assert rec_llm["infra_error"] is True and rec_llm["completed"] is False and len(acts_llm) == 0
+    rec_conn, _, _ = _run_generic("connection", tmp_path / "b4_conn")
+    assert rec_conn["infra_error"] is True and rec_conn["completed"] is False
+    counts = lb._compute_eval_summary_counts([
+        {"completed": False, "interrupted": True, "infra_error": False, "success": True, "steps": 4},
+        {"completed": True, "interrupted": False, "infra_error": False, "success": False, "steps": 10},
+    ])
+    assert counts["completed"] == 1 and counts["interrupted"] == 1 and counts["raw_env_success"] == 1 and counts["success"] == 0
+
+    # B5: "false" bool string parsed as False; invalid inspect.target_id rejected cleanly with 0 robot moves.
+    _, acts_bool, _ = _run_generic("bad_bool", tmp_path / "b5_bool")
+    assert acts_bool and acts_bool[0]["lift"] is False
+    _, acts_insp, _ = _run_generic("invalid_inspect", tmp_path / "b5_insp")
+    assert len(acts_insp) == 0
+
+    # B6: CLI rejects conflicting --tasks + --split, negative --seeds, non-positive --max-steps.
+    for bad_argv in (
+        ["probe", "--out", str(tmp_path / "b6a"), "--benchmark", "metaworld", "--tasks", "reach-v3", "--split", "validation"],
+        ["probe", "--out", str(tmp_path / "b6b"), "--benchmark", "metaworld", "--tasks", "reach-v3", "--seeds", "-1"],
+        ["probe", "--out", str(tmp_path / "b6c"), "--benchmark", "metaworld", "--tasks", "reach-v3", "--max-steps", "0"],
+    ):
+        with patch.object(sys, "argv", bad_argv), patch.object(g, "_load_env_file", return_value=True), patch.object(g, "_side_ld_library_path", return_value=""), patch.object(g, "_check_http_ready", return_value=True):
+            with pytest.raises((SystemExit, ValueError)):
+                g.main()
+
+    # B7: verify diagnostic whitelist keys exist in both eval scripts & pick/open/press base-IK retries preserve arm/lift.
+    src_g = (Path(ports_dir) / "eval_route_a.py").read_text(encoding="utf-8")
+    src_l = (Path(ports_dir) / "eval_libero_route_a.py").read_text(encoding="utf-8")
+    for k in ("stage", "hold_lost_arms", "hold_unknown_arms", "motion_ok", "release_status", "cycles_completed"):
+        assert f'"{k}"' in src_g and f'"{k}"' in src_l
+    src_r = Path(gr.__file__).read_text(encoding="utf-8")
+    assert src_r.count("return self.pick(target_id, _allow_base_ik=False, arm=arm, lift=lift)") == 3
+    assert src_r.count("return self.open_articulated(target_id, pull_dist_m=pull_dist_m, _allow_base_ik=False, arm=arm)") == 3
+    assert src_r.count("return self.press(target_id, direction=direction, _allow_base_ik=False, arm=arm)") == 2
+
 
 
 

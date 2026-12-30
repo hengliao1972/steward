@@ -2593,7 +2593,7 @@ def test_robocasa_floor_frame_regressions_after_audit():
     bz, by = np.meshgrid(np.linspace(0.90, 1.15, 10), np.linspace(-0.08, 0.08, 8))
     backsplash = np.column_stack([np.full(bz.size, 0.62), by.ravel(), bz.ravel()])
     rt.scene_pts_base = np.vstack([counter, backsplash, coaster_pts])
-    tcp_state["holding"] = True
+    tcp_state["holding"] = False  # start empty-handed; toggle_control closes on knob to pinch & rotate
     res_kn = rt.toggle_control(0, state="on")
     assert res_kn["ok"] is True and res_kn["mode"] == "pinch_rotate", res_kn
 

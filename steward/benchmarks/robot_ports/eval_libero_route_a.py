@@ -12,6 +12,7 @@ import base64
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -178,6 +179,178 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp_p, path)
 
 
+def _read_eval_json_strict(
+    path: Path,
+    *,
+    retries: int = 4,
+    delay_s: float = 0.05,
+) -> Tuple[Optional[dict], Optional[str]]:
+    """Read and validate ``eval.json`` with bounded retries for transient truncation."""
+    last_err: Optional[str] = None
+    attempts = max(1, int(retries))
+    for i in range(attempts):
+        if not path.exists():
+            last_err = "missing eval.json"
+        else:
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                last_err = f"corrupt eval.json: {type(exc).__name__}: {exc}"
+            else:
+                if not isinstance(raw, dict):
+                    last_err = "eval.json is not a JSON object"
+                elif not isinstance(raw.get("success"), bool):
+                    last_err = f"invalid eval.json success={raw.get('success')!r}"
+                elif not (isinstance(raw.get("steps"), int) and not isinstance(raw.get("steps"), bool) and raw["steps"] >= 0):
+                    last_err = f"invalid eval.json steps={raw.get('steps')!r}"
+                else:
+                    ss = raw.get("success_step")
+                    if raw["success"] is True and ss is not None:
+                        if not (isinstance(ss, int) and not isinstance(ss, bool) and 0 <= ss <= raw["steps"]):
+                            last_err = f"invalid eval.json success_step={ss!r} for steps={raw['steps']}"
+                            return None, last_err
+                    return raw, None
+        if i + 1 < attempts and delay_s > 0.0:
+            time.sleep(float(delay_s))
+    return None, last_err or "invalid eval.json"
+
+
+def _parse_strict_bool(val: Any, name: str, *, default: Optional[bool] = None) -> bool:
+    if val is None:
+        if default is not None:
+            return bool(default)
+        raise ValueError(f"missing required boolean parameter {name!r}")
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        tok = val.strip().lower()
+        if tok in ("true", "1", "yes"):
+            return True
+        if tok in ("false", "0", "no"):
+            return False
+    raise ValueError(f"invalid boolean parameter {name!r}={val!r}")
+
+
+def _parse_strict_int(val: Any, name: str, *, allow_none: bool = False, min_val: Optional[int] = None) -> Optional[int]:
+    if val is None:
+        if allow_none:
+            return None
+        raise ValueError(f"missing required integer parameter {name!r}")
+    if isinstance(val, bool):
+        raise ValueError(f"invalid integer parameter {name!r}={val!r} (boolean not allowed)")
+    if isinstance(val, int):
+        out = val
+    elif isinstance(val, float):
+        if not math.isfinite(val) or not val.is_integer():
+            raise ValueError(f"invalid integer parameter {name!r}={val!r}")
+        out = int(val)
+    elif isinstance(val, str):
+        tok = val.strip()
+        if not tok or not re.fullmatch(r"[+-]?\d+", tok):
+            raise ValueError(f"invalid integer parameter {name!r}={val!r}")
+        out = int(tok)
+    else:
+        raise ValueError(f"invalid integer parameter {name!r}={val!r}")
+    if min_val is not None and out < min_val:
+        raise ValueError(f"parameter {name!r}={out} must be >= {min_val}")
+    return out
+
+
+def _parse_strict_float(
+    val: Any,
+    name: str,
+    *,
+    default: Optional[float] = None,
+    allow_none: bool = False,
+) -> Optional[float]:
+    if val is None:
+        if default is not None:
+            return float(default)
+        if allow_none:
+            return None
+        raise ValueError(f"missing required numeric parameter {name!r}")
+    if isinstance(val, bool):
+        raise ValueError(f"invalid numeric parameter {name!r}={val!r} (boolean not allowed)")
+    try:
+        out = float(val)
+    except Exception as exc:
+        raise ValueError(f"invalid numeric parameter {name!r}={val!r}") from exc
+    if not math.isfinite(out):
+        raise ValueError(f"non-finite numeric parameter {name!r}={val!r}")
+    return out
+
+
+def _parse_enum(val: Any, name: str, allowed: Sequence[str], *, default: Optional[str] = None, allow_none: bool = False) -> Optional[str]:
+    if val is None or (isinstance(val, str) and not val.strip()):
+        if default is not None:
+            return default
+        if allow_none:
+            return None
+        raise ValueError(f"missing required parameter {name!r} (allowed: {list(allowed)})")
+    if not isinstance(val, str):
+        raise ValueError(f"invalid parameter {name!r}={val!r} (expected string in {list(allowed)})")
+    tok = val.strip().lower()
+    if tok not in allowed:
+        raise ValueError(f"invalid parameter {name!r}={val!r} (allowed: {list(allowed)})")
+    return tok
+
+
+def _archive_prior_attempt(ep_dir: Path, attempt_id: str) -> Optional[Path]:
+    """Preserve prior attempt artifacts under ``attempts/<id>`` without mixing frames/results."""
+    targets = ("result.json", "interrupted_result.json", "frames", "video.webm", "video.mp4")
+    existing = [ep_dir / name for name in targets if (ep_dir / name).exists()]
+    if not existing:
+        return None
+    arch_dir = ep_dir / "attempts" / f"prev_{attempt_id}"
+    arch_dir.mkdir(parents=True, exist_ok=True)
+    for src in existing:
+        dst = arch_dir / src.name
+        if dst.exists():
+            continue
+        shutil.move(str(src), str(dst))
+    return arch_dir
+
+
+def _update_attempt_index(ep_dir: Path, attempt_id: str, status: str, *, artifact: Optional[str] = None) -> None:
+    idx_path = ep_dir / "attempt_index.json"
+    _atomic_write_json(
+        idx_path,
+        {
+            "latest_attempt_id": str(attempt_id),
+            "latest_status": str(status),
+            "latest_artifact": str(artifact) if artifact else None,
+        },
+    )
+
+
+def _compute_eval_summary_counts(rows: List[dict]) -> dict[str, Any]:
+    """Compute consistent official/completed/incomplete/infra summary counts."""
+    total = len(rows)
+    completed_rows = [
+        r for r in rows
+        if r.get("interrupted") is not True
+        and r.get("completed") is not False
+        and r.get("infra_error") is not True
+    ]
+    interrupted = sum(1 for r in rows if r.get("interrupted") is True)
+    infra_errors = sum(1 for r in rows if r.get("infra_error") is True)
+    incomplete = sum(1 for r in rows if r.get("completed") is False or r.get("interrupted") is True)
+    n_ok_completed = sum(1 for r in completed_rows if r.get("success") is True)
+    n_raw_ok = sum(1 for r in rows if r.get("success") is True)
+    resumed = sum(1 for r in rows if r.get("resumed") is True)
+    return {
+        "total": total,
+        "completed": len(completed_rows),
+        "interrupted": interrupted,
+        "incomplete": incomplete,
+        "infra_errors": infra_errors,
+        "resumed_count": resumed,
+        "success": n_ok_completed,
+        "raw_env_success": n_raw_ok,
+        "success_rate": round(n_ok_completed / max(1, total), 4),
+    }
+
+
 def _validate_resume_record(
     res_path: Path,
     expected: dict[str, Any],
@@ -191,6 +364,14 @@ def _validate_resume_record(
     failure (so the episode should be re-run). Raises ``ValueError`` for corrupt JSON, missing or
     mismatched protocol / budget fields, malformed ``skill_trace``, or missing execution evidence.
     """
+    idx_path = res_path.parent / "attempt_index.json"
+    if idx_path.exists():
+        try:
+            idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+        except Exception:
+            idx_data = {}
+        if isinstance(idx_data, dict) and idx_data.get("latest_status") not in (None, "completed"):
+            return None
     if not res_path.exists():
         return None
     try:
@@ -231,7 +412,18 @@ def _validate_resume_record(
         )
 
     fr = str(loaded.get("failure_reason") or "")
-    if any(tok in fr for tok in ("port_exit_", "port_start_timeout", "episode_error", "interrupted:", "missing_dependency:")):
+    if any(
+        tok in fr
+        for tok in (
+            "port_exit_",
+            "port_start_timeout",
+            "episode_error",
+            "interrupted:",
+            "missing_dependency:",
+            "policy_service_unavailable",
+            "corrupt_or_missing_eval_json",
+        )
+    ):
         return None
 
     trace = loaded.get("skill_trace", [])
@@ -247,22 +439,31 @@ def _validate_resume_record(
         raise ValueError(
             f"Incomplete resume record at {res_path}: missing {id_key}/bool success or invalid steps={steps_raw!r}"
         )
+    ss = loaded.get("success_step")
+    if loaded["success"] is True:
+        if not (isinstance(ss, int) and not isinstance(ss, bool) and 0 <= ss <= steps_raw):
+            raise ValueError(
+                f"Corrupt resume record at {res_path}: success=True requires int success_step in [0, {steps_raw}] (got {ss!r})"
+            )
+    elif ss is not None and not (isinstance(ss, int) and not isinstance(ss, bool) and 0 <= ss <= steps_raw):
+        raise ValueError(
+            f"Corrupt resume record at {res_path}: invalid success_step={ss!r} for steps={steps_raw}"
+        )
     if require_effective_budget:
         eff_ms = loaded["effective_max_steps"]
         if steps_raw > eff_ms:
             raise ValueError(
                 f"Resume budget mismatch at {res_path}: steps={steps_raw} > effective_max_steps={eff_ms}"
             )
-        ss = loaded.get("success_step")
-        if ss is not None and isinstance(ss, int) and not isinstance(ss, bool) and ss > eff_ms:
+        if ss is not None and ss > eff_ms:
             raise ValueError(
                 f"Resume budget mismatch at {res_path}: success_step={ss} > effective_max_steps={eff_ms}"
             )
     if steps_raw == 0:
         if loaded["success"] is True:
-            if loaded.get("success_step") != 0:
+            if ss != 0:
                 raise ValueError(
-                    f"Incomplete resume record at {res_path}: steps=0 with success=True requires success_step=0 (got {loaded.get('success_step')!r})"
+                    f"Incomplete resume record at {res_path}: steps=0 with success=True requires success_step=0 (got {ss!r})"
                 )
         elif not (len(trace) > 0 and fr.strip()):
             raise ValueError(
@@ -913,12 +1114,16 @@ def run_one_episode(
     # Explicitly strip STEWARD_PROFILE_PATH so libero_port runs multi-arena with dynamic camera_to_base.
     env.pop("STEWARD_PROFILE_PATH", None)
 
+    attempt_id = f"{int(time.time() * 1000)}_{os.getpid()}"
+    _archive_prior_attempt(ep_dir, attempt_id)
+    _update_attempt_index(ep_dir, attempt_id, "running")
     rec: dict[str, Any] = {
         "mode": "route_a",
         "benchmark": benchmark,
         "suite": suite,
         "task_id": task_id,
         "init": init,
+        "attempt_id": attempt_id,
         "npu_card": npu_card,
         "img_size": img_size,
         "python_executable": sys.executable,
@@ -1080,8 +1285,17 @@ def run_one_episode(
 
         history: List[dict] = []
         actual_calls = 0
+        llm_errors = 0
+        last_valid_eval: Optional[dict] = None
+        ev_init_ok, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=1, delay_s=0.0)
+        if ev_init_ok is not None:
+            last_valid_eval = ev_init_ok
         for idx in range(max_calls):
-            ev = _read_eval_json(ep_dir / "eval.json")
+            ev, ev_err = _read_eval_json_strict(ep_dir / "eval.json", retries=1, delay_s=0.0)
+            if ev is not None:
+                last_valid_eval = ev
+            else:
+                ev = last_valid_eval or {}
             if ev.get("success"):
                 rec["success"] = True
                 rec["success_step"] = ev.get("success_step")
@@ -1098,10 +1312,11 @@ def run_one_episode(
                     wrist_som_rgb=rt.last_wrist_som_rgb,
                 )
             except Exception as exc:
+                llm_errors += 1
                 history.append({"skill": "llm_error", "error": str(exc)[:160]})
                 continue
 
-            skill, params = action["skill"], action["params"]
+            skill, params = str(action.get("skill") or "").strip(), dict(action.get("params") or {})
             if skill == "done":
                 rec["failure_reason"] = f"agent_done: {params.get('reason', '')}"
                 break
@@ -1169,9 +1384,23 @@ def run_one_episode(
                 continue
 
             if skill == "inspect":
-                tid_arg = int(params["target_id"]) if params.get("target_id") is not None else None
-                pt_arg = params.get("point_1000")
-                p_arg = params.get("prompts") or rt.last_prompts
+                try:
+                    tid_arg = _parse_strict_int(params.get("target_id"), "target_id", allow_none=True, min_val=0)
+                    pt_arg = params.get("point_1000")
+                    if pt_arg is not None and (not isinstance(pt_arg, (list, tuple)) or len(pt_arg) != 2):
+                        raise ValueError(f"invalid point_1000={pt_arg!r} (expected [x, y])")
+                    p_arg = params.get("prompts") or rt.last_prompts
+                except ValueError as vexc:
+                    entry = {
+                        "skill": "inspect",
+                        "params": params,
+                        "ok": False,
+                        "failed_stage": "invalid_params",
+                        "message": f"invalid inspect parameters: {vexc}",
+                    }
+                    history.append(entry)
+                    rec["skill_trace"].append(entry)
+                    continue
                 try:
                     ir = rt.inspect_wrist(
                         target_id=tid_arg, point_1000=pt_arg, prompts=p_arg, vlm_ground_fn=_wri_ground_cb
@@ -1201,36 +1430,85 @@ def run_one_episode(
                 )
                 continue
 
-            dispatched = skill in ("pick", "place", "open", "close", "turn_on", "press", "turn_off")
-            if dispatched:
-                actual_calls += 1
+            # Strict parameter validation before dispatch (never alias undeclared skills like 'press').
+            allowed_lb_skills = ("pick", "place", "open", "close", "turn_on", "turn_off")
+            if skill not in allowed_lb_skills:
+                entry = {
+                    "skill": skill,
+                    "params": params,
+                    "ok": False,
+                    "failed_stage": "invalid_params" if skill == "press" else "unknown_skill",
+                    "message": (
+                        f"undeclared skill 'press' is not supported in LIBERO Route-A (use turn_on/turn_off for controls)"
+                        if skill == "press"
+                        else f"unknown skill {skill}"
+                    ),
+                }
+                history.append(entry)
+                rec["skill_trace"].append(entry)
+                continue
+
+            try:
+                if skill == "place":
+                    lb_dest_id = _parse_strict_int(params.get("dest_id"), "dest_id", min_val=0)
+                    lb_mode = _parse_enum(params.get("mode"), "mode", ("on", "into", "in", "inside", "at", "top"), default="on")
+                    lb_tid = None
+                else:
+                    lb_tid = _parse_strict_int(params.get("target_id"), "target_id", min_val=0)
+                    lb_dest_id = None
+                    lb_mode = None
+            except ValueError as vexc:
+                entry = {
+                    "skill": skill,
+                    "params": params,
+                    "ok": False,
+                    "failed_stage": "invalid_params",
+                    "message": f"invalid parameters for {skill}: {vexc}",
+                }
+                history.append(entry)
+                rec["skill_trace"].append(entry)
+                continue
+
+            actual_calls += 1
             try:
                 if skill == "pick":
                     rec["pick_calls"] += 1
-                    res = rt.pick(int(params["target_id"]))
+                    res = rt.pick(lb_tid)
                     if res.get("ok"):
                         rec["pick_succeeded"] += 1
                 elif skill == "place":
                     rec["place_calls"] += 1
-                    res = rt.place(int(params["dest_id"]), mode=str(params.get("mode") or "on"))
+                    res = rt.place(lb_dest_id, mode=str(lb_mode))
                     if res.get("ok"):
                         rec["place_succeeded"] += 1
                 elif skill == "open":
-                    res = rt.open_articulated(int(params["target_id"]))
+                    res = rt.open_articulated(lb_tid)
                 elif skill == "close":
-                    res = rt.close_articulated(int(params["target_id"]))
-                elif skill in ("turn_on", "press"):
-                    res = rt.toggle_control(int(params["target_id"]), state="on")
-                elif skill == "turn_off":
-                    res = rt.toggle_control(int(params["target_id"]), state="off")
+                    res = rt.close_articulated(lb_tid)
+                elif skill == "turn_on":
+                    res = rt.toggle_control(lb_tid, state="on")
                 else:
-                    res = {"ok": False, "skill": skill, "message": f"unknown skill {skill}"}
+                    res = rt.toggle_control(lb_tid, state="off")
             except Exception as exc:
                 err_s = str(exc)[:200]
-                is_over = "409" in err_s or "conflict" in err_s.lower() or "episode" in err_s.lower()
+                is_conn = isinstance(exc, (ConnectionError, TimeoutError, OSError)) or any(
+                    tok in err_s.lower() for tok in ("connection", "disconnected", "refused", "timed out", "remote end closed")
+                )
+                is_over = (not is_conn) and ("409" in err_s or "conflict" in err_s.lower() or "episode" in err_s.lower())
+                if is_conn:
+                    rec["actual_calls"] = int(actual_calls)
+                    rec["infra_error"] = True
+                    rec["interrupted"] = True
+                    rec["completed"] = False
+                    rec["failure_reason"] = f"port_connection_error: {err_s[:140]}"
+                    rec["skill_trace"].append({"skill": skill, "params": params, "ok": False, "failed_stage": "port_connection_error", "message": err_s})
+                    history.append({"skill": skill, "params": params, "ok": False, "message": err_s})
+                    break
                 if is_over:
-                    ev_now = _read_eval_json(ep_dir / "eval.json")
-                    if ev_now.get("success"):
+                    ev_now, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=2, delay_s=0.05)
+                    if ev_now is not None:
+                        last_valid_eval = ev_now
+                    if ev_now and ev_now.get("success"):
                         if skill == "place":
                             rec["place_succeeded"] += 1
                         ok_msg = "succeeded (episode completed with success=True)"
@@ -1257,8 +1535,22 @@ def run_one_episode(
             }
             for dk in (
                 "failed_stage",
+                "stage",
+                "held_status",
+                "holding",
+                "hold_lost",
+                "hold_lost_arms",
+                "hold_unknown_arms",
+                "motion_ok",
+                "release_status",
+                "cycles_completed",
                 "reached_requested_target",
                 "rot_err_req_deg",
+                "actual_rot_deg",
+                "max_tilt_deg",
+                "hover_err_m",
+                "xy_err_m",
+                "z_err_m",
                 "unmet",
                 "skipped_small_angle",
                 "actual_disp_m",
@@ -1329,11 +1621,39 @@ def run_one_episode(
                 sum(1 for o in obs["objects"] if (o.get("views") or []) == ["robot0_eye_in_hand"]),
             )
 
-        ev_final = _read_eval_json(ep_dir / "eval.json")
+        rec["actual_calls"] = int(actual_calls)
+        rec["llm_errors"] = int(llm_errors)
+        if rec.get("interrupted") is True or rec.get("infra_error") is True:
+            ev_opt, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=2, delay_s=0.05)
+            ev_use = ev_opt if ev_opt is not None else (last_valid_eval or {})
+            if ev_use:
+                rec["success"] = bool(ev_use.get("success", rec["success"]))
+                rec["success_step"] = ev_use.get("success_step", rec["success_step"])
+                rec["steps"] = int(ev_use.get("steps", rec["steps"]))
+            rec["completed"] = False
+            return rec
+
+        ev_final, ev_err = _read_eval_json_strict(ep_dir / "eval.json", retries=4, delay_s=0.05)
+        if ev_final is None:
+            if last_valid_eval is not None:
+                rec["success"] = bool(last_valid_eval.get("success", False))
+                rec["success_step"] = last_valid_eval.get("success_step")
+                rec["steps"] = int(last_valid_eval.get("steps", 0))
+            rec["completed"] = False
+            rec["interrupted"] = True
+            rec["infra_error"] = True
+            rec["failure_reason"] = f"corrupt_or_missing_eval_json: {ev_err}"
+            return rec
+
         rec["success"] = bool(ev_final.get("success", False))
         rec["success_step"] = ev_final.get("success_step")
         rec["steps"] = int(ev_final.get("steps", 0))
-        rec["actual_calls"] = int(actual_calls)
+        if actual_calls == 0 and llm_errors > 0 and (not rec["success"]):
+            rec["completed"] = False
+            rec["interrupted"] = True
+            rec["infra_error"] = True
+            rec["failure_reason"] = f"policy_service_unavailable: {llm_errors} consecutive llm errors"
+            return rec
         if not rec["success"] and (not rec["failure_reason"] or rec["failure_reason"].startswith("env_terminated:")):
             if rec["steps"] >= max_steps:
                 rec["failure_reason"] = f"horizon_reached_{max_steps}"
@@ -1344,17 +1664,18 @@ def run_one_episode(
         rec["completed"] = True
         rec["interrupted"] = False
         return rec
-    except BaseException as exc:
-        ev_err = _read_eval_json(ep_dir / "eval.json")
-        if ev_err:
-            rec["success"] = bool(ev_err.get("success", rec["success"]))
-            rec["success_step"] = ev_err.get("success_step", rec["success_step"])
-            rec["steps"] = int(ev_err.get("steps", rec["steps"]))
+    except Exception as exc:
+        ev_err_d, _ = _read_eval_json_strict(ep_dir / "eval.json", retries=1, delay_s=0.0)
+        ev_use = ev_err_d if ev_err_d is not None else (last_valid_eval if "last_valid_eval" in locals() else None)
+        if isinstance(ev_use, dict):
+            rec["success"] = bool(ev_use.get("success", rec["success"]))
+            rec["success_step"] = ev_use.get("success_step", rec["success_step"])
+            rec["steps"] = int(ev_use.get("steps", rec["steps"]))
         rec["actual_calls"] = int(actual_calls) if "actual_calls" in locals() else int(rec.get("actual_calls", 0))
         rec["completed"] = False
         rec["interrupted"] = True
         rec["failure_reason"] = f"interrupted: {type(exc).__name__}: {str(exc)[:180]}"
-        raise
+        return rec
     finally:
         rec["wall_s"] = round(time.monotonic() - t0, 1)
         if proc is not None and proc.poll() is None:
@@ -1376,8 +1697,10 @@ def run_one_episode(
                 rec["video_path"] = str(named_webm)
         if completed_normally:
             _atomic_write_json(ep_dir / "result.json", rec)
+            _update_attempt_index(ep_dir, attempt_id, "completed", artifact="result.json")
         else:
             _atomic_write_json(ep_dir / "interrupted_result.json", rec)
+            _update_attempt_index(ep_dir, attempt_id, "interrupted", artifact="interrupted_result.json")
 
 
 def main() -> None:
@@ -1504,7 +1827,7 @@ def main() -> None:
 
     def _write_summary(cur_results: List[dict]) -> Path:
         cur_sorted = sorted(cur_results, key=lambda r: (r.get("index", 10**9), r["suite"], r["task_id"]))
-        n_ok = sum(1 for r in cur_sorted if r["success"])
+        counts = _compute_eval_summary_counts(cur_sorted)
         p_ok = sum(r.get("pick_succeeded", 0) for r in cur_sorted)
         p_all = sum(r.get("pick_calls", 0) for r in cur_sorted)
         pl_ok = sum(r.get("place_succeeded", 0) for r in cur_sorted)
@@ -1515,10 +1838,7 @@ def main() -> None:
             "suite": summary_tag,
             "img_size": args.img_size,
             "blind_eval": True,
-            "total": len(cur_sorted),
-            "infra_errors": sum(1 for r in cur_sorted if r.get("infra_error")),
-            "success": n_ok,
-            "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),
+            **counts,
             "pick_succeeded": p_ok,
             "pick_calls": p_all,
             "place_succeeded": pl_ok,
@@ -1560,7 +1880,9 @@ def main() -> None:
                 res_path, expected_proto, id_key="task_id", require_effective_budget=True
             )
             if loaded is not None:
-                results.append(loaded)
+                loaded_copy = dict(loaded)
+                loaded_copy["resumed"] = True
+                results.append(loaded_copy)
             else:
                 pending_specs.append(spec)
         if results:
