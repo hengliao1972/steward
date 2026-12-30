@@ -2231,6 +2231,14 @@ class GraspNetRuntime:
         self.hold_conflict_count: int = 0
         self.last_observe_diag: Dict[str, Any] = {}
         self.progress_tracker = ActionProgressTracker(arm_names=self._arm_names)
+        if self.embodiment.mobile_base:
+            from steward.ego.nav_2d import OccupancyMap2D, RoomMemory3D
+            self._occ_map_2d: Optional[OccupancyMap2D] = OccupancyMap2D()
+            self._room_memory: Optional[RoomMemory3D] = RoomMemory3D()
+        else:
+            self._occ_map_2d = None
+            self._room_memory = None
+        self._room_mem_step: int = 0
 
     def _ensure_initial_odom(self) -> None:
         if not self.embodiment.mobile_base or self._initial_odom is not None:
@@ -4114,6 +4122,15 @@ class GraspNetRuntime:
             wrist_rgb=cap_wri["rgb"] if cap_wri is not None else None,
             extra_rgbs={ecam: ecap["rgb"] for ecam, ecap in extra_caps.items()} if extra_caps else None,
         )
+        if self.embodiment.mobile_base and self._occ_map_2d is not None and self._room_memory is not None:
+            try:
+                odom_obs = self.port.odometry()
+            except Exception:
+                odom_obs = None
+            if odom_obs is not None:
+                self._room_mem_step += 1
+                self._occ_map_2d.update_from_cloud(self.scene_pts_base, odom_obs)
+                self._room_memory.update(obj_list, odom_obs, self._room_mem_step)
         return {
             "objects": [o.to_summary() for o in obj_list],
             "n_scene_pts": int(self.scene_pts_base.shape[0]),
@@ -5259,6 +5276,13 @@ class GraspNetRuntime:
             out["active_arm"] = self.active_arm
             out["arms"] = arms_summary
             out["table_center_xy"] = [round(0.5 * (float(self.ws_x_range[0]) + float(self.ws_x_range[1])), 2), 0.0]
+        if self.embodiment.mobile_base and self._room_memory is not None and self._room_memory.entries:
+            try:
+                odom_s = self.port.odometry()
+            except Exception:
+                odom_s = None
+            if odom_s is not None:
+                out["room_memory"] = self._room_memory.summary_in_base(odom_s)
         if self.embodiment.mobile_base:
             boff = self.base_offset_from_start()
             if boff is not None:
@@ -5759,6 +5783,172 @@ class GraspNetRuntime:
             out_safe["failed_stage"] = "yaw_drift" if (pos_ok_net and not yaw_ok_net) else "position_drift"
         return out_safe
 
+    def _navigate_world_waypoints(
+        self,
+        waypoints_world: Sequence[Tuple[float, float]],
+        *,
+        final_yaw_world: Optional[float] = None,
+    ) -> dict:
+        """Execute world-frame 2D waypoints sequentially via local base commands."""
+        total_moved = 0.0
+        steps_done = 0
+        for wi, (wx, wy) in enumerate(waypoints_world):
+            odom = self.port.odometry()
+            if odom is None:
+                return {"ok": False, "moved_m": round(total_moved, 4), "waypoints_done": steps_done, "message": "odometry unavailable"}
+            ox, oy, oyaw = float(odom[0]), float(odom[1]), float(odom[2])
+            dx_w, dy_w = float(wx) - ox, float(wy) - oy
+            c, s = math.cos(oyaw), math.sin(oyaw)
+            dx_l = c * dx_w + s * dy_w
+            dy_l = -s * dx_w + c * dy_w
+            is_last = (wi == len(waypoints_world) - 1)
+            dyaw_deg = 0.0
+            if is_last and final_yaw_world is not None:
+                dyaw_rad = (float(final_yaw_world) - oyaw + math.pi) % (2.0 * math.pi) - math.pi
+                dyaw_deg = math.degrees(dyaw_rad)
+            if math.hypot(dx_l, dy_l) < 0.025 and abs(dyaw_deg) < 2.5:
+                steps_done += 1
+                continue
+            r_step = self.move_base_local(dx_m=dx_l, dy_m=dy_l, dyaw_deg=dyaw_deg)
+            total_moved += float(r_step.get("moved_m", 0.0))
+            if not r_step.get("ok"):
+                return {
+                    "ok": False,
+                    "moved_m": round(total_moved, 4),
+                    "waypoints_done": steps_done,
+                    "failed_stage": r_step.get("failed_stage") or "waypoint_failed",
+                    "message": str(r_step.get("message") or "waypoint move failed"),
+                }
+            steps_done += 1
+        if (not waypoints_world) and final_yaw_world is not None:
+            odom = self.port.odometry()
+            if odom is not None:
+                dyaw_rad = (float(final_yaw_world) - float(odom[2]) + math.pi) % (2.0 * math.pi) - math.pi
+                if abs(math.degrees(dyaw_rad)) >= 2.5:
+                    r_rot = self.move_base_local(dx_m=0.0, dy_m=0.0, dyaw_deg=math.degrees(dyaw_rad))
+                    return {
+                        "ok": bool(r_rot.get("ok")),
+                        "moved_m": round(total_moved, 4),
+                        "waypoints_done": steps_done,
+                        "message": str(r_rot.get("message") or "rotated"),
+                    }
+        return {"ok": True, "moved_m": round(total_moved, 4), "waypoints_done": steps_done, "message": f"navigated {steps_done} waypoints ({total_moved:.2f}m)"}
+
+    def look_around(self, prompts: Optional[Sequence[str]] = None) -> dict:
+        """Rotate 4x90 deg in place to build the 2D occupancy map and 3D room memory."""
+        if not self.embodiment.mobile_base:
+            return {"ok": False, "skill": "look_around", "message": "embodiment has no mobile base"}
+        headings_scanned = 0
+        eff_prompts = [str(p).strip() for p in (prompts or ()) if str(p).strip()]
+        for _ in range(4):
+            if self.sam_client is not None and eff_prompts:
+                try:
+                    self.observe(eff_prompts)
+                except Exception:
+                    pass
+            elif self._occ_map_2d is not None:
+                try:
+                    cap = self.capture_raw(self.primary_camera)
+                    odom_c = self.port.odometry()
+                    if odom_c is not None and cap.get("depth") is not None:
+                        _, pts_b = _unproject_opencv_cloud(
+                            cap["depth"], float(cap["fovy"]), cap["T_base_cam_cv"],
+                            min_depth=0.20, max_depth=5.0, stride=4,
+                        )
+                        self._occ_map_2d.update_from_cloud(pts_b, odom_c)
+                except Exception:
+                    pass
+            headings_scanned += 1
+            self.move_base_local(dx_m=0.0, dy_m=0.0, dyaw_deg=90.0)
+        odom_end = None
+        try:
+            odom_end = self.port.odometry()
+        except Exception:
+            odom_end = None
+        mem = self._room_memory.summary_in_base(odom_end) if (self._room_memory is not None and odom_end is not None) else []
+        return {
+            "ok": True,
+            "skill": "look_around",
+            "headings_scanned": headings_scanned,
+            "objects_visible": len(self.objects),
+            "room_memory": mem,
+            "message": f"look_around completed {headings_scanned}x90deg scan ({len(mem)} landmarks in memory)",
+        }
+
+    def navigate_to_viewpoint(
+        self,
+        *,
+        target_id: Optional[int] = None,
+        landmark: Optional[str] = None,
+        x_m: Optional[float] = None,
+        y_m: Optional[float] = None,
+        yaw_deg: Optional[float] = None,
+    ) -> dict:
+        """Navigate collision-free via 2D A* (with narrow-gate fallback) to a target, landmark, or base-frame pose."""
+        if not self.embodiment.mobile_base:
+            return {"ok": False, "skill": "navigate_to_viewpoint", "message": "embodiment has no mobile base"}
+        odom = self.port.odometry()
+        if odom is None:
+            return {"ok": False, "skill": "navigate_to_viewpoint", "message": "odometry unavailable"}
+        from steward.ego.nav_2d import base_to_world_xy
+        ox, oy, oyaw = float(odom[0]), float(odom[1]), float(odom[2])
+        goal_world_xy: Optional[Tuple[float, float]] = None
+        target_world_xy: Optional[Tuple[float, float]] = None
+        final_yaw: Optional[float] = None
+        desc = ""
+        if target_id is not None:
+            if target_id not in self.objects:
+                return {"ok": False, "skill": "navigate_to_viewpoint", "message": f"unknown target id {target_id}"}
+            target_world_xy = base_to_world_xy(self.objects[target_id].center[:2], odom)
+            desc = f"target [{target_id}] {self.objects[target_id].label}"
+        elif landmark:
+            if self._room_memory is None:
+                return {"ok": False, "skill": "navigate_to_viewpoint", "message": "room memory unavailable"}
+            hit = self._room_memory.lookup(landmark)
+            if hit is None:
+                return {"ok": False, "skill": "navigate_to_viewpoint", "message": f"landmark {landmark!r} not in room memory"}
+            target_world_xy = (float(hit["world_pos"][0]), float(hit["world_pos"][1]))
+            desc = f"landmark '{hit['label']}'"
+        elif x_m is not None and y_m is not None:
+            goal_world_xy = base_to_world_xy((float(x_m), float(y_m)), odom)
+            if yaw_deg is not None:
+                final_yaw = oyaw + math.radians(float(yaw_deg))
+            desc = f"({float(x_m):.2f}, {float(y_m):.2f})"
+        else:
+            return {"ok": False, "skill": "navigate_to_viewpoint", "message": "specify target_id, landmark, or (x_m, y_m)"}
+
+        inf_nom = float(self.embodiment.base_exclusion_radius_m) + 0.11
+        inf_tight = max(0.05, float(self.embodiment.base_exclusion_radius_m) + 0.03)
+        path: Optional[List[Tuple[float, float]]] = None
+        if target_world_xy is not None:
+            if self._occ_map_2d is not None:
+                dock = self._occ_map_2d.find_docking_pose(
+                    target_world_xy, (ox, oy),
+                    standoff_m=0.58, inflation_m=inf_nom, tight_inflation_m=inf_tight,
+                )
+                if dock is not None:
+                    goal_world_xy = (dock[0], dock[1])
+                    final_yaw = dock[2]
+                    path = self._occ_map_2d.plan_path(
+                        (ox, oy), goal_world_xy, inf_nom, tight_inflation_m=inf_tight
+                    )
+            if goal_world_xy is None:
+                ang = math.atan2(target_world_xy[1] - oy, target_world_xy[0] - ox)
+                goal_world_xy = (target_world_xy[0] - 0.58 * math.cos(ang), target_world_xy[1] - 0.58 * math.sin(ang))
+                final_yaw = ang
+                path = [goal_world_xy]
+        elif self._occ_map_2d is not None and goal_world_xy is not None:
+            path = self._occ_map_2d.plan_path(
+                (ox, oy), goal_world_xy, inf_nom, tight_inflation_m=inf_tight
+            )
+        if not path:
+            return {"ok": False, "skill": "navigate_to_viewpoint", "failed_stage": "no_path", "message": f"no collision-free 2D path to {desc}"}
+        res = self._navigate_world_waypoints(path, final_yaw_world=final_yaw)
+        res["skill"] = "navigate_to_viewpoint"
+        res["waypoints"] = len(path)
+        res["message"] = f"navigate_to_viewpoint {desc}: {res['message']}"
+        return res
+
     def approach_target(
         self,
         target_id: int,
@@ -5772,21 +5962,51 @@ class GraspNetRuntime:
         if target_id not in self.objects:
             return {"ok": False, "skill": "approach", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
-        dy = float(np.clip(float(obj.center[1]) - ideal_y, -0.75, 0.75))
-        cx = float(obj.center[0])
+        cx, cy = float(obj.center[0]), float(obj.center[1])
+        is_linear_port = bool((not self.embodiment.orientation_controllable) and self._use_port_boolean_hold())
+        if self._occ_map_2d is not None:
+            try:
+                odom = self.port.odometry()
+            except Exception:
+                odom = None
+            if odom is not None:
+                from steward.ego.nav_2d import base_to_world_xy
+                ox, oy, _ = float(odom[0]), float(odom[1]), float(odom[2])
+                t_w = base_to_world_xy((cx, cy), odom)
+                inf_nom = float(self.embodiment.base_exclusion_radius_m) + 0.11
+                inf_tight = max(0.05, float(self.embodiment.base_exclusion_radius_m) + 0.03)
+                far = math.hypot(cx, cy) > 1.15
+                need_linear_dock = is_linear_port and (abs(cy) > 0.025 or cx < 0.42 or cx > 0.78)
+                has_occ = bool(np.any(self._occ_map_2d.grid == 1))
+                blocked_line = has_occ and (math.hypot(cx, cy) > 0.90) and (not self._occ_map_2d.segment_clear((ox, oy), t_w, inf_nom))
+                if far or blocked_line or need_linear_dock:
+                    dock = self._occ_map_2d.find_docking_pose(
+                        t_w, (ox, oy),
+                        standoff_m=float(ideal_x), inflation_m=inf_nom, tight_inflation_m=inf_tight,
+                    )
+                    if dock is not None:
+                        path = self._occ_map_2d.plan_path((ox, oy), (dock[0], dock[1]), inf_nom, tight_inflation_m=inf_tight)
+                        if path:
+                            res_nav = self._navigate_world_waypoints(path, final_yaw_world=dock[2])
+                            res_nav["skill"] = "approach"
+                            res_nav["target_id"] = target_id
+                            res_nav["mode"] = "astar_dock"
+                            res_nav["message"] = f"approach [{target_id}] {obj.label} ({res_nav['message']})"
+                            return res_nav
+        dy = float(np.clip(cy - ideal_y, -0.75, 0.75))
         if cx > 0.76:
             dx = float(np.clip(cx - ideal_x, 0.0, 0.35))
         elif cx < 0.30:
             dx = float(np.clip(cx - 0.45, -0.25, 0.0))
         else:
             dx = 0.0
-        if abs(dx) < 0.03 and abs(dy) < 0.03:
+        if abs(dx) < (0.015 if is_linear_port else 0.03) and abs(dy) < (0.020 if is_linear_port else 0.03):
             return {
                 "ok": True,
                 "skill": "approach",
                 "target_id": target_id,
                 "moved_m": 0.0,
-                "message": f"approach [{target_id}] {obj.label} already aligned (x={cx:.2f}, y={obj.center[1]:.2f})",
+                "message": f"approach [{target_id}] {obj.label} already aligned (x={cx:.2f}, y={cy:.2f})",
             }
         res = self._move_base_safe_xy(dx, dy)
         res["skill"] = "approach"
@@ -6616,6 +6836,18 @@ class GraspNetRuntime:
                     unwound_once = True
                 continue
             grip_close = self.port.set_gripper("close", min_hold_gap_m=self.embodiment.min_hold_gap_m)
+            if self._use_port_boolean_hold() and (not self.embodiment.orientation_controllable) and (not bool(grip_close.get("holding"))):
+                # Linear-arm ideal-attach micro-probe retries (+/-4 cm reach/lift + small yaw nudge).
+                for pdx, pdz in ((0.04, 0.0), (-0.04, 0.0), (0.0, -0.03), (0.0, 0.03)):
+                    self.port.set_gripper("open")
+                    T_pr = T_grasp_exec.copy()
+                    T_pr[0, 3] = float(np.clip(T_grasp_exec[0, 3] + pdx, self.ws_x_range[0], self.ws_x_range[1]))
+                    T_pr[2, 3] = float(np.clip(T_grasp_exec[2, 3] + pdz, self.ws_z_range[0], self.ws_z_range[1]))
+                    self.port.move_tcp_6dof(T_pr, tol_pos=0.015, tol_rot_rad=0.25, step_m=0.05, max_steps_per_wp=10)
+                    grip_close = self.port.set_gripper("close", min_hold_gap_m=self.embodiment.min_hold_gap_m)
+                    if bool(grip_close.get("holding")):
+                        T_grasp_exec = T_pr
+                        break
             T_close = self.port.tcp_pose()
             ref_xy = updated_cxy if updated_cxy is not None else obj.center[:2]
             ref_c3 = np.array([ref_xy[0], ref_xy[1], float(obj.center[2])], dtype=np.float64)
@@ -9901,7 +10133,10 @@ class GraspNetRuntime:
 
         # Try GraspNet 6-DoF proposals on the handle/drawer region first.
         obj_pts_cv = _world_to_opencv(obj_pts, self.T_base_cam_cv)
-        raw_cands = self.graspnet.propose(self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv, score_thresh=0.05)
+        if bool(getattr(self.embodiment, "use_cgn", True)) and self.graspnet is not None:
+            raw_cands = self.graspnet.propose(self.scene_pts_cv, obj_pts_cv, self.T_base_cam_cv, score_thresh=0.05)
+        else:
+            raw_cands = []
         # Filter handle candidates to align approach with inward drawer normal (-n_out) to avoid oblique jamming
         # and require jaw-opening axis (+X) perpendicular to elongated handle bar axis.
         if self.embodiment.orientation_controllable:
@@ -10053,6 +10288,21 @@ class GraspNetRuntime:
                 if hb_oc is True or hh_oc:
                     grasped = True
                     break
+                if not self.embodiment.orientation_controllable:
+                    for pdx, pdz in ((0.03, 0.0), (-0.03, 0.0)):
+                        self.port.set_gripper("open")
+                        T_hp = T_grasp.copy()
+                        T_hp[0, 3] = float(np.clip(T_grasp[0, 3] + pdx, self.ws_x_range[0], self.ws_x_range[1]))
+                        T_hp[2, 3] = float(np.clip(T_grasp[2, 3] + pdz, self.ws_z_range[0], self.ws_z_range[1]))
+                        self.port.move_tcp_6dof(T_hp, tol_pos=0.015, tol_rot_rad=0.25, step_m=0.05, max_steps_per_wp=10)
+                        self.port.set_gripper("close")
+                        prop_oc = self.port.proprioception()
+                        hb_oc, hh_oc = self._port_holding_bool(prop_oc)
+                        if hb_oc is True or hh_oc:
+                            grasped = True
+                            break
+                    if grasped:
+                        break
             else:
                 gap_close = self.port.finger_gap(
                     prop_oc,

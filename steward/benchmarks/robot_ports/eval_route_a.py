@@ -325,9 +325,13 @@ def _choose_skill_generic(
         extra_lines.append(semantic_note)
     extra_block = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
     mobile_skills = (
-        "- approach: {\"target_id\": INT}  (shift mobile base to align arm squarely in front of target)\n"
+        "- approach: {\"target_id\": INT}  (2D collision-free docking and +X alignment in front of target)\n"
         "- move_base: {\"dx_m\": FLOAT, \"dy_m\": FLOAT, \"dyaw_deg\": FLOAT}  "
         "(move mobile base locally: +dx forward, +dy left, +dyaw CCW)\n"
+        "- look_around: {\"prompts\": [\"phrase\", ...] (optional)}  "
+        "(rotate 4x90deg to scan the room, build 2D obstacle map, and populate room_memory)\n"
+        "- navigate_to_viewpoint: {\"target_id\": INT | \"landmark\": STR | \"x_m\": FLOAT, \"y_m\": FLOAT, \"yaw_deg\": FLOAT (optional)}  "
+        "(navigate collision-free via 2D A* detour to a target, remembered landmark, or base-frame pose)\n"
         if mobile_base
         else ""
     )
@@ -1062,6 +1066,27 @@ def run_one_episode(
                 elif skill == "move_base":
                     for nk in ("dx_m", "dy_m", "dyaw_deg"):
                         validated[nk] = _parse_strict_float(params.get(nk), nk, default=0.0)
+                elif skill == "look_around":
+                    raw_pr = params.get("prompts")
+                    if raw_pr is None:
+                        validated["prompts"] = None
+                    elif isinstance(raw_pr, list):
+                        validated["prompts"] = [str(p).strip() for p in raw_pr if str(p).strip()]
+                    else:
+                        raise ValueError("look_around prompts must be a list of strings")
+                elif skill == "navigate_to_viewpoint":
+                    validated["target_id"] = (
+                        _parse_strict_int(params.get("target_id"), "target_id", min_val=0)
+                        if params.get("target_id") is not None
+                        else None
+                    )
+                    lm = params.get("landmark")
+                    validated["landmark"] = str(lm).strip() if lm is not None and str(lm).strip() else None
+                    validated["x_m"] = _parse_strict_float(params.get("x_m"), "x_m", allow_none=True)
+                    validated["y_m"] = _parse_strict_float(params.get("y_m"), "y_m", allow_none=True)
+                    validated["yaw_deg"] = _parse_strict_float(params.get("yaw_deg"), "yaw_deg", allow_none=True)
+                    if validated["target_id"] is None and validated["landmark"] is None and (validated["x_m"] is None or validated["y_m"] is None):
+                        raise ValueError("navigate_to_viewpoint requires target_id, landmark, or both x_m and y_m")
                 else:
                     entry = {"skill": skill, "params": params, "ok": False, "failed_stage": "unknown_skill", "message": f"unknown skill {skill}"}
                     history.append(entry)
@@ -1159,6 +1184,16 @@ def run_one_episode(
                         dx_m=float(validated["dx_m"]),
                         dy_m=float(validated["dy_m"]),
                         dyaw_deg=float(validated["dyaw_deg"]),
+                    )
+                elif skill == "look_around":
+                    res = rt.look_around(prompts=validated["prompts"])
+                elif skill == "navigate_to_viewpoint":
+                    res = rt.navigate_to_viewpoint(
+                        target_id=validated["target_id"],
+                        landmark=validated["landmark"],
+                        x_m=validated["x_m"],
+                        y_m=validated["y_m"],
+                        yaw_deg=validated["yaw_deg"],
                     )
                 else:
                     res = {"ok": False, "skill": skill, "message": f"unknown skill {skill}"}

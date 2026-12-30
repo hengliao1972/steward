@@ -343,16 +343,44 @@ class StewardNativePort:
     def rgbd(self, camera: Optional[str] = None) -> bytes:
         with self.lock:
             blob = self.sim.rgbd(self.robot_id, camera)
-            if not camera:
+            try:
+                prop = self.proprioception()
+                with zipfile.ZipFile(io.BytesIO(blob), "r") as zin:
+                    entries = {name: zin.read(name) for name in zin.namelist()}
+                hdr: dict = {}
+                if "header.npy" in entries:
+                    raw_hdr = np.load(io.BytesIO(entries["header.npy"]), allow_pickle=False)
+                    hdr = json.loads(str(raw_hdr)) if raw_hdr.size > 0 else {}
+                hdr["odometry"] = prop.get("odometry")
+                hdr["tcp"] = prop.get("tcp")
+                if self.is_cobot and "arms" in prop:
+                    hdr["arms"] = prop["arms"]
+                buf_hdr = io.BytesIO()
+                np.save(buf_hdr, np.array(json.dumps(hdr)), allow_pickle=False)
+                entries["header.npy"] = buf_hdr.getvalue()
+                out_buf = io.BytesIO()
+                with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_STORED) as zout:
+                    for name, raw in entries.items():
+                        zout.writestr(name, raw)
+                return out_buf.getvalue()
+            except Exception:
                 return blob
-            # Verify valid npz blob (WorldSim already packages rgb, depth uint16 mm, fovy, header).
-            return blob
 
     def _apply_steward_bot_tcp(self, T_tcp: np.ndarray) -> dict:
-        p = np.asarray(T_tcp, dtype=np.float64).reshape(4, 4)[:3, 3]
+        T = np.asarray(T_tcp, dtype=np.float64).reshape(4, 4)
+        p = T[:3, 3]
         reach = float(np.clip(p[0] - _STEWARD_BOT_REACH_OFFSET_X, 0.05, 0.70))
         lift = float(np.clip(p[2], 0.0, 1.30))
-        return {"lift": lift, "reach": reach}
+        out = {"lift": lift, "reach": reach}
+        R = T[:3, :3]
+        if float(np.linalg.norm(R - np.eye(3))) > 1e-3:
+            yaw = math.atan2(float(R[1, 0]), float(R[0, 0]))
+            roll = math.atan2(float(R[2, 1]), float(R[2, 2]))
+            if abs(yaw) > 1e-3:
+                out["wrist_yaw"] = float(np.clip(yaw, -math.pi, math.pi))
+            if abs(roll) > 1e-3:
+                out["wrist_roll"] = float(np.clip(roll, -3.2, 3.2))
+        return out
 
     def _apply_cobot_tcp(self, side: str, T_tcp: np.ndarray) -> dict:
         ik = self._ensure_piper_ik()
@@ -360,8 +388,35 @@ class StewardNativePort:
         T = np.asarray(T_tcp, dtype=np.float64).reshape(4, 4)
         pos = [float(v) for v in T[:3, 3]]
         quat = _mat_to_wxyz(T[:3, :3])
+        jnames = list(ik.joint_names(piper_arm))
+        raw_j: dict = {}
+        try:
+            raw_j = dict((self.sim.proprioception(self.robot_id) or {}).get("joints") or {})
+        except Exception:
+            raw_j = {}
+        cur_q = [float(raw_j.get(jn, 0.0)) for jn in jnames]
+        cur_lift = float(raw_j.get("lift", 0.30))
+        if hasattr(ik, "set_base"):
+            try:
+                ik.set_base(0.0, 0.0, 0.0)
+            except Exception:
+                pass
+        if hasattr(ik, "solve_body"):
+            try:
+                lift_sol, q_sol = ik.solve_body(
+                    piper_arm,
+                    pos,
+                    quat,
+                    q_init=cur_q,
+                    lift_init=cur_lift,
+                    lift_prefer=cur_lift,
+                )
+                out = {"lift": float(lift_sol)}
+                out.update({name: float(val) for name, val in zip(jnames, q_sol)})
+                return out
+            except Exception:
+                pass
         sol = ik.solve(piper_arm, pos, quat)
-        jnames = ik.joint_names(piper_arm)
         return {name: float(val) for name, val in zip(jnames, sol)}
 
     def command(self, body: dict) -> dict:
