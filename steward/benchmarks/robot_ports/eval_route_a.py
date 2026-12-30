@@ -403,7 +403,8 @@ def _choose_skill_generic(
         "or a press missed, continue acting instead of calling 'done'.\n"
         "Choose the skill matching the task verb directly. ALWAYS pick target_id/dest_id strictly from the CURRENT state.objects list (never reuse stale IDs from recent_history). "
         "If a previous skill call had no visible effect, inspect or target a different candidate object instead of repeating the same target_id. "
-        "Check state.progress when present: if no_progress_warning is set or a staged transfer has completed=false with an expected_receiver_arm, do NOT repeat the donor arm's action — switch to expected_receiver_arm or try a different strategy."
+        "Check state.progress when present: if no_progress_warning is set (confirmed repeated loop/stall), do NOT repeat the failing action — switch arm or try a different strategy; "
+        "if transfer.status=='staged_candidate' (single unconfirmed placement), switch to expected_receiver_arm only if the task requires cross-arm handover."
     )
     user_text = json.dumps(
         {

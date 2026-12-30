@@ -2407,6 +2407,156 @@ def test_handover_metrics_ordinary_place_unrelated_pick_and_failed_vs_succeeded_
     assert m4["transfer_completed"] is True and m4["receiver_arm_executions"] == 1
 
 
+def test_move_held_mixed_short_and_explicit_euler_no_free_yaw_cancel():
+    import numpy as np
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _run(mode, **kw):
+        from steward.ego.graspnet_runtime import GraspNetRuntime as _RT
+
+        class _P:
+            def __init__(self):
+                self.active_arm = "left"
+                T = np.eye(4, dtype=np.float64)
+                T[:3, 3] = [0.55, 0.14, 0.90]
+                self.arms = {"left": {"tcp_root": T, "gripper_closed_cmd": True, "gripper_width_m": 0.03}}
+
+            def tcp_pose(self, *a):
+                return self.arms["left"]["tcp_root"].copy()
+
+            def proprioception(self):
+                return {"arms": {k: dict(v) for k, v in self.arms.items()}}
+
+            def finger_gap(self, *a, **k):
+                return 0.03
+
+            def gripper_state(self, *a, **k):
+                return "closed"
+
+            def ik_check(self, chains, **k):
+                return {
+                    "results": [
+                        [
+                            {
+                                "reachable": (
+                                    mode != "fallback"
+                                    or np.allclose(np.asarray(ch[0])[:3, :3], self.tcp_pose()[:3, :3])
+                                )
+                            }
+                        ]
+                        for ch in chains
+                    ]
+                }
+
+            def move_tcp_6dof(self, t, **k):
+                if mode in ("normal", "fallback"):
+                    self.arms["left"]["tcp_root"] = np.asarray(t, dtype=np.float64).copy()
+                elif mode == "translation_only":
+                    self.arms["left"]["tcp_root"][:3, 3] = np.asarray(t, dtype=np.float64)[:3, 3]
+                return mode in ("normal", "fallback"), None
+
+        rt = _RT( _P(), None, None, embodiment=spec, enable_dual_view=False)
+        rt.held_id, rt.held_label = 5, "bottle"
+        rt.verify_holding = lambda **k: (True, "mock")
+        return rt.move_held(**kw)
+
+    r_norm = _run("normal", yaw_deg=90)
+    assert r_norm["ok"] is True and r_norm["reached_requested_target"] is True and abs(r_norm["rot_deg"] - 90.0) < 1.0
+
+    r_st60 = _run("stationary", dz_m=0.06)
+    assert (not r_st60["ok"]) and r_st60["failed_stage"] == "no_motion" and r_st60["reached_requested_target"] is False
+
+    r_st10 = _run("stationary", dz_m=0.01)
+    assert (not r_st10["ok"]) and r_st10["failed_stage"] == "no_motion" and r_st10["reached_requested_target"] is False
+
+    r_stmix = _run("stationary", dz_m=0.03, yaw_deg=90)
+    assert (not r_stmix["ok"]) and r_stmix["reached_requested_target"] is False
+
+    r_to = _run("translation_only", dz_m=0.06, yaw_deg=90)
+    assert (not r_to["ok"]) and r_to["reached_requested_target"] is False and r_to["failed_stage"] == "rotation_incomplete"
+    assert "rotation" in (r_to.get("unmet") or [])
+
+    r_fb = _run("fallback", yaw_deg=90)
+    assert (not r_fb["ok"]) and r_fb["failed_stage"] == "ik_unreachable" and r_fb["reached_requested_target"] is False
+
+
+def test_progress_tracker_retry_clears_warning_and_no_color_or_two_object_confusion():
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _st(l=None, r=None, z=0.90, objs=None):
+        return {
+            "arms": {
+                "left": {"holding": bool(l), "held_label": l, "tcp_pos": [0.58, 0.14, z]},
+                "right": {"holding": bool(r), "held_label": r, "tcp_pos": [0.58, -0.14, z]},
+            },
+            "objects": objs or [
+                {"id": 1, "label": "mic", "pos": [0.58, 0.0, 0.85]},
+                {"id": 2, "label": "bottle", "pos": [0.80, -0.30, 0.85]},
+            ],
+        }
+
+    # 1. Two failed picks followed by a successful pick (empty -> holding) MUST clear old warning.
+    rt1 = GraspNetRuntime(None, None, None, embodiment=spec, enable_dual_view=False)
+    rt1.record_skill_outcome("pick", {"arm": "left", "target_id": 1}, {"ok": False}, before_state=_st(), after_state=_st())
+    rt1.record_skill_outcome("pick", {"arm": "left", "target_id": 1}, {"ok": False}, before_state=_st(), after_state=_st())
+    assert rt1.progress_tracker.summary() is not None and "no_progress_warning" in rt1.progress_tracker.summary()
+    rt1.record_skill_outcome("pick", {"arm": "left", "target_id": 1}, {"ok": True}, before_state=_st(), after_state=_st("mic"))
+    assert rt1.progress_tracker.summary() is None
+
+    # 2. red apple -> red cup at the same spot MUST NOT complete handover solely on color word 'red'.
+    rt2 = GraspNetRuntime(None, None, None, embodiment=spec, enable_dual_view=False)
+    rt2.record_skill_outcome("place_at", {"arm": "left", "x_m": 0.58, "y_m": 0.0}, {"ok": True}, before_state=_st("red apple"), after_state=_st())
+    b_cup = _st(objs=[{"id": 1, "label": "red cup", "pos": [0.58, 0.0, 0.85]}])
+    rt2.record_skill_outcome("pick", {"arm": "right", "target_id": 1}, {"ok": True}, before_state=b_cup, after_state=_st(r="red cup"))
+    assert rt2.progress_tracker.metrics()["transfer_completed"] is False
+    assert rt2.progress_tracker.metrics()["receiver_arm_executions"] == 0
+
+    # 3. Distinct second object (bottle) placed 8cm from apple replaces candidate cleanly (donor_cycles=1, no warning).
+    rt3 = GraspNetRuntime(None, None, None, embodiment=spec, enable_dual_view=False)
+    rt3.record_skill_outcome("place_at", {"arm": "left", "x_m": 0.58, "y_m": 0.0}, {"ok": True}, before_state=_st("apple"), after_state=_st())
+    rt3.record_skill_outcome("pick", {"arm": "left", "target_id": 2}, {"ok": True}, before_state=_st(), after_state=_st("bottle"))
+    rt3.record_skill_outcome("place_at", {"arm": "left", "x_m": 0.66, "y_m": 0.0}, {"ok": True}, before_state=_st("bottle"), after_state=_st())
+    s3 = rt3.progress_tracker.summary()
+    assert s3["transfer"]["label"] == "bottle"
+    assert s3["transfer"]["donor_cycles"] == 1
+    assert s3["transfer"]["status"] == "staged_candidate"
+    assert "no_progress_warning" not in s3
+
+
+def test_state_summary_missing_gap_is_strict_json_null():
+    import json
+    import numpy as np
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    class _MissingGapPort(Direct6DoFPort):
+        def __init__(self):
+            self.active_arm = "left"
+            self.arms = {
+                "left": {"tcp_root": np.eye(4), "gripper_closed_cmd": False, "gripper_width_m": 0.08},
+                "right": {"tcp_root": np.eye(4), "gripper_closed_cmd": True},
+            }
+
+        def proprioception(self):
+            return {"arms": {k: dict(v) for k, v in self.arms.items()}}
+
+    rt = GraspNetRuntime(_MissingGapPort(), None, None, embodiment=spec, enable_dual_view=False)
+    s = rt.state_summary()
+    assert s["arms"]["right"]["gripper_gap_m"] is None
+    assert s["arms"]["right"]["holding"] is False
+    # Must serialize cleanly under strict JSON (no NaN / Infinity).
+    encoded = json.dumps(s, allow_nan=False)
+    assert '"gripper_gap_m": null' in encoded
+
+
 
 
 
