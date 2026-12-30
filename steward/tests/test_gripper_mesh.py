@@ -1979,6 +1979,225 @@ def test_e2d5_and_val_followup_regressions():
     assert (not res_hm["ok"]) and "failed to retract" in res_hm["message"]
 
 
+def test_bimanual_observe_suppresses_other_holding_arm_and_records_diag():
+    import numpy as np
+    from steward.ego.graspnet_planner import EmbodimentSpec
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    def _pose(x, y, z):
+        T = np.eye(4, dtype=np.float64)
+        T[:3, 3] = [x, y, z]
+        return T
+
+    T_left = _pose(0.50, 0.16, 0.90)
+    T_right = _pose(0.32, -0.32, 1.02)
+    T_cam = np.array(
+        [
+            [0.0, 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.92],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    h, w = 80, 80
+    rgb = np.full((h, w, 3), 128, dtype=np.uint8)
+    depth = np.full((h, w), 0.50, dtype=np.float64)
+    # Depth patch at left-held object (~0.50, +0.16, 0.90): in cam_cv, X=-y=-0.16, Y=-z+0.92=0.02, Z=x=0.50
+    # Depth patch at tabletop object (~0.56, -0.14, 0.80): in cam_cv, X=0.14, Y=0.12, Z=0.56
+    fovy = 60.0
+    f = (h / 2.0) / np.tan(np.radians(fovy) / 2.0)
+    cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+
+    m_left = np.zeros((h, w), dtype=bool)
+    m_right = np.zeros((h, w), dtype=bool)
+    for px, py, pz, m in (
+        (0.50, 0.16, 0.90, m_left),
+        (0.56, -0.14, 0.80, m_right),
+    ):
+        pcv = (np.array([px, py, pz]) - T_cam[:3, 3]) @ T_cam[:3, :3]
+        u = int(round(cx + pcv[0] * f / pcv[2]))
+        v = int(round(cy + pcv[1] * f / pcv[2]))
+        m[max(0, v - 4):min(h, v + 5), max(0, u - 4):min(w, u + 5)] = True
+        depth[m] = pcv[2]
+
+    class _BimanualObsPort:
+        def __init__(self):
+            self.active_arm = "left"
+            self.arms = {
+                "left": {"tcp_root": T_left.copy(), "gripper_closed_cmd": True, "gripper_width_m": 0.032},
+                "right": {"tcp_root": T_right.copy(), "gripper_closed_cmd": False, "gripper_width_m": 0.08},
+            }
+
+        def _hdr(self):
+            return {"arms": {k: dict(v) for k, v in self.arms.items()}}
+
+        def kinematics(self):
+            return {"views": {"head_camera": {"camera_to_base": T_cam.tolist(), "fovy": fovy}}}
+
+        def rgbd(self, camera):
+            return {"rgb": rgb.copy(), "depth": depth.copy(), "fovy": fovy, "header": self._hdr()}
+
+        def proprioception(self):
+            return self._hdr()
+
+        def tcp_pose(self, header=None):
+            return self.arms[self.active_arm]["tcp_root"].copy()
+
+        def finger_gap(self, prop, mode=None, max_width_m=0.08, arm=None):
+            side = arm or self.active_arm
+            return float(prop["arms"][side]["gripper_width_m"])
+
+        def gripper_state(self, prop, arm=None):
+            side = arm or self.active_arm
+            return "closed" if prop["arms"][side]["gripper_closed_cmd"] else "open"
+
+    class _FakeSam:
+        def segment(self, png, prompts, threshold=0.25):
+            return [("bottle", 0.95, m_left.copy()), ("bottle", 0.92, m_right.copy())]
+
+    spec = EmbodimentSpec(
+        name="aloha_obs_test",
+        max_width_m=0.08,
+        min_hold_gap_m=0.004,
+        bimanual=True,
+        arms=("left", "right"),
+        arm_shoulder_y_m=0.22,
+        ws_x_range=(0.20, 0.90),
+        ws_y_range=(-0.50, 0.50),
+        ws_z_range=(0.60, 1.30),
+        ws_max_radius_m=1.20,
+        z_ceiling_m=1.18,
+    )
+    port = _BimanualObsPort()
+    rt = GraspNetRuntime(port, _FakeSam(), None, primary_camera="head_camera", embodiment=spec, enable_dual_view=False)
+    rt.held_id, rt.held_label = 3, "bottle"
+    rt._save_arm_held()
+    rt.use_arm("right")
+    out = rt.observe(["bottle"])
+    # Left-held detection near T_left must be suppressed; genuine tabletop bottle survives.
+    assert len(out["objects"]) == 1
+    assert float(out["objects"][0]["pos"][1]) < 0.0
+    diag = rt.last_observe_diag
+    assert diag["active_arm"] == "right"
+    assert diag["arms"]["left"]["holding"] is True
+    assert diag["arms"]["left"]["held_id"] == 3
+    assert diag["arms"]["right"]["holding"] is False
+    assert (len(diag["suppressed"]) + len(diag["body_filtered"])) >= 1
+    assert len(diag["tracked"]) == 1
+    assert "prev_id" in diag["tracked"][0]
+    assert "left" in diag["tracked"][0]["dist_to_arms_m"]
+    assert "right" in diag["tracked"][0]["dist_to_arms_m"]
+
+
+def test_action_progress_tracker_detects_cross_id_donor_loop_and_clears_on_receiver():
+    import numpy as np
+    from steward.ego.graspnet_planner import EmbodimentSpec
+    from steward.ego.graspnet_runtime import GraspNetRuntime, TrackedObj
+
+    class _MiniPort:
+        def __init__(self):
+            self.active_arm = "left"
+            self.arms = {
+                "left": {"tcp_root": np.eye(4), "gripper_closed_cmd": False, "gripper_width_m": 0.08},
+                "right": {"tcp_root": np.eye(4), "gripper_closed_cmd": False, "gripper_width_m": 0.08},
+            }
+
+        def proprioception(self):
+            return {"arms": {k: dict(v) for k, v in self.arms.items()}}
+
+        def finger_gap(self, prop, mode=None, max_width_m=0.08, arm=None):
+            return float(prop["arms"][arm or self.active_arm]["gripper_width_m"])
+
+        def gripper_state(self, prop, arm=None):
+            return "closed" if prop["arms"][arm or self.active_arm]["gripper_closed_cmd"] else "open"
+
+    spec = EmbodimentSpec(name="aloha_loop_test", max_width_m=0.08, min_hold_gap_m=0.004, bimanual=True, arms=("left", "right"))
+    p = _MiniPort()
+    rt = GraspNetRuntime(p, None, None, embodiment=spec, enable_dual_view=False)
+
+    def _obj(oid, x, y, lbl="microphone"):
+        c = np.array([x, y, 0.78])
+        return TrackedObj(id=oid, label=lbl, score=0.95, center=c, size=np.full(3, 0.04), top_z=0.80, bottom_z=0.76, pts_base=np.tile(c, (6, 1)), mask=np.ones((4, 4), bool), box_xyxy=(0, 0, 4, 4))
+
+    # Cycle 1: left picks id=0 at (0.55, 0.18), places at (0.58, 0.0)
+    rt.objects = {0: _obj(0, 0.55, 0.18)}
+    st0 = rt.state_summary()
+    rt.held_id, rt.held_label = 0, "microphone"
+    p.arms["left"].update(gripper_closed_cmd=True, gripper_width_m=0.03)
+    rt._save_arm_held()
+    rt.record_skill_outcome("pick", {"target_id": 0, "arm": "left"}, {"ok": True, "arm": "left"}, before_state=st0)
+
+    st1 = rt.state_summary()
+    rt.held_id, rt.held_label = None, None
+    p.arms["left"].update(gripper_closed_cmd=False, gripper_width_m=0.08)
+    rt._save_arm_held()
+    rt.record_skill_outcome("place_at", {"x_m": 0.58, "y_m": 0.0, "arm": "left"}, {"ok": True, "arm": "left", "target_xy": [0.58, 0.0]}, before_state=st1)
+
+    prog1 = rt.state_summary()["progress"]
+    assert prog1["transfer"]["donor_arm"] == "left"
+    assert prog1["transfer"]["expected_receiver_arm"] == "right"
+    assert prog1["transfer"]["completed"] is False
+
+    # Cycle 2: NEW target_id=2 appears near (0.58, 0.01); left re-picks and places again!
+    rt.objects = {2: _obj(2, 0.58, 0.01)}
+    st2 = rt.state_summary()
+    rt.held_id, rt.held_label = 2, "microphone"
+    p.arms["left"].update(gripper_closed_cmd=True, gripper_width_m=0.03)
+    rt._save_arm_held()
+    rt.record_skill_outcome("pick", {"target_id": 2, "arm": "left"}, {"ok": True, "arm": "left"}, before_state=st2)
+    prog2 = rt.state_summary()["progress"]
+    assert prog2["transfer"]["donor_regrab_count"] == 1
+    assert "no_progress_warning" in prog2
+
+    st3 = rt.state_summary()
+    rt.held_id, rt.held_label = None, None
+    p.arms["left"].update(gripper_closed_cmd=False, gripper_width_m=0.08)
+    rt._save_arm_held()
+    rt.record_skill_outcome("place_at", {"x_m": 0.58, "y_m": 0.0, "arm": "left"}, {"ok": True, "arm": "left", "target_xy": [0.58, 0.0]}, before_state=st3)
+    m_mid = rt.progress_tracker.metrics()
+    assert m_mid["donor_regrab_count"] == 1
+    assert m_mid["same_op_loop_count"] >= 2
+    assert m_mid["receiver_arm_executions"] == 0
+    assert m_mid["transfer_completed"] is False
+
+    # Receiver arm right picks new id=4 -> completes transfer and clears warning.
+    rt.objects = {4: _obj(4, 0.58, 0.0)}
+    rt.use_arm("right")
+    st4 = rt.state_summary()
+    rt.held_id, rt.held_label = 4, "microphone"
+    p.arms["right"].update(gripper_closed_cmd=True, gripper_width_m=0.03)
+    rt._save_arm_held()
+    rt.record_skill_outcome("pick", {"target_id": 4, "arm": "right"}, {"ok": True, "arm": "right"}, before_state=st4)
+    prog_done = rt.state_summary()["progress"]
+    assert prog_done["transfer"]["completed"] is True
+    assert "no_progress_warning" not in prog_done
+    m_done = rt.progress_tracker.metrics()
+    assert m_done["receiver_arm_executions"] == 1
+    assert m_done["transfer_completed"] is True
+
+
+def test_action_progress_tracker_no_false_loop_on_distinct_multi_objects():
+    from steward.ego.graspnet_runtime import ActionProgressTracker
+
+    tr = ActionProgressTracker(arm_names=("left", "right"))
+    s_empty = {"arms": {"left": {"holding": False}, "right": {"holding": False}}}
+    s_l_hold = {"arms": {"left": {"holding": True, "held_label": "can"}, "right": {"holding": False}}}
+    s_r_hold = {"arms": {"left": {"holding": False}, "right": {"holding": True, "held_label": "can"}}}
+
+    # Left picks object A far on the left and places into container at (0.58, 0.0).
+    tr.record("pick", {"target_id": 1, "arm": "left"}, {"ok": True}, active_arm="left", before_state=s_empty, after_state=s_l_hold, target_label="can", target_xy=(0.55, 0.16))
+    tr.record("place", {"dest_id": 9, "mode": "into", "arm": "left"}, {"ok": True}, active_arm="left", before_state=s_l_hold, after_state=s_empty, target_label="plasticbox", target_xy=(0.58, 0.0))
+    # Right picks distinct object B on the right and places into container at (0.58, 0.0).
+    tr.record("pick", {"target_id": 2, "arm": "right"}, {"ok": True}, active_arm="right", before_state=s_empty, after_state=s_r_hold, target_label="can", target_xy=(0.55, -0.16))
+    tr.record("place", {"dest_id": 9, "mode": "into", "arm": "right"}, {"ok": True}, active_arm="right", before_state=s_r_hold, after_state=s_empty, target_label="plasticbox", target_xy=(0.58, 0.0))
+
+    m = tr.metrics()
+    assert m["same_op_loop_count"] == 0
+    assert m["donor_regrab_count"] == 0
+    assert tr.summary() is None
+
+
 
 
 

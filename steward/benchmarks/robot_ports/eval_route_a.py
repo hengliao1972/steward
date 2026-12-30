@@ -402,7 +402,8 @@ def _choose_skill_generic(
         "the target receptacle, lever depressed or appliance activated). If a door/drawer is only partially open/closed "
         "or a press missed, continue acting instead of calling 'done'.\n"
         "Choose the skill matching the task verb directly. ALWAYS pick target_id/dest_id strictly from the CURRENT state.objects list (never reuse stale IDs from recent_history). "
-        "If a previous skill call had no visible effect, inspect or target a different candidate object instead of repeating the same target_id."
+        "If a previous skill call had no visible effect, inspect or target a different candidate object instead of repeating the same target_id. "
+        "Check state.progress when present: if no_progress_warning is set or a staged transfer has completed=false with an expected_receiver_arm, do NOT repeat the donor arm's action — switch to expected_receiver_arm or try a different strategy."
     )
     user_text = json.dumps(
         {
@@ -624,6 +625,8 @@ def run_one_episode(
         "reset_retries": 0,
         "blind_eval": bool(blind_eval),
         "skill_trace": [],
+        "observe_diags": [],
+        "progress_metrics": {},
         "failure_reason": "",
         "dual_view": bool(enable_dual_view),
     }
@@ -699,6 +702,8 @@ def run_one_episode(
         base_prompts: List[str] = list(prompts)
         rec["prompts"] = prompts
         obs = rt.observe(prompts)
+        if getattr(rt, "last_observe_diag", None):
+            rec["observe_diags"].append({"step": 0, "after_skill": "init", **rt.last_observe_diag})
 
         def _wri_ground_cb(w_rgb: np.ndarray, w_grid: np.ndarray) -> List[dict]:
             return _vlm_ground_missing_objects(instruction, w_rgb, w_grid, [], view_label="wrist_closeup")
@@ -759,12 +764,13 @@ def run_one_episode(
                 break
 
             semantic_note = _build_spatial_frame_note(sim_spec, rt)
+            cur_state = rt.state_summary()
             try:
                 action = _choose_skill_generic(
                     instruction,
                     rt.last_som_rgb,
                     rt.last_crop_grid_rgb,
-                    rt.state_summary(),
+                    cur_state,
                     history,
                     eff_max_calls - action_calls,
                     wrist_som_rgb=rt.last_wrist_som_rgb,
@@ -1049,6 +1055,14 @@ def run_one_episode(
                     trace_entry[diag_k] = res[diag_k]
             rec["skill_trace"].append(trace_entry)
             print(f"  [{sim_spec.id}] {tag} #{idx} {skill}({params}) -> ok={entry['ok']} {entry['message'][:110]}", flush=True)
+            try:
+                rt.record_skill_outcome(skill, params, res, before_state=cur_state)
+            except Exception:
+                pass
+            if hasattr(rt, "progress_tracker"):
+                pm = rt.progress_tracker.metrics()
+                pm["conflict_hold_checks"] = int(getattr(rt, "hold_conflict_count", 0))
+                rec["progress_metrics"] = pm
 
             ev_mid = _read_eval_json(ep_dir / "eval.json")
             if ev_mid.get("success") or int(ev_mid.get("steps", 0)) >= ep_max_steps:
@@ -1071,6 +1085,8 @@ def run_one_episode(
                 and skill in ("pick", "bimanual_pick", "place", "pour", "push_to")
             )
             obs = rt.observe(obs_prompts, active_recenter=need_recenter)
+            if getattr(rt, "last_observe_diag", None):
+                rec["observe_diags"].append({"step": idx + 1, "after_skill": skill, **rt.last_observe_diag})
             if obs.get("som_rgb") is not None:
                 Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
             for ecam, esom in (obs.get("extra_som_rgbs") or getattr(rt, "last_extra_som_rgbs", {}) or {}).items():
@@ -1124,6 +1140,10 @@ def run_one_episode(
                 rec["video_path"] = str(named_vid)
             else:
                 rec["video_path"] = None
+        if "rt" in locals() and hasattr(rt, "progress_tracker"):
+            pm = rt.progress_tracker.metrics()
+            pm["conflict_hold_checks"] = int(getattr(rt, "hold_conflict_count", 0))
+            rec["progress_metrics"] = pm
         (ep_dir / "result.json").write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
