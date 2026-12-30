@@ -6957,7 +6957,7 @@ class GraspNetRuntime:
                         "hold_src_r": hsrc_tl_r,
                         "pair": pmeta,
                     })
-                    # Lower safely back to grasp pose, open both grippers, and retreat synchronously.
+                    # Lower safely back to grasp pose; verify return BEFORE opening grippers.
                     self.port.command(
                         {
                             "arms": {
@@ -6966,7 +6966,39 @@ class GraspNetRuntime:
                             }
                         }
                     )
-                    _sync_step()
+                    prop_low = _sync_step()
+                    low_ok_l, _ = _tcp_ok(prop_low, "left", mat_cl, 0.045, max_rot_deg=20.0)
+                    low_ok_r, _ = _tcp_ok(prop_low, "right", mat_cr, 0.045, max_rot_deg=20.0)
+                    if not (low_ok_l and low_ok_r):
+                        h_low_l, hsrc_low_l, gap_low_l = _check_closed_holding("left", obj_l, prop_low, float(pl.width_m))
+                        h_low_r, hsrc_low_r, gap_low_r = _check_closed_holding("right", obj_r, prop_low, float(pr.width_m))
+                        if h_low_l:
+                            _store_arm_held_state("left", l_id, obj_l, mat_cl, pts_l)
+                        else:
+                            _clear_arm_held_state("left")
+                        if h_low_r:
+                            _store_arm_held_state("right", r_id, obj_r, mat_cr, pts_r)
+                        else:
+                            _clear_arm_held_state("right")
+                        return {
+                            "ok": False,
+                            "skill": "bimanual_pick",
+                            "left_target_id": l_id,
+                            "right_target_id": r_id,
+                            "holding": bool(h_low_l and h_low_r),
+                            "holding_left": h_low_l,
+                            "holding_right": h_low_r,
+                            "hold_src_l": hsrc_low_l,
+                            "hold_src_r": hsrc_low_r,
+                            "after_gap_l_m": round(gap_low_l, 5),
+                            "after_gap_r_m": round(gap_low_r, 5),
+                            "failed_stage": "test_lift_recovery",
+                            "attempts": attempts_log,
+                            "message": (
+                                f"bimanual_pick aborted without opening: return from test_lift failed "
+                                f"(low_ok_l={low_ok_l}, low_ok_r={low_ok_r}, hold_l={h_low_l}, hold_r={h_low_r})"
+                            ),
+                        }
                     _retreat_open(T_pre_l, T_pre_r)
                     continue
 
@@ -6989,16 +7021,24 @@ class GraspNetRuntime:
                 lp_a: Optional[List[float]] = [round(float(v), 3) for v in mat_la[:3, 3]]
                 rp_a: Optional[List[float]] = [round(float(v), 3) for v in mat_ra[:3, 3]]
                 z_diff: Optional[float] = abs(float(mat_la[2, 3]) - float(mat_ra[2, 3]))
-                total_lift_dz = float(0.5 * (mat_la[2, 3] + mat_ra[2, 3]) - 0.5 * (mat_cl[2, 3] + mat_cr[2, 3]))
+                lift_dz_l = float(mat_la[2, 3] - mat_cl[2, 3])
+                lift_dz_r = float(mat_ra[2, 3] - mat_cr[2, 3])
+                total_lift_dz = 0.5 * (lift_dz_l + lift_dz_r)
+                rot_err_l = float(rot_diff_deg(mat_la[:3, :3], mat_cl[:3, :3]))
+                rot_err_r = float(rot_diff_deg(mat_ra[:3, :3], mat_cr[:3, :3]))
+                rot_ok = bool(math.isfinite(rot_err_l) and math.isfinite(rot_err_r) and max(rot_err_l, rot_err_r) <= 20.0)
             else:
-                lp_a, rp_a, z_diff, total_lift_dz = None, None, None, actual_test_dz
+                lp_a, rp_a, z_diff = None, None, None
+                lift_dz_l, lift_dz_r, total_lift_dz = actual_test_dz, actual_test_dz, actual_test_dz
+                rot_err_l, rot_err_r, rot_ok = float("inf"), float("inf"), False
 
+            # Store local object geometry in the EXACT frame where obj_l/obj_r and pts_l/pts_r were measured (mat_cl/mat_cr).
             if hold_la:
-                _store_arm_held_state("left", l_id, obj_l, mat_la if (mat_la is not None and finite_after) else mat_cl, pts_l)
+                _store_arm_held_state("left", l_id, obj_l, mat_cl, pts_l)
             else:
                 _clear_arm_held_state("left")
             if hold_ra:
-                _store_arm_held_state("right", r_id, obj_r, mat_ra if (mat_ra is not None and finite_after) else mat_cr, pts_r)
+                _store_arm_held_state("right", r_id, obj_r, mat_cr, pts_r)
             else:
                 _clear_arm_held_state("right")
             holding_both = bool(hold_la and hold_ra)
@@ -7006,13 +7046,17 @@ class GraspNetRuntime:
                 self._miss_spots.clear()
                 self._invalidated_sticky_ids.add(l_id)
                 self._invalidated_sticky_ids.add(r_id)
-            reached_target = bool(want_lift <= 0.005 or (finite_after and total_lift_dz >= want_lift - 0.015))
-            lift_ok = bool(lift_res.get("ok")) and holding_both and finite_after and reached_target
+            reached_l = bool(want_lift <= 0.005 or (finite_after and lift_dz_l >= want_lift - 0.015))
+            reached_r = bool(want_lift <= 0.005 or (finite_after and lift_dz_r >= want_lift - 0.015))
+            reached_target = bool(reached_l and reached_r)
+            lift_ok = bool(lift_res.get("ok")) and holding_both and finite_after and reached_target and rot_ok
             failed_stage: Optional[str] = None
             if not holding_both:
                 failed_stage = "lift_hold"
             elif not finite_after:
                 failed_stage = "lift_feedback"
+            elif not rot_ok:
+                failed_stage = "lift_rotation"
             elif not (bool(lift_res.get("ok")) and reached_target):
                 failed_stage = "lift_incomplete"
             attempts_log.append({
@@ -7030,9 +7074,15 @@ class GraspNetRuntime:
                 "after_gap_l_m": round(gap_la, 5),
                 "after_gap_r_m": round(gap_ra, 5),
                 "test_lift_dz_m": round(actual_test_dz, 4),
+                "lift_dz_l_m": round(lift_dz_l, 4),
+                "lift_dz_r_m": round(lift_dz_r, 4),
                 "total_lift_dz_m": round(total_lift_dz, 4),
                 "requested_lift_dz_m": round(want_lift, 4),
+                "reached_l": reached_l,
+                "reached_r": reached_r,
                 "reached_requested_target": reached_target,
+                "rot_err_l_deg": round(rot_err_l, 2) if math.isfinite(rot_err_l) else None,
+                "rot_err_r_deg": round(rot_err_r, 2) if math.isfinite(rot_err_r) else None,
                 "lift_ok": lift_ok,
                 "left_pos": lp_a,
                 "right_pos": rp_a,
@@ -7056,9 +7106,15 @@ class GraspNetRuntime:
                 "pred_width_l_m": round(float(pl.width_m), 5),
                 "pred_width_r_m": round(float(pr.width_m), 5),
                 "test_lift_dz_m": round(actual_test_dz, 4),
+                "lift_dz_l_m": round(lift_dz_l, 4),
+                "lift_dz_r_m": round(lift_dz_r, 4),
                 "total_lift_dz_m": round(total_lift_dz, 4),
                 "requested_lift_dz_m": round(want_lift, 4),
+                "reached_l": reached_l,
+                "reached_r": reached_r,
                 "reached_requested_target": reached_target,
+                "rot_err_l_deg": round(rot_err_l, 2) if math.isfinite(rot_err_l) else None,
+                "rot_err_r_deg": round(rot_err_r, 2) if math.isfinite(rot_err_r) else None,
                 "failed_stage": failed_stage,
                 "lift_ok": lift_ok,
                 "lift_scale": lift_res.get("scale"),
@@ -7068,9 +7124,9 @@ class GraspNetRuntime:
                 "z_diff_m": round(z_diff, 4) if z_diff is not None else None,
                 "attempts": attempts_log,
                 "message": (
-                    f"bimanual_pick L=[{l_id}]({pmeta['source_l']}, w={pl.width_m:.3f}m, gap={gap_l:.3f}->{gap_la:.3f}m, h={hold_la}) "
-                    f"R=[{r_id}]({pmeta['source_r']}, w={pr.width_m:.3f}m, gap={gap_r:.3f}->{gap_ra:.3f}m, h={hold_ra}) "
-                    f"tcp_dz={total_lift_dz:.3f}/{want_lift:.3f}m reached={reached_target} -> left={lp_a} right={rp_a}"
+                    f"bimanual_pick L=[{l_id}]({pmeta['source_l']}, w={pl.width_m:.3f}m, gap={gap_l:.3f}->{gap_la:.3f}m, h={hold_la}, dz={lift_dz_l:.3f}m) "
+                    f"R=[{r_id}]({pmeta['source_r']}, w={pr.width_m:.3f}m, gap={gap_r:.3f}->{gap_ra:.3f}m, h={hold_ra}, dz={lift_dz_r:.3f}m) "
+                    f"req={want_lift:.3f}m reached={reached_target} rot_ok={rot_ok} -> left={lp_a} right={rp_a}"
                 ),
             }
 
@@ -7312,6 +7368,23 @@ class GraspNetRuntime:
                     "message": (
                         f"dual_arm_move skew/error too large at substep {step_idx} "
                         f"(z_skew={z_skew:.3f}m, err_l={err_l:.3f}m/{req_l:.3f}m, err_r={err_r:.3f}m/{req_r:.3f}m)"
+                    ),
+                }
+            rot_l = float(rot_diff_deg(mat_l[:3, :3], Tl_s[:3, :3]))
+            rot_r = float(rot_diff_deg(mat_r[:3, :3], Tr_s[:3, :3]))
+            if (not math.isfinite(rot_l)) or (not math.isfinite(rot_r)) or max(rot_l, rot_r) > 20.0:
+                return {
+                    "ok": False,
+                    "skill": "dual_arm_move",
+                    "stage": f"substep_{step_idx}_rotation",
+                    "scale": used_scale,
+                    "left_pos": lp,
+                    "right_pos": rp,
+                    "rot_err_l_deg": round(rot_l, 2) if math.isfinite(rot_l) else None,
+                    "rot_err_r_deg": round(rot_r, 2) if math.isfinite(rot_r) else None,
+                    "message": (
+                        f"dual_arm_move rotation error too large at substep {step_idx} "
+                        f"(rot_l={rot_l:.1f}deg, rot_r={rot_r:.1f}deg)"
                     ),
                 }
             prev_l = mat_l.copy()

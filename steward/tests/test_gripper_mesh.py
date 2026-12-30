@@ -1712,6 +1712,122 @@ def test_bimanual_pick_edge_cases_occupied_crossed_yaw_slip_open_limited():
     assert (not r_lim["ok"]) and (r_lim["reached_requested_target"] is False) and h_lim == [1, 2]
 
 
+def test_bimanual_pick_geometry_recovery_lag_and_rotation():
+    from copy import deepcopy
+    from steward.ego.graspnet_planner import GraspPlan
+    from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime, TrackedObj
+
+    names = ("left", "right")
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _pose(y, z):
+        t = np.diag([1.0, -1.0, -1.0, 1.0])
+        t[:3, 3] = [0.55, y, z]
+        return t
+
+    def _mk_plan(t, pre):
+        return GraspPlan(T_pre=pre, T_grasp=t, T_lift=pre, score=0.6, width_m=0.025, clearance_m=0.02, ik_ok=True, meta={"source": "geo"})
+
+    class _FaultPort:
+        _trajectory_mode = True
+        active_arm = "left"
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_gap = staticmethod(Direct6DoFPort.finger_gap)
+        gripper_state = staticmethod(Direct6DoFPort.gripper_state)
+
+        def __init__(self, mode):
+            self.mode = mode
+            self.arms = {
+                s: {"tcp_root": _pose(y, 0.96), "gripper_closed_cmd": False, "gripper_width_m": 0.09}
+                for s, y in zip(names, (0.14, -0.14))
+            }
+            self.cmds = []
+            self.rejected = False
+            self.raised = False
+            self.opened_high = False
+
+        def odometry(self):
+            return None
+
+        def step(self, *a, **kw):
+            pass
+
+        def proprioception(self):
+            p = {"arms": deepcopy(self.arms), "last_plan_status": {s: {"status": "Success"} for s in names}}
+            if self.rejected:
+                p["last_plan_status"]["left"]["status"] = "Fail"
+            return p
+
+        def ik_check(self, chains, **kw):
+            return {"results": [[{"reachable": True} for _ in chains[0]]]}
+
+        def command(self, cmd):
+            sub_l = cmd["arms"]["left"]
+            if self.mode == "recovery" and self.raised:
+                if sub_l.get("gripper") == "close" and "tcp" in sub_l and sub_l["tcp"][2][3] < 0.90:
+                    self.rejected = True
+                    self.cmds.append(cmd)
+                    return
+                if self.rejected and sub_l.get("gripper") == "open" and self.arms["left"]["tcp_root"][2, 3] > 0.90:
+                    self.opened_high = True
+            self.cmds.append(cmd)
+            for s, u in cmd["arms"].items():
+                a = self.arms[s]
+                if "tcp" in u:
+                    a["tcp_root"] = np.array(u["tcp"], dtype=np.float64)
+                if "gripper" in u:
+                    closed = u["gripper"] == "close"
+                    a.update(gripper_closed_cmd=closed, gripper_width_m=0.025 if closed else 0.09)
+            if "tcp" not in sub_l:
+                return
+            tr = self.arms["right"]["tcp_root"]
+            if 0.90 < tr[2, 3] < 0.91 and self.mode == "recovery":
+                self.raised = True
+                self.arms["right"]["gripper_width_m"] = 0.0
+            if tr[2, 3] > 0.99:
+                if self.mode == "lag":
+                    tr[2, 3] -= 0.025
+                if self.mode == "rot":
+                    tr[:3, :3] = tr[:3, :3] @ np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+
+    def _run(mode):
+        p = _FaultPort(mode)
+        r = GraspNetRuntime(p, None, None, embodiment=spec, enable_dual_view=False)
+        r._plan_arm_grasps_for_bimanual = lambda obj, pts, arm, **kw: ([_mk_plan(_pose(obj.center[1], 0.88), _pose(obj.center[1], 0.96))], {}, np.empty((0, 3)))
+        for i, y in enumerate((0.14, -0.14), 1):
+            c = np.array([0.55, y, 0.88])
+            pts = c + np.array([[x, yy, z] for x in (-0.02, 0.02) for yy in (-0.02, 0.02) for z in (-0.02, 0.02)])
+            r.objects[i] = TrackedObj(id=i, label="handle", score=0.95, center=c, size=np.full(3, 0.04), top_z=0.90, bottom_z=0.86, pts_base=pts, mask=np.ones((10, 10), bool), box_xyxy=(0, 0, 10, 10))
+        return r.bimanual_pick(1, 2, lift_dz_m=0.14), r, p
+
+    res_g, r_g, p_g = _run("geometry")
+    assert res_g["ok"] is True
+    h_l = r_g._arm_held["left"]
+    t_l = p_g.arms["left"]["tcp_root"]
+    c_world = t_l[:3, :3] @ h_l["held_obj_offset_tcp"] + t_l[:3, 3]
+    pts_world = h_l["held_pts_tcp"] @ t_l[:3, :3].T + t_l[:3, 3]
+    assert np.allclose(c_world, t_l[:3, 3]) and np.allclose(pts_world.mean(axis=0), t_l[:3, 3])
+    # Also verify rigid-body rotation invariance of reconstructed center & cloud.
+    R_rot = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    t_rot = t_l.copy()
+    t_rot[:3, :3] = R_rot @ t_l[:3, :3]
+    assert np.allclose(t_rot[:3, :3] @ h_l["held_obj_offset_tcp"] + t_rot[:3, 3], t_rot[:3, 3])
+    assert np.allclose((h_l["held_pts_tcp"] @ t_rot[:3, :3].T + t_rot[:3, 3]).mean(axis=0), t_rot[:3, 3])
+
+    res_rec, r_rec, p_rec = _run("recovery")
+    assert p_rec.rejected and (not p_rec.opened_high) and (not res_rec["ok"])
+    assert res_rec["failed_stage"] == "test_lift_recovery"
+    assert r_rec._arm_held["left"]["held_id"] == 1 and r_rec._arm_held["right"]["held_id"] is None
+
+    res_lag, _, _ = _run("lag")
+    assert (not res_lag["reached_requested_target"]) and (res_lag["reached_l"] is True) and (res_lag["reached_r"] is False)
+
+    res_rot, _, _ = _run("rot")
+    assert (not res_rot["ok"]) and (res_rot["holding"] is True) and (res_rot["failed_stage"] in ("lift_rotation", "lift_incomplete"))
+
+
+
 
 
 
