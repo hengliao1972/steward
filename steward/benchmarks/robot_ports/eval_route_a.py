@@ -1029,6 +1029,24 @@ def run_one_episode(
                 trace_entry["stats"] = res["stats"]
             if isinstance(res.get("attempts"), list):
                 trace_entry["attempts"] = res["attempts"]
+            for diag_k in (
+                "failed_stage",
+                "holding",
+                "holding_left",
+                "holding_right",
+                "pos_reached",
+                "reached_requested_target",
+                "requested_lift_dz_m",
+                "total_lift_dz_m",
+                "lift_dz_l_m",
+                "lift_dz_r_m",
+                "lift_res",
+                "ws_rejected",
+                "ik_checked",
+                "ik_rejected",
+            ):
+                if diag_k in res:
+                    trace_entry[diag_k] = res[diag_k]
             rec["skill_trace"].append(trace_entry)
             print(f"  [{sim_spec.id}] {tag} #{idx} {skill}({params}) -> ok={entry['ok']} {entry['message'][:110]}", flush=True)
 

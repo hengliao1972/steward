@@ -1827,6 +1827,159 @@ def test_bimanual_pick_geometry_recovery_lag_and_rotation():
     assert (not res_rot["ok"]) and (res_rot["holding"] is True) and (res_rot["failed_stage"] in ("lift_rotation", "lift_incomplete"))
 
 
+def test_e2d5_and_val_followup_regressions():
+    from copy import deepcopy
+    from steward.ego.graspnet_planner import GraspPlan
+    from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime, TrackedObj
+
+    names = ("left", "right")
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _pose(y, z):
+        t = np.diag([1.0, -1.0, -1.0, 1.0])
+        t[:3, 3] = [0.55, y, z]
+        return t
+
+    def _mk_plan(t, pre):
+        return GraspPlan(T_pre=pre, T_grasp=t, T_lift=pre, score=0.6, width_m=0.025, clearance_m=0.02, ik_ok=True, meta={"source": "geo"})
+
+    # 1. Strict per-arm finger_gap never leaks left global fingerQpos onto right arm.
+    prop_missing_r = {
+        "arms": {"left": {"gripper_width_m": 0.025}, "right": {"gripper_closed_cmd": True}},
+        "gripper": {"state": "closed", "fingerQpos": [0.0125, -0.0125]},
+    }
+    assert np.isnan(Direct6DoFPort.finger_gap(prop_missing_r, arm="right"))
+    assert Direct6DoFPort.finger_gap(prop_missing_r, arm="left") == 0.025
+
+    class _EdgeSim:
+        _trajectory_mode = True
+        active_arm = "left"
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_gap = staticmethod(Direct6DoFPort.finger_gap)
+        gripper_state = staticmethod(Direct6DoFPort.gripper_state)
+
+        def __init__(self, mode):
+            self.mode = mode
+            self.arms = {s: {"tcp_root": _pose(y, 0.96), "gripper_closed_cmd": False, "gripper_width_m": 0.09} for s, y in zip(names, (0.14, -0.14))}
+            self.cmds = []
+            self.raised = False
+            self.return_attempted = False
+            self.opened_high = False
+
+        def odometry(self):
+            return None
+
+        def step(self, *a, **kw):
+            pass
+
+        def tcp_pose(self, *a):
+            return self.arms[self.active_arm]["tcp_root"].copy()
+
+        def move_tcp_6dof(self, t, **kw):
+            if self.mode == "failed_home":
+                return False, False
+            self.arms[self.active_arm].update(tcp_root=t.copy(), gripper_width_m=0.0)
+            return True, False
+
+        def ik_check(self, chains, **kw):
+            if self.mode == "ceiling":
+                raise AssertionError("unexpected IK call when workspace_limit blocks")
+            return {"results": [[{"reachable": True} for _ in chains[0]]]}
+
+        def proprioception(self):
+            p = {"arms": deepcopy(self.arms), "last_plan_status": {s: {"status": "Success"} for s in names}}
+            if self.mode == "missing_right_gap" and self.arms["left"]["tcp_root"][2, 3] > 0.99:
+                p["arms"]["right"].pop("gripper_width_m")
+                p["gripper"] = {"state": "closed", "fingerQpos": [0.0125, -0.0125]}
+            return p
+
+        def command(self, cmd):
+            left = cmd["arms"]["left"]
+            if self.mode == "stalled_return" and self.raised:
+                if left.get("gripper") == "close" and "tcp" in left and left["tcp"][2][3] < 0.90:
+                    self.return_attempted = True
+                    self.cmds.append(cmd)
+                    return
+                if left.get("gripper") == "open" and self.arms["left"]["tcp_root"][2, 3] > 0.90:
+                    self.opened_high = True
+            self.cmds.append(cmd)
+            for s, u in cmd["arms"].items():
+                a = self.arms[s]
+                if "tcp" in u:
+                    a["tcp_root"] = np.array(u["tcp"], dtype=np.float64)
+                if "gripper" in u:
+                    closed = u["gripper"] == "close"
+                    a.update(gripper_closed_cmd=closed, gripper_width_m=0.025 if closed else 0.09)
+            if self.mode == "stalled_return" and "tcp" in left and 0.90 < left["tcp"][2][3] < 0.91:
+                self.raised = True
+                self.arms["right"]["gripper_width_m"] = 0.0
+
+    # 2. stalled_return: Success plan with zero descent MUST NOT open grippers high in the air.
+    p_sr = _EdgeSim("stalled_return")
+    r_sr = GraspNetRuntime(p_sr, None, None, embodiment=spec, enable_dual_view=False)
+    r_sr._plan_arm_grasps_for_bimanual = lambda obj, pts, arm, **kw: ([_mk_plan(_pose(obj.center[1], 0.88), _pose(obj.center[1], 0.96))], {}, np.empty((0, 3)))
+    for i, y in enumerate((0.14, -0.14), 1):
+        c = np.array([0.55, y, 0.88])
+        r_sr.objects[i] = TrackedObj(id=i, label="handle", score=0.95, center=c, size=np.full(3, 0.04), top_z=0.90, bottom_z=0.86, pts_base=np.tile(c, (10, 1)), mask=np.ones((10, 10), bool), box_xyxy=(0, 0, 10, 10))
+    res_sr = r_sr.bimanual_pick(1, 2, lift_dz_m=0.14)
+    assert p_sr.return_attempted and (not p_sr.opened_high) and (not res_sr["ok"]) and res_sr["failed_stage"] == "test_lift_recovery"
+
+    # 3. missing_right_gap: missing width on right arm fails right hold cleanly.
+    p_mr = _EdgeSim("missing_right_gap")
+    r_mr = GraspNetRuntime(p_mr, None, None, embodiment=spec, enable_dual_view=False)
+    r_mr._plan_arm_grasps_for_bimanual = lambda obj, pts, arm, **kw: ([_mk_plan(_pose(obj.center[1], 0.88), _pose(obj.center[1], 0.96))], {}, np.empty((0, 3)))
+    for i, y in enumerate((0.14, -0.14), 1):
+        c = np.array([0.55, y, 0.88])
+        r_mr.objects[i] = TrackedObj(id=i, label="handle", score=0.95, center=c, size=np.full(3, 0.04), top_z=0.90, bottom_z=0.86, pts_base=np.tile(c, (10, 1)), mask=np.ones((10, 10), bool), box_xyxy=(0, 0, 10, 10))
+    res_mr = r_mr.bimanual_pick(1, 2, lift_dz_m=0.14)
+    assert (not res_mr["ok"]) and (not res_mr["holding_right"]) and res_mr["hold_src_r"] == "gap_missing"
+
+    # 4. ceiling: workspace_limit reported separately from unreachable by IK (0 IK calls).
+    p_c = _EdgeSim("ceiling")
+    p_c.arms["left"]["tcp_root"][:3, 3] = [0.849, 0.174, 1.179]
+    p_c.arms["right"]["tcp_root"][:3, 3] = [0.854, -0.168, 1.179]
+    r_c = GraspNetRuntime(p_c, None, None, embodiment=spec, enable_dual_view=False)
+    res_c = r_c.dual_arm_move(dx_m=-0.08, dz_m=0.12)
+    assert (not res_c["ok"]) and res_c["failed_stage"] == "workspace_limit" and "workspace_limit" in res_c["message"]
+
+    # 5. conflict, drop, and retract_home wrong-arm feedback.
+    p_cf = _EdgeSim("empty")
+    r_cf = GraspNetRuntime(p_cf, None, None, embodiment=spec, enable_dual_view=True)
+    r_cf.use_arm("right")
+    p_cf.arms["right"].update(gripper_closed_cmd=True, gripper_width_m=0.0)
+    r_cf.wrist_camera = "right_camera"
+    r_cf._has_wrist_held_points = lambda: True
+    r_cf.capture_raw = lambda *a, **kw: {"rgb": np.zeros((12, 12, 3), dtype=np.uint8)}
+    r_cf.vlm_hold_fn = lambda *a: True
+    assert r_cf.verify_holding(label="bottle", use_vlm=True)[0] is False
+    assert r_cf.verify_holding(label="bottle", use_vlm=False)[0] is False
+    assert r_cf.is_holding() is False
+
+    p_dr = _EdgeSim("drop")
+    r_dr = GraspNetRuntime(p_dr, None, None, embodiment=spec, enable_dual_view=False)
+    r_dr.use_arm("right")
+    r_dr.held_id, r_dr.held_label = 4, "bottle"
+    r_dr._save_arm_held()
+    r_dr._estimate_table_z = lambda: 0.74
+    p_dr.arms["right"].update(gripper_closed_cmd=True, gripper_width_m=0.025)
+    res_dr = r_dr.move_held(dz_m=0.05, arm="right")
+    assert (not res_dr["ok"]) and res_dr["pos_reached"] is True and res_dr["holding"] is False
+    assert r_dr.held_id is None and r_dr._arm_held["right"]["held_id"] is None
+
+    p_hm = _EdgeSim("failed_home")
+    r_hm = GraspNetRuntime(p_hm, None, None, embodiment=spec, enable_dual_view=False)
+    r_hm.use_arm("left")
+    goal = _pose(-0.04, 0.96)
+    r_hm._arm_home_tcp["right"] = goal.copy()
+    p_hm.arms["left"]["tcp_root"] = goal.copy()
+    p_hm.arms["left"]["tcp_root"][1, 3] += 0.04
+    p_hm.arms["right"]["tcp_root"] = _pose(-0.25, 0.96)
+    res_hm = r_hm.retract_home(arm="right")
+    assert (not res_hm["ok"]) and "failed to retract" in res_hm["message"]
+
+
+
 
 
 
