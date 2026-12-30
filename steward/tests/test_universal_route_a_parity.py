@@ -1,0 +1,513 @@
+"""Unit & integration tests for full Route-A parity in UniversalEgoRuntime."""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+
+from steward.ego.graspnet_planner import (
+    DEFAULT_EMBODIMENT,
+    GraspPlan,
+    pinch_to_flange_pose,
+    unproject_depth_to_clouds,
+)
+from steward.ego.universal_route_a_bridge import (
+    HoldStateTracker,
+    UniversalLinkAs6DoFPort,
+    UniversalRouteABridge,
+)
+from steward.ego.universal_runtime import UniversalEgoRuntime
+from steward.ego.vlm_fusion import (
+    VlmFusionClient,
+    draw_coord_grid_1000,
+    needs_tier2_grounding,
+    render_grasp_candidates_vis,
+    vlm_ground_missing_objects,
+    vlm_select_grasp_pose,
+    vlm_verify_holding,
+    vlm_verify_pour,
+)
+from steward.ego.vlm_grounder import VlmConfig
+from steward.math3d import quat_from_matrix
+
+
+class _MockVlmServer:
+    """Minimal OpenAI-compatible /chat/completions mock returning scripted JSON."""
+
+    def __init__(self, responses: list[dict]):
+        self.responses = list(responses)
+        self.requests: list[dict] = []
+        parent = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                parent.requests.append(body)
+                if parent.responses:
+                    reply_obj = parent.responses.pop(0)
+                else:
+                    reply_obj = {}
+                resp = {
+                    "choices": [
+                        {"message": {"content": json.dumps(reply_obj)}}
+                    ]
+                }
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, format, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), _Handler)
+        self.port = self.server.server_port
+        self.url = f"http://127.0.0.1:{self.port}/v1"
+        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _make_dummy_rgb(h: int = 120, w: int = 160) -> np.ndarray:
+    arr = np.zeros((h, w, 3), dtype=np.uint8)
+    arr[..., 0] = 90
+    arr[..., 1] = 120
+    arr[..., 2] = 150
+    return arr
+
+
+def _make_grasp_plan(pos, score: float, src: str = "cgn") -> GraspPlan:
+    T = np.eye(4, dtype=np.float64)
+    T[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T[:3, 3] = np.asarray(pos, dtype=np.float64)
+    T_pre = T.copy()
+    T_pre[2, 3] += 0.08
+    T_lift = T.copy()
+    T_lift[2, 3] += 0.12
+    return GraspPlan(
+        T_pre=T_pre,
+        T_grasp=T,
+        T_lift=T_lift,
+        width_m=0.05,
+        score=score,
+        clearance_m=0.03,
+        ik_ok=True,
+        meta={"source": src},
+    )
+
+
+def test_vlm_fusion_disabled_when_unset(monkeypatch):
+    monkeypatch.delenv("STEWARD_VLM_BASE_URL", raising=False)
+    client = VlmFusionClient()
+    assert not client.enabled
+    rgb = _make_dummy_rgb()
+    assert vlm_ground_missing_objects(client, "mango", rgb) == []
+    assert vlm_select_grasp_pose(client, rgb, "pick mango", "mango", "left", 3) is None
+    assert vlm_verify_holding(client, rgb, rgb, "cube") is None
+    assert vlm_verify_pour(client, rgb, rgb, rgb, rgb) is None
+
+
+def test_vlm_fusion_end_to_end_mock():
+    srv = _MockVlmServer([
+        {"objects": [{"label": "mango", "box_1000": [100, 200, 300, 400], "point_1000": [200, 300]}]},
+        {"choice": 2, "reason": "cleaner handle grasp"},
+        {"holding": True, "reason": "pinched between pads"},
+        {"status": "poured", "reason": "source emptied"},
+    ])
+    try:
+        cfg = VlmConfig(base_url=srv.url, api_key="test", model="mock-vlm", timeout_s=5.0)
+        client = VlmFusionClient(cfg)
+        rgb = _make_dummy_rgb()
+        grid = draw_coord_grid_1000(rgb, [{"id": "e:1", "label": "table", "box_1000": [0, 600, 1000, 1000]}])
+        assert grid.shape[0] >= 384 and grid.shape[1] >= 384
+
+        items = vlm_ground_missing_objects(client, "pick mango and put on cutting board", rgb)
+        assert len(items) == 1
+        assert items[0]["label"] == "mango"
+        assert items[0]["box_1000"] == [100.0, 200.0, 300.0, 400.0]
+
+        T_bc = np.eye(4, dtype=np.float64)
+        T_bc[:3, 3] = [0.0, 0.0, 0.0]
+        plans = [
+            _make_grasp_plan([0.0, 0.0, 0.50], 0.8),
+            _make_grasp_plan([0.05, 0.0, 0.52], 0.7),
+        ]
+        vis = render_grasp_candidates_vis(rgb, T_bc, 45.0, plans, DEFAULT_EMBODIMENT, None, "mug")
+        assert vis is not None and vis.ndim == 3
+        assert vlm_select_grasp_pose(client, vis, "hang mug", "mug", "left", 2) == 2
+
+        assert vlm_verify_holding(client, rgb, rgb, "red cube") is True
+        pour = vlm_verify_pour(client, rgb, rgb, rgb, rgb, "cup", "bowl")
+        assert pour == {"status": "poured", "reason": "source emptied"}
+        assert len(srv.requests) == 4
+    finally:
+        srv.close()
+
+
+def test_needs_tier2_grounding():
+    objs = [
+        SimpleNamespace(category="cabinet", prompts=("cabinet",)),
+        SimpleNamespace(category="counter", prompts=("kitchen counter",)),
+        SimpleNamespace(category="tray", prompts=("tray",)),
+        SimpleNamespace(category="handle", prompts=("handle",)),
+    ]
+    assert needs_tier2_grounding(["mango", "cutting board"], objs, 256)
+    assert not needs_tier2_grounding(["cabinet", "counter"], objs, 256)
+    assert needs_tier2_grounding([], objs, 256, task_text="put the mango on the board")
+
+
+def test_hold_state_tracker_3state():
+    tracker = HoldStateTracker()
+
+    # 1. port_boolean mode
+    pb_emb = SimpleNamespace(hold_feedback_mode="port_boolean", max_width_m=0.08, finger_qpos_mode="opening_sum", width_grasp_check_reliable=True, min_hold_gap_m=0.004)
+    assert tracker.verify(None, {"state": "closed", "holding": True}, pb_emb) == (True, "holding", "port_holding")
+    assert tracker.verify(None, {"state": "closed", "holding": None}, pb_emb) == (False, "unverified", "state_unknown")
+    assert tracker.verify(None, {"state": "open", "holding": True}, pb_emb) == (False, "unverified", "release_unverified")
+    assert tracker.verify(None, {"state": "open", "holding": False}, pb_emb, after_open=True) == (False, "released", "open")
+
+    # 2. finger_gap + slip collapse
+    fg_emb = SimpleNamespace(hold_feedback_mode="finger_gap", max_width_m=0.08, finger_qpos_mode="opening_sum", width_grasp_check_reliable=True, min_hold_gap_m=0.004, hold_wide_gap_m=0.012, hold_flush_gap_m=0.0025)
+    assert tracker.verify("left", {"state": "closed", "fingerQpos": [0.02, -0.02]}, fg_emb) == (True, "holding", "gap_wide")
+    assert tracker.verify("left", {"state": "closed", "fingerQpos": [0.0005, -0.0005]}, fg_emb, close_gap_m=0.03) == (False, "released", "slip_collapsed")
+
+    # 3. unreliable width (Sawyer) + EIH VLM
+    mw_emb = SimpleNamespace(hold_feedback_mode="finger_gap", max_width_m=0.072, finger_qpos_mode="closing_sum", width_grasp_check_reliable=False, min_hold_gap_m=0.006)
+    srv = _MockVlmServer([{"holding": True, "reason": "cube held"}])
+    try:
+        client = VlmFusionClient(VlmConfig(base_url=srv.url, model="mock"))
+        res = tracker.verify(None, {"state": "closed", "fingerQpos": [0.035, -0.03]}, mw_emb, vlm_client=client, wrist_rgb=_make_dummy_rgb())
+        assert res == (True, "holding", "eih_vlm")
+    finally:
+        srv.close()
+
+
+def test_robotwin_identity_has_valid_footprint():
+    import ast, pathlib
+    from steward.ego.universal_runtime import declared_base
+
+    src = pathlib.Path("/mnt/sfs_turbo/guzhai/code/steward/steward/benchmarks/robot_ports/robotwin_ee_port.py").read_text()
+    tree = ast.parse(src)
+    base_dict = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "identity":
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Dict):
+                    for k, v in zip(sub.keys, sub.values):
+                        if isinstance(k, ast.Constant) and k.value == "base":
+                            base_dict = ast.literal_eval(v)
+    assert base_dict is not None
+    assert base_dict.get("fixedRoot") is True and base_dict.get("fixedHeading") is True
+    norm = declared_base({"base": base_dict})
+    assert norm is not None and norm["footprint"][0] > 0 and norm["footprint"][1] > 0
+
+
+def test_camera_to_base_matches_unproject_depth_convention():
+    """OpenCV camera_to_base -> Steward cam_pose conversion must yield identical 3D points."""
+    # Construct a camera looking down-forward in OpenCV frame
+    R_cv = np.array([
+        [0.0, 0.70710678, -0.70710678],
+        [-1.0, 0.0, 0.0],
+        [0.0, 0.70710678, 0.70710678],
+    ], dtype=np.float64)
+    p_cv = np.array([0.8, 0.0, 0.6], dtype=np.float64)
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = R_cv
+    T_bc[:3, 3] = p_cv
+
+    # Convert to Steward pose (+X fwd, +Y left, +Z up)
+    R_st = np.column_stack([R_cv[:, 2], -R_cv[:, 0], -R_cv[:, 1]])
+    assert np.isclose(np.linalg.det(R_st), 1.0, atol=1e-6)
+    cam_pose = {"p": p_cv.tolist(), "q": list(quat_from_matrix(R_st))}
+
+    h, w, fovy = 64, 64, 45.0
+    depth = np.full((h, w), 0.75, dtype=np.float64)
+    _, pts_base, T_bc_out = unproject_depth_to_clouds(depth, fovy, cam_pose, stride=8)
+    assert np.allclose(T_bc_out, T_bc, atol=1e-6)
+
+    # Manual OpenCV unprojection check for pixel (u=24, v=16)
+    f = (h / 2.0) / math.tan(math.radians(fovy) / 2.0)
+    cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+    z = 0.75
+    p_local_cv = np.array([(24 - cx) * z / f, (16 - cy) * z / f, z])
+    p_manual_base = R_cv @ p_local_cv + p_cv
+
+    # Steward _backproject_mask formula
+    p_local_st = np.array([z, -(24 - cx) * z / f, -(16 - cy) * z / f])
+    p_st_base = R_st @ p_local_st + p_cv
+    assert np.allclose(p_st_base, p_manual_base, atol=1e-6)
+    assert pts_base.shape[0] > 0
+
+
+def test_universal_runtime_route_a_helpers_and_nav_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("STEWARD_GRASPNET_MODE", "geometric")
+    monkeypatch.delenv("STEWARD_VLM_BASE_URL", raising=False)
+
+    class _FakeLink:
+        def identity(self):
+            return {"robotId": "r1", "embodiment": "metaworld-sawyer", "lang": "pick the red cube"}
+
+        def proprioception(self):
+            return {
+                "stamp": 0.0,
+                "joints": {},
+                "gripper": {"state": "open", "holding": None, "fingerQpos": [0.0, 0.0]},
+                "tcp": np.eye(4).tolist(),
+                "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
+            }
+
+        def ik_check(self, chains, **kwargs):
+            # Capture received flange pose
+            self.last_chains = chains
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+    link = _FakeLink()
+    rt = UniversalEgoRuntime(link, body="metaworld-sawyer", out_dir=tmp_path)
+    assert rt._task_instruction == "pick the red cube"
+    assert rt._supports_planar_fallback() is False
+
+    # Verify pinch_to_flange_pose wrapper transforms orientation for Sawyer
+    spec = rt._resolve_graspnet_embodiment()
+    assert spec.R_hand_to_tool is not None
+    ik_fn = rt._make_graspnet_ik_check_fn(spec)
+    T_tool = np.eye(4, dtype=np.float64)
+    T_tool[2, 3] = 0.25
+    resp = ik_fn([[T_tool.tolist()]])
+    assert resp["results"][0][0]["reachable"] is True
+    expected = pinch_to_flange_pose(T_tool, spec)
+    assert np.allclose(np.asarray(link.last_chains[0][0]), expected, atol=1e-5)
+
+    # Verify off mode disables GraspNet
+    rt._graspnet_mode = "off"
+    assert rt._graspnet_enabled() is False
+
+    # Verify mobile nav_2d A* path integration
+    rt_mob = UniversalEgoRuntime(
+        SimpleNamespace(
+            identity=lambda: {"robotId": "m1", "embodiment": "steward-bot"},
+            proprioception=lambda: {"stamp": 0.0, "joints": {}, "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0}},
+        ),
+        body="steward-bot",
+        out_dir=tmp_path / "mob",
+    )
+    bridge = rt_mob._get_route_a_bridge()
+    wall = np.column_stack([
+        np.full(40, 1.0),
+        np.linspace(-0.4, 0.4, 40),
+        np.full(40, 0.5),
+    ])
+    bridge.update_nav_memory(wall, [])
+    path = bridge.plan_mobile_nav_path((2.0, 0.0))
+    assert path is not None and len(path) >= 2
+    assert isinstance(bridge, UniversalRouteABridge)
+    port = UniversalLinkAs6DoFPort(rt)
+    assert port.identity()["embodiment"] == "metaworld-sawyer"
+
+
+def test_universal_vlm_grasp_reordering_and_tier2_grounding(tmp_path):
+    """Verify VLM U-fork reordering and Tier-2 VLM box -> SAM3 mask refinement."""
+    srv = _MockVlmServer([
+        {"choice": 2, "reason": "cleaner side grasp"},
+        {"objects": [{"label": "mango", "box_1000": [100, 100, 500, 500], "point_1000": [300, 300]}]},
+    ])
+    try:
+        rgb = _make_dummy_rgb(120, 160)
+        T_bc = np.eye(4, dtype=np.float64)
+        T_bc[:3, 3] = [0.0, 0.0, 0.0]
+
+        class _MockSam:
+            def __init__(self):
+                self.box_calls = []
+
+            def segment_box(self, png_bytes, box_xyxy, label="target", threshold=0.25):
+                self.box_calls.append((box_xyxy, label))
+                m = np.zeros((120, 160), dtype=bool)
+                m[20:60, 20:80] = True
+                return [(0.88, m)]
+
+        sam = _MockSam()
+        rt = object.__new__(UniversalEgoRuntime)
+        rt._lock = threading.RLock()
+        rt.objects = {}
+        rt._primary_camera = "agentview"
+        rt._task_instruction = "pick the mango"
+        rt._last_rgbd = {"agentview": {"rgb": rgb, "depth": np.full((120, 160), 0.5), "fovy": 45.0}}
+        rt._graspnet_embodiment = DEFAULT_EMBODIMENT
+        rt._resolve_graspnet_embodiment = lambda: DEFAULT_EMBODIMENT
+        rt._port_camera_to_base_cv = lambda cid: (T_bc, 45.0)
+        rt._sam_client = lambda: sam
+        rt._kin_views_cache = None
+
+        bridge = UniversalRouteABridge(rt)
+        bridge.vlm_client = VlmFusionClient(VlmConfig(base_url=srv.url, model="mock", timeout_s=5.0))
+
+        # 1. VLM grasp reordering
+        p1 = _make_grasp_plan([0.0, 0.0, 0.45], 0.90)
+        p2 = _make_grasp_plan([0.04, 0.0, 0.48], 0.70)
+        reordered, choice = bridge.select_grasp_with_vlm([p1, p2], SimpleNamespace(category="mango"), None, "left", "pick mango")
+        assert choice == 2
+        assert reordered[0] is p2 and reordered[1] is p1
+
+        # 2. Tier-2 VLM -> SAM3 segment_box refinement
+        t2 = bridge.run_tier2_vlm_sam3_grounding({"agentview": (rgb, {}, 45.0)}, ["mango"])
+        assert len(t2) == 1
+        assert t2[0]["label"] == "mango"
+        assert int(np.count_nonzero(t2[0]["mask"])) == 40 * 60
+        assert len(sam.box_calls) == 1
+        assert sam.box_calls[0][1] == "mango"
+    finally:
+        srv.close()
+
+
+def test_universal_extra_skills_predict_and_bridge_dispatch(tmp_path, monkeypatch):
+    """Verify push/push_to/shake predict cleanly without altering _DIRECT_SKILLS and bridge delegates."""
+    from steward.ego.universal_runtime import _DIRECT_SKILLS, _SkillJob
+
+    monkeypatch.setenv("STEWARD_GRASPNET_MODE", "geometric")
+    monkeypatch.delenv("STEWARD_VLM_BASE_URL", raising=False)
+
+    assert "push" not in _DIRECT_SKILLS and "shake" not in _DIRECT_SKILLS
+
+    link = SimpleNamespace(
+        identity=lambda: {"robotId": "r1", "embodiment": "libero-mounted-panda"},
+        proprioception=lambda: {
+            "stamp": 0.0,
+            "joints": {},
+            "gripper": {"state": "open", "holding": False},
+            "tcp": np.eye(4).tolist(),
+            "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
+        },
+    )
+    rt = UniversalEgoRuntime(link, body="libero-mounted-panda", out_dir=tmp_path)
+    for skill, params in (
+        ("push", {"target": "e:1", "direction_xy": [1.0, 0.0]}),
+        ("push_to", {"target": "e:1", "dest": "e:2"}),
+        ("shake", {"axis": "horizontal"}),
+    ):
+        pred = rt.predict(skill, params)
+        assert pred["feasible"] is True, (skill, pred)
+
+    # Mock GraspNetRuntime inside bridge to verify all 5 non-pick 6-DoF delegations
+    bridge = rt._get_route_a_bridge()
+    called = []
+
+    class _FakeGnRt:
+        objects = {}
+        held_id = None
+        held_status = "released"
+        held_obj_offset_tcp = None
+        active_arm = None
+
+        def open_articulated(self, iid, pull_dist_m=None, arm=None):
+            called.append(("open", iid, pull_dist_m))
+            return {"ok": True, "message": "opened"}
+
+        def toggle_control(self, iid, state="on", arm=None):
+            called.append(("toggle", iid, state))
+            return {"ok": True, "message": f"toggled {state}"}
+
+        def press(self, iid, direction="auto", arm=None):
+            called.append(("press", iid, direction))
+            return {"ok": True, "message": "pressed"}
+
+        def pour(self, iid):
+            called.append(("pour", iid))
+            return {"ok": True, "message": "poured", "vlm_pour": {"status": "poured"}}
+
+        def push_to(self, tid, did):
+            called.append(("push_to", tid, did))
+            return {"ok": True, "message": "pushed"}
+
+        def shake(self, axis="horizontal", amplitude_m=0.08, cycles=2, arm=None):
+            called.append(("shake", axis, cycles))
+            return {"ok": True, "message": "shook"}
+
+    fake_gn = _FakeGnRt()
+    bridge._get_graspnet_rt = lambda: fake_gn
+    bridge.sync_objects_to_graspnet_rt = lambda g: setattr(g, "objects", {1: SimpleNamespace(center=np.zeros(3)), 2: SimpleNamespace(center=np.ones(3))})
+    bridge.sync_back_from_graspnet_rt = lambda g: None
+    bridge._eid_to_int = {"e:1": 1, "e:2": 2}
+    bridge._int_to_eid = {1: "e:1", 2: "e:2"}
+
+    job = _SkillJob(id="j1", skill="open", receipt="r1")
+    assert bridge.execute_open_close_6dof(job, "open", {"target": "e:1"}) is True
+    assert job.state == "succeeded"
+    assert bridge.execute_press_toggle_6dof(job, "turn_on", {"target": "e:1"}) is True
+    assert bridge.execute_press_toggle_6dof(job, "press", {"target": "e:1"}) is True
+    assert bridge.execute_pour_6dof(job, {"on": "e:2"}) is True
+    assert bridge.execute_push_6dof(job, {"target": "e:1", "dest": "e:2"}) is True
+    assert bridge.execute_shake_6dof(job, {"axis": "horizontal", "cycles": 2}) is True
+    assert [c[0] for c in called] == ["open", "toggle", "press", "pour", "push_to", "shake"]
+
+    # Off mode cleanly disables graspnet delegation
+    rt._graspnet_mode = "off"
+    assert rt._graspnet_enabled() is False
+
+
+def test_metaworld_place_envelope_guard_and_trajectory_move_ticks(tmp_path, monkeypatch):
+    """6-DoF TCP ports bypass the 0.28m planar envelope in predict(place), and trajectory ports run 1 tick/cmd."""
+    from steward.ego.universal_runtime import _TrackedObject
+
+    monkeypatch.setenv("STEWARD_GRASPNET_MODE", "geometric")
+    monkeypatch.delenv("STEWARD_VLM_BASE_URL", raising=False)
+
+    link_mw = SimpleNamespace(
+        identity=lambda: {"robotId": "r1", "embodiment": "metaworld-sawyer"},
+        proprioception=lambda: {
+            "stamp": 0.0,
+            "joints": {},
+            "gripper": {"state": "closed", "holding": True, "fingerQpos": [0.02, -0.02]},
+            "tcp": np.eye(4).tolist(),
+            "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
+        },
+    )
+    rt = UniversalEgoRuntime(link_mw, body="metaworld-sawyer", out_dir=tmp_path / "mw")
+    rt.held_id = "e:1"
+    rt.objects["e:1"] = _TrackedObject(
+        id="e:1", category="red_cube", categories={"red_cube": 1.0}, prompts=["red cube"], prompt_scores={"red cube": 1.0},
+        center=np.array([0.0, 0.55, 0.05]), size=np.array([0.04, 0.04, 0.04]), yaw=0.0,
+        top_z=0.07, bottom_z=0.03, interior_z=None, rim_z=None, color="red",
+        affordances=["graspable"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+    )
+    rt.objects["e:2"] = _TrackedObject(
+        id="e:2", category="blue_sphere", categories={"blue_sphere": 1.0}, prompts=["blue sphere"], prompt_scores={"blue sphere": 1.0},
+        center=np.array([0.05, 0.85, 0.15]), size=np.array([0.05, 0.05, 0.05]), yaw=0.0,
+        top_z=0.175, bottom_z=0.125, interior_z=None, rim_z=None, color="blue",
+        affordances=["support-surface"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+    )
+    p_on = rt.predict("place", {"on": "e:2"})
+    assert p_on["feasible"] is True, p_on
+
+    rt._graspnet_mode = "off"
+    p_off = rt.predict("place", {"on": "e:2"})
+    assert p_off["feasible"] is False
+
+    # Trajectory-mode port executes 1 waypoint + 1 _step_clock tick without spinning 36 ticks
+    T_start = np.eye(4, dtype=np.float64)
+    T_goal = np.eye(4, dtype=np.float64)
+    T_goal[:3, 3] = [0.30, 0.10, 0.20]
+    counts = {"cmd": 0, "tick": 0}
+    rt_t = object.__new__(UniversalEgoRuntime)
+    rt_t._identity = {"controller_mode": "trajectory", "arms": ["left", "right"]}
+    rt_t.is_dual_arm = True
+    rt_t._dual_arm_cmd_mode = "tcp"
+    rt_t._current_tcp_pose = lambda hdr=None, arm=None: T_goal.copy() if counts["cmd"] > 0 else T_start.copy()
+    rt_t._send_cmd = lambda cmd: counts.__setitem__("cmd", counts["cmd"] + 1)
+    rt_t._step_clock = lambda dt: counts.__setitem__("tick", counts["tick"] + 1)
+    rt_t._read_proprio = lambda: {}
+    ok, cs = rt_t._move_tcp_6dof(T_goal, arm="right")
+    assert ok is True and cs is False
+    assert counts["cmd"] == 1 and counts["tick"] == 1

@@ -1125,4 +1125,76 @@ def test_universal_runtime_all5_env_routing_and_dual_arm_ik():
     assert "if isinstance(g_in, dict):" in ee_src
 
 
+def test_robotwin_fixed_base_prompt_priority_and_place_clamp():
+    """Verify robotwin_ee_port fixedRoot, extra_prompts priority, and place_6dof into centering/clamp."""
+    import types
+    from steward.ego.universal_runtime import UniversalEgoRuntime, _SkillJob, _TrackedObject
+
+    # 1. robotwin_ee_port identity advertises fixedRoot/fixedHeading + valid footprint so Universal never sends {"base": ...}
+    ee_src = (Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports" / "robotwin_ee_port.py").read_text(encoding="utf-8")
+    assert '"fixedRoot": True' in ee_src and '"fixedHeading": True' in ee_src and '"footprint": [0.70, 0.70]' in ee_src
+
+    # 2. _collect_prompts places extra_prompts BEFORE static segmenter vocabulary
+    rt_p = object.__new__(UniversalEgoRuntime)
+    rt_p.segmenter = types.SimpleNamespace(config=types.SimpleNamespace(vocabulary={"cabinet": "cabinet", "table": "table"}, crop_prompts=("mug",)))
+    rt_p._dynamic_prompts = []
+    prompts, _ = rt_p._collect_prompts(["orange juice", "basket"])
+    assert prompts.index("orange juice") < prompts.index("cabinet")
+    assert prompts.index("basket") < prompts.index("cabinet")
+
+    # 3. _execute_place_6dof centers "into" container drops (zero lateral offset) and clamps "on" lateral offset <= 0.04m
+    def _run_place(is_into: bool):
+        T_cur = np.eye(4, dtype=np.float64)
+        T_cur[:3, :3] = _tool_down(0.0)
+        T_cur[:3, 3] = [0.45, 0.0, 0.25]
+        moves = []
+        rt = object.__new__(UniversalEgoRuntime)
+        rt.body = "libero-mounted-panda"
+        rt._identity = {"embodiment": "libero-mounted-panda"}
+        rt.is_dual_arm = False
+        rt.spec = types.SimpleNamespace(grid_arm=None, fixed_base=True, lift_min=0.02)
+        rt.odometry = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+        rt._lock = threading.RLock()
+        rt.held_id = "e:1"
+        rt._graspnet_embodiment = None
+        rt._last_grasp_T = None
+        rt._last_grasp_T_by_arm = {}
+        rt._held_obj_offset_tcp = np.array([0.12, 0.0, 0.0], dtype=np.float64)
+        rt._held_obj_offset_tcp_by_arm = {}
+        dest = _TrackedObject(
+            id="e:2", category="basket", categories={"basket": 1.0}, prompts=["basket"], prompt_scores={"basket": 1.0},
+            center=np.array([0.50, 0.20, 0.05]), size=np.array([0.15, 0.15, 0.10]), yaw=0.0,
+            top_z=0.10, bottom_z=0.0, interior_z=0.02, rim_z=0.10, color="brown",
+            affordances=["container"], confidence=0.95, uncertainty_m=0.01, last_seen=0.0, points=None,
+        )
+        rt.objects = {"e:2": dest}
+        rt.link = types.SimpleNamespace(ik_check=None)
+        rt._read_proprio = lambda: {"gripper": {"state": "closed", "holding": True}}
+        rt._arm_holding_check = lambda grip, arm: False
+        rt._arm_held = lambda arm: "e:1"
+        rt._current_tcp_pose = lambda header=None, arm=None: T_cur.copy()
+        rt._live_scene_cloud = lambda cam_id=None: None
+        rt._move_tcp_collision_free = lambda T_g, *a, **kw: moves.append(("hov", T_g.copy())) or True
+        rt._move_tcp_6dof = lambda T_g, *a, **kw: moves.append(("mv", T_g.copy())) or (True, False)
+        rt._set_gripper = lambda action, **kw: {"state": "open", "holding": False}
+        rt._step_clock = lambda dt: None
+        rt._set_arm_held = lambda arm, tid, local: setattr(rt, "held_id", tid)
+        rt._safe_post_motion_reobserve = lambda **kw: None
+        job = _SkillJob(id="jp", skill="place", receipt="rp")
+        rt._execute_place_6dof(
+            job,
+            {"support": "e:2", "into": is_into, "objectSpot": [0.50, 0.20, 0.08], "gripSpot": [0.50, 0.20, 0.08], "spot": [0.50, 0.20, 0.08]},
+        )
+        T_pl = next(T for tag, T in moves if tag == "mv")
+        return T_pl, dest
+
+    T_into, dest_i = _run_place(True)
+    assert np.allclose(T_into[:2, 3], [0.50, 0.20], atol=1e-6)
+    assert T_into[2, 3] >= dest_i.top_z + 0.025 - 1e-6
+
+    T_on, _ = _run_place(False)
+    assert float(np.linalg.norm(T_on[:2, 3] - np.array([0.50, 0.20]))) <= 0.06 + 1e-6
+
+
+
 

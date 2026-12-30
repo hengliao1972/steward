@@ -736,6 +736,15 @@ class RoboTwinEEPort:
             "lang": self.instruction,
             "cameras": list(self.cameras),
             "arms": ["left", "right"],
+            "base": {
+                "footprint": [0.70, 0.70],
+                "centre": [0.0, 0.0],
+                "pivot": [0.0, 0.0],
+                "height": 0.75,
+                "groundClearance": 0.0,
+                "fixedRoot": True,
+                "fixedHeading": True,
+            },
             "controller_mode": "trajectory",
             "renderer": self._renderer_name,
         }

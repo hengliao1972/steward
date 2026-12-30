@@ -488,6 +488,7 @@ def _is_pure_pressable_obj(obj: Any) -> bool:
         or ("pressable" in affs and "graspable" not in affs)
     )
 _DIRECT_SKILLS = tuple(dict.fromkeys((*PUBLIC_SKILLS, "look_around", "press", "turn_on", "turn_off")))
+_EXTRA_ROUTE_A_SKILLS = frozenset({"push", "push_to", "shake"})
 _COLORS: dict[str, list[float]] = {
     "red": [0.85, 0.15, 0.15],
     "green": [0.15, 0.70, 0.25],
@@ -1977,6 +1978,12 @@ class NativeEgoRuntime:
         self._held_obj_offset_tcp: np.ndarray | None = None
         self._last_grasp_T_by_arm: dict[str | None, np.ndarray | None] = {}
         self._held_obj_offset_tcp_by_arm: dict[str | None, np.ndarray | None] = {}
+        self._route_a_bridge: Any = None
+        self._task_instruction: str = str(
+            (self._identity or {}).get("lang") or (self._identity or {}).get("instruction") or ""
+        )
+        self._kin_views_cache: dict[str, dict] | None = None
+        self._kin_views_cache_stamp: float = -1.0
 
         self.perception_mode = "rgbd-segmenter" if segmenter is not None else "sensors"
         self.segmentation = {
@@ -2927,11 +2934,6 @@ class NativeEgoRuntime:
                 seen.add(s.lower())
                 prompts.append(s)
 
-        if cfg is not None:
-            for k in vocab:
-                add_one(k)
-            for p in getattr(cfg, "crop_prompts", ()) or ():
-                add_one(p)
         if extra_prompts:
             for p in _expand_request_prompts(extra_prompts, vocab):
                 add_one(p)
@@ -2941,6 +2943,11 @@ class NativeEgoRuntime:
                     self._dynamic_prompts.append(p)
         for p in self._dynamic_prompts:
             add_one(p)
+        if cfg is not None:
+            for k in vocab:
+                add_one(k)
+            for p in getattr(cfg, "crop_prompts", ()) or ():
+                add_one(p)
         # Add universal mechanical control/actuation part prompts when dynamic or extra prompts imply actuation or articulation
         dyn_text = " ".join(str(p).lower() for p in (*self._dynamic_prompts, *(extra_prompts or ())))
         if dyn_text:
@@ -6288,6 +6295,14 @@ class NativeEgoRuntime:
         partial_expired = False
 
         if frame.get("imaging") == "rgbd":
+            if callable(getattr(self.link, "kinematics", None)):
+                try:
+                    kin_fresh = self.link.kinematics()
+                    if isinstance(kin_fresh, dict) and isinstance(kin_fresh.get("views"), dict):
+                        self._kin_views_cache = dict(kin_fresh["views"])
+                        self._kin_views_cache_stamp = float(stamp)
+                except Exception:
+                    pass
             captured: list[tuple[str, dict, dict, list]] = []
             for cam_id in cameras:
                 self._check_stop(abort_on_stop)
@@ -6307,7 +6322,9 @@ class NativeEgoRuntime:
                 header = rgbd.get("header") or frame
                 self._ingest_header(header)
                 self._last_rgbd[cam_id] = rgbd
-                cam_pose = self._camera_pose(cam_id, joints=header.get("joints"), odometry=header.get("odometry"))
+                cam_pose = self._port_camera_pose_from_kin(cam_id, odometry=header.get("odometry"))
+                if cam_pose is None:
+                    cam_pose = self._camera_pose(cam_id, joints=header.get("joints"), odometry=header.get("odometry"))
                 cam_frames[cam_id] = (rgbd["rgb"], cam_pose, float(rgbd["fovy"]))
                 self_boxes = self._body_boxes(joints=header.get("joints"), odometry=header.get("odometry"))
                 captured.append((cam_id, rgbd, cam_pose, self_boxes))
@@ -6675,6 +6692,71 @@ class NativeEgoRuntime:
                 if not allow_partial_deadline:
                     raise
                 partial_expired = True
+            # Tier-2 Route-A VLM box/point + SAM3 fusion for missed task-relevant objects
+            try:
+                bridge_t2 = self._get_route_a_bridge()
+                if bridge_t2.vlm_client.enabled and (
+                    live_deadline is None or (live_deadline - time.monotonic()) >= 3.0
+                ):
+                    t2_items = bridge_t2.run_tier2_vlm_sam3_grounding(
+                        cam_frames,
+                        self._vlm_requested_prompts(extra),
+                        deadline=live_deadline,
+                    )
+                    t2_recs: list[dict] = []
+                    for it in t2_items:
+                        cid_t2 = str(it.get("camera") or self._primary_camera)
+                        rgbd_t2 = self._last_rgbd.get(cid_t2)
+                        cf_t2 = cam_frames.get(cid_t2)
+                        if rgbd_t2 is None or cf_t2 is None:
+                            continue
+                        cp_t2 = cf_t2[1]
+                        hdr_t2 = rgbd_t2.get("header") or {}
+                        sb_t2 = self._body_boxes(joints=hdr_t2.get("joints"), odometry=hdr_t2.get("odometry"))
+                        bp_t2 = self._backproject_mask(
+                            cp_t2, float(rgbd_t2["fovy"]), rgbd_t2["depth"], rgbd_t2["rgb"],
+                            it["mask"], sb_t2, held_pos, is_support=False, min_points=4,
+                        )
+                        if bp_t2 is None:
+                            continue
+                        pts_t2, col_t2, rng_t2, rgb_m_t2 = bp_t2
+                        bmin_t2, bmax_t2 = pts_t2.min(axis=0), pts_t2.max(axis=0)
+                        c_t2 = 0.5 * (bmin_t2 + bmax_t2)
+                        sz_t2 = np.maximum(bmax_t2 - bmin_t2, 0.015)
+                        lbl_t2 = str(it.get("label") or "object").strip()
+                        cat_t2 = _prompt_to_category(lbl_t2, vocab)
+                        t2_recs.append({
+                            "category": cat_t2,
+                            "categories": {cat_t2: max(0.5, float(it.get("score") or 0.5))},
+                            "confidence": max(0.5, float(it.get("score") or 0.5)),
+                            "prompts": [lbl_t2],
+                            "prompt_scores": {lbl_t2: max(0.5, float(it.get("score") or 0.5))},
+                            "center": c_t2,
+                            "size": sz_t2,
+                            "yaw": 0.0,
+                            "top_z": float(bmax_t2[2]),
+                            "bottom_z": float(bmin_t2[2]),
+                            "color": str(col_t2 or "gray"),
+                            "affordances": ["graspable", "support-surface"],
+                            "range": float(rng_t2),
+                            "camera": cid_t2,
+                            "uncertainty_m": 0.015,
+                            "points": pts_t2,
+                            "vlm_verified": True,
+                        })
+                    if t2_recs:
+                        promoted.extend(self._fuse_frame_instances(t2_recs, stamp, held_pos=held_pos))
+            except Exception:
+                pass
+        if not self.fixed_base:
+            try:
+                cloud_nav = self._live_scene_cloud(include_wrist=False)
+                pts_nav = cloud_nav[1] if cloud_nav is not None else None
+                with self._lock:
+                    objs_nav = list(self.objects.values())
+                self._get_route_a_bridge().update_nav_memory(pts_nav, objs_nav)
+            except Exception:
+                pass
         # Demote unverified low-confidence tabletop-container phantoms whose center lies underneath a main counter
         with self._lock:
             sup_zs_p = [
@@ -8302,6 +8384,11 @@ class NativeEgoRuntime:
         """
         t0 = time.monotonic()
         req = request if isinstance(request, dict) else {}
+        for tkey in ("task", "instruction", "lang"):
+            tval = req.get(tkey)
+            if isinstance(tval, str) and tval.strip():
+                self._task_instruction = tval.strip()
+                break
         extra: list[str] = []
         raw_p = req.get("prompts")
         if isinstance(raw_p, list):
@@ -9640,6 +9727,45 @@ class NativeEgoRuntime:
             if best is None or seen > best[0]:
                 best = (seen, cam_id, rows)
         seen, cam_id, rows = best
+        if self._graspnet_enabled():
+            for wc in cameras:
+                if not self._is_wrist_camera(wc):
+                    continue
+                try:
+                    w_rgbd = decode_rgbd(self.link.rgbd(wc))
+                    self._last_rgbd[wc] = w_rgbd
+                    w_cloud = self._live_scene_cloud(wc, include_wrist=False)
+                    if w_cloud is not None:
+                        _, w_pts_b, _ = w_cloud
+                        w_c_b = self._graspnet_world_pos_to_base(pos)
+                        r_box = max(0.08, 0.75 * float(max(size[0], size[1], size[2])))
+                        near_mask = np.linalg.norm(w_pts_b - w_c_b, axis=1) <= r_box
+                        near_b = w_pts_b[near_mask]
+                        if near_b.shape[0] >= 12:
+                            if not self.fixed_base:
+                                ox_w = float(self.odometry.get("x", 0.0))
+                                oy_w = float(self.odometry.get("y", 0.0))
+                                yw_w = float(self.odometry.get("yaw", 0.0))
+                                cw, sw = math.cos(yw_w), math.sin(yw_w)
+                                near_w = near_b.copy()
+                                near_w[:, 0] = ox_w + cw * near_b[:, 0] - sw * near_b[:, 1]
+                                near_w[:, 1] = oy_w + sw * near_b[:, 0] + cw * near_b[:, 1]
+                            else:
+                                near_w = near_b
+                            with self._lock:
+                                if entity in self.objects:
+                                    eo = self.objects[entity]
+                                    if eo.points is not None and len(eo.points) > 0:
+                                        merged_p = np.concatenate([eo.points, near_w], axis=0)
+                                    else:
+                                        merged_p = near_w
+                                    if len(merged_p) > 2000:
+                                        stride_m = max(1, len(merged_p) // 2000)
+                                        merged_p = merged_p[::stride_m]
+                                    eo.points = merged_p
+                except Exception:
+                    pass
+                break
         coverage = round(seen / max(px * px, 1), 3)
         w_rows, w_turn = world_up_face(rows, yaw)
         stats = face_colour_stats(rows)
@@ -12056,8 +12182,10 @@ class NativeEgoRuntime:
             elif norm_arm_req == "both" and not self.is_dual_arm:
                 issues.append("arm='both' requires a dual-arm robot")
 
-            if skill not in _DIRECT_SKILLS:
+            if skill not in _DIRECT_SKILLS and skill not in _EXTRA_ROUTE_A_SKILLS:
                 issues.append(f"unknown skill {skill!r}; known: {', '.join(_DIRECT_SKILLS)}")
+            elif skill in _EXTRA_ROUTE_A_SKILLS:
+                plan.update(params)
             elif skill == "navigate":
                 if self.fixed_base:
                     issues.append("fixed base: navigate is not supported on this robot")
@@ -12438,7 +12566,7 @@ class NativeEgoRuntime:
                                 cand_h, cand_r, cand_l = self._target_to_planar(cand_sx, cand_sy, sz, base_xy=(cand_dx, cand_dy), arm=chosen_arm_p)
                             if not self.fixed_base or not self._check_envelope(cand_r, cand_l):
                                 sx, sy, dock_x, dock_y, heading, reach, lift = cand_sx, cand_sy, cand_dx, cand_dy, cand_h, cand_r, cand_l
-                        if self.fixed_base:
+                        if self.fixed_base and not self._graspnet_enabled():
                             issues.extend(self._check_envelope(reach, lift))
                         if not issues:
                             r_c, l_c = self._clamp_reach_lift(reach, lift)
@@ -12774,7 +12902,7 @@ class NativeEgoRuntime:
                                     sx, sy = cand_sx, cand_sy
                                     dock_x, dock_y = cand_dx, cand_dy
                                     heading, reach, lift = cand_h, cand_r, cand_l
-                            if self.fixed_base:
+                            if self.fixed_base and not self._graspnet_enabled():
                                 issues.extend(self._check_envelope(reach, lift))
                             if not issues:
                                 r_c, l_c = self._clamp_reach_lift(reach, lift)
@@ -12870,7 +12998,7 @@ class NativeEgoRuntime:
                                 cand_h, cand_r, cand_l = self._target_to_planar(cand_sx, cand_sy, sz, base_xy=(cand_dx, cand_dy), arm=chosen_arm_p)
                             if not self.fixed_base or not self._check_envelope(cand_r, cand_l):
                                 sx, sy, dock_x, dock_y, heading, reach, lift = cand_sx, cand_sy, cand_dx, cand_dy, cand_h, cand_r, cand_l
-                        if self.fixed_base:
+                        if self.fixed_base and not self._graspnet_enabled():
                             issues.extend(self._check_envelope(reach, lift))
                         if not issues:
                             r_c, l_c = self._clamp_reach_lift(reach, lift)
@@ -12937,7 +13065,7 @@ class NativeEgoRuntime:
                             hx, hy, target_z=hz, normal_xy=(nx, ny), prefer_standoff=True, arm=chosen_arm_oc
                         )
                         heading, reach, lift = self._target_to_planar(hx, hy, hz, base_xy=(dock_x, dock_y), arm=chosen_arm_oc)
-                        if self.fixed_base:
+                        if self.fixed_base and not self._graspnet_enabled():
                             issues.extend(self._check_envelope(reach, lift))
                         if not issues:
                             r_c, l_c = self._clamp_reach_lift(reach, lift)
@@ -16472,6 +16600,107 @@ class NativeEgoRuntime:
         return True, -math.cos(byaw), -math.sin(byaw)
 
     # ------------------------------------------------------------------ optional GraspNet 6-DoF hybrid pipeline
+    def _get_route_a_bridge(self):
+        if getattr(self, "_route_a_bridge", None) is None:
+            from steward.ego.universal_route_a_bridge import UniversalRouteABridge
+
+            self._route_a_bridge = UniversalRouteABridge(self)
+        return self._route_a_bridge
+
+    def _port_camera_to_base_cv(self, cam_id: str) -> tuple[np.ndarray, float] | None:
+        """Return calibrated ``(T_base_cam_cv, fovy)`` from port ``kinematics()`` when available."""
+        views = getattr(self, "_kin_views_cache", None)
+        if views is None and callable(getattr(self.link, "kinematics", None)):
+            try:
+                kin = self.link.kinematics()
+                if isinstance(kin, dict) and isinstance(kin.get("views"), dict):
+                    views = dict(kin["views"])
+                    self._kin_views_cache = views
+                    self._kin_views_cache_stamp = float(self.stamp)
+            except Exception:
+                return None
+        if not isinstance(views, dict):
+            return None
+        v = views.get(cam_id)
+        if not isinstance(v, dict) or v.get("camera_to_base") is None:
+            return None
+        try:
+            T_bc = np.asarray(v["camera_to_base"], dtype=np.float64).reshape(4, 4)
+        except Exception:
+            return None
+        if not np.all(np.isfinite(T_bc)):
+            return None
+        fovy = float(v.get("fovy") or (self._last_rgbd.get(cam_id) or {}).get("fovy") or 45.0)
+        return T_bc, fovy
+
+    def _port_camera_pose_from_kin(self, cam_id: str, *, odometry: dict | None = None) -> dict | None:
+        """Convert port OpenCV ``camera_to_base`` into Steward camera pose (``+X fwd, +Y left, +Z up``)."""
+        info = self._port_camera_to_base_cv(cam_id)
+        if info is None:
+            return None
+        T_bc, _ = info
+        R_cv = T_bc[:3, :3]
+        p_b = T_bc[:3, 3]
+        R_st = np.column_stack([R_cv[:, 2], -R_cv[:, 0], -R_cv[:, 1]])
+        if not self.fixed_base:
+            od = odometry if isinstance(odometry, dict) else self.odometry
+            ox = float(od.get("x", 0.0))
+            oy = float(od.get("y", 0.0))
+            yaw = float(od.get("yaw", 0.0))
+            c, s = math.cos(yaw), math.sin(yaw)
+            R_wb = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+            p_w = np.array([ox + c * p_b[0] - s * p_b[1], oy + s * p_b[0] + c * p_b[1], p_b[2]], dtype=np.float64)
+            R_w = R_wb @ R_st
+        else:
+            p_w = p_b
+            R_w = R_st
+        from steward.math3d import quat_from_matrix
+
+        return {"p": p_w.tolist(), "q": list(quat_from_matrix(R_w))}
+
+    def _supports_planar_fallback(self) -> bool:
+        """Return False on TCP-only ports (Meta-World, LIBERO, etc.) that reject planar base/lift/reach keys."""
+        if not self.fixed_base:
+            return True
+        b_low = str(self.body or "").lower()
+        emb_low = str((self._identity or {}).get("embodiment") or "").lower()
+        if any(k in b_low or k in emb_low for k in ("metaworld", "sawyer", "libero")):
+            return False
+        return True
+
+    def _make_graspnet_ik_check_fn(self, planner_spec: Any, *, arm: str | None = None):
+        if arm is not None and self.is_dual_arm and (
+            getattr(self, "_dual_arm_cmd_mode", "") == "joints_map" or not callable(getattr(self.link, "ik_check", None))
+        ):
+            return self._dual_arm_ik_check_fn(arm)
+        if not callable(getattr(self.link, "ik_check", None)):
+            return None
+        needs_conv = bool(
+            getattr(planner_spec, "R_hand_to_tool", None) is not None
+            or float(getattr(planner_spec, "flange_to_pinch_m", 0.0)) != 0.0
+        )
+
+        def _check(chains: list, **kwargs):
+            send_chains = chains
+            if needs_conv:
+                from steward.ego.graspnet_planner import pinch_to_flange_pose
+
+                send_chains = [
+                    [pinch_to_flange_pose(np.asarray(T, dtype=np.float64), planner_spec).tolist() for T in ch]
+                    for ch in chains
+                ]
+            extra_kw = dict(kwargs)
+            if arm is not None:
+                extra_kw["arm"] = arm
+            try:
+                return self.link.ik_check(send_chains, **extra_kw)
+            except TypeError:
+                if arm is not None:
+                    return self.link.ik_check(send_chains, arm=arm)
+                return self.link.ik_check(send_chains)
+
+        return _check
+
     def _resolve_graspnet_url(self) -> str:
         if self._graspnet_url:
             return self._graspnet_url
@@ -16772,9 +17001,9 @@ class NativeEgoRuntime:
         T[:3, 3] = pos
         return T
 
-    def _live_scene_cloud(self, cam_id: str | None = None):
-        """Return ``(scene_pts_cv, scene_pts_base, T_base_cam_cv)`` from latest RGB-D frame."""
-        from steward.ego.graspnet_planner import unproject_depth_to_clouds
+    def _live_scene_cloud(self, cam_id: str | None = None, *, include_wrist: bool = True):
+        """Return ``(scene_pts_cv, scene_pts_base, T_base_cam_cv)`` from latest RGB-D frame(s)."""
+        from steward.ego.graspnet_planner import unproject_depth_to_clouds, world_pts_to_opencv
 
         cid = cam_id or self._primary_camera
         if cid not in self._last_rgbd:
@@ -16787,13 +17016,59 @@ class NativeEgoRuntime:
             return None
         hdr = rgbd.get("header") or {}
         odom_zero = {"x": 0.0, "y": 0.0, "yaw": 0.0}
-        cam_pose = self._camera_pose(cid, joints=hdr.get("joints"), odometry=odom_zero)
+        kin_info = self._port_camera_to_base_cv(cid)
         self_boxes = self._body_boxes(joints=hdr.get("joints"), odometry=odom_zero)
         h, w = depth.shape[:2]
         stride = 2 if max(h, w) >= 512 else 1
+        if kin_info is not None:
+            T_bc, fovy = kin_info
+            R_cv = T_bc[:3, :3]
+            R_st = np.column_stack([R_cv[:, 2], -R_cv[:, 0], -R_cv[:, 1]])
+            from steward.math3d import quat_from_matrix
+
+            cam_pose = {"p": T_bc[:3, 3].tolist(), "q": list(quat_from_matrix(R_st))}
+        else:
+            cam_pose = self._camera_pose(cid, joints=hdr.get("joints"), odometry=odom_zero)
+            fovy = float(rgbd["fovy"])
         pts_cv, pts_base, T_bc = unproject_depth_to_clouds(
-            depth, float(rgbd["fovy"]), cam_pose, self_boxes=self_boxes, stride=stride
+            depth, fovy, cam_pose, self_boxes=self_boxes, stride=stride
         )
+        if include_wrist and len(self._last_rgbd) >= 2:
+            planner_spec = self._resolve_graspnet_embodiment()
+            crop_b = float(getattr(planner_spec, "wrist_cam_crop_bottom_frac", 0.0) or 0.0)
+            extra_pts_b: list[np.ndarray] = []
+            for w_cid, w_rgbd in self._last_rgbd.items():
+                if w_cid == cid or not self._is_wrist_camera(w_cid):
+                    continue
+                w_depth = w_rgbd.get("depth")
+                if w_depth is None:
+                    continue
+                w_d = np.asarray(w_depth, dtype=np.float64).copy()
+                if crop_b > 0.0:
+                    cut = int(round(w_d.shape[0] * (1.0 - min(0.5, crop_b))))
+                    w_d[cut:, :] = np.nan
+                w_hdr = w_rgbd.get("header") or {}
+                w_sb = self._body_boxes(joints=w_hdr.get("joints"), odometry=odom_zero)
+                w_kin = self._port_camera_to_base_cv(w_cid)
+                if w_kin is not None:
+                    wT_bc, w_fovy = w_kin
+                    wR_cv = wT_bc[:3, :3]
+                    wR_st = np.column_stack([wR_cv[:, 2], -wR_cv[:, 0], -wR_cv[:, 1]])
+                    from steward.math3d import quat_from_matrix
+
+                    w_pose = {"p": wT_bc[:3, 3].tolist(), "q": list(quat_from_matrix(wR_st))}
+                else:
+                    w_pose = self._camera_pose(w_cid, joints=w_hdr.get("joints"), odometry=odom_zero)
+                    w_fovy = float(w_rgbd["fovy"])
+                w_stride = 4 if max(w_d.shape[:2]) >= 256 else 2
+                _, w_pb, _ = unproject_depth_to_clouds(
+                    w_d, w_fovy, w_pose, self_boxes=w_sb, stride=w_stride, max_depth=1.5
+                )
+                if w_pb.shape[0] >= 20:
+                    extra_pts_b.append(w_pb)
+            if extra_pts_b:
+                pts_base = np.concatenate([pts_base, *extra_pts_b], axis=0)
+                pts_cv = world_pts_to_opencv(pts_base, T_bc)
         if pts_cv.shape[0] < 50:
             return None
         return pts_cv, pts_base, T_bc
@@ -16802,10 +17077,10 @@ class NativeEgoRuntime:
         self,
         T_goal: np.ndarray,
         *,
-        tol_pos: float = 0.012,
-        tol_rot_rad: float = 0.12,
+        tol_pos: float = 0.015,
+        tol_rot_rad: float = 0.18,
         step_m: float = 0.06,
-        max_steps_per_wp: int = 25,
+        max_steps_per_wp: int = 36,
         contact_stop_z: float | None = None,
         arm: str | None = None,
     ) -> tuple[bool, bool]:
@@ -16818,7 +17093,8 @@ class NativeEgoRuntime:
         p1, R1 = T_tgt[:3, 3].copy(), T_tgt[:3, :3].copy()
         dist = float(np.linalg.norm(p1 - p0))
         ang_rad = math.radians(rot_diff_deg(R0, R1))
-        n_wp = max(1, int(math.ceil(max(dist / max(step_m, 0.01), ang_rad / 0.35))))
+        is_traj = isinstance(self._identity, dict) and str(self._identity.get("controller_mode") or "").lower() == "trajectory"
+        n_wp = 1 if is_traj else max(1, int(math.ceil(max(dist / max(step_m, 0.01), ang_rad / 0.35))))
         descending = contact_stop_z is not None and p1[2] < p0[2] - 0.005
 
         reached = True
@@ -16851,6 +17127,13 @@ class NativeEgoRuntime:
             is_last = (k == n_wp)
             wp_tol_p = tol_pos if is_last else max(tol_pos * 1.8, 0.025)
             wp_tol_r = tol_rot_rad if is_last else max(tol_rot_rad * 1.8, 0.25)
+            if is_traj:
+                self._step_clock(0.05)
+                hdr_now = self._read_proprio()
+                T_now = self._current_tcp_pose(hdr_now, arm=arm)
+                dp = float(np.linalg.norm(T_now[:3, 3] - T_wp[:3, 3]))
+                reached = dp <= wp_tol_p * 2.0
+                break
             prev_p: np.ndarray | None = None
             stall = 0
             for tick in range(max_steps_per_wp):
@@ -16922,9 +17205,9 @@ class NativeEgoRuntime:
             r_ok, _ = self._move_tcp_6dof(
                 T_wp,
                 tol_pos=tol_pos if is_last else 0.025,
-                tol_rot_rad=0.14 if is_last else 0.30,
+                tol_rot_rad=0.18 if is_last else 0.30,
                 step_m=step_m,
-                max_steps_per_wp=28,
+                max_steps_per_wp=16,
                 arm=arm,
             )
             ok = ok and r_ok
@@ -16973,12 +17256,13 @@ class NativeEgoRuntime:
         obj_center_base = self._graspnet_world_pos_to_base(obj.center)
         obj_pts_base = self._graspnet_world_pts_to_base(obj_pts)
         obj_pts_cv = world_pts_to_opencv(obj_pts_base, T_bc) if obj_pts_base is not None else None
-        bg_pts_base = extract_background_cloud(scene_pts_base, obj_pts_base, exclude_radius_m=0.015)
+        bg_pts_base = extract_background_cloud(scene_pts_base, obj_pts_base, exclude_radius_m=0.020)
         support_z = (
             estimate_local_support_z(bg_pts_base, obj_center_base, obj.size, float(obj.bottom_z))
             if (obj_pts_base is not None and obj_pts_base.shape[0] >= 10)
             else None
         )
+        floor_clamp_z = (float(support_z) + 0.008) if support_z is not None else None
         T_cur = self._current_tcp_pose(arm=arm)
 
         cgn_cands = []
@@ -17000,14 +17284,7 @@ class NativeEgoRuntime:
             )
 
         raw_cands = list(cgn_cands) + list(geo_cands)
-        if arm is not None and self.is_dual_arm and (
-            getattr(self, "_dual_arm_cmd_mode", "") == "joints_map" or not callable(getattr(self.link, "ik_check", None))
-        ):
-            ik_fn = self._dual_arm_ik_check_fn(arm)
-        elif arm is not None and callable(getattr(self.link, "ik_check", None)):
-            ik_fn = lambda chains: self.link.ik_check(chains, arm=arm)
-        else:
-            ik_fn = self.link.ik_check if callable(getattr(self.link, "ik_check", None)) else None
+        ik_fn = self._make_graspnet_ik_check_fn(planner_spec, arm=arm)
         shoulder_xy = (
             tuple(float(v) for v in self._arm_mount(arm)[:2])
             if (arm is not None and self.is_dual_arm)
@@ -17021,9 +17298,28 @@ class NativeEgoRuntime:
             target_center=obj_center_base,
             embodiment=planner_spec,
             support_z=support_z,
+            floor_clamp_z=floor_clamp_z,
             eval_symmetric_roll=bool(planner_spec.orientation_controllable),
             shoulder_xy=shoulder_xy,
         )
+        if not plans and raw_cands:
+            plans, rel_stats = plan_6dof_grasps(
+                raw_cands,
+                bg_pts_base,
+                R_ref=T_cur[:3, :3],
+                ik_check_fn=ik_fn,
+                target_center=obj_center_base,
+                embodiment=planner_spec,
+                support_z=support_z,
+                floor_clamp_z=floor_clamp_z,
+                pre_backoff_m=0.05,
+                lift_m=0.07,
+                max_tol_pts=6,
+                eval_symmetric_roll=bool(planner_spec.orientation_controllable),
+                shoulder_xy=shoulder_xy,
+            )
+            rel_stats["relaxed_retry"] = True
+            stats = rel_stats
         stats["cgn_raw"] = len(cgn_cands)
         stats["geo_raw"] = len(geo_cands)
         stats["hybrid"] = bool(mode != "cgn")
@@ -17032,8 +17328,31 @@ class NativeEgoRuntime:
             stats["arm"] = arm
         job.log.append(f"graspnet: stats={stats} selected={len(plans)}")
         if not plans:
+            if not self._supports_planar_fallback():
+                job.state = "failed"
+                job.message = f"graspnet: no feasible 6-DoF grasp plans for {tid} (stats={stats})"
+                job.postcondition = {
+                    "held": None,
+                    "holding": False,
+                    "holding_status": "released",
+                    "grasp_mode": "graspnet_6dof",
+                    "hybrid": bool(mode != "cgn"),
+                    "grasp_stats": stats,
+                    "attempts": 0,
+                    **({"arm": arm} if arm is not None else {}),
+                }
+                return True
             job.log.append("graspnet: no feasible 6-DoF grasp plans; falling back to native pick")
             return False
+
+        bridge = self._get_route_a_bridge()
+        vlm_grasp_choice = None
+        if len(plans) >= 2 and bridge.vlm_client.enabled:
+            plans, vlm_grasp_choice = bridge.select_grasp_with_vlm(
+                plans, obj, obj_pts_base, arm, getattr(self, "_task_instruction", "")
+            )
+            if vlm_grasp_choice is not None:
+                job.log.append(f"graspnet: vlm selected fork [{vlm_grasp_choice}]/{min(6, len(plans))}")
 
         # Filter obstacles for transit: exclude points very close to current gripper and target.
         cur_p = T_cur[:3, 3]
@@ -17054,6 +17373,8 @@ class NativeEgoRuntime:
             return h.get("gripper") or fallback
 
         holding = False
+        holding_status = "released"
+        hold_source = "none"
         chosen_plan = None
         chosen_offset_tcp: np.ndarray | None = None
         chosen_grasp_local: tuple[float, float] | None = None
@@ -17068,34 +17389,40 @@ class NativeEgoRuntime:
                 transit_obs,
                 prefer_high_transit=True,
                 step_m=0.07,
-                tol_pos=0.018,
+                tol_pos=0.020,
                 arm=arm,
             )
-            self._move_tcp_6dof(gp.T_grasp, tol_pos=0.010, tol_rot_rad=0.10, step_m=0.04, max_steps_per_wp=22, arm=arm)
+            self._move_tcp_6dof(gp.T_grasp, tol_pos=0.012, tol_rot_rad=0.18, step_m=0.05, max_steps_per_wp=36, arm=arm)
             grip = self._set_gripper("close", arm=arm)
+            close_gap_m = bridge.hold_tracker.record_close_gap(arm, grip, planner_spec)
             T_close = self._current_tcp_pose(arm=arm)
             raw_off_tcp = T_close[:3, :3].T @ (obj_center_base - T_close[:3, 3])
-            cand_off_tcp = raw_off_tcp.copy() if float(np.linalg.norm(raw_off_tcp)) <= 0.15 else None
+            cand_off_tcp = raw_off_tcp.copy() if float(np.linalg.norm(raw_off_tcp)) <= 0.06 else None
             diff_xy_w = obj_center_base[:2] - T_close[:2, 3]
-            cand_gl = (float(diff_xy_w[0]), float(diff_xy_w[1])) if float(np.linalg.norm(diff_xy_w)) <= 0.15 else None
+            cand_gl = (float(diff_xy_w[0]), float(diff_xy_w[1])) if float(np.linalg.norm(diff_xy_w)) <= 0.06 else None
             pre_lift_holding = bool(self._arm_holding_check(grip, arm) or grip.get("holding") is True)
-            self._move_tcp_6dof(gp.T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=20, arm=arm)
+            self._move_tcp_6dof(gp.T_lift, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=36, arm=arm)
             hdr_after = self._read_proprio()
             grip = _grip_from_hdr(hdr_after, grip)
-            holding = bool(self._arm_holding_check(grip, arm) or grip.get("holding") is True)
+            holding, holding_status, hold_source = bridge.verify_holding_3state(
+                arm, grip, str(obj.category or "object"), close_gap_m=close_gap_m
+            )
             if not holding and pre_lift_holding and grip.get("state") == "closed":
                 self._step_clock(0.05)
                 hdr_after = self._read_proprio()
                 grip = _grip_from_hdr(hdr_after, grip)
-                holding = bool(self._arm_holding_check(grip, arm) or grip.get("holding") is True)
+                holding, holding_status, hold_source = bridge.verify_holding_3state(
+                    arm, grip, str(obj.category or "object"), close_gap_m=close_gap_m
+                )
             if holding:
                 chosen_plan = gp
                 chosen_offset_tcp = cand_off_tcp
                 chosen_grasp_local = cand_gl
+                bridge.hold_tracker.mark_held(arm, tid, source=hold_source)
                 break
             if idx < len(plans):
                 self._set_gripper("open", arm=arm)
-                self._move_tcp_6dof(gp.T_pre, tol_pos=0.020, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=18, arm=arm)
+                self._move_tcp_6dof(gp.T_pre, tol_pos=0.020, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=36, arm=arm)
 
         if not holding or chosen_plan is None:
             if arm is None:
@@ -17111,17 +17438,20 @@ class NativeEgoRuntime:
             job.state = "failed"
             job.message = (
                 f"graspnet missed target {tid} after {len(plans)} attempts "
-                f"(holding=False, lifted_dz_m={lifted_dz:.3f}m, stats={stats})"
+                f"(holding=False, status={holding_status}, src={hold_source}, lifted_dz_m={lifted_dz:.3f}m, stats={stats})"
             )
             job.postcondition = {
                 "held": None,
                 "holding": False,
+                "holding_status": holding_status,
+                "hold_source": hold_source,
                 "grasp_mode": "graspnet_6dof",
                 "hybrid": bool(mode != "cgn"),
                 "grasp_stats": stats,
                 "attempts": len(plans),
                 "lifted_dz_m": lifted_dz,
                 "target_pos_after": after_pos,
+                **({"vlm_grasp_choice": vlm_grasp_choice} if vlm_grasp_choice is not None else {}),
                 **({"arm": arm} if arm is not None else {}),
             }
             return True
@@ -17170,6 +17500,8 @@ class NativeEgoRuntime:
         job.postcondition = {
             "held": tid,
             "holding": True,
+            "holding_status": holding_status,
+            "hold_source": hold_source,
             "grasp_mode": "graspnet_6dof",
             "grasp_source": grasp_source,
             "hybrid": bool(mode != "cgn"),
@@ -17178,6 +17510,7 @@ class NativeEgoRuntime:
             "clearance_m": round(chosen_plan.clearance_m, 4),
             "lifted_dz_m": lifted_dz,
             "target_pos_after": after_pos,
+            **({"vlm_grasp_choice": vlm_grasp_choice} if vlm_grasp_choice is not None else {}),
             **({"arm": arm} if arm is not None else {}),
         }
         return True
@@ -17232,15 +17565,28 @@ class NativeEgoRuntime:
         raw_off_tcp = self._held_obj_offset_tcp_by_arm.get(arm) if arm is not None else self._held_obj_offset_tcp
         offset_tcp = raw_off_tcp.copy() if raw_off_tcp is not None else None
 
+        is_into = bool(plan.get("into", False))
+
         def _build_place_poses(R_try: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             if offset_tcp is not None:
-                world_off = R_try @ offset_tcp
+                world_off = (R_try @ offset_tcp).copy()
+                if is_into:
+                    world_off[0] = 0.0
+                    world_off[1] = 0.0
+                else:
+                    lat_n = float(math.hypot(world_off[0], world_off[1]))
+                    if lat_n > 0.06:
+                        scale = 0.06 / lat_n
+                        world_off[0] *= scale
+                        world_off[1] *= scale
                 px = ox_b - float(world_off[0])
                 py = oy_b - float(world_off[1])
                 pz = sz_b - float(np.clip(world_off[2], -0.06, 0.035))
             else:
                 px, py, pz = sx_b, sy_b, sz_b
                 world_off = np.array([ox_b - sx_b, oy_b - sy_b, 0.0], dtype=float)
+            if is_into and dest_top_z is not None:
+                pz = max(pz, float(dest_top_z) + 0.025)
             T_pl = np.eye(4, dtype=float)
             T_pl[:3, :3] = R_try
             T_pl[:3, 3] = [px, py, pz]
@@ -17252,14 +17598,8 @@ class NativeEgoRuntime:
         T_hover, T_place, applied_off = _build_place_poses(R_place)
 
         # Verify IK reachability of [T_hover, T_place]; if unreachable try minimal yaw rotations around base Z.
-        if arm is not None and self.is_dual_arm and (
-            getattr(self, "_dual_arm_cmd_mode", "") == "joints_map" or not callable(getattr(self.link, "ik_check", None))
-        ):
-            ik_fn = self._dual_arm_ik_check_fn(arm)
-        elif arm is not None and callable(getattr(self.link, "ik_check", None)):
-            ik_fn = lambda chains: self.link.ik_check(chains, arm=arm)
-        else:
-            ik_fn = self.link.ik_check if callable(getattr(self.link, "ik_check", None)) else None
+        planner_spec = self._resolve_graspnet_embodiment()
+        ik_fn = self._make_graspnet_ik_check_fn(planner_spec, arm=arm)
         if ik_fn is not None:
             yaw_cands = [0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 180.0]
             try_poses = []
@@ -17283,6 +17623,7 @@ class NativeEgoRuntime:
 
         obs_pts = None
         cloud = self._live_scene_cloud()
+        bridge_pl = self._get_route_a_bridge()
         if cloud is not None:
             _, scene_pts_base, _ = cloud
             obs_pts = scene_pts_base
@@ -17291,6 +17632,17 @@ class NativeEgoRuntime:
                 obs_pts = obs_pts[keep]
             if dest_pts_base is not None and obs_pts.shape[0] > 0:
                 obs_pts = extract_background_cloud(obs_pts, dest_pts_base, exclude_radius_m=0.020)
+            if not is_into and dest_obj is not None and math.hypot(ox_tgt - float(dest_obj.center[0]), oy_tgt - float(dest_obj.center[1])) <= 0.03:
+                try:
+                    fx, fy, shifted = bridge_pl.find_free_place_spot(
+                        dest_obj, scene_pts_base, T_cur[:3, 3], held_xy_span, "on"
+                    )
+                    if shifted:
+                        ox_b, oy_b = fx, fy
+                        T_hover, T_place, applied_off = _build_place_poses(T_place[:3, :3])
+                        job.log.append(f"place_6dof: free-spot nudge to ({fx:.3f}, {fy:.3f})")
+                except Exception:
+                    pass
 
         horiz_r = max(0.06, 0.5 * held_xy_span + 0.02)
         job.log.append(
@@ -17307,20 +17659,36 @@ class NativeEgoRuntime:
             z_above_m=0.14,
             prefer_high_transit=True,
             step_m=0.07,
-            tol_pos=0.018,
+            tol_pos=0.020,
             arm=arm,
         )
         _, contact_stopped = self._move_tcp_6dof(
             T_place,
             tol_pos=0.012,
-            tol_rot_rad=0.15,
-            step_m=0.04,
-            max_steps_per_wp=22,
+            tol_rot_rad=0.18,
+            step_m=0.05,
+            max_steps_per_wp=36,
             contact_stop_z=T_place[2, 3],
             arm=arm,
         )
+        if not contact_stopped:
+            T_chk = self._current_tcp_pose(arm=arm)
+            tcp_err_m = float(np.linalg.norm(T_chk[:3, 3] - T_place[:3, 3]))
+            if tcp_err_m > 0.12:
+                job.log.append(f"place_6dof: tcp_err_m={tcp_err_m:.3f}m before release; retrying final approach")
+                _, contact_stopped = self._move_tcp_6dof(
+                    T_place,
+                    tol_pos=0.015,
+                    tol_rot_rad=0.20,
+                    step_m=0.05,
+                    max_steps_per_wp=36,
+                    contact_stop_z=T_place[2, 3],
+                    arm=arm,
+                )
         self._set_gripper("open", arm=arm)
-        retract_ok, _ = self._move_tcp_6dof(T_hover, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.06, max_steps_per_wp=18, arm=arm)
+        for _ in range(2):
+            self._step_clock(0.05)
+        retract_ok, _ = self._move_tcp_6dof(T_hover, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.07, max_steps_per_wp=36, arm=arm)
         retract_partial = not retract_ok
 
         hdr_after = self._read_proprio()
@@ -17333,7 +17701,9 @@ class NativeEgoRuntime:
                 else (hdr_after.get("gripper") or {})
             )
         )
-        holding_after = bool(self._arm_holding_check(grip_after, arm) or grip_after.get("holding") is True)
+        holding_after, holding_status_after, hold_source_after = bridge_pl.verify_holding_3state(
+            arm, grip_after, str(held_obj.category if held_obj is not None else "object"), after_open=True
+        )
         if not holding_after:
             with self._lock:
                 if prev_held and prev_held in self.objects:
@@ -17374,6 +17744,8 @@ class NativeEgoRuntime:
             "place_mode": "graspnet_6dof",
             "contactStop": contact_stopped,
             "holding_after": holding_after,
+            "holding_status_after": holding_status_after,
+            "hold_source_after": hold_source_after,
             "placed_pos": placed_pos,
             "off_target_m": off_target_m,
             "actual_on": actual_on,
@@ -18210,6 +18582,9 @@ class NativeEgoRuntime:
         self, job: _SkillJob, plan: dict, tid: str, obj: _TrackedObject, before_pos: np.ndarray
     ) -> None:
         """Synchronized dual-arm grasp, level lift, and carry for wide/two-handled objects."""
+        if self.is_dual_arm and self._graspnet_enabled():
+            if self._get_route_a_bridge().execute_bimanual_pick_6dof(job, plan, tid, obj, before_pos):
+                return
         if isinstance(plan.get("leftTargetP"), (list, tuple)) and isinstance(plan.get("rightTargetP"), (list, tuple)):
             lx, ly, gz = (float(v) for v in plan["leftTargetP"][:3])
             rx, ry, _ = (float(v) for v in plan["rightTargetP"][:3])
@@ -19319,6 +19694,9 @@ class NativeEgoRuntime:
             )
 
     def _execute_open_close(self, job: _SkillJob, skill: str, plan: dict) -> None:
+        if self._graspnet_enabled():
+            if self._get_route_a_bridge().execute_open_close_6dof(job, skill, plan):
+                return
         tid = plan["target"]
         with self._lock:
             obj = self.objects[tid]
@@ -21991,6 +22369,9 @@ class NativeEgoRuntime:
             job.message = f"{skill} lever failed on {tid}: {reason}"
 
     def _execute_press(self, job: _SkillJob, skill: str, plan: dict) -> None:
+        if self._graspnet_enabled():
+            if self._get_route_a_bridge().execute_press_toggle_6dof(job, skill, plan):
+                return
         tid = plan.get("target") or plan.get("on")
         if not isinstance(tid, str) or tid not in self.objects:
             raise RuntimeError(f"target {tid!r} missing for {skill}")
@@ -22820,12 +23201,23 @@ class NativeEgoRuntime:
                     self._execute_explore(job)
                 elif skill == "navigate":
                     self._prepare_arm_for_navigate(float(plan["x"]), float(plan["y"]))
-                    ok = self._drive_base(
-                        float(plan["x"]),
-                        float(plan["y"]),
-                        float(plan["yaw"]),
-                        max_steps=self._nav_step_cap(120),
+                    astar_path = self._get_route_a_bridge().plan_mobile_nav_path(
+                        (float(plan["x"]), float(plan["y"]))
                     )
+                    ok = True
+                    if astar_path and len(astar_path) >= 3:
+                        for wx, wy in astar_path[1:-1]:
+                            wyaw = math.atan2(wy - float(self.odometry["y"]), wx - float(self.odometry["x"]))
+                            if not self._drive_base(wx, wy, wyaw, max_steps=self._nav_step_cap(60), avoid_obstacles=False):
+                                ok = False
+                                break
+                    if ok:
+                        ok = self._drive_base(
+                            float(plan["x"]),
+                            float(plan["y"]),
+                            float(plan["yaw"]),
+                            max_steps=self._nav_step_cap(120),
+                        )
                     job.state = "succeeded" if ok else "failed"
                     job.message = (
                         f"arrived at [{self.odometry['x']:.3f}, {self.odometry['y']:.3f}], "
@@ -22863,21 +23255,32 @@ class NativeEgoRuntime:
                 elif skill == "wipe":
                     self._execute_wipe(job, plan)
                 elif skill == "pour":
-                    on_id = plan.get("on")
-                    if isinstance(on_id, str) and on_id in self.objects:
-                        sup = self.objects[on_id]
-                        z_hi = _cap_lift(sup.top_z + 0.10, self.spec)
-                        arm_p = (
-                            self._select_arm_for_target(sup.center, requested_arm=plan.get("arm", "auto"), action="pour")
-                            if self.is_dual_arm
-                            else None
-                        )
-                        if arm_p is not None:
-                            self.active_arm = arm_p
-                        self._move_world_xyz(float(sup.center[0]), float(sup.center[1]), z_hi, wrist_roll=1.8, arm=arm_p)
-                        self._move_world_xyz(float(sup.center[0]), float(sup.center[1]), z_hi, wrist_roll=0.0, arm=arm_p)
-                    job.state = "succeeded"
-                    job.message = "pour complete"
+                    if self._graspnet_enabled() and self._get_route_a_bridge().execute_pour_6dof(job, plan):
+                        pass
+                    else:
+                        on_id = plan.get("on")
+                        if isinstance(on_id, str) and on_id in self.objects:
+                            sup = self.objects[on_id]
+                            z_hi = _cap_lift(sup.top_z + 0.10, self.spec)
+                            arm_p = (
+                                self._select_arm_for_target(sup.center, requested_arm=plan.get("arm", "auto"), action="pour")
+                                if self.is_dual_arm
+                                else None
+                            )
+                            if arm_p is not None:
+                                self.active_arm = arm_p
+                            self._move_world_xyz(float(sup.center[0]), float(sup.center[1]), z_hi, wrist_roll=1.8, arm=arm_p)
+                            self._move_world_xyz(float(sup.center[0]), float(sup.center[1]), z_hi, wrist_roll=0.0, arm=arm_p)
+                        job.state = "succeeded"
+                        job.message = "pour complete"
+                elif skill in ("push", "push_to"):
+                    if not self._get_route_a_bridge().execute_push_6dof(job, plan):
+                        job.state = "failed"
+                        job.message = f"{skill}: push_6dof unavailable or target missing"
+                elif skill == "shake":
+                    if not self._get_route_a_bridge().execute_shake_6dof(job, plan):
+                        job.state = "failed"
+                        job.message = "shake: shake_6dof unavailable"
                 else:
                     job.state = "succeeded"
                     job.message = f"{skill} executed"
