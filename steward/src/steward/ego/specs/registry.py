@@ -146,6 +146,7 @@ class GripperGeometrySpec:
     finger_qpos_mode: str = "opening_sum"
     min_hold_gap_m: float = 0.008
     width_grasp_check_reliable: bool = True
+    hold_feedback_mode: str = "finger_gap"
     static_boxes: Tuple[Box3D, ...] = ()
     collision_meshes: Tuple[MeshPartSpec, ...] = ()
 
@@ -172,6 +173,11 @@ class GripperGeometrySpec:
             for m in (data.get("collision_meshes") or [])
         )
         raw_stroke = data.get("opening_stroke_m")
+        hold_mode = str(data.get("hold_feedback_mode", "finger_gap")).strip().lower()
+        if hold_mode not in ("finger_gap", "port_boolean"):
+            raise ValueError(
+                f"Invalid hold_feedback_mode {hold_mode!r}; expected 'finger_gap' or 'port_boolean'"
+            )
         return cls(
             gripper_type=str(data.get("gripper_type", "parallel_jaw")),
             max_width_m=float(data.get("max_width_m", 0.080)),
@@ -188,6 +194,7 @@ class GripperGeometrySpec:
             finger_qpos_mode=str(data.get("finger_qpos_mode", "opening_sum")),
             min_hold_gap_m=float(data.get("min_hold_gap_m", 0.008)),
             width_grasp_check_reliable=bool(data.get("width_grasp_check_reliable", True)),
+            hold_feedback_mode=hold_mode,
             static_boxes=boxes,
             collision_meshes=meshes,
         )
@@ -256,6 +263,7 @@ class EmbodimentProfile:
     orientation_controllable: bool = True
     mobile_base: bool = False
     bimanual: bool = False
+    use_cgn: bool = True
     arms: Tuple[str, ...] = ()
     reference_frame: str = "robot0_base"
     primary_camera: str = "agentview"
@@ -323,6 +331,7 @@ class EmbodimentProfile:
             orientation_controllable=bool(data.get("orientation_controllable", True)),
             mobile_base=bool(data.get("mobile_base", False)),
             bimanual=bool(data.get("bimanual", False)),
+            use_cgn=bool(data.get("use_cgn", True)),
             arms=tuple(str(a) for a in (data.get("arms") or [])),
             reference_frame=str(data.get("reference_frame", "robot0_base")),
             primary_camera=str(data.get("primary_camera", "agentview")),
@@ -391,6 +400,8 @@ class EmbodimentProfile:
             forearm_capsule_radius_m=self.forearm_capsule_radius_m,
             orientation_controllable=self.orientation_controllable,
             width_grasp_check_reliable=self.gripper.width_grasp_check_reliable,
+            hold_feedback_mode=self.gripper.hold_feedback_mode,
+            use_cgn=self.use_cgn,
             finger_qpos_mode=self.gripper.finger_qpos_mode,
             control_dt_s=float(control_dt_s),
             R_hand_to_tool=self.R_hand_to_tool,
@@ -709,7 +720,7 @@ def resolve_from_identity(
         if s:
             sim_candidates.append(s)
     if episode:
-        for prefix in ("libero-plus", "libero-pro", "libero", "metaworld", "robocasa", "robotwin", "calvin", "maniskill3"):
+        for prefix in ("libero-plus", "libero-pro", "libero", "metaworld", "robocasa", "robotwin", "steward", "calvin", "maniskill3"):
             if episode.startswith(prefix):
                 sim_candidates.append(prefix)
                 break

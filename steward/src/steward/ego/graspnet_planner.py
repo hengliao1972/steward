@@ -62,6 +62,8 @@ class EmbodimentSpec:
     ws_y_range: Tuple[float, float] = (-0.98, 0.98)
     orientation_controllable: bool = True
     width_grasp_check_reliable: bool = True
+    hold_feedback_mode: str = "finger_gap"
+    use_cgn: bool = True
     finger_qpos_mode: str = "opening_sum"
     control_dt_s: float = 0.05
     R_hand_to_tool: Optional[Tuple[Tuple[float, float, float], ...]] = None

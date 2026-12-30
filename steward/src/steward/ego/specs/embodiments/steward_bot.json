@@ -1,0 +1,47 @@
+{
+  "id": "steward_bot",
+  "aliases": ["steward-bot", "steward_kitchen_bot"],
+  "description": "Steward mobile kitchen robot (planar base + lift + reach + wrist yaw/roll + ideal-attach fingerless gripper)",
+  "arm_dof": 4,
+  "orientation_controllable": false,
+  "mobile_base": true,
+  "bimanual": false,
+  "use_cgn": false,
+  "reference_frame": "base",
+  "primary_camera": "wide_camera",
+  "wrist_camera": null,
+  "extra_cameras": ["head_camera"],
+  "wrist_cam_crop_bottom_frac": 0.0,
+  "max_reach_xy_m": 0.96,
+  "workspace_xy_bounds": [
+    [0.25, 0.96],
+    [-0.15, 0.15]
+  ],
+  "workspace_z_bounds": [0.05, 1.32],
+  "z_ceiling_m": 1.32,
+  "base_exclusion_radius_m": 0.25,
+  "base_exclusion_z_min_m": 0.05,
+  "shoulder_z_m": 0.85,
+  "tcp_exclusion_radius_m": 0.10,
+  "forearm_capsule_radius_m": 0.06,
+  "gripper": {
+    "gripper_type": "parallel_jaw",
+    "max_width_m": 0.090,
+    "min_width_m": 0.0,
+    "finger_thickness_m": 0.012,
+    "finger_y_half_m": 0.010,
+    "finger_z_min_m": -0.040,
+    "finger_z_max_m": 0.010,
+    "finger_open_clearance_m": 0.010,
+    "flange_to_pinch_m": 0.0,
+    "finger_qpos_mode": "opening_sum",
+    "min_hold_gap_m": 0.0,
+    "width_grasp_check_reliable": false,
+    "hold_feedback_mode": "port_boolean"
+  },
+  "source_metadata": {
+    "source": "steward/embodiments/steward-bot.yaml",
+    "grasp_sim": "ideal-attach",
+    "base_footprint_m": [0.50, 0.44]
+  }
+}

@@ -32,6 +32,7 @@ def test_all_specs_load_and_cross_reference():
     sims = list_simulators()
     assert set(embs) == {
         "aloha_viperx",
+        "cobot_magic",
         "franka_panda",
         "franka_robotiq_2f85",
         "metaworld_sawyer",
@@ -39,6 +40,7 @@ def test_all_specs_load_and_cross_reference():
         "robotwin_aloha_agilex",
         "simplerenv_google_robot",
         "simplerenv_widowx",
+        "steward_bot",
     }
     assert set(sims) == {
         "aloha",
@@ -53,6 +55,7 @@ def test_all_specs_load_and_cross_reference():
         "robotwin",
         "simplerenv_google_robot",
         "simplerenv_widowx",
+        "steward",
         "vlabench",
     }
     for sid in sims:

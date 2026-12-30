@@ -1,0 +1,55 @@
+{
+  "id": "steward",
+  "aliases": ["steward", "steward_native", "steward-native"],
+  "description": "Steward native MuJoCo WorldSim benchmark (34 scenes across steward-bot and cobot-magic, ideal-attach)",
+  "default_embodiment": "steward_bot",
+  "port_script": "steward_native_port.py",
+  "action_interface": "mobile_base_plus_arm",
+  "ik_mode": "steward_native",
+  "control_dt_s": 0.05,
+  "wait_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 600,
+  "default_resolution": [480, 360],
+  "split_counts": {
+    "train": 22,
+    "validation": 6,
+    "test": 6
+  },
+  "launch": {
+    "python_env_var": "STEWARD_NATIVE_PYTHON",
+    "default_python": "",
+    "img_env_var": "STEWARD_IMG",
+    "frame_dt_env_var": "STEWARD_FRAME_DT",
+    "task_flag": "--scenario",
+    "variant_flag": "--seed",
+    "default_renderer": "t4",
+    "split_key": "steward"
+  },
+  "cameras": {
+    "primary": "wide_camera",
+    "wrist": null,
+    "available": ["wide_camera", "head_camera"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "robot_egocentric",
+    "reference_frame": "base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, -1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words use the robot egocentric base frame: front = +X (forward), back = -X, left = +Y, right = -Y, up = +Z."
+  },
+  "hidden_goal_tasks": [],
+  "vlm_prompt_hints": [
+    "Steward native scenes use ideal-attach grasping: align closely with the target center (or container rim) before closing the gripper.",
+    "Trust reported gripper holding/holdingHandle booleans rather than finger opening width.",
+    "Avoid colliding the mobile base with tables, walls, or protected objects when repositioning."
+  ],
+  "quirks": [
+    "ideal_attach_boolean_hold_feedback",
+    "mobile_base_navigation_required",
+    "dual_embodiment_steward_bot_and_cobot_magic",
+    "no_npu_dynamic_renderer"
+  ]
+}

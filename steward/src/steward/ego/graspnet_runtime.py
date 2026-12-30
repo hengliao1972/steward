@@ -1473,6 +1473,7 @@ class Direct6DoFPort:
         self.finger_qpos_mode: str = "opening_sum"
         self.max_width_m: float = 0.080
         self.min_hold_gap_m: float = FINGER_HOLD_GAP_M
+        self.hold_feedback_mode: str = "finger_gap"
         self.step_dt_s: float = 0.05
         self.active_arm: Optional[str] = None
         self._trajectory_mode: bool = False
@@ -1675,6 +1676,48 @@ class Direct6DoFPort:
         st = (prop.get("gripper") or {}).get("state")
         return str(st) if st is not None else None
 
+    @staticmethod
+    def port_holding_bool(prop: dict, *, arm: Optional[str] = None) -> Tuple[Optional[bool], bool]:
+        """Extract strict ``(holding_bool_or_None, holding_handle)`` from port proprioception."""
+        if not isinstance(prop, dict):
+            return None, False
+        arm_map = prop.get("arms") if isinstance(prop.get("arms"), dict) else None
+        grips_map = prop.get("grippers") if isinstance(prop.get("grippers"), dict) else None
+        candidates: List[dict] = []
+        if arm is not None and (arm_map is not None or grips_map is not None):
+            akey = str(arm).strip()
+            alow = akey.lower()
+            aliases = [akey, alow]
+            if alow == "left":
+                aliases.extend(["L_link6", "L"])
+            elif alow == "right":
+                aliases.extend(["R_link6", "R"])
+            if arm_map is not None:
+                for k in aliases:
+                    if isinstance(arm_map.get(k), dict):
+                        candidates.append(arm_map[k])
+                        break
+            if grips_map is not None:
+                for k in aliases:
+                    if isinstance(grips_map.get(k), dict):
+                        candidates.append(grips_map[k])
+                        break
+        else:
+            if isinstance(prop.get("gripper"), dict):
+                candidates.append(prop["gripper"])
+            if grips_map is not None and len(grips_map) == 1:
+                only = next(iter(grips_map.values()))
+                if isinstance(only, dict):
+                    candidates.append(only)
+        h_bool: Optional[bool] = None
+        h_handle = False
+        for d in candidates:
+            if h_bool is None and isinstance(d.get("holding"), bool):
+                h_bool = bool(d["holding"])
+            if d.get("holdingHandle") is True or d.get("holding_handle") is True:
+                h_handle = True
+        return h_bool, h_handle
+
     def set_gripper(
         self,
         action: str,
@@ -1683,6 +1726,25 @@ class Direct6DoFPort:
     ) -> dict:
         eff_min_hold = float(self.min_hold_gap_m if min_hold_gap_m is None else min_hold_gap_m)
         self.command({"gripper": action})
+        if str(getattr(self, "hold_feedback_mode", "finger_gap")).strip().lower() == "port_boolean":
+            self.step()
+            prop = self.proprioception()
+            gap = self.finger_gap(
+                prop,
+                mode=self.finger_qpos_mode,
+                max_width_m=self.max_width_m,
+                arm=self.active_arm,
+            )
+            obs_state = self.gripper_state(prop, arm=self.active_arm)
+            h_bool, h_handle = self.port_holding_bool(prop, arm=self.active_arm)
+            return {
+                "requested_state": action,
+                "observed_state": obs_state,
+                "state": obs_state if obs_state is not None else action,
+                "gap_m": _safe_round(gap, 5),
+                "holding": bool(h_bool is True),
+                "holding_handle": bool(h_handle),
+            }
         if self._trajectory_mode:
             self.step()
             prop = self.proprioception()
@@ -2080,6 +2142,8 @@ class GraspNetRuntime:
             self.port.max_width_m = float(self.embodiment.max_width_m)
         if hasattr(self.port, "min_hold_gap_m"):
             self.port.min_hold_gap_m = float(self.embodiment.min_hold_gap_m)
+        if hasattr(self.port, "hold_feedback_mode"):
+            self.port.hold_feedback_mode = str(getattr(self.embodiment, "hold_feedback_mode", "finger_gap"))
         if hasattr(self.port, "step_dt_s"):
             self.port.step_dt_s = float(
                 getattr(sim_spec, "wait_dt_s", self.embodiment.control_dt_s)
@@ -2674,12 +2738,14 @@ class GraspNetRuntime:
         if hasattr(port, "_trajectory_mode"):
             port._trajectory_mode = bool(str(ident.get("controller_mode") or "").lower() == "trajectory")
         pri_cam = kwargs.pop("primary_camera", None) or (
-            bundle.simulator.primary_camera if bundle.simulator is not None else bundle.embodiment.primary_camera
+            bundle.embodiment.primary_camera
+            if bundle.embodiment.primary_camera
+            else (bundle.simulator.primary_camera if bundle.simulator is not None else "agentview")
         )
-        wri_cam = kwargs.pop(
-            "wrist_camera",
-            bundle.simulator.wrist_camera if bundle.simulator is not None else bundle.embodiment.wrist_camera,
-        )
+        if "wrist_camera" in kwargs:
+            wri_cam = kwargs.pop("wrist_camera")
+        else:
+            wri_cam = bundle.embodiment.wrist_camera
         return cls(
             port,
             sam_client,
@@ -2690,6 +2756,16 @@ class GraspNetRuntime:
             sim_spec=sim_spec,
             **kwargs,
         )
+
+    def _use_port_boolean_hold(self) -> bool:
+        return str(getattr(self.embodiment, "hold_feedback_mode", "finger_gap")).strip().lower() == "port_boolean"
+
+    def _port_holding_bool(self, prop: dict, arm: Optional[str] = None) -> Tuple[Optional[bool], bool]:
+        eff_arm = self.active_arm if arm is None else arm
+        fn = getattr(self.port, "port_holding_bool", None)
+        if callable(fn):
+            return fn(prop, arm=eff_arm)
+        return Direct6DoFPort.port_holding_bool(prop, arm=eff_arm)
 
     def _port_finger_gap(self, prop: dict, arm: Optional[str] = None) -> float:
         eff_arm = self.active_arm if arm is None else arm
@@ -2854,8 +2930,13 @@ class GraspNetRuntime:
             c_held = c_id is not None
             if c_held and c_status not in ("holding", "unverified"):
                 c_status = "holding"
-            p_hold = bool(st_s == "closed" and math.isfinite(gap_s) and gap_s > float(self.embodiment.min_hold_gap_m))
-            p_unknown = bool(st_s not in ("open", "closed") or (st_s == "closed" and not math.isfinite(gap_s)))
+            if self._use_port_boolean_hold():
+                h_b, _ = self._port_holding_bool(prop_occ, arm=side if self._arm_names else None)
+                p_hold = bool(h_b is True)
+                p_unknown = bool(st_s not in ("open", "closed") or h_b is None)
+            else:
+                p_hold = bool(st_s == "closed" and math.isfinite(gap_s) and gap_s > float(self.embodiment.min_hold_gap_m))
+                p_unknown = bool(st_s not in ("open", "closed") or (st_s == "closed" and not math.isfinite(gap_s)))
             return c_held, p_hold, p_unknown, st_s, c_id, c_status
 
         if self._arm_names:
@@ -2993,6 +3074,9 @@ class GraspNetRuntime:
         if hid is None:
             return False
         st = self._port_gripper_state(prop, arm=side)
+        if self._use_port_boolean_hold():
+            h_b, _ = self._port_holding_bool(prop, arm=side)
+            return bool(st == "closed" and h_b is True)
         gap = self._port_finger_gap(prop, arm=side)
         return bool(
             st == "closed"
@@ -4880,8 +4964,11 @@ class GraspNetRuntime:
 
     def is_holding(self) -> bool:
         prop = self.port.proprioception()
-        gap = self._port_finger_gap(prop)
         st = self._port_gripper_state(prop)
+        if self._use_port_boolean_hold():
+            h_b, _ = self._port_holding_bool(prop)
+            return bool(st == "closed" and h_b is True)
+        gap = self._port_finger_gap(prop)
         return bool(st == "closed" and math.isfinite(gap) and gap > float(self.embodiment.min_hold_gap_m))
 
     def verify_holding(
@@ -4891,10 +4978,19 @@ class GraspNetRuntime:
         use_vlm: bool = True,
         skip_gap_wide: bool = False,
     ) -> Tuple[bool, str]:
-        """3-tier grasp verification: fast gap -> wrist depth -> EIH+VLM for ambiguous thin rims."""
+        """3-tier grasp verification: fast gap -> wrist depth -> EIH+VLM (or port booleans for ideal-attach)."""
         prop = self.port.proprioception()
-        gap = self._port_finger_gap(prop)
         st = self._port_gripper_state(prop)
+        if self._use_port_boolean_hold():
+            h_b, h_handle = self._port_holding_bool(prop)
+            if st not in ("open", "closed") or h_b is None:
+                return False, "state_unknown"
+            if st == "open":
+                return (False, "release_unverified") if (h_b is True) else (False, "open")
+            if h_b is True:
+                return True, ("port_holding_handle" if h_handle else "port_holding")
+            return False, "port_not_holding"
+        gap = self._port_finger_gap(prop)
         if st not in ("open", "closed"):
             return False, "state_unknown"
         if st == "open":
@@ -5059,7 +5155,11 @@ class GraspNetRuntime:
                 lift_gap = self.held_lift_gap_m if self.held_lift_gap_m is not None else self.held_grasp_gap_m
             sgap = self._port_finger_gap(prop, arm=side if self._arm_names else None)
             sst = self._port_gripper_state(prop, arm=side if self._arm_names else None)
-            is_h = bool(hid is not None and sst == "closed" and math.isfinite(sgap) and sgap > float(self.embodiment.min_hold_gap_m))
+            if self._use_port_boolean_hold():
+                hb_s, _ = self._port_holding_bool(prop, arm=side if self._arm_names else None)
+                is_h = bool(hid is not None and sst == "closed" and hb_s is True)
+            else:
+                is_h = bool(hid is not None and sst == "closed" and math.isfinite(sgap) and sgap > float(self.embodiment.min_hold_gap_m))
             T_s: Optional[np.ndarray] = None
             if isinstance(raw_arms.get(side), dict) and raw_arms[side].get("tcp_root") is not None:
                 T_s = np.asarray(raw_arms[side]["tcp_root"], dtype=np.float64).reshape(4, 4)
@@ -5135,15 +5235,20 @@ class GraspNetRuntime:
                 sh = self._arm_held.get(side) or {}
                 sgap = self._port_finger_gap(prop, arm=side)
                 sst = self._port_gripper_state(prop, arm=side)
-                a_info: Dict[str, Any] = {
-                    "gripper_state": sst,
-                    "gripper_gap_m": _safe_round(sgap, 4),
-                    "holding": (
+                if self._use_port_boolean_hold():
+                    hb_s, _ = self._port_holding_bool(prop, arm=side)
+                    arm_is_h = bool(sh.get("held_id") is not None and sst == "closed" and hb_s is True)
+                else:
+                    arm_is_h = (
                         sh.get("held_id") is not None
                         and sst == "closed"
                         and math.isfinite(sgap)
                         and sgap > float(self.embodiment.min_hold_gap_m)
-                    ),
+                    )
+                a_info: Dict[str, Any] = {
+                    "gripper_state": sst,
+                    "gripper_gap_m": _safe_round(sgap, 4),
+                    "holding": arm_is_h,
                     "held_id": sh.get("held_id"),
                     "held_label": sh.get("held_label"),
                 }
@@ -6272,9 +6377,12 @@ class GraspNetRuntime:
         obj_pts_cgn_cv = _world_to_opencv(obj_pts_cgn, self.T_base_cam_cv)
         seed_pts_base = self._extract_cgn_seed_cloud(obj, obj_pts_cgn, support_z)
         seed_pts_cv = _world_to_opencv(seed_pts_base, self.T_base_cam_cv) if seed_pts_base is not None else None
-        cgn_cands = self.graspnet.propose(
-            cgn_scene_cv, obj_pts_cgn_cv, self.T_base_cam_cv, seed_pts_cam=seed_pts_cv
-        )
+        if bool(getattr(self.embodiment, "use_cgn", True)) and self.graspnet is not None:
+            cgn_cands = self.graspnet.propose(
+                cgn_scene_cv, obj_pts_cgn_cv, self.T_base_cam_cv, seed_pts_cam=seed_pts_cv
+            )
+        else:
+            cgn_cands = []
         cgn_seed_n = int(len(seed_pts_base)) if seed_pts_base is not None else 0
         cgn_scene_n = int(len(cgn_scene_cv))
         geo_cands = propose_geometric_grasps(
@@ -6535,26 +6643,29 @@ class GraspNetRuntime:
                 close_gap = float(grip_close.get("gap_m", 0.0))
                 pred_w = float(gp.width_m)
                 width_overshoot = bool(pred_w > 0.0 and close_gap > max(pred_w + 0.015, 2.0 * pred_w))
-                holding, hold_src = self.verify_holding(
-                    label=obj.label,
-                    use_vlm=True,
-                    skip_gap_wide=width_overshoot,
-                )
-                if width_overshoot and hold_src != "gap_wide":
-                    hold_src = f"{hold_src}_overshoot"
-                # Trust eih_vlm on thin handles (e.g. ~5mm wire handles): only override if jaws closed flush on air.
-                flush_thr = (
-                    float(self.embodiment.hold_flush_gap_m)
-                    if hold_src.startswith("eih_vlm")
-                    else float(self.embodiment.min_hold_gap_m)
-                )
-                if (
-                    holding
-                    and bool(self.embodiment.width_grasp_check_reliable)
-                    and close_gap < flush_thr
-                ):
-                    holding = False
-                    hold_src = "gap_flush_no_lift"
+                if self._use_port_boolean_hold():
+                    holding, hold_src = self.verify_holding(label=obj.label, use_vlm=False)
+                else:
+                    holding, hold_src = self.verify_holding(
+                        label=obj.label,
+                        use_vlm=True,
+                        skip_gap_wide=width_overshoot,
+                    )
+                    if width_overshoot and hold_src != "gap_wide":
+                        hold_src = f"{hold_src}_overshoot"
+                    # Trust eih_vlm on thin handles (e.g. ~5mm wire handles): only override if jaws closed flush on air.
+                    flush_thr = (
+                        float(self.embodiment.hold_flush_gap_m)
+                        if hold_src.startswith("eih_vlm")
+                        else float(self.embodiment.min_hold_gap_m)
+                    )
+                    if (
+                        holding
+                        and bool(self.embodiment.width_grasp_check_reliable)
+                        and close_gap < flush_thr
+                    ):
+                        holding = False
+                        hold_src = "gap_flush_no_lift"
                 actual_lift_d = 0.0
             else:
                 has_pick_roof = False
@@ -7336,35 +7447,44 @@ class GraspNetRuntime:
         prop_post = self.port.proprioception()
         st_post = self._port_gripper_state(prop_post)
         gap_post = self._port_finger_gap(prop_post)
-        gap_widened = self._release_widened(gap_pre, gap_post, max_w)
-        # Bounded physical open-settle wait when command/state is open but jaw is still moving.
-        if st_post == "open" and (not gap_widened):
-            prev_g = gap_post
-            unchanged = 0
-            max_unchanged = 4 if getattr(self.port, "_trajectory_mode", False) else 2
-            for _ in range(8):
-                self.port.step()
-                prop_post = self.port.proprioception()
-                st_post = self._port_gripper_state(prop_post)
-                gap_post = self._port_finger_gap(prop_post)
-                gap_widened = self._release_widened(gap_pre, gap_post, max_w)
-                if gap_widened or st_post == "closed":
-                    break
-                if math.isfinite(prev_g) and math.isfinite(gap_post) and abs(gap_post - prev_g) < 0.0005:
-                    unchanged += 1
-                    if unchanged >= max_unchanged:
-                        break
-                elif not math.isfinite(gap_post):
-                    break
-                else:
-                    unchanged = 0
-                prev_g = gap_post
-        if st_post == "closed" and (not gap_widened):
-            release_status = "not_released"
-        elif gap_widened and st_post != "closed":
-            release_status = "confirmed"
+        if self._use_port_boolean_hold():
+            h_post, _ = self._port_holding_bool(prop_post)
+            if st_post == "open" and h_post is False:
+                release_status = "confirmed"
+            elif st_post == "closed" or h_post is True:
+                release_status = "not_released"
+            else:
+                release_status = "unverified"
         else:
-            release_status = "unverified"
+            gap_widened = self._release_widened(gap_pre, gap_post, max_w)
+            # Bounded physical open-settle wait when command/state is open but jaw is still moving.
+            if st_post == "open" and (not gap_widened):
+                prev_g = gap_post
+                unchanged = 0
+                max_unchanged = 4 if getattr(self.port, "_trajectory_mode", False) else 2
+                for _ in range(8):
+                    self.port.step()
+                    prop_post = self.port.proprioception()
+                    st_post = self._port_gripper_state(prop_post)
+                    gap_post = self._port_finger_gap(prop_post)
+                    gap_widened = self._release_widened(gap_pre, gap_post, max_w)
+                    if gap_widened or st_post == "closed":
+                        break
+                    if math.isfinite(prev_g) and math.isfinite(gap_post) and abs(gap_post - prev_g) < 0.0005:
+                        unchanged += 1
+                        if unchanged >= max_unchanged:
+                            break
+                    elif not math.isfinite(gap_post):
+                        break
+                    else:
+                        unchanged = 0
+                    prev_g = gap_post
+            if st_post == "closed" and (not gap_widened):
+                release_status = "not_released"
+            elif gap_widened and st_post != "closed":
+                release_status = "confirmed"
+            else:
+                release_status = "unverified"
         if release_status != "confirmed":
             if self.held_grasp_gap_m is None and math.isfinite(gap_pre):
                 self.held_grasp_gap_m = float(gap_pre)
@@ -8192,9 +8312,12 @@ class GraspNetRuntime:
         obj_pts_cgn_cv = _world_to_opencv(obj_pts_cgn, self.T_base_cam_cv)
         seed_pts_base = self._extract_cgn_seed_cloud(obj, obj_pts_cgn, support_z)
         seed_pts_cv = _world_to_opencv(seed_pts_base, self.T_base_cam_cv) if seed_pts_base is not None else None
-        cgn_cands = self.graspnet.propose(
-            cgn_scene_cv, obj_pts_cgn_cv, self.T_base_cam_cv, seed_pts_cam=seed_pts_cv
-        )
+        if bool(getattr(self.embodiment, "use_cgn", True)) and self.graspnet is not None:
+            cgn_cands = self.graspnet.propose(
+                cgn_scene_cv, obj_pts_cgn_cv, self.T_base_cam_cv, seed_pts_cam=seed_pts_cv
+            )
+        else:
+            cgn_cands = []
         geo_cands = propose_geometric_grasps(
             obj_pts_use, support_z=support_z, embodiment=self.embodiment, R_locked=R_locked_pick
         )
@@ -8453,6 +8576,8 @@ class GraspNetRuntime:
 
         def _check_arm_hold(side: str, obj_s: TrackedObj, gap_m: float, pred_w: float) -> Tuple[bool, str]:
             self.use_arm(side)
+            if self._use_port_boolean_hold():
+                return self.verify_holding(label=obj_s.label, use_vlm=False)
             overshoot = bool(pred_w > 0.0 and gap_m > max(pred_w + 0.015, 2.0 * pred_w))
             ok_h, src_h = self.verify_holding(label=obj_s.label, use_vlm=True, skip_gap_wide=overshoot)
             if overshoot and src_h != "gap_wide":
@@ -8511,6 +8636,14 @@ class GraspNetRuntime:
 
         def _check_closed_holding(side: str, obj_s: TrackedObj, prop_d: dict, pred_w: float) -> Tuple[bool, str, float]:
             gap_m = self._port_finger_gap(prop_d, arm=side)
+            if self._use_port_boolean_hold():
+                st_b = self._port_gripper_state(prop_d, arm=side)
+                h_b, h_h = self._port_holding_bool(prop_d, arm=side)
+                if st_b not in ("open", "closed") or h_b is None:
+                    return False, "state_unknown", gap_m
+                if st_b != "closed":
+                    return False, "open", gap_m
+                return (True, "port_holding_handle" if h_h else "port_holding", gap_m) if h_b is True else (False, "port_not_holding", gap_m)
             if not math.isfinite(gap_m):
                 return False, "gap_missing", float("nan")
             if self._port_gripper_state(prop_d, arm=side) != "closed":
@@ -8850,14 +8983,20 @@ class GraspNetRuntime:
         was_holding: Dict[str, bool] = {}
         for s_chk in ("left", "right"):
             rec_s = arm_held_map.get(s_chk) if isinstance(arm_held_map.get(s_chk), dict) else {}
-            if has_gap_api and has_st_api and rec_s.get("held_id") is not None:
+            if has_st_api and rec_s.get("held_id") is not None:
                 st_s = self._port_gripper_state(prop, arm=s_chk)
-                gap_s = self._port_finger_gap(prop, arm=s_chk)
-                was_holding[s_chk] = bool(
-                    st_s == "closed"
-                    and math.isfinite(gap_s)
-                    and gap_s > float(self.embodiment.min_hold_gap_m)
-                )
+                if self._use_port_boolean_hold():
+                    hb_s, _ = self._port_holding_bool(prop, arm=s_chk)
+                    was_holding[s_chk] = bool(st_s == "closed" and hb_s is True)
+                elif has_gap_api:
+                    gap_s = self._port_finger_gap(prop, arm=s_chk)
+                    was_holding[s_chk] = bool(
+                        st_s == "closed"
+                        and math.isfinite(gap_s)
+                        and gap_s > float(self.embodiment.min_hold_gap_m)
+                    )
+                else:
+                    was_holding[s_chk] = False
             else:
                 was_holding[s_chk] = False
         T_l0 = np.asarray(arms_d["left"]["tcp_root"], dtype=np.float64).reshape(4, 4)
@@ -8999,7 +9138,8 @@ class GraspNetRuntime:
         def _audit_dual_arm_holding(prop_cur: dict) -> Tuple[List[str], List[str]]:
             lost_l: List[str] = []
             unk_l: List[str] = []
-            if not (any(was_holding.values()) and has_gap_api and has_st_api):
+            use_pb = self._use_port_boolean_hold()
+            if not (any(was_holding.values()) and has_st_api and (use_pb or has_gap_api)):
                 return lost_l, unk_l
             max_w_d = float(self.embodiment.max_width_m)
             flush_d = float(self.embodiment.hold_flush_gap_m)
@@ -9007,6 +9147,20 @@ class GraspNetRuntime:
                 if not was_holding.get(s_chk):
                     continue
                 st_e = self._port_gripper_state(prop_cur, arm=s_chk)
+                if use_pb:
+                    hb_e, _ = self._port_holding_bool(prop_cur, arm=s_chk)
+                    if st_e is None or (st_e not in ("open", "closed")) or hb_e is None:
+                        unk_l.append(s_chk)
+                        if getattr(self, "active_arm", None) == s_chk and getattr(self, "held_id", None) is not None:
+                            self.held_status = "unverified"
+                            self._save_arm_held()
+                        elif hasattr(self, "_arm_held") and isinstance(self._arm_held.get(s_chk), dict) and self._arm_held[s_chk].get("held_id") is not None:
+                            self._arm_held[s_chk]["held_status"] = "unverified"
+                        continue
+                    if st_e == "open" or hb_e is False:
+                        lost_l.append(s_chk)
+                        self._clear_arm_held(s_chk)
+                    continue
                 gap_e = self._port_finger_gap(prop_cur, arm=s_chk)
                 if st_e is None or (st_e not in ("open", "closed")) or (st_e == "closed" and not math.isfinite(gap_e)):
                     unk_l.append(s_chk)
@@ -9892,14 +10046,22 @@ class GraspNetRuntime:
                         return self.open_articulated(target_id, pull_dist_m=pull_dist_m, _allow_base_ik=False, arm=arm)
                 continue
             self.port.set_gripper("close")
-            gap_close = self.port.finger_gap(
-                self.port.proprioception(),
-                mode=self.embodiment.finger_qpos_mode,
-                max_width_m=self.embodiment.max_width_m,
-            )
-            if (not bool(self.embodiment.width_grasp_check_reliable)) or gap_close > float(self.embodiment.hold_flush_gap_m):
-                grasped = True
-                break
+            prop_oc = self.port.proprioception()
+            if self._use_port_boolean_hold():
+                hb_oc, hh_oc = self._port_holding_bool(prop_oc)
+                gap_close = self._port_finger_gap(prop_oc)
+                if hb_oc is True or hh_oc:
+                    grasped = True
+                    break
+            else:
+                gap_close = self.port.finger_gap(
+                    prop_oc,
+                    mode=self.embodiment.finger_qpos_mode,
+                    max_width_m=self.embodiment.max_width_m,
+                )
+                if (not bool(self.embodiment.width_grasp_check_reliable)) or gap_close > float(self.embodiment.hold_flush_gap_m):
+                    grasped = True
+                    break
             R_miss = self.port.tcp_pose()[:3, :3].copy()
             self.port.set_gripper("open")
             T_back = np.eye(4, dtype=np.float64)
@@ -9952,14 +10114,21 @@ class GraspNetRuntime:
             dp = p_now - p_prev
             step_prog = float(np.linalg.norm(dp))
             pulled = float(np.linalg.norm(p_now - p_start))
-            gap_now = self.port.finger_gap(
-                self.port.proprioception(),
-                mode=self.embodiment.finger_qpos_mode,
-                max_width_m=self.embodiment.max_width_m,
-            )
-            if bool(self.embodiment.width_grasp_check_reliable) and gap_now <= float(self.embodiment.hold_flush_gap_m):
-                gripped_during_pull = False
-                break
+            prop_on = self.port.proprioception()
+            if self._use_port_boolean_hold():
+                hb_on, hh_on = self._port_holding_bool(prop_on)
+                if not (hb_on is True or hh_on):
+                    gripped_during_pull = False
+                    break
+            else:
+                gap_now = self.port.finger_gap(
+                    prop_on,
+                    mode=self.embodiment.finger_qpos_mode,
+                    max_width_m=self.embodiment.max_width_m,
+                )
+                if bool(self.embodiment.width_grasp_check_reliable) and gap_now <= float(self.embodiment.hold_flush_gap_m):
+                    gripped_during_pull = False
+                    break
             # If an early straight pull stalls while still gripping, probe free orthogonal axes once.
             if (
                 (not probed_axis)
@@ -9995,14 +10164,21 @@ class GraspNetRuntime:
                     T_probe[:3, 3] = p_probe
                     self.port.move_tcp_6dof(T_probe, tol_pos=0.020, tol_rot_rad=0.28, step_m=0.06, max_steps_per_wp=14)
                     p_after = self.port.tcp_pose()[:3, 3].copy()
-                    gap_probe = self.port.finger_gap(
-                        self.port.proprioception(),
-                        mode=self.embodiment.finger_qpos_mode,
-                        max_width_m=self.embodiment.max_width_m,
-                    )
-                    if bool(self.embodiment.width_grasp_check_reliable) and gap_probe <= float(self.embodiment.hold_flush_gap_m):
-                        gripped_during_pull = False
-                        break
+                    prop_op = self.port.proprioception()
+                    if self._use_port_boolean_hold():
+                        hb_op, hh_op = self._port_holding_bool(prop_op)
+                        if not (hb_op is True or hh_op):
+                            gripped_during_pull = False
+                            break
+                    else:
+                        gap_probe = self.port.finger_gap(
+                            prop_op,
+                            mode=self.embodiment.finger_qpos_mode,
+                            max_width_m=self.embodiment.max_width_m,
+                        )
+                        if bool(self.embodiment.width_grasp_check_reliable) and gap_probe <= float(self.embodiment.hold_flush_gap_m):
+                            gripped_during_pull = False
+                            break
                     probe_prog = float(np.linalg.norm(p_after - p_now))
                     if probe_prog >= 0.020:
                         new_d = (p_after - p_now) / probe_prog
@@ -10061,14 +10237,21 @@ class GraspNetRuntime:
                 moved_m = float(mv.get("moved_m", 0.0))
                 total_stepped += moved_m
                 pulled += moved_m
-                gap_after_mv = self.port.finger_gap(
-                    self.port.proprioception(),
-                    mode=self.embodiment.finger_qpos_mode,
-                    max_width_m=self.embodiment.max_width_m,
-                )
-                if bool(self.embodiment.width_grasp_check_reliable) and gap_after_mv <= float(self.embodiment.hold_flush_gap_m):
-                    gripped_during_pull = False
-                    break
+                prop_om = self.port.proprioception()
+                if self._use_port_boolean_hold():
+                    hb_om, hh_om = self._port_holding_bool(prop_om)
+                    if not (hb_om is True or hh_om):
+                        gripped_during_pull = False
+                        break
+                else:
+                    gap_after_mv = self.port.finger_gap(
+                        prop_om,
+                        mode=self.embodiment.finger_qpos_mode,
+                        max_width_m=self.embodiment.max_width_m,
+                    )
+                    if bool(self.embodiment.width_grasp_check_reliable) and gap_after_mv <= float(self.embodiment.hold_flush_gap_m):
+                        gripped_during_pull = False
+                        break
                 if moved_m < 0.02:
                     break
 

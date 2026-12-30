@@ -543,7 +543,7 @@ def _load_split_tasks(sim_spec: SimulatorSpec, split: str) -> List[str]:
                     scen_pref = f"{row_scen}:" if row_scen else ""
                     out.append(f"{scen_pref}{r['suite']}:t{r['task-id']}:i{r.get('init', 0)}")
                     continue
-            out.append(str(r.get("task") or r.get("task-id") or r.get("task_name") or ""))
+            out.append(str(r.get("task") or r.get("scenario") or r.get("task-id") or r.get("task_name") or ""))
         else:
             out.append(str(r))
     out = [t for t in out if t]
