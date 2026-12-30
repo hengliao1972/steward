@@ -627,6 +627,7 @@ def run_one_episode(
         "blind_eval": bool(blind_eval),
         "skill_trace": [],
         "observe_diags": [],
+        "physical_obs": [],
         "progress_metrics": {},
         "failure_reason": "",
         "dual_view": bool(enable_dual_view),
@@ -705,6 +706,11 @@ def run_one_episode(
         obs = rt.observe(prompts)
         if getattr(rt, "last_observe_diag", None):
             rec["observe_diags"].append({"step": 0, "after_skill": "init", **rt.last_observe_diag})
+        if hasattr(rt, "physical_obs_snapshot"):
+            try:
+                rec["physical_obs"].append({"step": 0, "after_skill": "init", **rt.physical_obs_snapshot()})
+            except Exception:
+                pass
 
         def _wri_ground_cb(w_rgb: np.ndarray, w_grid: np.ndarray) -> List[dict]:
             return _vlm_ground_missing_objects(instruction, w_rgb, w_grid, [], view_label="wrist_closeup")
@@ -1075,6 +1081,11 @@ def run_one_episode(
                 pm = rt.progress_tracker.metrics()
                 pm["conflict_hold_checks"] = int(getattr(rt, "hold_conflict_count", 0))
                 rec["progress_metrics"] = pm
+            if hasattr(rt, "physical_obs_snapshot"):
+                try:
+                    rec["physical_obs"].append({"step": idx + 1, "after_skill": skill, **rt.physical_obs_snapshot()})
+                except Exception:
+                    pass
 
             ev_mid = _read_eval_json(ep_dir / "eval.json")
             if ev_mid.get("success") or int(ev_mid.get("steps", 0)) >= ep_max_steps:

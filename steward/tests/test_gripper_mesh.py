@@ -2557,6 +2557,53 @@ def test_state_summary_missing_gap_is_strict_json_null():
     assert '"gripper_gap_m": null' in encoded
 
 
+def test_physical_obs_snapshot_and_observe_diag_strict_json():
+    import json
+    import numpy as np
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _pose(x, y, z):
+        T = np.eye(4, dtype=np.float64)
+        T[:3, 3] = [x, y, z]
+        return T
+
+    class _PhysPort:
+        def __init__(self):
+            self.active_arm = "left"
+            self.arms = {
+                "left": {"tcp_root": _pose(0.55, 0.16, 0.96), "gripper_closed_cmd": True, "gripper_width_m": 0.045},
+                "right": {"tcp_root": _pose(0.55, -0.16, 0.96), "gripper_closed_cmd": False},
+            }
+
+        def proprioception(self):
+            return {"arms": {k: dict(v) for k, v in self.arms.items()}}
+
+        def tcp_pose(self, header=None):
+            return self.arms[self.active_arm]["tcp_root"].copy()
+
+        def finger_gap(self, prop, mode=None, max_width_m=0.08, arm=None):
+            ad = prop["arms"][arm or self.active_arm]
+            return float(ad["gripper_width_m"]) if "gripper_width_m" in ad else float("nan")
+
+        def gripper_state(self, prop, arm=None):
+            return "closed" if prop["arms"][arm or self.active_arm]["gripper_closed_cmd"] else "open"
+
+    rt = GraspNetRuntime(_PhysPort(), None, None, embodiment=spec, enable_dual_view=False)
+    rt.held_id, rt.held_label = 1, "bottle"
+    rt.held_principal_axis_tcp = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    rt.held_grasp_gap_m = 0.050
+    rt._save_arm_held()
+    snap = rt.physical_obs_snapshot()
+    assert abs(snap["arms"]["left"]["held_gap_delta_m"] - (-0.005)) < 1e-6
+    assert abs(snap["arms"]["left"]["held_tilt_deg"] - 0.0) < 1e-6
+    assert snap["arms"]["right"]["gripper_gap_m"] is None
+    assert abs(snap["inter_arm_dy_m"] - 0.32) < 1e-4
+    json.dumps(snap, allow_nan=False)
+
+
 
 
 

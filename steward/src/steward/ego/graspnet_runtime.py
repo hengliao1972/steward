@@ -2072,6 +2072,7 @@ class GraspNetRuntime:
         self.held_normal_tcp: Optional[np.ndarray] = None
         self.held_elongation: float = 1.0
         self.held_reoriented: bool = False
+        self.held_grasp_gap_m: Optional[float] = None
         self._placed_spots: Dict[int, List[np.ndarray]] = {}
         self._scene_arm_tcps: Dict[str, np.ndarray] = {}
         self._last_gripper_closed: bool = False
@@ -2647,6 +2648,7 @@ class GraspNetRuntime:
             "held_normal_tcp": self.held_normal_tcp.copy() if self.held_normal_tcp is not None else None,
             "held_elongation": float(self.held_elongation),
             "held_reoriented": bool(self.held_reoriented),
+            "held_grasp_gap_m": (float(self.held_grasp_gap_m) if self.held_grasp_gap_m is not None and math.isfinite(float(self.held_grasp_gap_m)) else None),
         }
 
     def _load_arm_held(self, arm: str) -> None:
@@ -2667,6 +2669,8 @@ class GraspNetRuntime:
         self.held_normal_tcp = hn.copy() if hn is not None else None
         self.held_elongation = float(st.get("held_elongation", 1.0))
         self.held_reoriented = bool(st.get("held_reoriented", False))
+        raw_gg = st.get("held_grasp_gap_m")
+        self.held_grasp_gap_m = float(raw_gg) if raw_gg is not None and math.isfinite(float(raw_gg)) else None
 
     def _arm_shoulder_y(self, arm: Optional[str]) -> float:
         if not self._arm_names:
@@ -3675,22 +3679,40 @@ class GraspNetRuntime:
                 "held_label": hlbl,
                 "tcp_pos": ([round(float(v), 3) for v in T_s[:3, 3]] if T_s is not None else None),
             }
+        prev_obj_map = {int(pid): pobj for pid, pobj in prev_items}
+        def _obj_aspect(o: TrackedObj) -> float:
+            return float(o.size[2]) / max(0.005, float(max(o.size[0], o.size[1])))
+        tracked_diag: List[Dict[str, Any]] = []
+        for o in obj_list:
+            pv_id = tracked_prev_ids.get(int(o.id))
+            asp_now = _obj_aspect(o)
+            disp_prev: Optional[float] = None
+            delta_asp: Optional[float] = None
+            if pv_id is not None and pv_id in prev_obj_map:
+                po = prev_obj_map[pv_id]
+                disp_prev = _safe_round(float(np.linalg.norm(o.center - po.center)), 4)
+                delta_asp = _safe_round(asp_now - _obj_aspect(po), 3)
+            tracked_diag.append(
+                {
+                    "id": int(o.id),
+                    "prev_id": pv_id,
+                    "label": str(o.label),
+                    "views": list(o.views),
+                    "center": [round(float(v), 3) for v in o.center],
+                    "size": [round(float(v), 3) for v in o.size],
+                    "z_bounds": [round(float(o.bottom_z), 3), round(float(o.top_z), 3)],
+                    "aspect_z_xy": _safe_round(asp_now, 3),
+                    "disp_from_prev_m": disp_prev,
+                    "delta_aspect_z_xy": delta_asp,
+                    "dist_to_arms_m": _dist_to_arms_map(o.center),
+                }
+            )
         self.last_observe_diag = {
             "active_arm": self.active_arm,
             "arms": diag_arms,
             "body_filtered": body_filtered_records,
             "suppressed": suppressed_records,
-            "tracked": [
-                {
-                    "id": int(o.id),
-                    "prev_id": tracked_prev_ids.get(int(o.id)),
-                    "label": str(o.label),
-                    "views": list(o.views),
-                    "center": [round(float(v), 3) for v in o.center],
-                    "dist_to_arms_m": _dist_to_arms_map(o.center),
-                }
-                for o in obj_list
-            ],
+            "tracked": tracked_diag,
         }
         self.last_som_rgb = render_som_image(rgb, obj_list, use_wrist=False, min_side=self.som_min_px)
         self.last_extra_som_rgbs = {
@@ -4692,6 +4714,70 @@ class GraspNetRuntime:
             target_xy=target_xy,
             held_id_before=held_id_before,
         )
+
+    def physical_obs_snapshot(self) -> dict:
+        """Task-agnostic, strict-JSON snapshot of TCPs, gripper gaps, finger slip, and held tilt."""
+        prop = self.port.proprioception()
+        if self._arm_names:
+            self._save_arm_held()
+        raw_arms = prop.get("arms") if isinstance(prop.get("arms"), dict) else {}
+        sides = list(self._arm_names) if self._arm_names else [self.active_arm or "main"]
+        arms_out: Dict[str, Any] = {}
+        arm_pos: Dict[str, np.ndarray] = {}
+        for side in sides:
+            if self._arm_names:
+                sh = self._arm_held.get(side) or {}
+                hid = sh.get("held_id")
+                hlbl = sh.get("held_label")
+                axis_tcp = sh.get("held_principal_axis_tcp")
+                grasp_gap = sh.get("held_grasp_gap_m")
+            else:
+                hid = self.held_id
+                hlbl = self.held_label
+                axis_tcp = self.held_principal_axis_tcp
+                grasp_gap = self.held_grasp_gap_m
+            sgap = self._port_finger_gap(prop, arm=side if self._arm_names else None)
+            sst = self._port_gripper_state(prop, arm=side if self._arm_names else None)
+            is_h = bool(hid is not None and sst == "closed" and math.isfinite(sgap) and sgap > float(self.embodiment.min_hold_gap_m))
+            T_s: Optional[np.ndarray] = None
+            if isinstance(raw_arms.get(side), dict) and raw_arms[side].get("tcp_root") is not None:
+                T_s = np.asarray(raw_arms[side]["tcp_root"], dtype=np.float64).reshape(4, 4)
+            elif side == (self.active_arm or "main"):
+                try:
+                    T_s = np.asarray(self.port.tcp_pose(prop), dtype=np.float64).reshape(4, 4)
+                except Exception:
+                    T_s = None
+            tilt_deg: Optional[float] = None
+            if is_h and T_s is not None and axis_tcp is not None:
+                try:
+                    v_w = T_s[:3, :3] @ np.asarray(axis_tcp, dtype=np.float64).reshape(3)
+                    vn = float(np.linalg.norm(v_w))
+                    if vn > 1e-6:
+                        tilt_deg = _safe_round(math.degrees(math.acos(min(1.0, abs(float(v_w[2]) / vn)))), 2)
+                except Exception:
+                    tilt_deg = None
+            gap_delta: Optional[float] = None
+            if is_h and grasp_gap is not None and math.isfinite(float(grasp_gap)) and math.isfinite(sgap):
+                gap_delta = _safe_round(float(sgap) - float(grasp_gap), 5)
+            pos_list = None
+            if T_s is not None:
+                arm_pos[side] = T_s[:3, 3].copy()
+                pos_list = [_safe_round(v, 4) for v in T_s[:3, 3]]
+            arms_out[side] = {
+                "tcp_pos": pos_list,
+                "gripper_state": sst,
+                "gripper_gap_m": _safe_round(sgap, 5),
+                "holding": is_h,
+                "held_id": hid,
+                "held_label": hlbl,
+                "held_tilt_deg": tilt_deg,
+                "held_gap_delta_m": gap_delta,
+            }
+        out: Dict[str, Any] = {"active_arm": self.active_arm, "arms": arms_out}
+        if "left" in arm_pos and "right" in arm_pos:
+            out["inter_arm_dist_m"] = _safe_round(float(np.linalg.norm(arm_pos["left"] - arm_pos["right"])), 4)
+            out["inter_arm_dy_m"] = _safe_round(float(arm_pos["left"][1] - arm_pos["right"][1]), 4)
+        return out
 
     def state_summary(self) -> dict:
         prop = self.port.proprioception()
@@ -6120,6 +6206,7 @@ class GraspNetRuntime:
                     self.held_normal_tcp = None
                 self.held_elongation = float(elong_p)
                 self.held_reoriented = False
+                self.held_grasp_gap_m = float(lift_gap) if math.isfinite(float(lift_gap)) else None
                 self._save_arm_held()
                 self._invalidated_sticky_ids.add(target_id)
                 if target_id in self.objects:
@@ -6152,6 +6239,7 @@ class GraspNetRuntime:
         self.held_normal_tcp = None
         self.held_elongation = 1.0
         self.held_reoriented = False
+        self.held_grasp_gap_m = None
         self._save_arm_held()
         if (
             unreachable_attempts == len(plans)
@@ -6802,6 +6890,7 @@ class GraspNetRuntime:
         self.held_normal_tcp = None
         self.held_elongation = 1.0
         self.held_reoriented = False
+        self.held_grasp_gap_m = None
         self._save_arm_held()
         extras = []
         if is_roofed:
@@ -7691,7 +7780,14 @@ class GraspNetRuntime:
                 src_h = "gap_flush_no_lift"
             return ok_h, src_h
 
-        def _store_arm_held_state(side: str, tid_s: int, obj_s: TrackedObj, T_cl: np.ndarray, pts_s: np.ndarray) -> None:
+        def _store_arm_held_state(
+            side: str,
+            tid_s: int,
+            obj_s: TrackedObj,
+            T_cl: np.ndarray,
+            pts_s: np.ndarray,
+            grasp_gap_m: Optional[float] = None,
+        ) -> None:
             self.use_arm(side)
             ref_c3 = np.asarray(obj_s.center, dtype=np.float64)
             raw_off = T_cl[:3, :3].T @ (ref_c3 - T_cl[:3, 3])
@@ -7707,6 +7803,9 @@ class GraspNetRuntime:
             else:
                 self.held_pts_tcp = None
             self.held_reoriented = False
+            self.held_grasp_gap_m = (
+                float(grasp_gap_m) if grasp_gap_m is not None and math.isfinite(float(grasp_gap_m)) else None
+            )
             self._save_arm_held()
 
         def _clear_arm_held_state(side: str) -> None:
@@ -7940,11 +8039,11 @@ class GraspNetRuntime:
 
             # Store local object geometry in the EXACT frame where obj_l/obj_r and pts_l/pts_r were measured (mat_cl/mat_cr).
             if hold_la:
-                _store_arm_held_state("left", l_id, obj_l, mat_cl, pts_l)
+                _store_arm_held_state("left", l_id, obj_l, mat_cl, pts_l, grasp_gap_m=gap_la)
             else:
                 _clear_arm_held_state("left")
             if hold_ra:
-                _store_arm_held_state("right", r_id, obj_r, mat_cr, pts_r)
+                _store_arm_held_state("right", r_id, obj_r, mat_cr, pts_r, grasp_gap_m=gap_ra)
             else:
                 _clear_arm_held_state("right")
             holding_both = bool(hold_la and hold_ra)
