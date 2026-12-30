@@ -143,12 +143,19 @@ class StewardNativePort:
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.frame_dt = float(frame_dt)
+        if img_size is None:
+            _env_img = os.environ.get("STEWARD_IMG", "").strip()
+            img_size = int(_env_img) if _env_img.isdecimal() and int(_env_img) > 0 else None
         self.img_size = int(img_size) if img_size is not None else None
         self.control_dt_s = float(control_dt_s)
         self.lock = threading.RLock()
 
         if sim is None or scenario_dict is None:
             os.environ["STEWARD_RENDER_BACKEND"] = self.renderer
+            if self.renderer in ("t4", "npu_tex"):
+                for _gl_k in ("MUJOCO_GL", "PYOPENGL_PLATFORM"):
+                    if not os.environ.get(_gl_k) or os.environ.get(_gl_k) == "osmesa":
+                        os.environ.pop(_gl_k, None)
             if self.renderer in ("t4", "npu_tex") and not os.environ.get("NPU_DEVICE"):
                 vis = os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "").split(",")[0].strip()
                 if vis.isdecimal():
@@ -309,12 +316,22 @@ class StewardNativePort:
                 raw["tcp"] = self._grasp_tcp_in_base(None).tolist()
             return raw
 
+    @staticmethod
+    def _effective_cam_hw(w: int, h: int, max_side: int) -> Tuple[int, int]:
+        wi, hi = max(1, int(w)), max(1, int(h))
+        ms = int(max_side)
+        if ms > 0 and max(wi, hi) > ms:
+            scale = float(ms) / float(max(wi, hi))
+            return max(1, int(round(wi * scale))), max(1, int(round(hi * scale)))
+        return wi, hi
+
     def kinematics(self) -> dict:
         with self.lock:
             cams = list(self.sim.robot_cameras(self.robot_id))
             T_wb_inv = np.linalg.inv(self._base_pose_world())
             views: Dict[str, dict] = {}
             cam_mats: Dict[str, np.ndarray] = {}
+            max_side = int(self.img_size or 640)
             for c in cams:
                 cid = str(c["id"])
                 pose_w, _ = self.sim.camera_pose(self.robot_id, cid)
@@ -323,11 +340,12 @@ class StewardNativePort:
                 T_bc_cv[:3, :3] = T_bc_cv[:3, :3] @ _R_ST_FROM_CV
                 cam_mats[cid] = T_bc_cv
                 intr = c.get("intrinsics") or {}
+                eff_w, eff_h = self._effective_cam_hw(int(intr.get("width", 480)), int(intr.get("height", 360)), max_side)
                 views[cid] = {
                     "camera_to_base": np.round(T_bc_cv, 12).tolist(),
                     "fovy": float(intr.get("fovy", 60.0)),
-                    "width": int(intr.get("width", 480)),
-                    "height": int(intr.get("height", 360)),
+                    "width": eff_w,
+                    "height": eff_h,
                 }
             ref_cam = "wide_camera" if "wide_camera" in cam_mats else (cams[0]["id"] if cams else "head_camera")
             T_ref_inv = np.linalg.inv(cam_mats[ref_cam]) if ref_cam in cam_mats else np.eye(4, dtype=np.float64)
@@ -355,6 +373,44 @@ class StewardNativePort:
                 hdr["tcp"] = prop.get("tcp")
                 if self.is_cobot and "arms" in prop:
                     hdr["arms"] = prop["arms"]
+                max_side = int(self.img_size or 640)
+                if "rgb.npy" in entries:
+                    rgb_arr = np.load(io.BytesIO(entries["rgb.npy"]), allow_pickle=False)
+                    rh, rw = int(rgb_arr.shape[0]), int(rgb_arr.shape[1])
+                    eff_w, eff_h = self._effective_cam_hw(rw, rh, max_side)
+                    if (eff_w, eff_h) != (rw, rh):
+                        from PIL import Image
+                        rgb_rs = np.asarray(
+                            Image.fromarray(np.asarray(rgb_arr, dtype=np.uint8)).resize(
+                                (eff_w, eff_h), Image.Resampling.BILINEAR
+                            ),
+                            dtype=np.uint8,
+                        )
+                        buf_rgb = io.BytesIO()
+                        np.save(buf_rgb, rgb_rs, allow_pickle=False)
+                        entries["rgb.npy"] = buf_rgb.getvalue()
+                        if "depth.npy" in entries:
+                            dep_arr = np.load(io.BytesIO(entries["depth.npy"]), allow_pickle=False)
+                            dep_rs = np.asarray(
+                                Image.fromarray(np.asarray(dep_arr, dtype=np.uint16)).resize(
+                                    (eff_w, eff_h), Image.Resampling.NEAREST
+                                ),
+                                dtype=np.uint16,
+                            )
+                            buf_dep = io.BytesIO()
+                            np.save(buf_dep, dep_rs, allow_pickle=False)
+                            entries["depth.npy"] = buf_dep.getvalue()
+                        if "mask.npy" in entries:
+                            msk_arr = np.load(io.BytesIO(entries["mask.npy"]), allow_pickle=False)
+                            msk_rs = np.asarray(
+                                Image.fromarray(np.asarray(msk_arr, dtype=np.uint8)).resize(
+                                    (eff_w, eff_h), Image.Resampling.NEAREST
+                                ),
+                                dtype=np.uint8,
+                            )
+                            buf_msk = io.BytesIO()
+                            np.save(buf_msk, msk_rs, allow_pickle=False)
+                            entries["mask.npy"] = buf_msk.getvalue()
                 buf_hdr = io.BytesIO()
                 np.save(buf_hdr, np.array(json.dumps(hdr)), allow_pickle=False)
                 entries["header.npy"] = buf_hdr.getvalue()

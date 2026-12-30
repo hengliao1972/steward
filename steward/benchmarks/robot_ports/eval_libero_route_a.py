@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -1491,10 +1492,16 @@ def run_one_episode(
                     res = rt.toggle_control(lb_tid, state="off")
             except Exception as exc:
                 err_s = str(exc)[:200]
-                is_conn = isinstance(exc, (ConnectionError, TimeoutError, OSError)) or any(
-                    tok in err_s.lower() for tok in ("connection", "disconnected", "refused", "timed out", "remote end closed")
+                is_http_409 = isinstance(exc, urllib.error.HTTPError) and int(getattr(exc, "code", 0)) == 409
+                is_over = is_http_409 or ("409" in err_s) or ("conflict" in err_s.lower()) or ("episode" in err_s.lower() and "over" in err_s.lower())
+                is_conn = (not is_over) and (
+                    isinstance(exc, (ConnectionError, TimeoutError, OSError))
+                    or any(
+                        tok in err_s.lower()
+                        for tok in ("connection", "disconnected", "refused", "timed out", "remote end closed")
+                    )
                 )
-                is_over = (not is_conn) and ("409" in err_s or "conflict" in err_s.lower() or "episode" in err_s.lower())
+                is_over = is_over or ((not is_conn) and ("episode" in err_s.lower()))
                 if is_conn:
                     rec["actual_calls"] = int(actual_calls)
                     rec["infra_error"] = True

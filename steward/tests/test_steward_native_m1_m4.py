@@ -300,6 +300,19 @@ def test_m3_m4_steward_native_port_solve_body_rgbd_header_and_wrist(tmp_path):
     assert "odometry" in hdr and "tcp" in hdr and "arms" in hdr
     assert hdr["odometry"]["x"] == pytest.approx(0.2)
 
+    # Oversized camera frames (e.g. 2560x1920 head_camera) are proportionally downsampled
+    # using BILINEAR for RGB and NEAREST for uint16 metric depth.
+    assert snp.StewardNativePort._effective_cam_hw(2560, 1920, 480) == (480, 360)
+    big_buf = io.BytesIO()
+    big_dep = np.full((1920, 2560), 1234, dtype=np.uint16)
+    np.savez(big_buf, rgb=np.full((1920, 2560, 3), 100, dtype=np.uint8), depth=big_dep, fovy=np.float32(60.0), header=np.array("{}"))
+    sim.rgbd = lambda rid, cam=None: big_buf.getvalue()
+    port.img_size = 480
+    with np.load(io.BytesIO(port.rgbd("head_camera")), allow_pickle=False) as z:
+        assert z["rgb"].shape == (360, 480, 3)
+        assert z["depth"].shape == (360, 480) and z["depth"].dtype == np.uint16
+        assert int(z["depth"][0, 0]) == 1234
+
     # M4: steward-bot extracts wrist_yaw & wrist_roll from non-identity TCP orientation.
     sb_sim = _FakeCobotSim()
     sb_port = snp.StewardNativePort(
@@ -318,3 +331,52 @@ def test_m3_m4_steward_native_port_solve_body_rgbd_header_and_wrist(tmp_path):
     sb_port.command({"tcp": T_yaw.tolist()})
     assert sb_sim.cmds[-1]["wrist_yaw"] == pytest.approx(0.5, abs=1e-4)
     assert sb_sim.cmds[-1]["reach"] == pytest.approx(0.30, abs=1e-4)
+
+
+def test_http_409_not_misclassified_as_port_connection_error(tmp_path):
+    """HTTPError(409) subclasses OSError; must finalize as completed env_terminated, not infra_error."""
+    import contextlib
+    import io
+    import urllib.error
+    from unittest.mock import MagicMock, patch
+    import steward.ego.graspnet_runtime as gr
+
+    ep_dir = tmp_path / "task_v0"
+    ep_dir.mkdir(parents=True, exist_ok=True)
+    ev_p = ep_dir / "eval.json"
+    ev_p.write_text(json.dumps({"lang": "t", "success": False, "steps": 0, "horizon_steps": 200}), encoding="utf-8")
+
+    agent = MagicMock()
+    agent.capture_raw.return_value = {"rgb": None}
+    agent.last_som_rgb = agent.last_rgb = agent.last_observe_diag = None
+    agent.last_extra_som_rgbs = {}
+    agent.observe.return_value = {"objects": [], "som_rgb": np.zeros((8, 8, 3), dtype=np.uint8)}
+    agent.state_summary.return_value = {}
+    agent.progress_tracker.metrics.return_value = {}
+    agent.physical_obs_snapshot.return_value = {}
+
+    def _hit_409(*a, **kw):
+        ev_p.write_text(json.dumps({"lang": "t", "success": False, "steps": 200, "horizon_steps": 200}), encoding="utf-8")
+        raise urllib.error.HTTPError("http://127.0.0.1:0/clock/wait", 409, "Conflict", {}, io.BytesIO(b""))
+
+    agent.look_around.side_effect = _hit_409
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(era, "_free_port", return_value=1234))
+        stack.enter_context(patch.object(era, "_make_sam_client", return_value=None))
+        stack.enter_context(patch.object(era.subprocess, "Popen", return_value=MagicMock(poll=lambda: None)))
+        stack.enter_context(patch.object(era, "_propose_prompts_generic", return_value=[]))
+        stack.enter_context(patch.object(era, "_choose_skill_generic", return_value={"skill": "look_around", "params": {}}))
+        stack.enter_context(patch.object(era, "_check_http_ready", return_value=True))
+        stack.enter_context(patch.object(era, "_build_spatial_frame_note", return_value=""))
+        stack.enter_context(patch.object(gr.GraspNetRuntime, "from_port_identity", return_value=agent))
+        with contextlib.redirect_stdout(io.StringIO()):
+            rec = era.run_one_episode(
+                sim_spec=get_simulator("steward"), task="task", variant=0, suite=None,
+                renderer="t4", save_video=False, frame_dt=0.1, video_fps=10,
+                task_texts={}, blind_eval=True, npu_card=0, graspnet_url="http://localhost",
+                sam3_url="", img_size=480, max_steps=200, max_calls=3, out_root=tmp_path,
+                side_ld="", enable_dual_view=False,
+            )
+    assert rec["completed"] is True and rec["infra_error"] is False and rec["interrupted"] is False
+    assert rec["steps"] == 200 and ("horizon_reached" in rec["failure_reason"] or "env_terminated" in rec["failure_reason"])
+

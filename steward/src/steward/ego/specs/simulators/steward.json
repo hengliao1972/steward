@@ -23,8 +23,14 @@
     "frame_dt_env_var": "STEWARD_FRAME_DT",
     "task_flag": "--scenario",
     "variant_flag": "--seed",
+    "max_steps_flag": "--max-steps",
+    "renderer_flag": "--renderer",
     "default_renderer": "t4",
-    "split_key": "steward"
+    "split_key": "steward",
+    "env": {
+      "MUJOCO_GL": "",
+      "PYOPENGL_PLATFORM": ""
+    }
   },
   "cameras": {
     "primary": "wide_camera",

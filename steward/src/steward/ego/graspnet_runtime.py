@@ -3384,8 +3384,9 @@ class GraspNetRuntime:
         suppressed_records: List[Dict[str, Any]] = []
 
         # Dual-view 3D scene point cloud with robot-body self-exclusion (base + TCP(s) + forearm capsule(s)).
+        room_max_depth = 6.5 if self.embodiment.mobile_base else 4.0
         stride_pri = 2 if max(h, w) >= 512 else 1
-        pts_cv_pri, pts_base_pri = _unproject_opencv_cloud(depth, fovy, T_bc, stride=stride_pri)
+        pts_cv_pri, pts_base_pri = _unproject_opencv_cloud(depth, fovy, T_bc, max_depth=room_max_depth, stride=stride_pri)
         if pts_base_pri.shape[0] > 0:
             filtered_pri = self._filter_all_arms(
                 pts_base_pri, tcp_T, holding=currently_holding, header=cap_pri["header"]
@@ -3404,7 +3405,7 @@ class GraspNetRuntime:
             eh, ew = e_rgb.shape[:2]
             stride_e = 2 if max(eh, ew) >= 512 else 1
             _, e_pts_base = _unproject_opencv_cloud(
-                e_depth, e_fovy, e_T_bc, min_depth=0.05, max_depth=4.0, stride=stride_e
+                e_depth, e_fovy, e_T_bc, min_depth=0.05, max_depth=room_max_depth, stride=stride_e
             )
             if e_pts_base.shape[0] > 0:
                 e_pts_base = self._filter_all_arms(
@@ -3567,7 +3568,7 @@ class GraspNetRuntime:
             out_objs: List[TrackedObj] = []
             max_area_frac = 0.50 if is_wrist else 0.45
             min_d = 0.07 if is_wrist else 0.05
-            max_d = 2.0 if is_wrist else 4.0
+            max_d = 2.0 if is_wrist else room_max_depth
             for idx, (label, score, m_bool, lbls) in enumerate(merged_list):
                 ys, xs = np.nonzero(m_bool)
                 if ys.size < 16:

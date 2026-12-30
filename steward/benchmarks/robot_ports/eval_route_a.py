@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -234,6 +235,8 @@ def _propose_prompts_generic(
         "List concise noun phrases for every task-relevant object, container, drawer, button, handle, "
         "wall, knob, or visual goal marker visible or needed for the robot instruction."
         f"{hint_block}\n"
+        "ALWAYS output concise ENGLISH noun phrases (even if the task instruction is in Chinese or another language), "
+        "because the segmentation model expects English.\n"
         "Do NOT include the robot arm, gripper, or gripper fingers in the prompts.\n"
         "ALWAYS include simple short base nouns as well (e.g. 'cube', 'bin', 'puck', 'bowl', 'drawer', 'button').\n"
         'Output STRICT JSON only: {"prompts": ["phrase1", "phrase2", ...]}'
@@ -328,7 +331,7 @@ def _choose_skill_generic(
         "- approach: {\"target_id\": INT}  (2D collision-free docking and +X alignment in front of target)\n"
         "- move_base: {\"dx_m\": FLOAT, \"dy_m\": FLOAT, \"dyaw_deg\": FLOAT}  "
         "(move mobile base locally: +dx forward, +dy left, +dyaw CCW)\n"
-        "- look_around: {\"prompts\": [\"phrase\", ...] (optional)}  "
+        "- look_around: {\"prompts\": [\"phrase\", ...] (optional; prompts must be concise English noun phrases)}  "
         "(rotate 4x90deg to scan the room, build 2D obstacle map, and populate room_memory)\n"
         "- navigate_to_viewpoint: {\"target_id\": INT | \"landmark\": STR | \"x_m\": FLOAT, \"y_m\": FLOAT, \"yaw_deg\": FLOAT (optional)}  "
         "(navigate collision-free via 2D A* detour to a target, remembered landmark, or base-frame pose)\n"
@@ -406,7 +409,7 @@ def _choose_skill_generic(
         "- turn_on: {\"target_id\": INT} / turn_off: {\"target_id\": INT}  (rotate dials/faucets/knobs/locks; turn_on rotates on/up/unlock, turn_off rotates off/down/lock)\n"
         f"{bimanual_skills}"
         f"{mobile_skills}"
-        "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image)\n"
+        "- observe: {\"prompts\": [\"phrase\", ...]}  (only if a needed object is missing from the image; prompts must be concise English noun phrases)\n"
         "- inspect: {\"target_id\": INT, \"prompts\": [...]} or {\"point_1000\": [u, v], \"prompts\": [...]}  "
         "(fly wrist camera close above a region to inspect details; max 2 per episode)\n"
         "NOTE: The environment auto-terminates immediately upon success; do NOT call done unless you have visually verified every goal requirement is satisfied.\n"
@@ -1199,10 +1202,16 @@ def run_one_episode(
                     res = {"ok": False, "skill": skill, "message": f"unknown skill {skill}"}
             except Exception as exc:
                 err_s = str(exc)[:200]
-                is_conn = isinstance(exc, (ConnectionError, TimeoutError, OSError)) or any(
-                    tok in err_s.lower() for tok in ("connection", "disconnected", "refused", "timed out", "remote end closed")
+                is_http_409 = isinstance(exc, urllib.error.HTTPError) and int(getattr(exc, "code", 0)) == 409
+                is_over = is_http_409 or ("409" in err_s) or ("conflict" in err_s.lower()) or ("episode" in err_s.lower() and "over" in err_s.lower())
+                is_conn = (not is_over) and (
+                    isinstance(exc, (ConnectionError, TimeoutError, OSError))
+                    or any(
+                        tok in err_s.lower()
+                        for tok in ("connection", "disconnected", "refused", "timed out", "remote end closed")
+                    )
                 )
-                is_over = (not is_conn) and ("409" in err_s or "conflict" in err_s.lower() or "episode" in err_s.lower())
+                is_over = is_over or ((not is_conn) and ("episode" in err_s.lower()))
                 if is_conn:
                     rec["infra_error"] = True
                     rec["interrupted"] = True
