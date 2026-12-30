@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib.util
 import io
 import json
 import os
@@ -111,7 +112,10 @@ def _load_steward_test_specs(benchmark: str, suite_filter: Optional[str] = None)
 
 
 def _parse_indices(spec: str, n_total: int) -> List[int]:
-    """Parse ``all``, ranges like ``0-9``, or comma-separated indices like ``0,8,43,46``."""
+    """Parse ``all``, ranges like ``0-9``, or comma-separated indices like ``0,8,43,46``.
+
+    Raises ``ValueError`` on out-of-range indices or empty selection instead of silently truncating.
+    """
     raw = str(spec or "").strip()
     if not raw or raw.lower() == "all":
         return list(range(int(n_total)))
@@ -126,15 +130,21 @@ def _parse_indices(spec: str, n_total: int) -> List[int]:
             lo, hi = int(lo_s.strip()), int(hi_s.strip())
             if hi < lo:
                 lo, hi = hi, lo
+            if lo < 0 or hi >= n_total:
+                raise ValueError(f"Index range {tok!r} out of bounds for {n_total} tasks (valid: 0..{n_total - 1})")
             for i in range(lo, hi + 1):
-                if 0 <= i < n_total and i not in seen:
+                if i not in seen:
                     seen.add(i)
                     out.append(i)
         else:
             i = int(tok)
-            if 0 <= i < n_total and i not in seen:
+            if i < 0 or i >= n_total:
+                raise ValueError(f"Index {i} out of bounds for {n_total} tasks (valid: 0..{n_total - 1})")
+            if i not in seen:
                 seen.add(i)
                 out.append(i)
+    if not out:
+        raise ValueError(f"Empty --indices selection: {spec!r}")
     return out
 
 
@@ -162,17 +172,24 @@ def _load_steward_split_tasks(suite: str, split: str) -> List[int]:
     return tids
 
 
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    tmp_p = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    tmp_p.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp_p, path)
+
+
 def _validate_resume_record(
     res_path: Path,
     expected: dict[str, Any],
     *,
     id_key: str,
+    require_effective_budget: bool = False,
 ) -> Optional[dict]:
     """Strictly validate an existing episode ``result.json`` before resuming.
 
-    Returns ``None`` when the file does not exist or represents a transient infra failure
-    (so the episode should be re-run). Raises ``ValueError`` for corrupt JSON, missing or
-    mismatched protocol fields, or records lacking execution evidence.
+    Returns ``None`` when the file does not exist or represents an interrupted / transient infra
+    failure (so the episode should be re-run). Raises ``ValueError`` for corrupt JSON, missing or
+    mismatched protocol / budget fields, malformed ``skill_trace``, or missing execution evidence.
     """
     if not res_path.exists():
         return None
@@ -183,6 +200,9 @@ def _validate_resume_record(
         raise ValueError(f"Corrupt resume record at {res_path}: {exc}") from exc
     if not isinstance(loaded, dict):
         raise ValueError(f"Corrupt resume record at {res_path}: expected JSON object")
+
+    if loaded.get("interrupted") is True or loaded.get("completed") is False or loaded.get("infra_error") is True:
+        return None
 
     mismatches: List[str] = []
     for key, exp_val in expected.items():
@@ -200,27 +220,54 @@ def _validate_resume_record(
             ok_match = got_val == exp_val
         if not ok_match:
             mismatches.append(f"{key}={got_val!r} != {exp_val!r}")
+    if require_effective_budget:
+        for bk in ("effective_max_steps", "effective_max_calls"):
+            bv = loaded.get(bk)
+            if not (isinstance(bv, int) and not isinstance(bv, bool) and bv > 0):
+                mismatches.append(f"{bk}={bv!r} missing/invalid positive int")
     if mismatches:
         raise ValueError(
             f"Resume protocol mismatch at {res_path}: " + "; ".join(mismatches)
         )
 
     fr = str(loaded.get("failure_reason") or "")
-    if any(tok in fr for tok in ("port_exit_", "port_start_timeout", "episode_error")):
+    if any(tok in fr for tok in ("port_exit_", "port_start_timeout", "episode_error", "interrupted:", "missing_dependency:")):
         return None
 
-    has_trace = isinstance(loaded.get("skill_trace"), list) and len(loaded["skill_trace"]) > 0
+    trace = loaded.get("skill_trace", [])
+    if not isinstance(trace, list):
+        raise ValueError(f"Corrupt resume record at {res_path}: skill_trace must be a list")
+    for ti, item in enumerate(trace):
+        if not isinstance(item, dict) or not isinstance(item.get("skill"), str) or not item["skill"].strip():
+            raise ValueError(f"Corrupt resume record at {res_path}: invalid skill_trace[{ti}]={item!r}")
+
     steps_raw = loaded.get("steps")
-    steps_ok = isinstance(steps_raw, int) and not isinstance(steps_raw, bool) and steps_raw > 0
-    if (
-        id_key not in loaded
-        or not isinstance(loaded.get("success"), bool)
-        or not (steps_ok or has_trace)
-    ):
+    steps_ok = isinstance(steps_raw, int) and not isinstance(steps_raw, bool) and steps_raw >= 0
+    if id_key not in loaded or not isinstance(loaded.get("success"), bool) or not steps_ok:
         raise ValueError(
-            f"Incomplete resume record at {res_path}: missing {id_key}/bool success "
-            f"or zero execution evidence (steps={steps_raw!r}, trace_len={len(loaded.get('skill_trace') or [])})"
+            f"Incomplete resume record at {res_path}: missing {id_key}/bool success or invalid steps={steps_raw!r}"
         )
+    if require_effective_budget:
+        eff_ms = loaded["effective_max_steps"]
+        if steps_raw > eff_ms:
+            raise ValueError(
+                f"Resume budget mismatch at {res_path}: steps={steps_raw} > effective_max_steps={eff_ms}"
+            )
+        ss = loaded.get("success_step")
+        if ss is not None and isinstance(ss, int) and not isinstance(ss, bool) and ss > eff_ms:
+            raise ValueError(
+                f"Resume budget mismatch at {res_path}: success_step={ss} > effective_max_steps={eff_ms}"
+            )
+    if steps_raw == 0:
+        if loaded["success"] is True:
+            if loaded.get("success_step") != 0:
+                raise ValueError(
+                    f"Incomplete resume record at {res_path}: steps=0 with success=True requires success_step=0 (got {loaded.get('success_step')!r})"
+                )
+        elif not (len(trace) > 0 and fr.strip()):
+            raise ValueError(
+                f"Incomplete resume record at {res_path}: steps=0 with success=False lacks trace/failure_reason evidence"
+            )
     return loaded
 
 
@@ -866,21 +913,6 @@ def run_one_episode(
     # Explicitly strip STEWARD_PROFILE_PATH so libero_port runs multi-arena with dynamic camera_to_base.
     env.pop("STEWARD_PROFILE_PATH", None)
 
-    port_log_path = ep_dir / "port.log"
-    port_log = open(port_log_path, "w", encoding="utf-8")
-    proc = subprocess.Popen(
-        [
-            sys.executable, "-u", str(HERE / port_script),
-            "--suite", suite, "--task-id", str(task_id), "--init", str(init),
-            "--max-steps", str(max_steps), "--port", str(port), "--out", str(ep_dir),
-        ],
-        cwd=str(HERE),
-        env=env,
-        stdout=port_log,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-    )
-
     rec: dict[str, Any] = {
         "mode": "route_a",
         "benchmark": benchmark,
@@ -889,9 +921,19 @@ def run_one_episode(
         "init": init,
         "npu_card": npu_card,
         "img_size": img_size,
+        "python_executable": sys.executable,
+        "requested_max_steps": int(max_steps),
+        "effective_max_steps": int(max_steps),
+        "requested_max_calls": int(max_calls),
+        "effective_max_calls": int(max_calls),
         "success": False,
         "success_step": None,
         "steps": 0,
+        "actual_calls": 0,
+        "last_frame_captured": False,
+        "completed": False,
+        "interrupted": False,
+        "infra_error": False,
         "pick_calls": 0,
         "pick_succeeded": 0,
         "place_calls": 0,
@@ -910,10 +952,34 @@ def run_one_episode(
         for k in ("index", "perturbation", "base_suite", "difficulty", "task_name"):
             if k in task_meta:
                 rec[k] = task_meta[k]
+
+    if importlib.util.find_spec("robosuite") is None:
+        rec["infra_error"] = True
+        rec["failure_reason"] = f"missing_dependency: robosuite not importable by {sys.executable}"
+        rec["wall_s"] = round(time.monotonic() - t0, 1)
+        _atomic_write_json(ep_dir / "interrupted_result.json", rec)
+        return rec
+
+    port_log_path = ep_dir / "port.log"
+    port_log = open(port_log_path, "w", encoding="utf-8")
+    proc: Optional[subprocess.Popen] = subprocess.Popen(
+        [
+            sys.executable, "-u", str(HERE / port_script),
+            "--suite", suite, "--task-id", str(task_id), "--init", str(init),
+            "--max-steps", str(max_steps), "--port", str(port), "--out", str(ep_dir),
+        ],
+        cwd=str(HERE),
+        env=env,
+        stdout=port_log,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+    )
+    completed_normally = False
     try:
         ready = False
         for _ in range(420):
             if proc.poll() is not None:
+                rec["infra_error"] = True
                 rec["failure_reason"] = f"port_exit_{proc.returncode}: " + port_log_path.read_text(errors="ignore")[-400:]
                 return rec
             try:
@@ -924,6 +990,7 @@ def run_one_episode(
             except Exception:
                 time.sleep(0.5)
         if not ready:
+            rec["infra_error"] = True
             rec["failure_reason"] = "port_start_timeout"
             return rec
 
@@ -1134,6 +1201,9 @@ def run_one_episode(
                 )
                 continue
 
+            dispatched = skill in ("pick", "place", "open", "close", "turn_on", "press", "turn_off")
+            if dispatched:
+                actual_calls += 1
             try:
                 if skill == "pick":
                     rec["pick_calls"] += 1
@@ -1166,17 +1236,18 @@ def run_one_episode(
                         ok_msg = "succeeded (episode completed with success=True)"
                         rec["skill_trace"].append({"skill": skill, "params": params, "ok": True, "message": ok_msg})
                         history.append({"skill": skill, "params": params, "ok": True, "message": ok_msg})
+                        rec["actual_calls"] = int(actual_calls)
                         print(f"  [route_a] {suite} t{task_id} #{idx} {skill}({params}) -> ok=True {ok_msg}", flush=True)
                         break
                 res = {"ok": False, "skill": skill, "message": err_s}
                 rec["skill_trace"].append({"skill": skill, "params": params, "ok": False, "message": err_s})
                 history.append({"skill": skill, "params": params, "ok": False, "message": err_s})
                 if is_over:
+                    rec["actual_calls"] = int(actual_calls)
                     rec["failure_reason"] = f"env_terminated: {err_s[:140]}"
                     break
                 continue
 
-            actual_calls += 1
             entry = {
                 "skill": skill,
                 "params": params,
@@ -1247,6 +1318,7 @@ def run_one_episode(
             # Refresh SoM view after action so VLM sees updated object positions.
             obs = rt.observe(rt.last_prompts)
             Image.fromarray(obs["som_rgb"]).save(ep_dir / f"som_{idx+1}.png")
+            rec["last_frame_captured"] = True
             if obs.get("wrist_som_rgb") is not None:
                 Image.fromarray(obs["wrist_som_rgb"]).save(ep_dir / f"wrist_som_{idx+1}.png")
             rec["max_dual_objs"] = max(
@@ -1268,16 +1340,31 @@ def run_one_episode(
             elif not rec["failure_reason"]:
                 last_m = str(rec["skill_trace"][-1].get("message") or "") if rec["skill_trace"] else "no_skills"
                 rec["failure_reason"] = f"unfinished_calls={actual_calls}: {last_m[:180]}"
+        completed_normally = True
+        rec["completed"] = True
+        rec["interrupted"] = False
         return rec
+    except BaseException as exc:
+        ev_err = _read_eval_json(ep_dir / "eval.json")
+        if ev_err:
+            rec["success"] = bool(ev_err.get("success", rec["success"]))
+            rec["success_step"] = ev_err.get("success_step", rec["success_step"])
+            rec["steps"] = int(ev_err.get("steps", rec["steps"]))
+        rec["actual_calls"] = int(actual_calls) if "actual_calls" in locals() else int(rec.get("actual_calls", 0))
+        rec["completed"] = False
+        rec["interrupted"] = True
+        rec["failure_reason"] = f"interrupted: {type(exc).__name__}: {str(exc)[:180]}"
+        raise
     finally:
         rec["wall_s"] = round(time.monotonic() - t0, 1)
-        if proc.poll() is None:
+        if proc is not None and proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        port_log.close()
+        if port_log is not None:
+            port_log.close()
         if save_video:
             webm = _encode_frames_to_webm(ep_dir / "frames", ep_dir / "video.webm", fps=video_fps)
             if webm is not None:
@@ -1287,7 +1374,10 @@ def run_one_episode(
                 named_webm = videos_dir / f"{suite}_t{task_id}_i{init}_{tag}.webm"
                 shutil.copy2(webm, named_webm)
                 rec["video_path"] = str(named_webm)
-        (ep_dir / "result.json").write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
+        if completed_normally:
+            _atomic_write_json(ep_dir / "result.json", rec)
+        else:
+            _atomic_write_json(ep_dir / "interrupted_result.json", rec)
 
 
 def main() -> None:
@@ -1299,7 +1389,7 @@ def main() -> None:
     ap.add_argument("--split", default=None, choices=("train", "validation", "test"))
     ap.add_argument("--indices", default=None)
     ap.add_argument("--tasks", default=None)
-    ap.add_argument("--init", type=int, default=0)
+    ap.add_argument("--init", type=int, default=None)
     ap.add_argument("--img-size", type=int, default=128)
     ap.add_argument("--max-steps", type=int, default=600)
     ap.add_argument("--max-calls", type=int, default=10)
@@ -1325,31 +1415,25 @@ def main() -> None:
     task_specs: List[dict] = []
     summary_tag = benchmark
     if benchmark in ("libero_pro", "libero_plus"):
-        if args.split is not None and args.split != "test":
-            raise ValueError(f"{benchmark} only defines split='test' (got --split {args.split!r})")
+        if args.split != "test":
+            raise ValueError(f"{benchmark} requires explicit --split test (got --split {args.split!r})")
         if tasks_arg:
             raise ValueError(
                 f"{benchmark} does not support --tasks (got --tasks {tasks_arg!r}); "
                 f"use --indices with --split test"
             )
-    if benchmark == "libero" and args.split is not None:
-        if args.split == "test":
+        if args.init is not None:
             raise ValueError(
-                "base benchmark 'libero' has no standalone split='test' manifest; "
-                "use benchmark='libero_plus' or 'libero_pro' for test, or --split validation / explicit --tasks for libero"
+                f"{benchmark} does not support overriding --init (got --init {args.init}); "
+                f"init states come from the official test manifest"
             )
-        if indices_arg is not None or (tasks_arg and tasks_arg.lower() != "split"):
-            raise ValueError(f"--split {args.split!r} conflicts with explicit --tasks/--indices")
-    if benchmark in ("libero_pro", "libero_plus") and (
-        args.split == "test" or indices_arg is not None or suite_arg is None or suite_arg.lower() == "all"
-    ):
         suite_filter = suite_arg if (suite_arg and suite_arg.lower() != "all") else None
         all_specs = _load_steward_test_specs(benchmark, suite_filter=suite_filter)
+        if not all_specs:
+            raise ValueError(f"No {benchmark} test tasks found for suite={suite_filter!r}")
         if indices_arg is not None:
             chosen = _parse_indices(indices_arg, len(all_specs))
             task_specs = [all_specs[i] for i in chosen]
-            if not task_specs:
-                raise ValueError(f"No {benchmark} test tasks matched --indices {indices_arg!r}")
         else:
             task_specs = all_specs
         summary_tag = suite_filter or benchmark
@@ -1359,7 +1443,21 @@ def main() -> None:
             flush=True,
         )
     else:
+        if indices_arg is not None:
+            raise ValueError(
+                f"base benchmark 'libero' does not support --indices (got --indices {indices_arg!r}); "
+                f"use --tasks or --split"
+            )
+        if args.split is not None:
+            if args.split == "test":
+                raise ValueError(
+                    "base benchmark 'libero' has no standalone split='test' manifest; "
+                    "use benchmark='libero_plus' or 'libero_pro' for test, or --split validation / explicit --tasks for libero"
+                )
+            if tasks_arg and tasks_arg.lower() != "split":
+                raise ValueError(f"--split {args.split!r} conflicts with explicit --tasks {tasks_arg!r}")
         eff_suite = suite_arg or "libero_spatial"
+        eff_init = 0 if args.init is None else int(args.init)
         summary_tag = eff_suite
         if args.split and (not tasks_arg or tasks_arg.lower() == "split"):
             task_ids = _load_steward_split_tasks(eff_suite, args.split)
@@ -1376,7 +1474,7 @@ def main() -> None:
         else:
             raw_tasks = tasks_arg or "0,1,2,3,4"
             task_ids = [int(x) for x in raw_tasks.split(",") if x.strip() != ""]
-        task_specs = [{"suite": eff_suite, "task_id": tid, "init": args.init} for tid in task_ids]
+        task_specs = [{"suite": eff_suite, "task_id": tid, "init": eff_init} for tid in task_ids]
     seen_keys: set[tuple] = set()
     for sp in task_specs:
         uk = (str(sp["suite"]), int(sp["task_id"]), int(sp.get("init", 0)))
@@ -1418,6 +1516,7 @@ def main() -> None:
             "img_size": args.img_size,
             "blind_eval": True,
             "total": len(cur_sorted),
+            "infra_errors": sum(1 for r in cur_sorted if r.get("infra_error")),
             "success": n_ok,
             "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),
             "pick_succeeded": p_ok,
@@ -1452,8 +1551,14 @@ def main() -> None:
                 "blind_eval": True,
                 "img_size": int(args.img_size),
                 "dual_view": bool(not args.no_dual_view),
+                "requested_max_steps": int(args.max_steps),
+                "effective_max_steps": int(args.max_steps),
+                "requested_max_calls": int(args.max_calls),
+                "effective_max_calls": int(args.max_calls),
             }
-            loaded = _validate_resume_record(res_path, expected_proto, id_key="task_id")
+            loaded = _validate_resume_record(
+                res_path, expected_proto, id_key="task_id", require_effective_budget=True
+            )
             if loaded is not None:
                 results.append(loaded)
             else:

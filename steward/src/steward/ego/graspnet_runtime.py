@@ -1692,11 +1692,23 @@ class Direct6DoFPort:
                 max_width_m=self.max_width_m,
                 arm=self.active_arm,
             )
-            holding = bool(action == "close" and math.isfinite(gap) and gap > eff_min_hold)
-            return {"state": action, "gap_m": _safe_round(gap, 5), "holding": holding}
+            obs_state = self.gripper_state(prop, arm=self.active_arm)
+            holding = bool(
+                (obs_state == "closed" if obs_state is not None else action == "close")
+                and math.isfinite(gap)
+                and gap > eff_min_hold
+            )
+            return {
+                "requested_state": action,
+                "observed_state": obs_state,
+                "state": obs_state if obs_state is not None else action,
+                "gap_m": _safe_round(gap, 5),
+                "holding": holding,
+            }
         prev_gap: Optional[float] = None
         settled_cnt = 0
         gap = 0.0
+        prop: dict = {}
         min_steps = 4 if action == "close" else 2
         for step_i in range(max_settle_steps):
             self.step()
@@ -1714,8 +1726,19 @@ class Direct6DoFPort:
             else:
                 settled_cnt = 0
             prev_gap = gap
-        holding = bool(action == "close" and math.isfinite(gap) and gap > eff_min_hold)
-        return {"state": action, "gap_m": _safe_round(gap, 5), "holding": holding}
+        obs_state = self.gripper_state(prop, arm=self.active_arm)
+        holding = bool(
+            (obs_state == "closed" if obs_state is not None else action == "close")
+            and math.isfinite(gap)
+            and gap > eff_min_hold
+        )
+        return {
+            "requested_state": action,
+            "observed_state": obs_state,
+            "state": obs_state if obs_state is not None else action,
+            "gap_m": _safe_round(gap, 5),
+            "holding": holding,
+        }
 
     def move_tcp_6dof(
         self,
@@ -6016,7 +6039,57 @@ class GraspNetRuntime:
         if target_id not in self.objects:
             return {"ok": False, "skill": "pick", "message": f"unknown target id {target_id}"}
         obj = self.objects[target_id]
-        self._select_bimanual_arm_for_point(obj.center, arm=arm)
+        self._save_arm_held()
+        prop_occ = self.port.proprioception()
+        arm_explicit = bool(arm and self._arm_names and str(arm).strip().lower() in self._arm_names)
+
+        def _arm_occ_info(side: Optional[str]) -> Tuple[bool, bool, Optional[str], Optional[int]]:
+            if side is not None and self._arm_names:
+                rec_s = self._arm_held.get(side) if isinstance(self._arm_held.get(side), dict) else {}
+                c_id = rec_s.get("held_id")
+                st_s = self._port_gripper_state(prop_occ, arm=side)
+                gap_s = self._port_finger_gap(prop_occ, arm=side)
+            else:
+                c_id = self.held_id
+                st_s = self._port_gripper_state(prop_occ)
+                gap_s = self._port_finger_gap(prop_occ)
+            c_held = c_id is not None
+            p_hold = bool(st_s == "closed" and math.isfinite(gap_s) and gap_s > float(self.embodiment.min_hold_gap_m))
+            return c_held, p_hold, st_s, c_id
+
+        if self._arm_names:
+            if arm_explicit:
+                chosen_arm = str(arm).strip().lower()
+            else:
+                pref = "left" if float(obj.center[1]) >= 0.0 else "right"
+                other = "right" if pref == "left" else "left"
+                pref_c, pref_p, _, _ = _arm_occ_info(pref)
+                oth_c, oth_p, _, _ = _arm_occ_info(other)
+                chosen_arm = other if ((pref_c or pref_p) and not (oth_c or oth_p)) else pref
+            self._select_bimanual_arm_for_point(obj.center, arm=chosen_arm)
+            c_held, p_hold, st0, c_id = _arm_occ_info(self.active_arm)
+            other_free = None
+            for cand_s in self._arm_names:
+                if cand_s != self.active_arm:
+                    oc, op, _, _ = _arm_occ_info(cand_s)
+                    if not (oc or op):
+                        other_free = cand_s
+                        break
+        else:
+            c_held, p_hold, st0, c_id = _arm_occ_info(None)
+            other_free = None
+        if c_held or p_hold:
+            f_stage = "occupied_cache_conflict" if (c_held and st0 == "open") else "occupied"
+            arm_tag = f"arm '{self.active_arm}'" if self.active_arm else "gripper"
+            hint = f"; switch to free arm '{other_free}' or place first" if other_free else "; place or release the held object first"
+            return {
+                "ok": False,
+                "skill": "pick",
+                "arm": self.active_arm,
+                "failed_stage": f_stage,
+                "held_id": c_id,
+                "message": f"pick refused: {arm_tag} is occupied (held_id={c_id}, gripper={st0}){hint}",
+            }
         self._maybe_shift_base_for_target(obj)
         obj_pts = self._augment_with_wrist_view(obj)
         obj_pts_cv = _world_to_opencv(obj_pts, self.T_base_cam_cv)
@@ -7073,9 +7146,51 @@ class GraspNetRuntime:
                 "mode": norm_mode,
                 "message": f"could not reach [{dest_id}] {dest.label} (err={place_err:.3f}m); kept holding object",
             }
+        prop_pre = self.port.proprioception()
+        gap_pre = self._port_finger_gap(prop_pre)
         self.port.set_gripper("open")
         for _ in range(2):
             self.port.step()
+        prop_post = self.port.proprioception()
+        st_post = self._port_gripper_state(prop_post)
+        gap_post = self._port_finger_gap(prop_post)
+        max_w = float(self.embodiment.max_width_m)
+        wide_open = 0.70 * max_w
+        gap_opened = bool(
+            math.isfinite(gap_post)
+            and (gap_post >= wide_open or (math.isfinite(gap_pre) and (gap_post - gap_pre) >= 0.012))
+        )
+        if (st_post == "closed" and not gap_opened) or (
+            math.isfinite(gap_pre)
+            and math.isfinite(gap_post)
+            and (gap_post - gap_pre) < 0.008
+            and gap_post < wide_open
+        ):
+            release_status = "not_released"
+        elif (st_post == "open" and (not math.isfinite(gap_post) or gap_opened)) or (
+            st_post is None and gap_opened
+        ):
+            release_status = "confirmed"
+        else:
+            release_status = "unconfirmed"
+        if release_status != "confirmed":
+            return {
+                "ok": False,
+                "skill": "place",
+                "dest_id": dest_id,
+                "mode": norm_mode,
+                "failed_stage": "release_not_confirmed",
+                "release_status": release_status,
+                "gripper_cmd_sent": True,
+                "observed_gripper_state": st_post,
+                "gap_before_m": _safe_round(gap_pre, 5),
+                "gap_after_m": _safe_round(gap_post, 5),
+                "holding": True,
+                "message": (
+                    f"place [{dest_id}] {dest.label} release {release_status} "
+                    f"(state={st_post}, gap={_safe_round(gap_pre, 4)}->{_safe_round(gap_post, 4)}m); kept held_id={self.held_id}"
+                ),
+            }
         self.port.move_tcp_6dof(
             T_approach, tol_pos=0.022, tol_rot_rad=0.20,
             step_m=0.07 if is_roofed else 0.08, max_steps_per_wp=16,
@@ -7119,18 +7234,7 @@ class GraspNetRuntime:
         self._miss_spots.clear()
         if dest_id >= 0:
             self._placed_spots.setdefault(dest_id, []).append(np.array([ox, oy], dtype=np.float64))
-        self.held_id = None
-        self.held_label = None
-        self.held_size = None
-        self.held_obj_offset_tcp = None
-        self.held_pts_tcp = None
-        self.held_principal_axis_tcp = None
-        self.held_major_axis_xy_tcp = None
-        self.held_normal_tcp = None
-        self.held_elongation = 1.0
-        self.held_reoriented = False
-        self.held_grasp_gap_m = None
-        self._save_arm_held()
+        self._clear_active_held_state()
         extras = []
         if is_roofed:
             extras.append("horizontal_insert")
@@ -7142,6 +7246,7 @@ class GraspNetRuntime:
             "skill": "place",
             "dest_id": dest_id,
             "mode": norm_mode,
+            "release_status": release_status,
             "free_spot_shifted": free_spot_shifted,
             "horizontal_insert": is_roofed,
             "message": (
@@ -7231,7 +7336,9 @@ class GraspNetRuntime:
                 self.use_arm(want_arm)
         held_ok, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=True)
         if not held_ok:
-            return {"ok": False, "skill": "move_held", "message": f"gripper is empty before move_held ({hold_src})"}
+            if hold_src != "gap_missing":
+                self._clear_active_held_state()
+            return {"ok": False, "skill": "move_held", "holding": False if hold_src != "gap_missing" else None, "hold_src": hold_src, "message": f"gripper is empty before move_held ({hold_src})"}
 
         T_cur = self.port.tcp_pose()
         p_cur = T_cur[:3, 3].copy()
@@ -7686,7 +7793,7 @@ class GraspNetRuntime:
             if norm_axis.startswith("vert")
             else [np.array([0.0, 1.0, 0.0], dtype=np.float64), np.array([1.0, 0.0, 0.0], dtype=np.float64)]
         )
-        chosen: Optional[Tuple[np.ndarray, np.ndarray, float]] = None
+        chosen: Optional[Tuple[np.ndarray, np.ndarray, float, np.ndarray]] = None
         for v in v_axes:
             for a_try in (amp, 0.7 * amp, 0.6 * amp):
                 p_plus = p_center + a_try * v
@@ -7707,10 +7814,10 @@ class GraspNetRuntime:
                 ik_r = self.port.ik_check([[Tp.tolist(), Tm.tolist()]], stop_on_first_reachable=True)
                 res_s = (ik_r or {}).get("results") if isinstance(ik_r, dict) else None
                 if isinstance(res_s, list) and res_s and len(res_s[0]) >= 2 and all(bool(x.get("reachable")) for x in res_s[0][:2]):
-                    chosen = (Tp, Tm, a_try)
+                    chosen = (Tp, Tm, a_try, v.copy())
                     break
                 if res_s is None:
-                    chosen = (Tp, Tm, a_try)
+                    chosen = (Tp, Tm, a_try, v.copy())
                     break
             if chosen is not None:
                 break
@@ -7724,6 +7831,10 @@ class GraspNetRuntime:
                 "cycles_completed": 0,
                 "amplitude_m": 0.0,
                 "max_swing_m": 0.0,
+                "axis_swing_m": 0.0,
+                "max_ortho_m": 0.0,
+                "end_drift_m": 0.0,
+                "recentered": True,
                 "holding": True,
                 "hold_src": hold_src,
                 "reached_requested_target": False,
@@ -7731,11 +7842,14 @@ class GraspNetRuntime:
                 "message": f"shake refused ({norm_axis}): no reachable IK trajectory within workspace bounds",
             }
 
-        T_plus, T_minus, used_amp = chosen
+        T_plus, T_minus, used_amp, v_axis = chosen
         min_eff_swing = max(0.015, 0.35 * 2.0 * float(used_amp))
+        max_ortho_tol = max(0.035, 0.45 * float(used_amp))
         self.port.move_tcp_6dof(T_center, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=16)
         cycles_completed = 0
         max_swing_m = 0.0
+        max_axis_swing_m = 0.0
+        max_ortho_m = 0.0
         still_held = True
         dropped = False
         for _ in range(cyc):
@@ -7744,17 +7858,35 @@ class GraspNetRuntime:
             self.port.move_tcp_6dof(T_minus, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.10, max_steps_per_wp=14)
             p_minus_act = self.port.tcp_pose()[:3, 3].copy()
             swing = float(np.linalg.norm(p_plus_act - p_minus_act))
-            if swing > max_swing_m:
-                max_swing_m = swing
+            d_plus = p_plus_act - p_center
+            d_minus = p_minus_act - p_center
+            s_plus = float(np.dot(d_plus, v_axis))
+            s_minus = float(np.dot(d_minus, v_axis))
+            axis_swing = s_plus - s_minus
+            ortho_plus = float(np.linalg.norm(d_plus - s_plus * v_axis))
+            ortho_minus = float(np.linalg.norm(d_minus - s_minus * v_axis))
+            ortho_cyc = max(ortho_plus, ortho_minus)
+            max_swing_m = max(max_swing_m, swing)
+            max_axis_swing_m = max(max_axis_swing_m, axis_swing)
+            max_ortho_m = max(max_ortho_m, ortho_cyc)
             still_held, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=False)
             if not still_held:
                 dropped = True
                 self._clear_active_held_state()
                 break
-            if swing >= min_eff_swing:
+            if (
+                axis_swing >= min_eff_swing
+                and s_plus > 0.20 * float(used_amp)
+                and s_minus < -0.20 * float(used_amp)
+                and ortho_cyc <= max_ortho_tol
+            ):
                 cycles_completed += 1
+        end_drift_m = 0.0
+        recentered = True
         if not dropped:
             self.port.move_tcp_6dof(T_center, tol_pos=0.025, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=16)
+            end_drift_m = float(np.linalg.norm(self.port.tcp_pose()[:3, 3] - p_center))
+            recentered = bool(end_drift_m <= 0.04)
             still_held, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=False)
             if not still_held:
                 dropped = True
@@ -7763,11 +7895,15 @@ class GraspNetRuntime:
         failed_stage: Optional[str] = None
         if dropped or not still_held:
             failed_stage = "dropped"
+        elif cycles_completed == 0 and max_swing_m >= min_eff_swing * 0.5 and max_ortho_m >= min_eff_swing * 0.5:
+            failed_stage = "axis_mismatch"
         elif cycles_completed == 0:
             failed_stage = "stalled"
         elif cycles_completed < cyc:
             failed_stage = "incomplete"
-        ok_shake = bool(still_held and cycles_completed >= cyc)
+        elif not recentered:
+            failed_stage = "recenter_drift"
+        ok_shake = bool(still_held and cycles_completed >= cyc and recentered)
         out_sh: Dict[str, Any] = {
             "ok": ok_shake,
             "skill": "shake",
@@ -7776,12 +7912,16 @@ class GraspNetRuntime:
             "cycles_completed": cycles_completed,
             "amplitude_m": round(float(used_amp), 3),
             "max_swing_m": round(float(max_swing_m), 4),
+            "axis_swing_m": round(float(max_axis_swing_m), 4),
+            "max_ortho_m": round(float(max_ortho_m), 4),
+            "end_drift_m": round(float(end_drift_m), 4),
+            "recentered": recentered,
             "holding": still_held,
             "hold_src": hold_src,
             "reached_requested_target": ok_shake,
             "message": (
                 f"shook held object ({norm_axis}, amp={used_amp:.3f}m, cycles={cycles_completed}/{cyc}, "
-                f"max_swing={max_swing_m:.3f}m, holding={still_held})"
+                f"axis_swing={max_axis_swing_m:.3f}m, ortho={max_ortho_m:.3f}m, drift={end_drift_m:.3f}m, holding={still_held})"
                 + (f" stage={failed_stage}" if failed_stage else "")
             ),
         }
@@ -8492,10 +8632,28 @@ class GraspNetRuntime:
         """
         if not self._arm_names or len(self._arm_names) < 2:
             return {"ok": False, "skill": "dual_arm_move", "message": "embodiment is not bimanual"}
+        if getattr(self, "active_arm", None) and hasattr(self, "_arm_held"):
+            self._save_arm_held()
         prop = self.port.proprioception()
         arms_d = prop.get("arms") if isinstance(prop.get("arms"), dict) else {}
         if "left" not in arms_d or "right" not in arms_d:
             return {"ok": False, "skill": "dual_arm_move", "message": "port did not report both arm TCP poses"}
+        arm_held_map = getattr(self, "_arm_held", {})
+        has_gap_api = callable(getattr(self.port, "finger_gap", None))
+        has_st_api = callable(getattr(self.port, "gripper_state", None))
+        was_holding: Dict[str, bool] = {}
+        for s_chk in ("left", "right"):
+            rec_s = arm_held_map.get(s_chk) if isinstance(arm_held_map.get(s_chk), dict) else {}
+            if has_gap_api and has_st_api and rec_s.get("held_id") is not None:
+                st_s = self._port_gripper_state(prop, arm=s_chk)
+                gap_s = self._port_finger_gap(prop, arm=s_chk)
+                was_holding[s_chk] = bool(
+                    st_s == "closed"
+                    and math.isfinite(gap_s)
+                    and gap_s > float(self.embodiment.min_hold_gap_m)
+                )
+            else:
+                was_holding[s_chk] = False
         T_l0 = np.asarray(arms_d["left"]["tcp_root"], dtype=np.float64).reshape(4, 4)
         T_r0 = np.asarray(arms_d["right"]["tcp_root"], dtype=np.float64).reshape(4, 4)
         inw = float(inward_y_m)
@@ -8743,15 +8901,65 @@ class GraspNetRuntime:
                 }
             prev_l = mat_l.copy()
             prev_r = mat_r.copy()
-        return {
-            "ok": True,
+        prop_end = self.port.proprioception()
+        hold_lost_arms: List[str] = []
+        hold_unknown_arms: List[str] = []
+        if any(was_holding.values()) and has_gap_api and has_st_api:
+            max_w_d = float(self.embodiment.max_width_m)
+            flush_d = float(self.embodiment.hold_flush_gap_m)
+            for s_chk in ("left", "right"):
+                if not was_holding.get(s_chk):
+                    continue
+                st_e = self._port_gripper_state(prop_end, arm=s_chk)
+                gap_e = self._port_finger_gap(prop_end, arm=s_chk)
+                if st_e is None or (st_e == "closed" and not math.isfinite(gap_e)):
+                    hold_unknown_arms.append(s_chk)
+                    continue
+                lost = bool(
+                    st_e == "open"
+                    or (st_e == "closed" and math.isfinite(gap_e) and (gap_e <= flush_d or gap_e >= max_w_d - 0.005))
+                )
+                if lost:
+                    hold_lost_arms.append(s_chk)
+                    if getattr(self, "active_arm", None) == s_chk:
+                        self._clear_active_held_state()
+                    elif hasattr(self, "_arm_held"):
+                        self._arm_held[s_chk] = {
+                            "held_id": None,
+                            "held_label": None,
+                            "held_size": None,
+                            "held_obj_offset_tcp": None,
+                            "held_pts_tcp": None,
+                            "held_principal_axis_tcp": None,
+                            "held_major_axis_xy_tcp": None,
+                            "held_normal_tcp": None,
+                            "held_elongation": 1.0,
+                            "held_reoriented": False,
+                            "held_axis_reliable": False,
+                            "held_grasp_gap_m": None,
+                            "held_close_gap_m": None,
+                            "held_lift_gap_m": None,
+                        }
+        ok_dm = not bool(hold_lost_arms)
+        out_dm: Dict[str, Any] = {
+            "ok": ok_dm,
+            "motion_ok": True,
             "skill": "dual_arm_move",
             "scale": used_scale,
             "left_pos": lp,
             "right_pos": rp,
             "z_skew_m": round(z_skew, 4),
-            "message": f"dual_arm_move scale={used_scale} -> left={lp} right={rp}",
+            "hold_lost": bool(hold_lost_arms),
+            "hold_lost_arms": hold_lost_arms,
+            "hold_unknown_arms": hold_unknown_arms,
+            "message": (
+                f"dual_arm_move scale={used_scale} -> left={lp} right={rp}"
+                + (f" hold_lost={hold_lost_arms}" if hold_lost_arms else "")
+            ),
         }
+        if hold_lost_arms:
+            out_dm["failed_stage"] = "hold_lost"
+        return out_dm
 
     def pour(self, dest_id: int, _allow_base_ik: bool = True) -> dict:
         """Tilt a held container over ``dest_id`` to pour its contents out, keeping hold of the container."""
@@ -10009,15 +10217,34 @@ class GraspNetRuntime:
                     T_rot[:3, :3] = Rz @ R_hold
                     T_rot[:3, 3] = p_hold
                     self.port.move_tcp_6dof(T_rot, tol_pos=0.018, tol_rot_rad=0.15, step_m=0.05, max_steps_per_wp=14)
+                T_rot_after = self.port.tcp_pose()
+                R_delta_rot = T_rot_after[:3, :3] @ R_hold.T
+                actual_rot_deg = math.degrees(
+                    math.atan2(
+                        float(R_delta_rot[1, 0] - R_delta_rot[0, 1]),
+                        float(R_delta_rot[0, 0] + R_delta_rot[1, 1]),
+                    )
+                )
+                signed_prog_deg = float(sign) * actual_rot_deg
+                rot_err_deg = abs(float(sign) * 90.0 - actual_rot_deg)
                 self.port.set_gripper("open")
                 self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.25, step_m=0.08, max_steps_per_wp=14)
-                return {
-                    "ok": True,
+                rot_ok = bool(signed_prog_deg >= 25.0)
+                out_pr_rot: Dict[str, Any] = {
+                    "ok": rot_ok,
                     "skill": skill_name,
                     "target_id": target_id,
                     "mode": "pinch_rotate",
-                    "message": f"{skill_name} [{target_id}] {obj.label} via pinch_rotate ({int(sign * 90)}deg)",
+                    "actual_rot_deg": round(actual_rot_deg, 1),
+                    "rot_err_deg": round(rot_err_deg, 1),
+                    "message": (
+                        f"{skill_name} [{target_id}] {obj.label} via pinch_rotate "
+                        f"(tool_rot={actual_rot_deg:+.1f}deg, req={int(sign * 90)}deg)"
+                    ),
                 }
+                if not rot_ok:
+                    out_pr_rot["failed_stage"] = "rotation_failed"
+                return out_pr_rot
             self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=14)
         else:
             self.port.set_gripper("close")
@@ -10272,6 +10499,16 @@ class GraspNetRuntime:
             return {"ok": False, "skill": "push_to", "message": f"unknown target id {target_id}"}
         if dest_id not in self.objects:
             return {"ok": False, "skill": "push_to", "message": f"unknown destination id {dest_id}"}
+        if int(target_id) == int(dest_id):
+            return {
+                "ok": False,
+                "skill": "push_to",
+                "target_id": target_id,
+                "dest_id": dest_id,
+                "failed_stage": "same_target_and_dest",
+                "pushed_m": 0.0,
+                "message": f"push_to refused: target_id and dest_id are identical ({target_id})",
+            }
         obj = self.objects[target_id]
         dest = self.objects[dest_id]
         vec_xy = dest.center[:2] - obj.center[:2]
@@ -10529,6 +10766,17 @@ class GraspNetRuntime:
         if (not down_ik_ok) and _allow_base_ik and self.embodiment.mobile_base:
             if self._solve_base_shifted_ik([[T_pre, T_press]]) is not None:
                 return self.press(target_id, direction=direction, _allow_base_ik=False)
+        if not down_ik_ok:
+            return {
+                "ok": False,
+                "skill": "press",
+                "target_id": target_id,
+                "direction": "down",
+                "pressed_dz_m": 0.0,
+                "err_m": round(float(np.linalg.norm(T_cur[:3, 3] - T_press[:3, 3])), 4),
+                "failed_stage": "ik_unreachable",
+                "message": f"press [{target_id}] {obj.label} (down) refused: no reachable IK pose",
+            }
 
         self.port.set_gripper("close")
         self.port.move_tcp_collision_free(
@@ -10547,8 +10795,8 @@ class GraspNetRuntime:
         pressed_dz = max(0.0, z_start - float(p_bottom[2]))
         err = float(np.linalg.norm(p_bottom - T_press[:3, 3]))
         self.port.move_tcp_6dof(T_pre, tol_pos=0.022, tol_rot_rad=0.20, step_m=0.08, max_steps_per_wp=14)
-        ok = bool((pressed_dz >= 0.02 and err <= 0.08) or err <= 0.04)
-        return {
+        ok = bool(pressed_dz >= 0.015 and err <= 0.08)
+        out_pd: Dict[str, Any] = {
             "ok": ok,
             "skill": "press",
             "target_id": target_id,
@@ -10557,3 +10805,6 @@ class GraspNetRuntime:
             "err_m": round(err, 4),
             "message": f"press [{target_id}] {obj.label} (down) dz={pressed_dz:.3f}m err={err:.3f}m",
         }
+        if not ok:
+            out_pd["failed_stage"] = "no_motion" if pressed_dz < 0.015 else "insufficient_progress"
+        return out_pd

@@ -2241,6 +2241,9 @@ def test_non_grasp_skills_and_embodiment_port_sync():
         assert res_push["ok"] is True and res_push["skill"] == "push_to", res_push
 
         # Verify place(mode="at") releases right at the floating goal sphere center z.
+        from dataclasses import replace
+        port.finger_qpos_mode = "opening_sum"
+        rt.embodiment = replace(rt.embodiment, finger_qpos_mode="opening_sum")
         state["closed"] = True
         state["gap"] = 0.04
         rt.held_id = 1
@@ -2549,7 +2552,7 @@ def test_robocasa_floor_frame_regressions_after_audit():
 
         @staticmethod
         def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
-            return 0.04
+            return 0.04 if tcp_state["holding"] else 0.08
 
     rt = GraspNetRuntime(_MockRCRegPort(), None, None, embodiment=rc_emb, enable_dual_view=False)
     rt.T_base_cam_cv = T_bc.copy()
@@ -2888,7 +2891,7 @@ def test_place_roofed_shelf_and_press_flush_wall_guards():
 
         @staticmethod
         def finger_gap(prop, *, mode="opening_sum", max_width_m=0.080):
-            return 0.04
+            return 0.04 if st["holding"] else 0.08
 
     rt = GraspNetRuntime(_MockShelfPort(), None, None, embodiment=rc_emb, enable_dual_view=False)
     rt.T_base_cam_cv = T_bc.copy()
@@ -5236,7 +5239,7 @@ def test_bimanual_use_arm_retract_home_and_adaptive_place_entry():
     port.move_tcp_collision_free = lambda T_goal, *_a, **_kw: _move(T_goal)[0]
     port.step = lambda *a, **kw: 0.05
     port.set_gripper = lambda action, **_kw: (
-        arm_state[port.active_arm].__setitem__("closed", action == "close")
+        arm_state[port.active_arm].update(closed=(action == "close"), gap=0.04 if action == "close" else 0.08)
         or {"state": action, "gap_m": 0.04 if action == "close" else 0.08, "holding": action == "close"}
     )
 
@@ -5369,7 +5372,7 @@ def test_bimanual_place_at_and_table_center_xy():
     port.move_tcp_collision_free = lambda T_goal, *_a, **_kw: _move(T_goal)[0]
     port.step = lambda *a, **kw: 0.05
     port.set_gripper = lambda action, **_kw: (
-        arm_state[port.active_arm].__setitem__("closed", action == "close")
+        arm_state[port.active_arm].update(closed=(action == "close"), gap=0.04 if action == "close" else 0.08)
         or {"state": action, "gap_m": 0.04 if action == "close" else 0.08, "holding": action == "close"}
     )
     ik_flags: list[bool] = []
@@ -5449,7 +5452,7 @@ def _make_bimanual_mock(arm_state: dict):
     port.command = _cmd
     port.step = lambda *a, **kw: 0.05
     port.set_gripper = lambda action, **_kw: (
-        arm_state[port.active_arm].__setitem__("closed", action == "close")
+        arm_state[port.active_arm].update(closed=(action == "close"), gap=0.04 if action == "close" else 0.08)
         or {"state": action, "gap_m": 0.04 if action == "close" else 0.08, "holding": action == "close"}
     )
     port.ik_check = lambda chains, **_kw: {
@@ -6322,6 +6325,8 @@ def test_cooperative_pick_no_lift_dual_arm_2step_and_hinged_lid_flip():
             mask=np.zeros((4, 4), dtype=bool), box_xyxy=(0, 0, 2, 2),
         )
     }
+    arm_state["left"]["closed"] = False
+    arm_state["left"]["gap"] = 0.09
     res_pk = rt.pick(0, arm="left", lift=False)
     assert res_pk["ok"] is True
     assert rt.held_id == 0

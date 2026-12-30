@@ -34,6 +34,7 @@ from eval_libero_route_a import (  # noqa: E402
     DEFAULT_SAM3_URL,
     DEFAULT_SIDE_PY,
     DEFAULT_SPLITS_JSON,
+    _atomic_write_json,
     _call_deepseek_vision_json,
     _extract_core_tokens,
     _free_port,
@@ -635,6 +636,14 @@ def run_one_episode(
         "npu_card": npu_card,
         "img_size": img_size,
         "renderer": renderer,
+        "python_executable": sys.executable,
+        "requested_max_steps": int(max_steps),
+        "effective_max_steps": int(max_steps),
+        "requested_max_calls": (int(max_calls) if max_calls is not None else None),
+        "effective_max_calls": None,
+        "completed": False,
+        "interrupted": False,
+        "infra_error": False,
         "success": False,
         "success_step": None,
         "steps": 0,
@@ -649,11 +658,13 @@ def run_one_episode(
         "failure_reason": "",
         "dual_view": bool(enable_dual_view),
     }
+    completed_normally = False
 
     try:
         ready = False
         for _ in range(900):
             if proc.poll() is not None:
+                rec["infra_error"] = True
                 rec["failure_reason"] = f"port_exit_{proc.returncode}: " + port_log_path.read_text(errors="ignore")[-400:]
                 return rec
             if _check_http_ready(f"http://127.0.0.1:{port}/identity", timeout=2.0):
@@ -661,6 +672,7 @@ def run_one_episode(
                 break
             time.sleep(0.5)
         if not ready:
+            rec["infra_error"] = True
             rec["failure_reason"] = "port_start_timeout"
             return rec
 
@@ -677,6 +689,7 @@ def run_one_episode(
             instruction = str(ev0.get("lang") or task.replace("-v3", "").replace("-", " "))
             rec["lang"] = instruction
         ep_max_steps = int(ev0.get("horizon_steps") or max_steps or sim_spec.max_steps)
+        rec["effective_max_steps"] = int(ep_max_steps)
 
         from steward.ego.graspnet_planner import GraspNetClient
         from steward.ego.graspnet_runtime import Direct6DoFPort, GraspNetRuntime, render_coord_grid
@@ -771,6 +784,7 @@ def run_one_episode(
 
         history: List[dict] = []
         eff_max_calls = int(max_calls) if max_calls is not None else int(max(15, min(28, ep_max_steps // 60)))
+        rec["effective_max_calls"] = int(eff_max_calls)
         max_iters = eff_max_calls + 10
         action_calls = 0
         observe_calls = 0
@@ -1173,8 +1187,18 @@ def run_one_episode(
                 rec["failure_reason"] = f"action_budget_exhausted_{eff_max_calls}"
             else:
                 rec["failure_reason"] = f"max_iters_exhausted_{max_iters}"
+        completed_normally = True
+        rec["completed"] = True
+        rec["interrupted"] = False
         return rec
     except Exception as exc:
+        ev_err = _read_eval_json(ep_dir / "eval.json")
+        if ev_err:
+            rec["success"] = bool(ev_err.get("success", rec["success"]))
+            rec["success_step"] = ev_err.get("success_step", rec["success_step"])
+            rec["steps"] = int(ev_err.get("steps", rec["steps"]))
+        rec["completed"] = False
+        rec["interrupted"] = True
         rec["failure_reason"] = f"episode_error: {type(exc).__name__}: {str(exc)[:140]}"
         return rec
     finally:
@@ -1202,7 +1226,10 @@ def run_one_episode(
             pm = rt.progress_tracker.metrics()
             pm["conflict_hold_checks"] = int(getattr(rt, "hold_conflict_count", 0))
             rec["progress_metrics"] = pm
-        (ep_dir / "result.json").write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
+        if completed_normally:
+            _atomic_write_json(ep_dir / "result.json", rec)
+        else:
+            _atomic_write_json(ep_dir / "interrupted_result.json", rec)
 
 
 def main(default_benchmark: Optional[str] = None) -> None:
@@ -1304,6 +1331,7 @@ def main(default_benchmark: Optional[str] = None) -> None:
             "renderer": renderer,
             "blind_eval": bool(args.blind_eval),
             "total": len(cur_sorted),
+            "infra_errors": sum(1 for x in cur_sorted if x.get("infra_error")),
             "success": n_ok,
             "success_rate": round(n_ok / max(1, len(cur_sorted)), 4),
             "results": cur_sorted,
@@ -1331,8 +1359,12 @@ def main(default_benchmark: Optional[str] = None) -> None:
                 "img_size": int(img_size),
                 "renderer": str(renderer),
                 "dual_view": bool(not args.no_dual_view),
+                "requested_max_steps": int(max_steps),
+                "requested_max_calls": (int(args.max_calls) if args.max_calls is not None else None),
             }
-            loaded = _validate_resume_record(res_path, expected_proto, id_key="task")
+            loaded = _validate_resume_record(
+                res_path, expected_proto, id_key="task", require_effective_budget=True
+            )
             if loaded is not None:
                 results.append(loaded)
             else:
