@@ -2198,6 +2198,215 @@ def test_action_progress_tracker_no_false_loop_on_distinct_multi_objects():
     assert tr.summary() is None
 
 
+def test_move_held_boundary_partial_normal_and_pure_rotation():
+    import numpy as np
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    class _MovePort:
+        def __init__(self, start_xyz):
+            self.active_arm = "left"
+            T = np.eye(4, dtype=np.float64)
+            T[:3, 3] = start_xyz
+            self.T = T
+            self.move_calls = 0
+
+        def tcp_pose(self, header=None):
+            return self.T.copy()
+
+        def ik_check(self, chains, stop_on_first_reachable=True):
+            return {"results": [[{"reachable": True}] for _ in chains]}
+
+        def move_tcp_6dof(self, T_goal, **kw):
+            self.move_calls += 1
+            self.T = np.asarray(T_goal, dtype=np.float64).copy()
+            return True, None
+
+        def proprioception(self):
+            return {"arms": {"left": {"tcp_root": self.T.copy(), "gripper_closed_cmd": True, "gripper_width_m": 0.03}}}
+
+        def finger_gap(self, prop, mode=None, max_width_m=0.08, arm=None):
+            return 0.03
+
+        def gripper_state(self, prop, arm=None):
+            return "closed"
+
+    # 1. Boundary stationary: at z=1.179, request dz=+0.06 (ceiling=1.180) -> workspace_limit, no move called.
+    p_b = _MovePort([0.55, 0.14, 1.179])
+    r_b = GraspNetRuntime(p_b, None, None, embodiment=spec, enable_dual_view=False)
+    r_b.held_id, r_b.held_label = 5, "bottle"
+    r_b.verify_holding = lambda **kw: (True, "mock")
+    res_b = r_b.move_held(dz_m=0.06)
+    assert (not res_b["ok"]) and res_b["failed_stage"] == "workspace_limit"
+    assert res_b["pos_reached"] is False and res_b["reached_requested_target"] is False
+    assert res_b["actual_disp_m"] == 0.0 and p_b.move_calls == 0
+
+    # 2. Partial move: at z=1.12, request dz=+0.10 (clipped to 1.180, moves +0.06) -> ok=True, reached_requested_target=False.
+    p_p = _MovePort([0.55, 0.14, 1.12])
+    r_p = GraspNetRuntime(p_p, None, None, embodiment=spec, enable_dual_view=False)
+    r_p.held_id, r_p.held_label = 5, "bottle"
+    r_p.verify_holding = lambda **kw: (True, "mock")
+    res_p = r_p.move_held(dz_m=0.10)
+    assert res_p["ok"] is True and res_p["pos_reached"] is True
+    assert res_p["clipped"] is True and res_p["reached_requested_target"] is False
+    assert res_p["actual_disp_m"] >= 0.05
+
+    # 3. Normal full move: at z=0.96, request dz=+0.06 -> ok=True, reached_requested_target=True.
+    p_n = _MovePort([0.55, 0.14, 0.96])
+    r_n = GraspNetRuntime(p_n, None, None, embodiment=spec, enable_dual_view=False)
+    r_n.held_id, r_n.held_label = 5, "bottle"
+    r_n.verify_holding = lambda **kw: (True, "mock")
+    res_n = r_n.move_held(dz_m=0.06)
+    assert res_n["ok"] is True and res_n["pos_reached"] is True and res_n["reached_requested_target"] is True
+
+    # 4. Pure rotation: yaw_deg=30 at valid height -> ok=True, reached_requested_target=True.
+    p_r = _MovePort([0.55, 0.14, 0.96])
+    r_r = GraspNetRuntime(p_r, None, None, embodiment=spec, enable_dual_view=False)
+    r_r.held_id, r_r.held_label = 5, "bottle"
+    r_r.verify_holding = lambda **kw: (True, "mock")
+    res_r = r_r.move_held(yaw_deg=30.0)
+    assert res_r["ok"] is True and res_r["pos_reached"] is True and res_r["reached_requested_target"] is True
+
+
+def test_ground_vlm_targets_respects_other_holding_arm_and_allows_distant_or_override():
+    import numpy as np
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _pose(x, y, z):
+        T = np.eye(4, dtype=np.float64)
+        T[:3, 3] = [x, y, z]
+        return T
+
+    class _GPort:
+        def __init__(self):
+            self.active_arm = "left"
+            self.arms = {
+                "left": {"tcp_root": _pose(0.45, 0.25, 0.96), "gripper_closed_cmd": False, "gripper_width_m": 0.08},
+                "right": {"tcp_root": _pose(0.55, -0.14, 0.96), "gripper_closed_cmd": True, "gripper_width_m": 0.04},
+            }
+
+        def proprioception(self):
+            return {"arms": {k: dict(v) for k, v in self.arms.items()}}
+
+        def tcp_pose(self, header=None):
+            return self.arms[self.active_arm]["tcp_root"].copy()
+
+        def finger_gap(self, prop, mode=None, max_width_m=0.08, arm=None):
+            return float(prop["arms"][arm or self.active_arm]["gripper_width_m"])
+
+        def gripper_state(self, prop, arm=None):
+            return "closed" if prop["arms"][arm or self.active_arm]["gripper_closed_cmd"] else "open"
+
+    p = _GPort()
+    rt = GraspNetRuntime(p, None, None, embodiment=spec, enable_dual_view=False)
+    rt._scene_arm_tcps = {s: m["tcp_root"].copy() for s, m in p.arms.items()}
+    rt._arm_held["right"] = {"held_id": 8, "held_label": "bottle"}
+    rt.last_rgb = np.zeros((100, 100, 3), dtype=np.uint8)
+    rt._last_primary_depth = np.tile(np.linspace(0.4, 0.6, 100), (100, 1))
+    rt._last_primary_fovy = 60.0
+    rt.T_base_cam_cv = np.eye(4, dtype=np.float64)
+    rt.T_base_cam_cv[:3, 3] = [0.55, -0.14, 0.46]
+    mask = np.zeros((100, 100), dtype=bool)
+    mask[44:56, 44:56] = True
+    rt._segment_box_point_cascade = lambda *a, **kw: [("bottle", 0.99, mask)]
+
+    # Right-held candidate (~0.7mm from right TCP) MUST be rejected by default.
+    res_rej = rt.ground_vlm_targets([{"label": "bottle", "point_1000": [500, 500]}])
+    assert res_rej["n_added"] == 0 and len(res_rej["rejected"]) >= 1
+
+    # Explicit override allows it.
+    res_ov = rt.ground_vlm_targets([{"label": "bottle", "point_1000": [500, 500]}], allow_held_arm_targets=True)
+    assert res_ov["n_added"] == 1
+
+    # Distant tabletop object well away from holding right arm is still added without override.
+    rt.objects.clear()
+    rt.T_base_cam_cv[:3, 3] = [0.55, 0.05, 0.30]
+    res_far = rt.ground_vlm_targets([{"label": "cup", "point_1000": [500, 500]}])
+    assert res_far["n_added"] == 1
+
+
+def test_progress_tracker_real_lifts_not_loop_but_stationary_failures_are():
+    from steward.ego.graspnet_runtime import ActionProgressTracker
+
+    def _st(z):
+        return {
+            "arms": {
+                "left": {"holding": True, "held_label": "A", "tcp_pos": [0.58, 0.14, z]},
+                "right": {"holding": True, "held_label": "B", "tcp_pos": [0.58, -0.14, z]},
+            }
+        }
+
+    tr = ActionProgressTracker(arm_names=("left", "right"))
+    tr.no_progress_warning = "stale warning"
+    tr.record("dual_arm_move", {"dz_m": 0.08}, {"ok": True}, before_state=_st(0.998), after_state=_st(1.077))
+    tr.record("dual_arm_move", {"dz_m": 0.12}, {"ok": True}, before_state=_st(1.077), after_state=_st(1.179))
+    assert tr.metrics()["same_op_loop_count"] == 0
+    assert tr.summary() is None
+
+    # Stationary repeated failures MUST still be flagged.
+    tr.record("dual_arm_move", {"dz_m": 0.05}, {"ok": False}, before_state=_st(1.179), after_state=_st(1.179))
+    tr.record("dual_arm_move", {"dz_m": 0.05}, {"ok": False}, before_state=_st(1.179), after_state=_st(1.179))
+    assert tr.metrics()["same_op_loop_count"] >= 1
+    assert tr.summary() is not None and "no_progress_warning" in tr.summary()
+
+
+def test_handover_metrics_ordinary_place_unrelated_pick_and_failed_vs_succeeded_regrab():
+    from steward.ego.specs import get_embodiment
+    from steward.ego.graspnet_runtime import GraspNetRuntime
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _st(l=None, r=None, z=0.90):
+        return {
+            "arms": {
+                "left": {"holding": bool(l), "held_label": l, "held_id": (1 if l else None), "tcp_pos": [0.58, 0.14, z]},
+                "right": {"holding": bool(r), "held_label": r, "held_id": (2 if r else None), "tcp_pos": [0.58, -0.14, z]},
+            },
+            "objects": [
+                {"id": 1, "label": "mic", "pos": [0.58, 0.0, 0.85]},
+                {"id": 2, "label": "bottle", "pos": [0.80, -0.30, 0.85]},
+                {"id": 9, "label": "tray", "pos": [0.58, 0.0, 0.85]},
+            ],
+        }
+
+    # 1. Ordinary place(apple onto tray dest_id=9) must NOT create a handover transfer.
+    rt1 = GraspNetRuntime(None, None, None, embodiment=spec, enable_dual_view=False)
+    rt1.record_skill_outcome("place", {"arm": "left", "dest_id": 9, "mode": "on"}, {"ok": True}, before_state=_st("apple"), after_state=_st())
+    assert rt1.progress_tracker.transfer is None
+
+    # 2. Staging mic via place_at records label='mic'; right picking unrelated bottle 37cm away does NOT complete transfer.
+    rt2 = GraspNetRuntime(None, None, None, embodiment=spec, enable_dual_view=False)
+    rt2.record_skill_outcome("place_at", {"arm": "left", "x_m": 0.58, "y_m": 0.0}, {"ok": True}, before_state=_st("mic"), after_state=_st())
+    assert rt2.progress_tracker.transfer is not None and rt2.progress_tracker.transfer["label"] == "mic"
+    rt2.record_skill_outcome("pick", {"arm": "right", "target_id": 2}, {"ok": True}, before_state=_st(), after_state=_st(r="bottle"))
+    assert rt2.progress_tracker.metrics()["transfer_completed"] is False
+    assert rt2.progress_tracker.metrics()["receiver_arm_executions"] == 0
+
+    # 3. Failed donor re-pick increments attempts only, NOT donor_regrab_count.
+    rt3 = GraspNetRuntime(None, None, None, embodiment=spec, enable_dual_view=False)
+    rt3.record_skill_outcome("place_at", {"arm": "left", "x_m": 0.58, "y_m": 0.0}, {"ok": True}, before_state=_st("mic"), after_state=_st())
+    rt3.record_skill_outcome("pick", {"arm": "left", "target_id": 1}, {"ok": False}, before_state=_st(), after_state=_st())
+    m3 = rt3.progress_tracker.metrics()
+    assert m3["donor_regrab_count"] == 0 and m3["donor_regrab_attempts"] == 1
+
+    # 4. Succeeded donor re-pick increments donor_regrab_count AND attempts.
+    rt3.record_skill_outcome("pick", {"arm": "left", "target_id": 1}, {"ok": True}, before_state=_st(), after_state=_st("mic"))
+    m3b = rt3.progress_tracker.metrics()
+    assert m3b["donor_regrab_count"] == 1 and m3b["donor_regrab_attempts"] == 2
+
+    # 5. Succeeded receiver pick of mic at staging spot completes transfer cleanly.
+    rt4 = GraspNetRuntime(None, None, None, embodiment=spec, enable_dual_view=False)
+    rt4.record_skill_outcome("place_at", {"arm": "left", "x_m": 0.58, "y_m": 0.0}, {"ok": True}, before_state=_st("mic"), after_state=_st())
+    rt4.record_skill_outcome("pick", {"arm": "right", "target_id": 1}, {"ok": True}, before_state=_st(), after_state=_st(r="mic"))
+    m4 = rt4.progress_tracker.metrics()
+    assert m4["transfer_completed"] is True and m4["receiver_arm_executions"] == 1
+
+
 
 
 

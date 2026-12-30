@@ -67,6 +67,10 @@ class ActionProgressTracker:
     """Task-agnostic action repetition and bimanual donor/receiver transfer tracker."""
 
     _MANIP_SKILLS = frozenset({"pick", "reach", "press", "bimanual_pick", "move_held", "place", "place_at"})
+    _MOTION_SKILLS = frozenset({
+        "dual_arm_move", "move_held", "move_base", "approach",
+        "retract_home", "open", "close", "push_to", "turn_on", "turn_off",
+    })
 
     def __init__(self, arm_names: Sequence[str] = ()) -> None:
         self.arm_names: Tuple[str, ...] = tuple(str(a).strip().lower() for a in arm_names if str(a).strip())
@@ -74,7 +78,9 @@ class ActionProgressTracker:
         self.consecutive_same_op: int = 0
         self.same_op_loop_count: int = 0
         self.receiver_arm_executions: int = 0
+        self.receiver_arm_attempts: int = 0
         self.donor_regrab_count: int = 0
+        self.donor_regrab_attempts: int = 0
         self.transfer: Optional[Dict[str, Any]] = None
         self.no_progress_warning: Optional[str] = None
 
@@ -86,6 +92,82 @@ class ActionProgressTracker:
         if isinstance(arms, dict) and isinstance(arms.get(arm), dict):
             return bool(arms[arm].get("holding", False))
         return bool(state.get("holding", False))
+
+    @staticmethod
+    def _arm_held_label_from_state(state: Optional[dict], arm: str) -> str:
+        if not isinstance(state, dict):
+            return ""
+        arms = state.get("arms")
+        if isinstance(arms, dict) and isinstance(arms.get(arm), dict):
+            return str(arms[arm].get("held_label") or "").strip().lower()
+        return str(state.get("held_label") or "").strip().lower()
+
+    @staticmethod
+    def _arm_held_id_from_state(state: Optional[dict], arm: str) -> Optional[int]:
+        if not isinstance(state, dict):
+            return None
+        arms = state.get("arms")
+        raw = (
+            arms[arm].get("held_id")
+            if isinstance(arms, dict) and isinstance(arms.get(arm), dict)
+            else state.get("held_id")
+        )
+        try:
+            return int(raw) if raw is not None else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _labels_compatible(a: Optional[str], b: Optional[str]) -> bool:
+        sa = str(a or "").strip().lower()
+        sb = str(b or "").strip().lower()
+        if not sa or not sb or sa == "object" or sb == "object":
+            return True
+        if sa == sb:
+            return True
+        if len(sa) >= 3 and sa in sb:
+            return True
+        if len(sb) >= 3 and sb in sa:
+            return True
+        stop = {"the", "a", "an", "on", "in", "of", "left", "right"}
+        ta = {tok.rstrip("s") for tok in sa.replace("_", " ").replace("-", " ").split() if len(tok) >= 3 and tok not in stop}
+        tb = {tok.rstrip("s") for tok in sb.replace("_", " ").replace("-", " ").split() if len(tok) >= 3 and tok not in stop}
+        return bool(ta and tb and (ta & tb))
+
+    @staticmethod
+    def _max_tcp_disp_m(
+        before_state: Optional[dict],
+        after_state: Optional[dict],
+        res: Optional[dict],
+    ) -> float:
+        disp = 0.0
+        if isinstance(res, dict):
+            for k in ("actual_disp_m", "total_lift_dz_m"):
+                v = res.get(k)
+                if v is not None:
+                    try:
+                        fv = abs(float(v))
+                        if math.isfinite(fv):
+                            disp = max(disp, fv)
+                    except Exception:
+                        pass
+        if isinstance(before_state, dict) and isinstance(after_state, dict):
+            ba = before_state.get("arms")
+            aa = after_state.get("arms")
+            if isinstance(ba, dict) and isinstance(aa, dict):
+                for side, bd in ba.items():
+                    ad = aa.get(side)
+                    if not (isinstance(bd, dict) and isinstance(ad, dict)):
+                        continue
+                    p0, p1 = bd.get("tcp_pos"), ad.get("tcp_pos")
+                    if isinstance(p0, (list, tuple)) and isinstance(p1, (list, tuple)) and len(p0) >= 3 and len(p1) >= 3:
+                        try:
+                            d = math.sqrt(sum((float(p1[i]) - float(p0[i])) ** 2 for i in range(3)))
+                            if math.isfinite(d):
+                                disp = max(disp, d)
+                        except Exception:
+                            pass
+        return disp
 
     @staticmethod
     def _quantize_xy(xy: Optional[Sequence[float]], cell_m: float = 0.06) -> Optional[Tuple[int, int]]:
@@ -118,6 +200,7 @@ class ActionProgressTracker:
         after_state: Optional[dict] = None,
         target_label: Optional[str] = None,
         target_xy: Optional[Sequence[float]] = None,
+        held_id_before: Optional[int] = None,
     ) -> None:
         sk = str(skill or "").strip().lower()
         p = dict(params or {})
@@ -139,23 +222,36 @@ class ActionProgressTracker:
         qxy = self._quantize_xy(xy_val)
         hold_before = self._arm_holding_from_state(before_state, eff_arm)
         hold_after = self._arm_holding_from_state(after_state, eff_arm)
+        max_tcp_disp = self._max_tcp_disp_m(before_state, after_state, r)
+        try:
+            rot_deg = abs(float(r.get("rot_deg", 0.0) or 0.0))
+        except Exception:
+            rot_deg = 0.0
+        made_real_progress = bool(
+            ok and ((hold_before != hold_after) or max_tcp_disp >= 0.015 or rot_deg >= 8.0)
+        )
 
         # Target-ID-independent signature for consecutive no-progress repeats.
-        sig = (sk, eff_arm, norm_label, qxy, ok, hold_before, hold_after)
-        no_net_progress = (not ok) or (hold_before == hold_after)
-        if sig == self.last_sig:
-            self.consecutive_same_op += 1
-            if self.consecutive_same_op >= 2 and no_net_progress:
-                self.same_op_loop_count += 1
-                loc_s = f" at ({xy_val[0]:.2f}, {xy_val[1]:.2f})" if xy_val is not None else ""
-                lbl_s = f" '{norm_label}'" if norm_label else ""
-                self.no_progress_warning = (
-                    f"{eff_arm} arm repeated {sk}{lbl_s}{loc_s} {self.consecutive_same_op}x "
-                    "with no net holding change; switch arm or try a different strategy."
-                )
-        else:
-            self.last_sig = sig
+        if made_real_progress and sk in self._MOTION_SKILLS:
+            self.last_sig = None
             self.consecutive_same_op = 1
+            self.no_progress_warning = None
+        else:
+            sig = (sk, eff_arm, norm_label, qxy, ok, hold_before, hold_after)
+            no_net_progress = not made_real_progress
+            if sig == self.last_sig:
+                self.consecutive_same_op += 1
+                if self.consecutive_same_op >= 2 and no_net_progress:
+                    self.same_op_loop_count += 1
+                    loc_s = f" at ({xy_val[0]:.2f}, {xy_val[1]:.2f})" if xy_val is not None else ""
+                    lbl_s = f" '{norm_label}'" if norm_label else ""
+                    self.no_progress_warning = (
+                        f"{eff_arm} arm repeated {sk}{lbl_s}{loc_s} {self.consecutive_same_op}x "
+                        "with no net progress; switch arm or try a different strategy."
+                    )
+            else:
+                self.last_sig = sig
+                self.consecutive_same_op = 1
 
         # Bimanual donor/receiver staging & loop tracking.
         other = self._other_arm(eff_arm)
@@ -166,43 +262,56 @@ class ActionProgressTracker:
             donor = str(self.transfer["donor_arm"])
             recv = str(self.transfer["expected_receiver_arm"])
             tx, ty = float(self.transfer["pos_xy"][0]), float(self.transfer["pos_xy"][1])
-            if eff_arm == recv and sk in self._MANIP_SKILLS:
-                self.receiver_arm_executions += 1
-                if sk in ("pick", "bimanual_pick") and ok and hold_after:
-                    self.transfer["completed"] = True
-                    self.no_progress_warning = None
+            tr_label = str(self.transfer.get("label") or "")
+            tr_hid = self.transfer.get("held_id")
+            try:
+                pick_tid = int(p["target_id"]) if p.get("target_id") is not None else None
+            except Exception:
+                pick_tid = None
+            pick_lbl_after = self._arm_held_label_from_state(after_state, eff_arm)
+            cand_lbl = norm_label or pick_lbl_after
+            same_id = (tr_hid is not None and pick_tid is not None and pick_tid == tr_hid)
+            near_spot = (xy_val is not None and math.hypot(xy_val[0] - tx, xy_val[1] - ty) <= 0.16)
+            label_ok = self._labels_compatible(tr_label, cand_lbl)
+
+            if eff_arm == recv and sk in ("pick", "bimanual_pick"):
+                if (same_id or near_spot) and label_ok:
+                    self.receiver_arm_attempts += 1
+                    if ok and (not hold_before) and hold_after:
+                        self.receiver_arm_executions += 1
+                        self.transfer["completed"] = True
+                        self.no_progress_warning = None
+                    return
+                # Unrelated object picked elsewhere (e.g. bottle 37 cm away) does not complete handover.
                 return
+
             if eff_arm == donor and sk == "pick" and xy_val is not None:
                 dist = math.hypot(xy_val[0] - tx, xy_val[1] - ty)
-                if dist <= 0.12:
-                    self.transfer["donor_regrab_count"] = int(self.transfer.get("donor_regrab_count", 0)) + 1
-                    self.donor_regrab_count += 1
-                    self.same_op_loop_count += 1
-                    lbl_s = norm_label or str(self.transfer.get("label") or "object")
-                    self.no_progress_warning = (
-                        f"{donor} arm re-picked '{lbl_s}' from the exact spot ({tx:.2f}, {ty:.2f}) it just placed "
-                        f"without {recv} arm acting; switch to {recv} arm instead of looping."
-                    )
+                if dist <= 0.12 and label_ok:
+                    self.transfer["donor_regrab_attempts"] = int(self.transfer.get("donor_regrab_attempts", 0)) + 1
+                    self.donor_regrab_attempts += 1
+                    if ok and (not hold_before) and hold_after:
+                        self.transfer["donor_regrab_count"] = int(self.transfer.get("donor_regrab_count", 0)) + 1
+                        self.donor_regrab_count += 1
+                        self.same_op_loop_count += 1
+                        lbl_s = cand_lbl or tr_label or "object"
+                        self.no_progress_warning = (
+                            f"{donor} arm re-picked '{lbl_s}' from the exact spot ({tx:.2f}, {ty:.2f}) it just placed "
+                            f"without {recv} arm acting; switch to {recv} arm instead of looping."
+                        )
                     return
 
+        # Only open tabletop staging (place_at) creates a handover candidate; ordinary place onto a receptacle does not.
         is_stage_place = (
             ok
             and hold_before
             and (not hold_after)
-            and (
-                sk == "place_at"
-                or (sk == "place" and str(p.get("mode") or "on").strip().lower() == "on")
-            )
+            and sk == "place_at"
             and xy_val is not None
         )
         if is_stage_place and not self._arm_holding_from_state(after_state, other):
-            stage_label = norm_label
-            if not stage_label and isinstance(before_state, dict):
-                arms_b = before_state.get("arms")
-                if isinstance(arms_b, dict) and isinstance(arms_b.get(eff_arm), dict):
-                    stage_label = str(arms_b[eff_arm].get("held_label") or "").strip().lower()
-                if not stage_label:
-                    stage_label = str(before_state.get("held_label") or "").strip().lower()
+            stage_label = self._arm_held_label_from_state(before_state, eff_arm) or norm_label
+            stage_hid = held_id_before if held_id_before is not None else self._arm_held_id_from_state(before_state, eff_arm)
             if (
                 self.transfer is not None
                 and not self.transfer.get("completed", False)
@@ -224,10 +333,12 @@ class ActionProgressTracker:
                     "donor_arm": eff_arm,
                     "expected_receiver_arm": other,
                     "label": stage_label or "object",
+                    "held_id": stage_hid,
                     "pos_xy": [round(xy_val[0], 3), round(xy_val[1], 3)],
                     "completed": False,
                     "donor_cycles": 1,
                     "donor_regrab_count": 0,
+                    "donor_regrab_attempts": 0,
                 }
                 self.no_progress_warning = None
 
@@ -247,7 +358,9 @@ class ActionProgressTracker:
         return {
             "same_op_loop_count": int(self.same_op_loop_count),
             "receiver_arm_executions": int(self.receiver_arm_executions),
+            "receiver_arm_attempts": int(self.receiver_arm_attempts),
             "donor_regrab_count": int(self.donor_regrab_count),
+            "donor_regrab_attempts": int(self.donor_regrab_attempts),
             "transfer_completed": (bool(self.transfer.get("completed", False)) if self.transfer is not None else None),
         }
 
@@ -1961,6 +2074,131 @@ class GraspNetRuntime:
             "dyaw_deg": round(dyaw_deg, 1),
         }
 
+    def _collect_arm_filter_context(
+        self,
+        header: Optional[dict] = None,
+        tcp_T: Optional[np.ndarray] = None,
+    ) -> Dict[str, Any]:
+        """Collect consistent per-arm TCPs, holding flags, and held IDs across all arms."""
+        if self._arm_names:
+            self._save_arm_held()
+        prop: dict = {}
+        if isinstance(header, dict) and isinstance(header.get("arms"), dict):
+            prop = header
+        elif self._arm_names:
+            try:
+                pr = self.port.proprioception()
+                if isinstance(pr, dict):
+                    prop = pr
+            except Exception:
+                prop = header if isinstance(header, dict) else {}
+        elif isinstance(header, dict):
+            prop = header
+        else:
+            try:
+                pr = self.port.proprioception()
+                if isinstance(pr, dict):
+                    prop = pr
+            except Exception:
+                prop = {}
+
+        if tcp_T is None:
+            try:
+                tcp_cur = np.asarray(self.port.tcp_pose(prop or None), dtype=np.float64).reshape(4, 4)
+            except Exception:
+                tcp_cur = np.eye(4, dtype=np.float64)
+        else:
+            tcp_cur = np.asarray(tcp_T, dtype=np.float64).reshape(4, 4)
+
+        active_key = self.active_arm or "main"
+        arm_tcps: Dict[str, np.ndarray] = {}
+        if self._scene_arm_tcps:
+            for side, T_s in self._scene_arm_tcps.items():
+                if T_s is not None:
+                    arm_tcps[str(side)] = np.asarray(T_s, dtype=np.float64).reshape(4, 4)
+        if isinstance(prop.get("arms"), dict):
+            for side, ad in prop["arms"].items():
+                if isinstance(ad, dict) and ad.get("tcp_root") is not None:
+                    arm_tcps[str(side)] = np.asarray(ad["tcp_root"], dtype=np.float64).reshape(4, 4)
+        arm_tcps[active_key] = tcp_cur.copy()
+
+        if self._arm_names:
+            arm_holding_map: Dict[str, bool] = {
+                side: self._arm_is_holding(prop, arm=side)
+                for side in self._arm_names
+            }
+            all_held_ids: set[int] = {
+                int(sh["held_id"])
+                for sh in self._arm_held.values()
+                if isinstance(sh, dict) and sh.get("held_id") is not None
+            }
+            if self.held_id is not None:
+                all_held_ids.add(int(self.held_id))
+        else:
+            cur_hold = self._arm_is_holding(prop, arm=self.active_arm)
+            arm_holding_map = {active_key: cur_hold}
+            all_held_ids = {int(self.held_id)} if self.held_id is not None else set()
+
+        holding_arm_tcps: Dict[str, np.ndarray] = {
+            side: arm_tcps[side]
+            for side, is_h in arm_holding_map.items()
+            if is_h and side in arm_tcps
+        }
+        extra_body_arms: List[Tuple[np.ndarray, float, bool]] = [
+            (T_s, self._arm_shoulder_y(side), bool(arm_holding_map.get(side, False)))
+            for side, T_s in arm_tcps.items()
+            if side != active_key and T_s is not None
+        ]
+        return {
+            "active_key": active_key,
+            "tcp_cur": tcp_cur,
+            "currently_holding": bool(arm_holding_map.get(active_key, False)),
+            "arm_tcps": arm_tcps,
+            "arm_holding_map": arm_holding_map,
+            "holding_arm_tcps": holding_arm_tcps,
+            "all_held_ids": all_held_ids,
+            "extra_body_arms": extra_body_arms,
+        }
+
+    @staticmethod
+    def _filter_held_arm_candidates(
+        objs: Sequence[TrackedObj],
+        arm_ctx: Dict[str, Any],
+        *,
+        allow_held_arm_targets: bool = False,
+        radius_m: float = 0.11,
+    ) -> Tuple[List[TrackedObj], List[Dict[str, Any]]]:
+        """Reject detections within ``radius_m`` of any holding arm's TCP unless explicitly allowed."""
+        holding_arm_tcps: Dict[str, np.ndarray] = arm_ctx.get("holding_arm_tcps") or {}
+        if allow_held_arm_targets or not holding_arm_tcps or not objs:
+            return list(objs), []
+        arm_tcps: Dict[str, np.ndarray] = arm_ctx.get("arm_tcps") or {}
+        kept: List[TrackedObj] = []
+        rejected: List[Dict[str, Any]] = []
+        for obj in objs:
+            sup_side: Optional[str] = None
+            for h_side, T_h in holding_arm_tcps.items():
+                if float(np.linalg.norm(obj.center - T_h[:3, 3])) < float(radius_m):
+                    sup_side = str(h_side)
+                    break
+            if sup_side is not None:
+                rejected.append(
+                    {
+                        "label": str(obj.label),
+                        "views": list(obj.views),
+                        "center": [round(float(v), 3) for v in obj.center],
+                        "reason": f"near_holding_arm:{sup_side}",
+                        "dist_to_arms_m": {
+                            str(side): round(float(np.linalg.norm(obj.center - T_s[:3, 3])), 4)
+                            for side, T_s in arm_tcps.items()
+                            if T_s is not None
+                        },
+                    }
+                )
+            else:
+                kept.append(obj)
+        return kept, rejected
+
     def _reproject_obj_boxes(
         self,
         obj: TrackedObj,
@@ -2693,43 +2931,12 @@ class GraspNetRuntime:
             self._arm_home_tcp[self.active_arm] = tcp_T.copy()
         if self._home_tcp is None:
             self._home_tcp = tcp_T.copy()
-        grip_st = self._port_gripper_state(cap_pri["header"])
-        currently_holding = bool(
-            self.held_id is not None
-            and grip_st == "closed"
-            and self._port_finger_gap(cap_pri["header"]) > float(self.embodiment.min_hold_gap_m)
-        )
-        if self._arm_names:
-            self._save_arm_held()
-            arm_holding_map: Dict[str, bool] = {
-                side: self._arm_is_holding(cap_pri["header"], arm=side)
-                for side in self._arm_names
-            }
-            all_held_ids: set[int] = {
-                int(sh["held_id"])
-                for sh in self._arm_held.values()
-                if isinstance(sh, dict) and sh.get("held_id") is not None
-            }
-            if self.held_id is not None:
-                all_held_ids.add(int(self.held_id))
-        else:
-            main_key = self.active_arm or "main"
-            arm_holding_map = {main_key: currently_holding}
-            all_held_ids = {int(self.held_id)} if self.held_id is not None else set()
-        holding_arm_tcps: Dict[str, np.ndarray] = {}
-        for side, is_h in arm_holding_map.items():
-            if not is_h:
-                continue
-            T_h = self._scene_arm_tcps.get(side)
-            if T_h is None and side == (self.active_arm or "main"):
-                T_h = tcp_T
-            if T_h is not None:
-                holding_arm_tcps[side] = T_h
-        extra_body_arms: List[Tuple[np.ndarray, float, bool]] = [
-            (T_s, self._arm_shoulder_y(side), bool(arm_holding_map.get(side, False)))
-            for side, T_s in self._scene_arm_tcps.items()
-            if side != (self.active_arm or "main") and T_s is not None
-        ]
+        arm_ctx = self._collect_arm_filter_context(cap_pri["header"], tcp_T)
+        currently_holding = bool(arm_ctx["currently_holding"])
+        arm_holding_map: Dict[str, bool] = arm_ctx["arm_holding_map"]
+        all_held_ids: set[int] = arm_ctx["all_held_ids"]
+        holding_arm_tcps: Dict[str, np.ndarray] = arm_ctx["holding_arm_tcps"]
+        extra_body_arms: List[Tuple[np.ndarray, float, bool]] = arm_ctx["extra_body_arms"]
         body_filtered_records: List[Dict[str, Any]] = []
         suppressed_records: List[Dict[str, Any]] = []
 
@@ -3310,27 +3517,10 @@ class GraspNetRuntime:
             }
 
         # Suppress held-object self-detection near ANY holding arm's gripper so it never becomes a fake target/destination.
-        if (not allow_held_arm_targets) and holding_arm_tcps and new_list:
-            kept_list: List[TrackedObj] = []
-            for nobj in new_list:
-                sup_side: Optional[str] = None
-                for h_side, T_h in holding_arm_tcps.items():
-                    if float(np.linalg.norm(nobj.center - T_h[:3, 3])) < 0.11:
-                        sup_side = h_side
-                        break
-                if sup_side is not None:
-                    suppressed_records.append(
-                        {
-                            "label": str(nobj.label),
-                            "views": list(nobj.views),
-                            "center": [round(float(v), 3) for v in nobj.center],
-                            "reason": f"near_holding_arm:{sup_side}",
-                            "dist_to_arms_m": _dist_to_arms_map(nobj.center),
-                        }
-                    )
-                else:
-                    kept_list.append(nobj)
-            new_list = kept_list
+        new_list, sup_now = self._filter_held_arm_candidates(
+            new_list, arm_ctx, allow_held_arm_targets=allow_held_arm_targets, radius_m=0.11
+        )
+        suppressed_records.extend(sup_now)
 
         # Persistent 3D object ID tracking across observe() turns (greedy nearest within 6.5 cm),
         # while keeping un-invalidated sticky Tier-2/3 objects alive if text-SAM temporarily misses them.
@@ -3766,7 +3956,20 @@ class GraspNetRuntime:
         is_wrist: bool,
         currently_holding: bool,
         reject_floor_slices: bool = False,
+        arm_ctx: Optional[Dict[str, Any]] = None,
+        allow_held_arm_targets: bool = False,
+        rejected_out: Optional[List[Dict[str, Any]]] = None,
     ) -> List[TrackedObj]:
+        eff_ctx = arm_ctx if arm_ctx is not None else self._collect_arm_filter_context(None, tcp_T)
+        eff_hold = bool((not allow_held_arm_targets) and (currently_holding or eff_ctx.get("currently_holding", False)))
+        holding_keys = set((eff_ctx.get("holding_arm_tcps") or {}).keys())
+        extra_arms_raw: List[Tuple[np.ndarray, float, bool]] = eff_ctx.get("extra_body_arms") or []
+        if allow_held_arm_targets and holding_keys:
+            extra_arms: List[Tuple[np.ndarray, float, bool]] = [
+                (T_ex, sh_ex, False) for (T_ex, sh_ex, hold_ex) in extra_arms_raw if not hold_ex
+            ]
+        else:
+            extra_arms = extra_arms_raw
         out_objs: List[TrackedObj] = []
         max_area_frac = 0.50 if is_wrist else 0.45
         min_d, max_d = (0.07, 1.8) if is_wrist else (0.05, 4.0)
@@ -3788,9 +3991,21 @@ class GraspNetRuntime:
                 o_pts,
                 tcp_T,
                 self.embodiment,
-                holding=currently_holding,
+                holding=eff_hold,
+                shoulder_y_m=self._arm_shoulder_y(self.active_arm),
+                extra_arms=extra_arms if extra_arms else None,
             )
             if o_pts.shape[0] < 12 or o_pts.shape[0] < int(math.ceil(0.35 * n_raw_pts)):
+                if rejected_out is not None:
+                    rejected_out.append(
+                        {
+                            "label": str(label),
+                            "view": str(cam_name),
+                            "reason": "robot_or_held_body",
+                            "raw_pts": int(n_raw_pts),
+                            "kept_pts": int(o_pts.shape[0]),
+                        }
+                    )
                 continue
             o_pts = _trim_depth_outliers(o_pts)
             o_pts = _voxel_downsample(o_pts, voxel_m=0.003)
@@ -3832,6 +4047,11 @@ class GraspNetRuntime:
                         major_axis_xy=m_xy, axis_yaw_deg=y_deg, elongation=elong, surface_normal=s_norm,
                     )
                 )
+        out_objs, held_rej = self._filter_held_arm_candidates(
+            out_objs, eff_ctx, allow_held_arm_targets=allow_held_arm_targets, radius_m=0.11
+        )
+        if rejected_out is not None and held_rej:
+            rejected_out.extend(held_rej)
         return out_objs
 
     def ground_vlm_targets(
@@ -3840,25 +4060,28 @@ class GraspNetRuntime:
         *,
         camera: Optional[str] = None,
         threshold: float = 0.22,
+        allow_held_arm_targets: bool = False,
     ) -> dict:
         """Segment VLM-grounded ``0..1000`` boxes/points via SAM 3.1 cascade and fuse incrementally."""
         cam = camera or self.primary_camera
         is_wrist = cam == self.wrist_camera
         if is_wrist:
             if self._last_wrist_cap is None:
-                return {"ok": False, "n_added": 0, "n_updated": 0, "total_objs": len(self.objects), "failed_points_1000": []}
+                return {"ok": False, "n_added": 0, "n_updated": 0, "total_objs": len(self.objects), "failed_points_1000": [], "rejected": []}
             cap = self._last_wrist_cap
         else:
             if self.last_rgb is None or self._last_primary_depth is None:
-                return {"ok": False, "n_added": 0, "n_updated": 0, "total_objs": len(self.objects), "failed_points_1000": []}
+                return {"ok": False, "n_added": 0, "n_updated": 0, "total_objs": len(self.objects), "failed_points_1000": [], "rejected": []}
             cap = {"rgb": self.last_rgb, "depth": self._last_primary_depth, "fovy": self._last_primary_fovy, "T_base_cam_cv": self.T_base_cam_cv}
         rgb, depth, fovy, T_bc = cap["rgb"], cap["depth"], float(cap["fovy"]), cap["T_base_cam_cv"]
         h, w = rgb.shape[:2]
         tcp_T = self.port.tcp_pose(cap.get("header"))
-        currently_holding = self.is_holding() if self.held_id is not None else False
+        arm_ctx = self._collect_arm_filter_context(cap.get("header"), tcp_T)
+        currently_holding = bool(arm_ctx["currently_holding"])
 
         valid_dets: List[Tuple[str, float, np.ndarray, Dict[str, float]]] = []
         failed_pts: List[List[float]] = []
+        rejected: List[Dict[str, Any]] = []
         for it in items:
             if not isinstance(it, dict):
                 continue
@@ -3873,6 +4096,7 @@ class GraspNetRuntime:
                 built = self._build_objs_from_dets(
                     [(c_lbl, c_sc, c_mask, {c_lbl: c_sc})], cam, depth, fovy, T_bc, h, w, tcp_T,
                     is_wrist=is_wrist, currently_holding=currently_holding, reject_floor_slices=True,
+                    arm_ctx=arm_ctx, allow_held_arm_targets=allow_held_arm_targets, rejected_out=rejected,
                 )
                 if built:
                     valid_dets.append((c_lbl, c_sc, c_mask, {c_lbl: c_sc}))
@@ -3887,18 +4111,32 @@ class GraspNetRuntime:
         new_objs = self._build_objs_from_dets(
             valid_dets, cam, depth, fovy, T_bc, h, w, tcp_T,
             is_wrist=is_wrist, currently_holding=currently_holding, reject_floor_slices=True,
+            arm_ctx=arm_ctx, allow_held_arm_targets=allow_held_arm_targets, rejected_out=rejected,
         )
+        new_objs, held_rej_post = self._filter_held_arm_candidates(
+            new_objs, arm_ctx, allow_held_arm_targets=allow_held_arm_targets, radius_m=0.11
+        )
+        if held_rej_post:
+            rejected.extend(held_rej_post)
         n_added, n_updated = (
             self._incremental_fuse_objects(new_objs, is_wrist=is_wrist, mark_sticky=True)
             if new_objs
             else (0, 0)
         )
+        self.last_ground_diag = {
+            "camera": str(cam),
+            "active_arm": self.active_arm,
+            "n_added": int(n_added),
+            "n_updated": int(n_updated),
+            "rejected": list(rejected),
+        }
         return {
             "ok": (n_added + n_updated) > 0,
             "n_added": n_added,
             "n_updated": n_updated,
             "total_objs": len(self.objects),
             "failed_points_1000": failed_pts,
+            "rejected": rejected,
         }
 
     def inspect_wrist(
@@ -3909,6 +4147,7 @@ class GraspNetRuntime:
         prompts: Optional[Sequence[str]] = None,
         vlm_ground_fn: Optional[Callable[[np.ndarray, np.ndarray], Sequence[dict]]] = None,
         height_m: float = 0.25,
+        allow_held_arm_targets: bool = False,
     ) -> dict:
         """Fly the wrist camera straight above a blurry/missing target using live camera-to-TCP offset."""
         if (not self.enable_dual_view) or (not self.wrist_camera):
@@ -4117,13 +4356,13 @@ class GraspNetRuntime:
             cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"], min_depth=0.07, max_depth=1.8, stride=w_stride
         )
         tcp_after = self.port.tcp_pose(cap_w["header"])
+        inspect_arm_ctx = self._collect_arm_filter_context(cap_w.get("header"), tcp_after)
         if w_pts_base.shape[0] > 0:
-            w_pts_base = _filter_gripper_points(
+            w_pts_base = self._filter_all_arms(
                 w_pts_base,
                 tcp_after,
-                holding=False,
-                R_hand_to_tool=self.embodiment.R_hand_to_tool,
-                embodiment=self.embodiment,
+                holding=bool(inspect_arm_ctx["currently_holding"]),
+                header=cap_w.get("header"),
             )
             w_pts_base = self._clip_points_to_workspace(w_pts_base)
             if w_pts_base.shape[0] > 0:
@@ -4161,7 +4400,8 @@ class GraspNetRuntime:
                 merged_w.append((str(d_lbl), float(d_sc), m_b, {str(d_lbl): float(d_sc)}))
         wri_objs = self._build_objs_from_dets(
             merged_w, self.wrist_camera, cap_w["depth"], cap_w["fovy"], cap_w["T_base_cam_cv"],
-            wh, ww, tcp_after, is_wrist=True, currently_holding=False, reject_floor_slices=False,
+            wh, ww, tcp_after, is_wrist=True, currently_holding=bool(inspect_arm_ctx["currently_holding"]),
+            reject_floor_slices=False, arm_ctx=inspect_arm_ctx, allow_held_arm_targets=allow_held_arm_targets,
         )
         n_added, n_updated = (
             self._incremental_fuse_objects(wri_objs, is_wrist=True, mark_sticky=True)
@@ -4173,7 +4413,12 @@ class GraspNetRuntime:
                 cg = render_coord_grid(cap_w["rgb"], (), min_side=384)
                 items = list(vlm_ground_fn(cap_w["rgb"], cg) or [])
                 if items:
-                    gr = self.ground_vlm_targets(items, camera=self.wrist_camera, threshold=0.20)
+                    gr = self.ground_vlm_targets(
+                        items,
+                        camera=self.wrist_camera,
+                        threshold=0.20,
+                        allow_held_arm_targets=allow_held_arm_targets,
+                    )
                     n_added += int(gr.get("n_added", 0))
                     n_updated += int(gr.get("n_updated", 0))
             except Exception:
@@ -4330,8 +4575,19 @@ class GraspNetRuntime:
         """Record a high-level skill outcome for task-agnostic loop & transfer state tracking."""
         p = dict(params or {})
         r = dict(res or {})
+        sk = str(skill or "").strip().lower()
+        eff_arm = str(r.get("arm") or p.get("arm") or self.active_arm or "").strip().lower()
         target_label: Optional[str] = None
         target_xy: Optional[Tuple[float, float]] = None
+        held_id_before: Optional[int] = None
+
+        if isinstance(before_state, dict):
+            arms_b = before_state.get("arms")
+            if eff_arm and isinstance(arms_b, dict) and isinstance(arms_b.get(eff_arm), dict):
+                raw_hid = arms_b[eff_arm].get("held_id")
+                held_id_before = int(raw_hid) if raw_hid is not None else None
+            elif before_state.get("held_id") is not None:
+                held_id_before = int(before_state["held_id"])
 
         oid = p.get("target_id") if p.get("target_id") is not None else p.get("dest_id")
         if oid is not None:
@@ -4340,20 +4596,24 @@ class GraspNetRuntime:
             except Exception:
                 oid_i = None
             if oid_i is not None:
+                obj_label_found: Optional[str] = None
                 if isinstance(before_state, dict):
                     for o in before_state.get("objects") or ():
                         if isinstance(o, dict) and o.get("id") == oid_i:
-                            target_label = str(o.get("label") or "").strip() or None
+                            obj_label_found = str(o.get("label") or "").strip() or None
                             pos = o.get("pos") or o.get("pos_base") or o.get("center") or o.get("center_m")
                             if isinstance(pos, (list, tuple)) and len(pos) >= 2:
                                 target_xy = (float(pos[0]), float(pos[1]))
                             break
-                if (target_label is None or target_xy is None) and oid_i in self.objects:
+                if (obj_label_found is None or target_xy is None) and oid_i in self.objects:
                     obj = self.objects[oid_i]
-                    if target_label is None:
-                        target_label = str(obj.label or "").strip() or None
+                    if obj_label_found is None:
+                        obj_label_found = str(obj.label or "").strip() or None
                     if target_xy is None:
                         target_xy = (float(obj.center[0]), float(obj.center[1]))
+                # For place/place_at, the moved object identity comes from the held object before release, NOT dest_id.
+                if sk not in ("place", "place_at"):
+                    target_label = obj_label_found
 
         if isinstance(r.get("target_xy"), (list, tuple)) and len(r["target_xy"]) >= 2:
             target_xy = (float(r["target_xy"][0]), float(r["target_xy"][1]))
@@ -4363,14 +4623,15 @@ class GraspNetRuntime:
             except Exception:
                 pass
 
-        eff_arm = str(r.get("arm") or p.get("arm") or self.active_arm or "").strip().lower()
-        if target_label is None and str(skill or "").strip().lower() in ("place", "place_at"):
+        if sk in ("place", "place_at"):
             if isinstance(before_state, dict):
                 arms_b = before_state.get("arms")
                 if eff_arm and isinstance(arms_b, dict) and isinstance(arms_b.get(eff_arm), dict):
                     target_label = str(arms_b[eff_arm].get("held_label") or "").strip() or None
                 if target_label is None:
                     target_label = str(before_state.get("held_label") or "").strip() or None
+            if target_label is None and self.held_label:
+                target_label = str(self.held_label).strip() or None
 
         eff_after = after_state if after_state is not None else self.state_summary()
         self.progress_tracker.record(
@@ -4382,6 +4643,7 @@ class GraspNetRuntime:
             after_state=eff_after,
             target_label=target_label,
             target_xy=target_xy,
+            held_id_before=held_id_before,
         )
 
     def state_summary(self) -> dict:
@@ -6597,19 +6859,48 @@ class GraspNetRuntime:
         R_before = R_cur.copy()
         z_lo = float(self.ws_z_range[0]) + 0.03
         z_hi = float(self.embodiment.z_ceiling_m)
-        p_tgt = np.array(
-            [
-                float(np.clip(p_cur[0] + float(dx_m), float(self.ws_x_range[0]), float(self.ws_x_range[1]))),
-                float(np.clip(p_cur[1] + float(dy_m), float(self.ws_y_range[0]), float(self.ws_y_range[1]))),
-                float(np.clip(p_cur[2] + float(dz_m), z_lo, z_hi)),
-            ],
-            dtype=np.float64,
-        )
-        table_z = self._estimate_table_z()
         norm_an = str(align_normal).strip().lower() if align_normal else None
         if norm_an not in ("up", "front"):
             norm_an = None
         wants_rot = bool(upright) or (norm_an is not None) or any(abs(float(a)) > 1e-3 for a in (roll_deg, pitch_deg, yaw_deg))
+        p_req = p_cur + np.array([float(dx_m), float(dy_m), float(dz_m)], dtype=np.float64)
+        table_z = self._estimate_table_z()
+        if norm_an is not None or upright:
+            p_req[2] = max(float(p_req[2]), table_z + 0.16)
+        p_tgt = np.array(
+            [
+                float(np.clip(p_req[0], float(self.ws_x_range[0]), float(self.ws_x_range[1]))),
+                float(np.clip(p_req[1], float(self.ws_y_range[0]), float(self.ws_y_range[1]))),
+                float(np.clip(p_req[2], z_lo, z_hi)),
+            ],
+            dtype=np.float64,
+        )
+        req_disp = float(np.linalg.norm(p_req - p_cur))
+        clipped_disp = float(np.linalg.norm(p_tgt - p_cur))
+        is_clipped = bool(float(np.linalg.norm(p_req - p_tgt)) > 1e-3)
+        if (not wants_rot) and req_disp >= 0.015 and is_clipped and clipped_disp < 0.012:
+            return {
+                "ok": False,
+                "skill": "move_held",
+                "arm": self.active_arm,
+                "failed_stage": "workspace_limit",
+                "tcp_pos": [round(float(v), 3) for v in p_cur],
+                "requested_target": [round(float(v), 4) for v in p_req],
+                "clipped_target": [round(float(v), 4) for v in p_tgt],
+                "actual_disp_m": 0.0,
+                "actual_delta_m": [0.0, 0.0, 0.0],
+                "rot_deg": 0.0,
+                "clipped": True,
+                "pos_reached": False,
+                "reached_requested_target": False,
+                "holding": True,
+                "hold_src": hold_src,
+                "message": (
+                    f"move_held ({self.active_arm or 'arm'}) workspace_limit: requested "
+                    f"{[round(float(v), 3) for v in p_req]} clipped to {[round(float(v), 3) for v in p_tgt]} "
+                    f"(z_ceiling={z_hi:.3f}m, available_disp={clipped_disp:.3f}m)"
+                ),
+            }
 
         full_yaws = (0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 120.0, -120.0, 150.0, -150.0, 180.0)
         tilt_yaws = (0.0, 45.0, -45.0, 90.0, -90.0, 180.0)
@@ -6808,9 +7099,31 @@ class GraspNetRuntime:
             if wants_rot:
                 self.held_reoriented = True
             self._save_arm_held()
+        actual_delta = p_after - p_cur
+        actual_disp_m = float(np.linalg.norm(actual_delta))
         err = float(np.linalg.norm(p_after - T_chosen[:3, 3]))
+        req_err = float(np.linalg.norm(p_after - p_req))
+        rot_err_deg = float(rot_diff_deg(R_after, T_chosen[:3, :3]))
+        target_reduced = bool(float(np.linalg.norm(T_chosen[:3, 3] - p_req)) > 0.012)
         still_held, hold_src = self.verify_holding(label=self.held_label or "", use_vlm=False)
-        pos_ok = bool(reached or err <= 0.045)
+        failed_stage: Optional[str] = None
+        if (not wants_rot) and req_disp >= 0.015:
+            if actual_disp_m < min(0.012, 0.30 * req_disp):
+                pos_ok = False
+                reached_requested = False
+                failed_stage = "workspace_limit" if is_clipped else "no_motion"
+            else:
+                pos_ok = bool(reached or err <= 0.045)
+                reached_requested = bool(pos_ok and req_err <= 0.045 and (not target_reduced or req_err <= 0.025))
+                failed_stage = None if pos_ok else "motion_incomplete"
+        elif wants_rot and req_disp < 0.015:
+            pos_ok = bool(reached or (err <= 0.045 and rot_err_deg <= 15.0))
+            reached_requested = bool(pos_ok)
+            failed_stage = None if pos_ok else "rotation_incomplete"
+        else:
+            pos_ok = bool(reached or err <= 0.045)
+            reached_requested = bool(pos_ok and req_err <= 0.045 and (not target_reduced or req_err <= 0.025))
+            failed_stage = None if pos_ok else "motion_incomplete"
         if not still_held:
             self.held_id = None
             self.held_label = None
@@ -6824,19 +7137,33 @@ class GraspNetRuntime:
             self.held_reoriented = False
             self._save_arm_held()
         ok = bool(pos_ok and still_held)
-        return {
+        req_tag = "" if reached_requested else f" reached_req={reached_requested}"
+        stage_tag = f" stage={failed_stage}" if failed_stage else ""
+        out_mh: Dict[str, Any] = {
             "ok": ok,
             "skill": "move_held",
             "arm": self.active_arm,
             "tcp_pos": [round(float(v), 3) for v in p_after],
+            "requested_target": [round(float(v), 4) for v in p_req],
+            "clipped_target": [round(float(v), 4) for v in p_tgt],
+            "executed_target": [round(float(v), 4) for v in T_chosen[:3, 3]],
+            "actual_disp_m": round(actual_disp_m, 4),
+            "actual_delta_m": [round(float(v), 4) for v in actual_delta],
+            "rot_deg": round(float(rot_ang_deg), 2),
+            "clipped": is_clipped,
             "pos_reached": pos_ok,
+            "reached_requested_target": reached_requested,
             "holding": still_held,
             "hold_src": hold_src,
             "message": (
                 f"move_held ({self.active_arm or 'arm'}) -> pos={[round(float(v), 3) for v in p_after]} "
-                f"upright={bool(upright)} err={err:.3f}m holding={still_held}"
+                f"upright={bool(upright)} err={err:.3f}m disp={actual_disp_m:.3f}m holding={still_held}"
+                f"{req_tag}{stage_tag}"
             ),
         }
+        if failed_stage is not None:
+            out_mh["failed_stage"] = failed_stage
+        return out_mh
 
     def shake(
         self,

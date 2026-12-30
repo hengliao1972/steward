@@ -1030,6 +1030,10 @@ def run_one_episode(
             ):
                 action_calls += 1
             history.append(entry)
+            if res.get("failed_stage") is not None:
+                entry["failed_stage"] = res["failed_stage"]
+            if res.get("reached_requested_target") is False:
+                entry["reached_requested_target"] = False
             trace_entry = dict(entry)
             if isinstance(res.get("stats"), dict):
                 trace_entry["stats"] = res["stats"]
@@ -1042,6 +1046,13 @@ def run_one_episode(
                 "holding_right",
                 "pos_reached",
                 "reached_requested_target",
+                "requested_target",
+                "clipped_target",
+                "executed_target",
+                "actual_disp_m",
+                "actual_delta_m",
+                "rot_deg",
+                "clipped",
                 "requested_lift_dz_m",
                 "total_lift_dz_m",
                 "lift_dz_l_m",
