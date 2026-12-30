@@ -30,6 +30,8 @@ CALVIN、LIBERO、LIBERO-Plus、LIBERO-PRO、ManiSkill2、ManiSkill3 和 RoboTwi
 
 评测、RSI 和独立端口共用 [render_policy.py](../../src/steward/render_policy.py) 中的默认值。T4 和 T5 使用 Ascend C、Gouraud、GL8、`STEWARD_T4_RGB_SSAA=1`，并检查设备错误状态。T5 各相机的采样策略独立于该缩放系数。RoboTwin 使用默认光栅化着色器，同时设置 `RT_CPU_SHADOWS=0` 和 `SAPIEN3_NPU_SHADOWS=0`。
 
+T5 仅对 LIBERO 和 LIBERO-Plus 的 `agentview`、MetaWorld 的 `corner`、ALOHA 的 `top` 和 VLABench 的 `left` 启用单采样 RGB 自适应抗锯齿。已有多重采样的视角会跳过这一步，包括 LIBERO Object 的双采样外部相机。深度和分割保持原采样位置。每个相机配置记录工作进程返回的 `edge_aa` 标志。请同步部署渲染策略、端口、渲染子进程和 NPU 工作进程。
+
 显式 `STEWARD_BENCH_RENDERER=t5` 禁止自动回退。`STEWARD_RENDER_PIPELINE` 记录所选管线。T5 仅支持这八套 MuJoCo 基准，使用 T4 的 Ascend C 通信协议。显式 `t4` 保留旧版 MuJoCo 采样策略。
 
 T5 在 LIBERO-Plus 的原始传感器方向施加噪声，再转换回顶行在前的图像。VLABench 自动模式优先直接使用进程内的 MuJoCo 模型，显式设置的独立渲染选项仍然有效。较新的独立渲染进程可能拒绝原生模拟器接受的网格。固定 T4 并继承了 `LB_SIDE_PY` 时可设置 `STEWARD_RENDER_SIDECAR=0`。ALOHA 和 VLABench 通过 dm_control 回退，MolmoSpaces 通过自身相机注册表回退。检查 `renderer_runtime` 可识别部分使用 T4 的局次。

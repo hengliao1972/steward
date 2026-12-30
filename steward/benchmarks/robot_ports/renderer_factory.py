@@ -233,7 +233,7 @@ def _record_capture(renderer, cam, width, height, worker):
     # The worker reply already passed _require_t4. Missing evidence leaves a gap in the total.
     profile = {k: worker[k] for k in (
         "operator", "status_checked", "shading", "coverage", "rgb_samples", "msaa4",
-        "adaptive_room", "rgb_depth_sample",
+        "adaptive_room", "rgb_depth_sample", "edge_aa",
     ) if k in worker}
     if isinstance(profile.get("rgb_depth_sample"), tuple):
         profile["rgb_depth_sample"] = list(profile["rgb_depth_sample"])
@@ -280,7 +280,7 @@ class InProcessMjCameras:
                     raise
             self.renderers[key] = r
         if self.info["mode"] == "t4" and hasattr(self.port, "camera_pose"):
-            r.update_from_pose(self.port.d, self.port.camera_pose(cam), scene_option=self.option)
+            r.update_from_pose(self.port.d, self.port.camera_pose(cam), scene_option=self.option, camera_name=cam)
         else:
             r.update_scene(self.port.d, camera=cam, scene_option=self.option)
         r.disable_depth_rendering()

@@ -48,6 +48,41 @@ def _model():
 
 
 class CameraTests(unittest.TestCase):
+    @mock.patch.dict(os.environ, STEWARD_MUJOCO_COVERAGE="gl8", STEWARD_T5_EDGE_CAMERA="cam",
+                     STEWARD_RENDER_PIPELINE="t5")
+    def test_edge_selection_tracks_camera_changes_and_named_poses(self):
+        model, data = _model()
+        renderer = tex_renderer.TexNpuRenderer(model, height=240, width=320, t4=True)
+        self.addCleanup(renderer.close)
+        pose = dict(pos=[1, 2, 3], mat=np.eye(3), fovy=90)
+        renderer.update_scene(data, camera=0)
+        self.assertTrue(renderer._edge_aa)
+        renderer.update_from_pose(data, pose)
+        self.assertFalse(renderer._edge_aa)
+        renderer.update_from_pose(data, pose, camera_name="cam")
+        self.assertTrue(renderer._edge_aa)
+        os.environ["STEWARD_RENDER_PIPELINE"] = "t4"
+        renderer.update_scene(data, camera="cam")
+        self.assertFalse(renderer._edge_aa)
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "requires torch")
+    def test_edge_filter_preserves_flat_color_and_replicates_borders(self):
+        import torch
+
+        rgb = np.full((5, 7, 3), 73, dtype=np.uint8)
+        rgb[0, 0, :2] = (255, 0)
+        rgb[2:4, 2:, :2] = (0, 255)
+        x = np.square(rgb.astype(np.float32) / 255)
+        p = np.pad(x, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        dx = 2*x - p[1:-1, :-2] - p[1:-1, 2:]
+        dy = 2*x - p[:-2, 1:-1] - p[2:, 1:-1]
+        weight = np.minimum(.1, .025 + 1.5 * np.minimum(abs(dx), abs(dy)))
+        expected = np.rint(255 * np.sqrt(x - weight * (dx + dy))).astype(np.uint8)
+        actual = worker._edge_aa(torch.from_numpy(rgb)).numpy()
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(actual[..., 2], 73)
+
+
     def test_port_camera_preserves_simulation_and_switches_back_to_model_view(self):
         model, data = _model()
         before = data.cam_xpos.copy(), data.cam_xmat.copy(), model.cam_fovy.copy()
@@ -350,6 +385,27 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "STEWARD_MUJOCO_SHADING"):
                 tex_renderer._require_t4(reply)
 
+    def test_texture_edits_refresh_the_cached_export(self):
+        opt = mujoco.MjvOption()
+        for t4 in (False, True):
+            for field in ("mat_texrepeat", "mat_texuniform", "mat_texid"):
+                with self.subTest(t4=t4, field=field):
+                    model, _ = _model()
+                    before = tex_renderer._scene_for(model, opt, t4=t4)
+                    self.assertIs(before, tex_renderer._scene_for(model, opt, t4=t4))
+                    if field == "mat_texrepeat":
+                        model.mat_texrepeat[0, 0] += 1
+                    elif field == "mat_texuniform":
+                        model.mat_texuniform[0] = not model.mat_texuniform[0]
+                    else:
+                        model.mat_texid[0] = -1
+                    after = tex_renderer._scene_for(model, opt, t4=t4)
+                    self.assertNotEqual(before.key, after.key)
+                    self.assertIs(after, tex_renderer._scene_for(model, opt, t4=t4))
+                    channel = "tri_tex" if field == "mat_texid" else "tri_uv"
+                    with np.load(before.texpack) as old, np.load(after.texpack) as updated:
+                        self.assertFalse(np.array_equal(old[channel], updated[channel]))
+
     def test_light_changes_invalidate_the_scene(self):
         m = mujoco.MjModel.from_xml_string(XML.replace("<worldbody>", "<worldbody><light/>"))
         opt = mujoco.MjvOption()
@@ -625,6 +681,8 @@ class PortSamplingTests(unittest.TestCase):
                 tex_renderer._require_t4(reply, sample=(.375, .875))
             reply["timing"].update(rgb_depth_sample=(.375, .875), depth_site_pass=False)
             tex_renderer._require_t4(reply, sample=(.375, .875))
+            with self.assertRaisesRegex(RuntimeError, "antialiasing"):
+                tex_renderer._require_t4(reply, sample=(.375, .875), edge_aa=True)
             with self.assertRaisesRegex(RuntimeError, "depth sample"):
                 tex_renderer._require_t4(reply, sample=(.5, .5))
 

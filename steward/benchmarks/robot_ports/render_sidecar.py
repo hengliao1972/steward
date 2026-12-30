@@ -492,7 +492,7 @@ class _PackNpuTexBackend:
         self.far = float(far)
         self.key = f"t4:{os.path.basename(pack_dir)}" if t4 else f"sidecar_pack_{pack_dir}"
 
-    def render(self, ent_xpos, ent_xquat, cam_pose: dict, width: int, height: int):
+    def render(self, ent_xpos, ent_xquat, cam_pose: dict, width: int, height: int, *, camera_name=None):
         import numpy as np
 
         tr = self.tr
@@ -510,8 +510,10 @@ class _PackNpuTexBackend:
             intrinsics = (float(fy), float(fy), width / 2.0, height / 2.0)
             pixels = int(width) * int(height)
             block = tr._block(pixels)
+            edge_aa = self.t4 and tr.edge_aa_enabled(camera_name)
             reply = worker.request({
                 "op": "render",
+                "edge_aa": edge_aa,
                 "key": self.key,
                 "poses": poses,
                 "intrinsics": intrinsics,
@@ -525,7 +527,7 @@ class _PackNpuTexBackend:
                 "shm": block.name,
             })
             if self.t4:
-                tr._require_t4(reply)
+                tr._require_t4(reply, edge_aa=edge_aa)
                 self.last_timing = {"worker": reply["timing"]}
             rgb = np.ndarray((height, width, 3), np.uint8, block.buf, 0).copy()
             depth = np.ndarray((height, width), np.float32, block.buf, pixels * 3).copy()
@@ -635,7 +637,7 @@ def main():
                 if cam_pose is None:
                     raise ValueError("pack_dir render requires cam_pose")
                 rgb, depth = pack_npu_backend.render(
-                    msg["ent_xpos"], msg["ent_xquat"], cam_pose, w, h
+                    msg["ent_xpos"], msg["ent_xquat"], cam_pose, w, h, camera_name=msg["cam"]
                 )
             elif tex_lit_backend is not None and m is None:
                 if cam_pose is None:
@@ -669,7 +671,7 @@ def main():
                         if args.mode == "t4" and msg.get("project_cubes", False):
                             r.project_cubes = True
                     if cam_pose is not None and args.mode == "t4":
-                        r.update_from_pose(d, cam_pose, scene_option=option)
+                        r.update_from_pose(d, cam_pose, scene_option=option, camera_name=msg["cam"])
                     elif cam_pose is not None:
                         if m.ncam > 0:
                             prev_fovy = float(m.cam_fovy[0])

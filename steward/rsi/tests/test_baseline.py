@@ -166,7 +166,7 @@ class BaselineTest(unittest.TestCase):
         runtime["camera_profiles"] = [dict(
             camera="agentview", width=640, height=480, captures=2, camera_samples=2,
             operator="SapienBatchPbrShade", status_checked=True, shading="gouraud", coverage="gl8",
-            msaa4=True, adaptive_room=False, rgb_samples=2, rgb_depth_sample=None,
+            msaa4=True, adaptive_room=False, edge_aa=False, rgb_samples=2, rgb_depth_sample=None,
         )]
         baseline._check_renderer("libero", "t5", report)
         with self.assertRaises(ValueError):

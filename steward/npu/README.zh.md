@@ -74,6 +74,8 @@ NPU 在头部大图上比 CPU 快，小图更慢；三种画面均比 A800 慢�
 
 分配昇腾卡后，八套 MuJoCo 基准的评测与自进化入口默认优先使用 T5。MuJoCo 默认 Gouraud 着色与 GL8 覆盖规则。视口量化使三角形额外覆盖像素时，Gouraud 着色会归一化插值权重，避免纹理采样越过边缘。使用前需重新构建包括 `SapienBatchPbrShade` 在内的算子。`STEWARD_MUJOCO_COVERAGE=legacy` 可恢复旧投影。详见[版本与 PR 对照、回退规则、逐场景数据和测量方式](validation/T4-GL8.md)。
 
+MuJoCo 导出器在每次场景更新时检查材质的纹理编号、重复系数和统一映射标志。修改任一项都会使缓存的导出结果失效。每个模型的纹理像素仍按静态数据处理。T5 在设备端完成着色后，对选定的单采样 RGB 视角做抗锯齿处理。详见[相机策略](../benchmarks/robot_ports/README.zh.md)。
+
 ## T2 贴图白模渲染（`npu_tex`）
 
 `renderer_tex/` 是另一个独立的渲染后端，用 AscendSim 的 Ascriptor T2 渲染器（Ascend C 算子）绘制实时 MuJoCo 场景：不打光的贴图白模，即材质颜色或贴图颜色乘一个固定方向的白模系数，没有光源、阴影和高光。深度（米，与 MuJoCo 相同）和分割（每像素 `objid`、`objtype`）与 `mujoco.Renderer` 一致。不限于 toy 配置，支持长方体、圆柱、球、胶囊、平面和网格（含网格 UV 贴图和立方体贴图；2D 自动贴图坐标已导出，但尚未与原生图像对照）。与 MuJoCo 一样剔除背面，`STEWARD_NPU_TEX_CULL=0` 改为双面绘制；不绘制 `mjGEOM_SDF`、高度场、天空盒和 site 贴图。

@@ -25,6 +25,21 @@ from steward_npu.renderer_tex.background import clear_depth, paint_sky
 from steward_npu.renderer_tex.codes import segmentation_tables
 
 
+def _edge_aa(rgb):
+    """Smooth staircase corners in linear RGB on the render device, with replicated borders."""
+    import torch
+
+    x = (rgb.float() / 255).square()
+    rows = torch.cat((x[:1], x, x[-1:]), dim=0)
+    cols = torch.cat((x[:, :1], x, x[:, -1:]), dim=1)
+    twice = x + x
+    dy = twice - rows[:-2] - rows[2:]
+    dx = twice - cols[:, :-2] - cols[:, 2:]
+    corner = torch.minimum(dx.abs(), dy.abs())
+    weight = (0.025 + 1.5 * corner).clamp_max(0.10)
+    return ((x - weight * (dx + dy)).clamp(0, 1).sqrt() * 255).round().to(torch.uint8)
+
+
 def _attach(name, cache):
     block = cache.get(name)
     if block is None:
@@ -343,6 +358,11 @@ def _serve(stdin, stdout, blocks, scenes, clear_scenes, vendor, budget, imported
                         if shader.skybox is not None:
                             sky_mask = (image.triangle_raw < 0) | (image.triangle_raw >= shader.shader.num_tris)
                         image = _opaque_depth(renderer, shader, poses, view, sample)
+                    edge_aa = message.get("edge_aa", False)
+                    if edge_aa:
+                        if shader is None or not renderer.gl8 or multisample or color_view is not view:
+                            raise ValueError("Edge antialiasing requires single-sample MuJoCo GL8 color")
+                        rgb = _edge_aa(rgb.reshape(height, width, 3))
                     triangle = image.triangle_raw.reshape(height, width).long()
                     index = torch.clamp(triangle, max=code.shape[0] - 1)
                     ids = code[index]  # (H, W, 2) objid, objtype
@@ -392,7 +412,7 @@ def _serve(stdin, stdout, blocks, scenes, clear_scenes, vendor, budget, imported
 
                     flags = shader.shader.feature_flags
                     timing.update(operator="SapienBatchPbrShade", feature_flags=flags,
-                                  status_checked=status_check_enabled(),
+                                  status_checked=status_check_enabled(), edge_aa=edge_aa,
                                   shading="gouraud" if flags & MUJOCO_GOURAUD else "ggx",
                                   coverage="gl8" if renderer.gl8 else "legacy",
                                   projection_retries=renderer.projection_retries + (

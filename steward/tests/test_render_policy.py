@@ -403,7 +403,7 @@ def test_worker_profiles_cover_every_capture_and_reject_drift(group, pipeline, m
     casa = group == "robocasa" and pipeline == "t5"
     room = group == "molmospaces" and pipeline == "t5"
     timing = dict(operator="SapienBatchPbrShade", ascendc_batches=1, shading="gouraud", coverage="gl8",
-                  msaa4=casa, status_checked=True, adaptive_room=room, rgb_samples=4 if casa else 3 if room else 1,
+                  msaa4=casa, status_checked=True, edge_aa=False, adaptive_room=room, rgb_samples=4 if casa else 3 if room else 1,
                   rgb_depth_sample=(.375, .875) if casa else None)
     info = dict(mode="t4", pipeline=pipeline, captures=0)
     renderer = SimpleNamespace(info=info, port=object())
@@ -412,7 +412,7 @@ def test_worker_profiles_cover_every_capture_and_reject_drift(group, pipeline, m
         rf._record_capture(renderer, "view", 640, 480, dict(timing, rgb_samples=samples))
     check_render_report(group, pipeline, report)
     assert len(info["camera_profiles"]) == (2 if room else 1)
-    for changes in (dict(operator="other"), dict(status_checked=False), dict(coverage="legacy"),
+    for changes in (dict(edge_aa=True), dict(operator="other"), dict(status_checked=False), dict(coverage="legacy"),
                     dict(shading="ggx"), dict(rgb_samples=2), dict(width=128), dict(rgb_depth_sample=[.5, .5])):
         with pytest.raises(ValueError):
             check_render_report(group, pipeline, dict(report, renderer_runtime=dict(
@@ -422,13 +422,24 @@ def test_worker_profiles_cover_every_capture_and_reject_drift(group, pipeline, m
         check_render_report(group, pipeline, report)
 
 
+@pytest.mark.parametrize("group", sorted(MUJOCO_PORTS))
+def test_edge_filter_selection_is_scoped_to_the_port_and_pipeline(group):
+    env = dict(NPU_DEVICE="0", STEWARD_T5_EDGE_CAMERA="stale")
+    expected = {"libero": "agentview", "libero_plus": "agentview", "aloha": "top",
+                "vlabench": "left", "metaworld": "corner"}
+    configure(group.replace("_", "-"), "auto", env, ROOT)
+    assert env.get("STEWARD_T5_EDGE_CAMERA") == expected.get(group)
+    configure(group, "t4", env, ROOT)
+    assert "STEWARD_T5_EDGE_CAMERA" not in env
+
+
 def test_object_suite_needs_actual_external_camera_supersampling():
     profile = dict(camera="agentview", width=640, height=480, captures=1, camera_samples=1, rgb_samples=1,
                    operator="SapienBatchPbrShade", status_checked=True, shading="gouraud", coverage="gl8",
-                   msaa4=False, adaptive_room=False, rgb_depth_sample=None)
+                   msaa4=False, adaptive_room=False, rgb_depth_sample=None, edge_aa=True)
     info = dict(mode="t4", pipeline="t5", captures=1, camera_profiles=[profile])
     report = dict(renderer="t4", renderer_runtime=info, suite="libero_object")
     with pytest.raises(ValueError, match="libero_object"):
         check_render_report("libero", "t5", report)
-    profile.update(msaa4=True, camera_samples=2, rgb_samples=2)
+    profile.update(msaa4=True, edge_aa=False, camera_samples=2, rgb_samples=2)
     check_render_report("libero", "t5", report)
