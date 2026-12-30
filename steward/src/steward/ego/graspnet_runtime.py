@@ -4907,24 +4907,20 @@ class GraspNetRuntime:
 
         low_res = bool(self.last_rgb is not None and max(self.last_rgb.shape[:2]) <= 256)
         in_cavity = self._is_in_container_cavity(obj, bg_pts)
-        # Keep CGN unchained on 6-DoF arms; only fall back to geometric if CGN yields no feasible plan.
+        # Keep CGN and upright geometric proposals together in a balanced hybrid pool;
+        # only trigger PCA side/tilted fallback when hybrid yields zero feasible plans.
         prefer_geo = bool(obj.is_hollow or ((low_res or in_cavity) and len(geo_cands) > 0 and not self.embodiment.orientation_controllable))
         cgn_tilt_cap = 88.0 if self.embodiment.orientation_controllable else None
         floor_clamp = ref_floor + 0.004
         eff_lift_m = 0.12 if lift else 0.02
         eff_rel_lift_m = 0.10 if lift else 0.02
         eff_ik_retry_lift_m = 0.07 if lift else 0.01
-        cgn_first = bool(
-            self.embodiment.orientation_controllable
-            and (not low_res)
-            and (not obj.is_hollow)
-            and len(cgn_use) > 0
-        )
         plans: List[GraspPlan] = []
         stats: dict = {}
-        if cgn_first:
+        hybrid_pool = list(cgn_use) + list(geo_cands)
+        if hybrid_pool:
             plans, stats = self._plan_with_relax(
-                cgn_use,
+                hybrid_pool,
                 bg_for_col,
                 R_ref=R_pick_ref,
                 R_locked=R_locked_pick,
@@ -4935,51 +4931,21 @@ class GraspNetRuntime:
                 eff_ik_retry_lift_m=eff_ik_retry_lift_m,
                 max_plans=eff_max_plans,
                 target_center=obj.center,
-                prefer_geometric=False,
+                prefer_geometric=prefer_geo,
                 max_cgn_tilt_deg=cgn_tilt_cap,
-                eval_symmetric_roll=True,
+                eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
                 shoulder_xy=pick_shoulder_xy,
             )
             stats["cgn_raw"] = len(cgn_cands)
             stats["geo_raw"] = len(geo_cands)
             stats["in_cavity"] = bool(in_cavity)
-            stats["cgn_first"] = True
+            stats["hybrid"] = True
 
-        if not plans:
-            pca_cands, pca_mode, pca_center = (
-                self._propose_pca_fallback_grasps(obj, obj_pts, bg_for_col)
-                if self.embodiment.orientation_controllable
-                else ([], None, obj.center)
-            )
+        # Strict 3D PCA side/tilted fallback ONLY when hybrid (CGN + upright geo) has zero feasible plans.
+        if not plans and self.embodiment.orientation_controllable:
+            pca_cands, pca_mode, pca_center = self._propose_pca_fallback_grasps(obj, obj_pts, bg_for_col)
             side_cands = list(pca_cands)
-            # Merge geometric + 3D PCA fallback candidates so a single vertical geo pose never blocks oblique/VLM selection.
-            fallback_pool = (list(geo_cands) if cgn_first else list(raw_cands)) + list(pca_cands)
-            if fallback_pool:
-                plans, stats = self._plan_with_relax(
-                    fallback_pool,
-                    bg_for_col,
-                    R_ref=R_pick_ref,
-                    R_locked=R_locked_pick,
-                    floor_clamp_z=floor_clamp,
-                    support_z=support_z,
-                    eff_lift_m=eff_lift_m,
-                    eff_rel_lift_m=eff_rel_lift_m,
-                    eff_ik_retry_lift_m=eff_ik_retry_lift_m,
-                    max_plans=eff_max_plans,
-                    target_center=obj.center,
-                    prefer_geometric=prefer_geo,
-                    max_cgn_tilt_deg=cgn_tilt_cap,
-                    eval_symmetric_roll=bool(self.embodiment.orientation_controllable),
-                    shoulder_xy=pick_shoulder_xy,
-                )
-                stats["cgn_raw"] = len(cgn_cands)
-                stats["geo_raw"] = len(geo_cands)
-                stats["in_cavity"] = bool(in_cavity)
-                if pca_cands:
-                    stats["side_raw" if pca_mode == "side" else "tilt_raw"] = len(pca_cands)
-                    stats["side_grasp_fallback" if pca_mode == "side" else "tilted_grasp_fallback"] = True
-            # Gentle-lift safety net when strict/standard lift drops all merged fallback candidates.
-            if not plans and pca_cands:
+            if pca_cands:
                 is_side_mode = pca_mode == "side"
                 plans, pca_stats = plan_6dof_grasps(
                     pca_cands,

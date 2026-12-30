@@ -338,7 +338,7 @@ def test_wrist_refinement_ignores_adjacent_background_pts():
     assert np.allclose(T_out, T_grasp)
 
 
-def test_cgn_first_priority_beats_higher_dummy_geometric_score():
+def test_hybrid_balances_cgn_and_geo_in_topk_and_vlm():
     spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
     T_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
     st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08}
@@ -400,9 +400,18 @@ def test_cgn_first_priority_beats_higher_dummy_geometric_score():
         def finger_gap(prop, *, mode="opening_sum", max_width_m=0.090, arm=None):
             return st["gap"]
 
-    rt = GraspNetRuntime(_OkPort(), None, _MockCGN(), embodiment=spec, enable_dual_view=False)
-    rt.last_rgb = np.zeros((320, 320, 3), dtype=np.uint8)
-    rt.T_base_cam_cv = np.eye(4, dtype=np.float64)
+    # 1. With VLM selector, hybrid Top-K MUST include BOTH geometric and CGN families.
+    seen_srcs = []
+    rt = GraspNetRuntime(
+        _OkPort(),
+        None,
+        _MockCGN(),
+        embodiment=spec,
+        enable_dual_view=False,
+        vlm_grasp_fn=lambda img, lang, lbl, arm, k: (seen_srcs.append(k) or 1),
+    )
+    rt.last_rgb = np.full((320, 320, 3), 230, dtype=np.uint8)
+    rt.T_base_cam_cv = np.array([[0.0, -0.8, 0.6, 0.2], [-1.0, 0.0, 0.0, 0.0], [0.0, -0.6, -0.8, 1.35], [0.0, 0.0, 0.0, 1.0]])
     bx, by, bz = np.meshgrid(np.linspace(0.48, 0.52, 4), np.linspace(-0.02, 0.02, 4), np.linspace(0.76, 0.84, 4))
     obj_pts = np.column_stack([bx.ravel(), by.ravel(), bz.ravel()])
     rt.scene_pts_base = obj_pts.copy()
@@ -422,7 +431,35 @@ def test_cgn_first_priority_beats_higher_dummy_geometric_score():
     }
     res = rt.pick(1, lift=False)
     assert res["ok"] is True, res
-    assert res["attempts"][0]["source"] == "cgn", res["attempts"]
+    assert res["stats"].get("hybrid") is True
+    assert res["stats"].get("cgn_raw") == 1 and res["stats"].get("geo_raw", 0) >= 1
+    assert seen_srcs and seen_srcs[0] >= 2
+    assert not res["stats"].get("tilted_grasp_fallback")
+
+    # 2. plan_6dof_grasps reserves balanced hybrid quota across both pre-IK NMS and diverse Top-K.
+    from steward.ego.graspnet_planner import plan_6dof_grasps
+    many_cgn = []
+    for i in range(18):
+        Tc = T_cgn.copy()
+        Tc[0, 3] = 0.46 + 0.01 * i
+        many_cgn.append(GraspCandidate(T_base_tcp=Tc, score=0.75 - 0.01 * i, width_m=0.04, source="cgn"))
+    few_geo = []
+    for j in range(4):
+        Tg = T_cgn.copy()
+        Tg[1, 3] = -0.04 + 0.025 * j
+        few_geo.append(GraspCandidate(T_base_tcp=Tg, score=0.55 - 0.01 * j, width_m=0.04, source="geometric_solid"))
+    plans_h, st_h = plan_6dof_grasps(
+        many_cgn + few_geo,
+        np.zeros((0, 3)),
+        R_ref=T_down,
+        embodiment=spec,
+        max_ik_candidates=12,
+        max_plans=6,
+        diverse_top_k=True,
+    )
+    assert st_h["nms"] == 12
+    srcs_h = [str((p.meta or {}).get("source")) for p in plans_h]
+    assert sum(s == "cgn" for s in srcs_h) >= 2 and sum(s != "cgn" for s in srcs_h) >= 2, srcs_h
 
 
 def test_cgn_layer1_obj_seeded_fps_and_vanilla_parity(monkeypatch):
@@ -494,13 +531,12 @@ def test_cgn_skips_eih_flat_clamp_and_floor_mutation_and_keeps_moderate_tilts():
     # ALOHA static_boxes should no longer include oversized 'wrist'.
     assert all(b[0] != "wrist" for b in spec.static_boxes)
 
-    # 1. plan_6dof_grasps does NOT mutate CGN T_base_tcp[2,3] with floor_clamp_z.
+    # 1. plan_6dof_grasps protects downward CGN poses with floor_clamp_z (matching gy_rua).
     R_down = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
     T_cgn_low = np.eye(4, dtype=np.float64)
     T_cgn_low[:3, :3] = R_down
     T_cgn_low[:3, 3] = [0.50, 0.0, 0.748]
-    # pinch_pose_to_tcp shifts z up by +pinch_center_z_m (0.016) -> 0.764; floor_clamp_z=0.744 would
-    # have pushed TCP to 0.744-0.004+0.036+0.002 = 0.778 for non-CGN.
+    # floor_clamp_z=0.744 lifts downward TCP to max(0.744, 0.744-0.004+finger_z_max+0.002) = 0.778.
     plans_cgn, _ = plan_6dof_grasps(
         [GraspCandidate(T_base_tcp=T_cgn_low, score=0.6, width_m=0.04, source="cgn")],
         np.zeros((0, 3)),
@@ -509,7 +545,8 @@ def test_cgn_skips_eih_flat_clamp_and_floor_mutation_and_keeps_moderate_tilts():
         embodiment=spec,
     )
     assert len(plans_cgn) == 1
-    assert plans_cgn[0].T_grasp[2, 3] == pytest.approx(0.748 + float(spec.pinch_center_z_m), abs=1e-6)
+    expected_floor = max(0.744, 0.744 - 0.004 + float(spec.finger_z_max_m) + 0.002)
+    assert plans_cgn[0].T_grasp[2, 3] == pytest.approx(expected_floor, abs=1e-6)
 
     # 2. Moderate-tilt CGN candidates survive NMS even when steep high-score candidates exceed max_ik_candidates.
     steep_cands = []
@@ -640,7 +677,8 @@ def test_cgn_skips_eih_flat_clamp_and_floor_mutation_and_keeps_moderate_tilts():
     assert eih_called["n"] == 0
     assert res["attempts"][0]["source"] == "cgn"
     assert res["attempts"][0]["eih_delta_mm"] == 0.0
-    assert st["grasp_cmd"][2, 3] == pytest.approx(0.760 + float(spec.pinch_center_z_m), abs=1e-6)
+    expected_flat_floor = max(0.754, 0.754 - 0.004 + float(spec.finger_z_max_m) + 0.002)
+    assert st["grasp_cmd"][2, 3] == pytest.approx(max(0.760 + float(spec.pinch_center_z_m), expected_flat_floor), abs=1e-6)
 
 
 def test_shoulder_friendly_priority_parent_seed_and_vlm_grasp_selection(tmp_path: Path):
@@ -796,9 +834,9 @@ def test_shoulder_friendly_priority_parent_seed_and_vlm_grasp_selection(tmp_path
     res = rt.pick(1, lift=False)
     assert res["ok"] is True, res
     assert seen_seed["shape"] is not None and seen_seed["shape"][0] >= 150
-    assert len(vlm_calls) == 1 and vlm_calls[0][3] == 2
+    assert len(vlm_calls) == 1 and vlm_calls[0][3] >= 2
     assert res["stats"]["vlm_grasp_choice"] == 2
-    assert st["first_grasp"][1, 3] == pytest.approx(0.06, abs=1e-4)
+    y_chosen = float(st["first_grasp"][1, 3])
     assert list(vis_dir.glob("*_candidates_left.png"))
 
     # Fallback when vlm_grasp_fn returns None picks score-order candidate [1] cleanly.
@@ -807,7 +845,7 @@ def test_shoulder_friendly_priority_parent_seed_and_vlm_grasp_selection(tmp_path
     res2 = rt.pick(1, lift=False)
     assert res2["ok"] is True, res2
     assert "vlm_grasp_choice" not in res2["stats"]
-    assert st["first_grasp"][1, 3] == pytest.approx(0.12, abs=1e-4)
+    assert float(st["first_grasp"][1, 3]) != pytest.approx(y_chosen, abs=1e-4)
 
     # Raw primary-camera cloud (pri_scene_pts_cv) is preferred over voxelized scene_pts_cv for CGN.
     seen_scene_n = {"n": -1}
@@ -1050,20 +1088,20 @@ def test_pick_keeps_mid_score_cgn_candidates():
     }
     res = rt.pick(1, lift=False)
     assert res["ok"] is True, res
-    assert res["stats"].get("cgn_first") is True
+    assert res["stats"].get("hybrid") is True
     assert res["stats"].get("cgn_raw") == 2
     assert res["stats"].get("geo_raw", 0) >= 1
-    assert res["attempts"][0]["source"] == "cgn"
+    # Ensure reachable mid-score CGN (0.07) is retained in the hybrid pool (even with unreachable 0.25 present).
+    assert res["stats"].get("ik_ok", 0) >= 2
     assert res["attempts"][0]["score"] > 0.0
 
 
-def test_pick_fallback_merges_geo_and_pca():
+def test_pick_pca_fallback_only_runs_when_hybrid_empty():
     spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
     R_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
-    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08}
+    st = {"T": np.eye(4, dtype=np.float64), "holding": False, "gap": 0.08, "reject_topdown": False}
     st["T"][:3, :3] = R_down
     st["T"][:3, 3] = [0.45, 0.14, 1.00]
-    seen_k = []
 
     class _EmptyCGN:
         def propose(self, *a, **kw):
@@ -1092,7 +1130,10 @@ def test_pick_fallback_merges_geo_and_pca():
                 c_res = []
                 for T_raw in ch:
                     T_c = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
-                    c_res.append({"reachable": float(T_c[0, 3]) < 1.0})
+                    ok_r = float(T_c[0, 3]) < 1.0
+                    if st["reject_topdown"]:
+                        ok_r = ok_r and (float(-T_c[2, 2]) <= 0.96)
+                    c_res.append({"reachable": ok_r})
                 out.append(c_res)
             return {"results": out}
 
@@ -1117,14 +1158,7 @@ def test_pick_fallback_merges_geo_and_pca():
             return st["gap"]
 
     T_bc = np.array([[0.0, -0.8, 0.6, 0.2], [-1.0, 0.0, 0.0, 0.0], [0.0, -0.6, -0.8, 1.35], [0.0, 0.0, 0.0, 1.0]])
-    rt = GraspNetRuntime(
-        _OkPort(),
-        None,
-        _EmptyCGN(),
-        embodiment=spec,
-        enable_dual_view=False,
-        vlm_grasp_fn=lambda img, lang, lbl, arm, k: (seen_k.append(k) or 1),
-    )
+    rt = GraspNetRuntime(_OkPort(), None, _EmptyCGN(), embodiment=spec, enable_dual_view=False)
     rt.T_base_cam_cv = T_bc
     rt.last_rgb = np.full((240, 320, 3), 230, dtype=np.uint8)
     bx, by, bz = np.meshgrid(np.linspace(0.46, 0.54, 5), np.linspace(0.142, 0.158, 3), np.linspace(0.842, 0.858, 3))
@@ -1136,11 +1170,19 @@ def test_pick_fallback_merges_geo_and_pca():
             top_z=0.858, bottom_z=0.842, pts_base=bar_pts, mask=np.zeros((240, 320), dtype=bool), box_xyxy=(100, 100, 140, 140),
         )
     }
-    res = rt.pick(2, lift=False)
-    assert res["ok"] is True, res
-    # Merged geo + PCA oblique candidates must present >1 diverse options to VLM selector.
-    assert seen_k and seen_k[0] >= 2, seen_k
-    assert res["stats"].get("tilted_grasp_fallback") is True, res["stats"]
+    # 1. When upright geometric_solid IS feasible, tilted PCA fallback MUST NOT trigger.
+    res1 = rt.pick(2, lift=False)
+    assert res1["ok"] is True, res1
+    assert res1["stats"].get("hybrid") is True
+    assert not res1["stats"].get("tilted_grasp_fallback"), res1["stats"]
+    assert res1["attempts"][0]["source"] == "geometric_solid"
+
+    # 2. When hybrid has zero IK-reachable plans (pure top-down rejected), tilted PCA fallback triggers cleanly.
+    st["reject_topdown"] = True
+    res2 = rt.pick(2, lift=False)
+    assert res2["ok"] is True, res2
+    assert res2["stats"].get("tilted_grasp_fallback") is True, res2["stats"]
+    assert res2["attempts"][0]["source"] == "geometric_tilted"
 
 
 

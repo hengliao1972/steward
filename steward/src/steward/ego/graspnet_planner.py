@@ -1012,7 +1012,7 @@ def plan_6dof_grasps(
         for c in work_cands:
             T_tcp = pinch_pose_to_tcp(c.T_base_tcp, spec)
             c_src = str(getattr(c, "source", "cgn") or "cgn")
-            if floor_clamp_z is not None and float(T_tcp[2, 2]) < -0.5 and c_src != "cgn":
+            if floor_clamp_z is not None and float(T_tcp[2, 2]) < -0.5:
                 tip_below = max(0.0, f_zmax * float(-T_tcp[2, 2]))
                 eff_floor_z = max(float(floor_clamp_z), float(floor_clamp_z) - 0.004 + tip_below + 0.002)
                 T_tcp[2, 3] = max(eff_floor_z, float(T_tcp[2, 3]))
@@ -1128,36 +1128,59 @@ def plan_6dof_grasps(
                 return out_k
         return nms_grasps(pool, max_keep=limit)
 
-    if spec.orientation_controllable and (not spec.mobile_base) and int(getattr(spec, "dof", 6)) <= 6 and cand_pool:
-        sx, sy = (float(shoulder_xy[0]), float(shoulder_xy[1])) if shoulder_xy is not None else (0.0, 0.0)
-        friendly_pool: List[GraspCandidate] = []
-        awkward_pool: List[GraspCandidate] = []
-        for c in cand_pool:
-            app = c.T_base_tcp[:3, 2]
-            p = c.T_base_tcp[:3, 3]
-            dx, dy = float(p[0]) - sx, float(p[1]) - sy
-            dn = math.hypot(dx, dy)
-            reach_dot = (float(app[0]) * dx + float(app[1]) * dy) / max(dn, 1e-6) if dn > 1e-4 else float(app[0])
-            is_friendly = (float(app[2]) <= -0.65) or (float(app[0]) >= -0.25 and reach_dot >= -0.35)
-            if is_friendly:
-                friendly_pool.append(c)
-            else:
-                awkward_pool.append(c)
-        if friendly_pool:
-            nms_cands = _select_nms_with_tilt_bucket(friendly_pool, max_ik_candidates)
-            if len(nms_cands) < max_ik_candidates and awkward_pool:
-                used_ids = {id(c) for c in nms_cands}
-                backfill = _select_nms_with_tilt_bucket(awkward_pool, max_ik_candidates - len(nms_cands))
-                for c in backfill:
-                    if id(c) not in used_ids:
-                        nms_cands.append(c)
-                        used_ids.add(id(c))
-                        if len(nms_cands) >= max_ik_candidates:
-                            break
-        else:
-            nms_cands = _select_nms_with_tilt_bucket(cand_pool, max_ik_candidates)
+    geo_pool = [c for c in cand_pool if str(getattr(c, "source", "cgn") or "cgn") != "cgn"]
+    cgn_pool = [c for c in cand_pool if str(getattr(c, "source", "cgn") or "cgn") == "cgn"]
+
+    def _select_with_shoulder_priority(pool: List[GraspCandidate], limit: int) -> List[GraspCandidate]:
+        if limit <= 0 or not pool:
+            return []
+        if spec.orientation_controllable and (not spec.mobile_base) and int(getattr(spec, "dof", 6)) <= 6:
+            sx, sy = (float(shoulder_xy[0]), float(shoulder_xy[1])) if shoulder_xy is not None else (0.0, 0.0)
+            friendly_pool: List[GraspCandidate] = []
+            awkward_pool: List[GraspCandidate] = []
+            for c in pool:
+                app = c.T_base_tcp[:3, 2]
+                p = c.T_base_tcp[:3, 3]
+                dx, dy = float(p[0]) - sx, float(p[1]) - sy
+                dn = math.hypot(dx, dy)
+                reach_dot = (float(app[0]) * dx + float(app[1]) * dy) / max(dn, 1e-6) if dn > 1e-4 else float(app[0])
+                is_friendly = (float(app[2]) <= -0.65) or (float(app[0]) >= -0.25 and reach_dot >= -0.35)
+                if is_friendly:
+                    friendly_pool.append(c)
+                else:
+                    awkward_pool.append(c)
+            if friendly_pool:
+                out_p = _select_nms_with_tilt_bucket(friendly_pool, limit)
+                if len(out_p) < limit and awkward_pool:
+                    used_ids = {id(c) for c in out_p}
+                    backfill = _select_nms_with_tilt_bucket(awkward_pool, limit - len(out_p))
+                    for c in backfill:
+                        if id(c) not in used_ids:
+                            out_p.append(c)
+                            used_ids.add(id(c))
+                            if len(out_p) >= limit:
+                                break
+                return out_p
+        return _select_nms_with_tilt_bucket(pool, limit)
+
+    if geo_pool and cgn_pool and len(cand_pool) > max_ik_candidates:
+        # Balanced hybrid pre-IK quota so upright geometric grasps and 6-DoF CGN both reach IK/VLM.
+        geo_lim = min(len(geo_pool), max(6, max_ik_candidates // 3))
+        cgn_lim = max_ik_candidates - geo_lim
+        nms_cgn = _select_with_shoulder_priority(cgn_pool, cgn_lim)
+        if len(nms_cgn) < cgn_lim:
+            geo_lim = min(len(geo_pool), max_ik_candidates - len(nms_cgn))
+        nms_geo = _select_nms_with_tilt_bucket(geo_pool, geo_lim)
+        seen_ids = set()
+        merged_nms: List[GraspCandidate] = []
+        for c in list(nms_geo) + list(nms_cgn):
+            if id(c) not in seen_ids:
+                seen_ids.add(id(c))
+                merged_nms.append(c)
+        merged_nms.sort(key=lambda c: c.total_score, reverse=True)
+        nms_cands = merged_nms[:max_ik_candidates]
     else:
-        nms_cands = _select_nms_with_tilt_bucket(cand_pool, max_ik_candidates)
+        nms_cands = _select_with_shoulder_priority(cand_pool, max_ik_candidates)
     stats["nms"] = len(nms_cands)
 
     final_entries: List[Tuple[GraspCandidate, np.ndarray, np.ndarray]] = []
@@ -1355,15 +1378,17 @@ def plan_6dof_grasps(
                         selected.append(cgn_lead)
         if not selected:
             selected.append(final_entries[0])
-            # Guarantee source diversity (CGN vs geometric) when both families survive IK.
+            # Guarantee balanced source diversity (CGN vs geometric) for VLM when both families survive IK.
             if k_lim >= 2:
                 lead_is_cgn = final_entries[0][0].source == "cgn"
-                opp_item = next(
-                    (it for it in final_entries[1:] if (it[0].source == "cgn") != lead_is_cgn),
-                    None,
-                )
-                if opp_item is not None:
-                    selected.append(opp_item)
+                opp_quota = 2 if k_lim >= 4 else 1
+                added_opp = 0
+                for it in final_entries[1:]:
+                    if (it[0].source == "cgn") != lead_is_cgn:
+                        selected.append(it)
+                        added_opp += 1
+                        if added_opp >= opp_quota or len(selected) >= k_lim:
+                            break
         for item in final_entries:
             if len(selected) >= k_lim:
                 break
