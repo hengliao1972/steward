@@ -328,6 +328,8 @@ def _choose_skill_generic(
         "(lift, translate, rotate, flip surface normal, or stand upright the held object; set upright=true to stand a horizontally-grasped object upright)\n"
         "- shake: {\"axis\": \"horizontal\"|\"vertical\", \"amplitude_m\": FLOAT, \"cycles\": INT, \"arm\": \"left\"|\"right\" (optional)}  "
         "(oscillate the held object back and forth)\n"
+        "- bimanual_pick: {\"left_target_id\": INT, \"right_target_id\": INT, \"lift_dz_m\": FLOAT (optional, default 0.14)}  "
+        "(grasp both sides/handles of a shared object or two objects simultaneously with paired symmetric grasps, synchronized close, 2.5cm test-lift check, and coordinated lift)\n"
         "- dual_arm_move: {\"dx_m\": FLOAT, \"dy_m\": FLOAT, \"dz_m\": FLOAT, \"inward_y_m\": FLOAT (optional)}  "
         "(translate both arms simultaneously in base frame; positive inward_y_m converges left/right symmetrically toward centerline, e.g. lifting a two-handled object or both held objects)\n"
         "- use_arm: {\"arm\": \"left\"|\"right\"}  (switch active arm and matching wrist camera; left=+Y, right=-Y)\n"
@@ -954,6 +956,14 @@ def run_one_episode(
                         cycles=int(params.get("cycles", 2) or 2),
                         arm=sh_arm,
                     )
+                elif skill == "bimanual_pick":
+                    l_tid = params.get("left_target_id", params.get("target_id"))
+                    r_tid = params.get("right_target_id", params.get("target_id"))
+                    if l_tid is None or r_tid is None:
+                        res = {"ok": False, "skill": skill, "message": "missing left_target_id/right_target_id (or target_id) for bimanual_pick"}
+                    else:
+                        bp_dz = float(params.get("lift_dz_m", 0.14) if params.get("lift_dz_m") is not None else 0.14)
+                        res = rt.bimanual_pick(int(l_tid), int(r_tid), lift_dz_m=bp_dz)
                 elif skill == "dual_arm_move":
                     res = rt.dual_arm_move(
                         dx_m=float(params.get("dx_m", 0.0) or 0.0),
@@ -1040,7 +1050,7 @@ def run_one_episode(
             need_recenter = bool(
                 rt.held_id is None
                 and rt.embodiment.orientation_controllable
-                and skill in ("pick", "place", "pour", "push_to")
+                and skill in ("pick", "bimanual_pick", "place", "pour", "push_to")
             )
             obs = rt.observe(obs_prompts, active_recenter=need_recenter)
             if obs.get("som_rgb") is not None:

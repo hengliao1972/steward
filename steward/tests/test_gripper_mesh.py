@@ -1462,6 +1462,156 @@ def test_robotwin_port_gripper_two_phase_commit():
     assert calls[-1][7] == 1.0 and port._last_gripper_cmd["right"] == 1.0
 
 
+def test_rank_bimanual_grasp_pairs_prefers_symmetric_height_and_width():
+    from steward.ego.graspnet_planner import GraspPlan, rank_bimanual_grasp_pairs
+
+    def _plan(pos, width, score, y_dir):
+        T = np.eye(4, dtype=np.float64)
+        T[:3, 3] = pos
+        T[:3, 2] = [0.0, y_dir, -1.0]
+        T[:3, 2] /= np.linalg.norm(T[:3, 2])
+        Tp = T.copy()
+        Tp[:3, 3] -= 0.08 * T[:3, 2]
+        return GraspPlan(T_pre=Tp, T_grasp=T, T_lift=Tp, score=score, width_m=width, clearance_m=0.02, ik_ok=True, meta={"source": "cgn"})
+
+    l_sym = _plan([0.55, 0.14, 0.88], 0.012, 0.48, -0.5)
+    l_asym = _plan([0.55, 0.14, 0.843], 0.065, 0.50, -0.5)  # 3.7cm lower, 5.6cm wider
+    l_cross = _plan([0.55, -0.14, 0.88], 0.012, 0.99, -0.5)  # wrong side (y_l < y_r)
+    r_sym = _plan([0.55, -0.14, 0.88], 0.009, 0.52, 0.5)
+
+    ranked = rank_bimanual_grasp_pairs([l_asym, l_cross, l_sym], [r_sym], max_pairs=6)
+    assert len(ranked) == 2  # l_cross filtered out
+    best_score, best_l, best_r, best_meta = ranked[0]
+    assert best_l is l_sym and best_r is r_sym
+    assert best_score > ranked[1][0]
+    assert best_meta["dz_m"] == 0.0 and abs(best_meta["dw_m"] - 0.003) < 1e-4
+
+
+def test_bimanual_pick_sync_flow_test_lift_and_recovery():
+    from steward.ego.graspnet_planner import GraspPlan
+    from steward.ego.graspnet_runtime import GraspNetRuntime, TrackedObj
+
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+
+    def _mk_plan(pos, w):
+        T = np.eye(4, dtype=np.float64)
+        T[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+        T[:3, 3] = pos
+        Tp = T.copy()
+        Tp[2, 3] += 0.08
+        return GraspPlan(T_pre=Tp, T_grasp=T, T_lift=Tp, score=0.55, width_m=w, clearance_m=0.02, ik_ok=True, meta={"source": "cgn"})
+
+    def _run_case(slip_on_first_test_lift: bool):
+        Tl0 = np.eye(4); Tl0[:3, 3] = [0.50, 0.20, 0.96]
+        Tr0 = np.eye(4); Tr0[:3, 3] = [0.50, -0.20, 0.96]
+        st = {
+            "left": Tl0.copy(),
+            "right": Tr0.copy(),
+            "g_left": 1.0,
+            "g_right": 1.0,
+            "gap_l": 0.09,
+            "gap_r": 0.09,
+            "cmds": [],
+            "ik_calls": [],
+            "test_lift_count": 0,
+        }
+
+        class _BiPort:
+            _trajectory_mode = True
+            step_dt_s = 0.05
+            orientation_controllable = True
+            finger_qpos_mode = "opening_sum"
+            max_width_m = 0.090
+            min_hold_gap_m = 0.006
+            active_arm = "left"
+
+            def odometry(self):
+                return None
+
+            def proprioception(self):
+                return {
+                    "arms": {
+                        "left": {"tcp_root": st["left"].tolist(), "gripper_val": st["g_left"]},
+                        "right": {"tcp_root": st["right"].tolist(), "gripper_val": st["g_right"]},
+                    },
+                    "gripper": {"state": "closed" if st["g_left"] <= 0.5 else "open", "val": st["g_left"]},
+                    "last_plan_status": {
+                        "left": {"status": "Success", "sym_flipped": False, "reason": ""},
+                        "right": {"status": "Success", "sym_flipped": False, "reason": ""},
+                    },
+                }
+
+            def finger_gap(self, prop, mode="opening_sum", max_width_m=0.09, arm=None):
+                return st["gap_l"] if arm == "left" else st["gap_r"]
+
+            def gripper_state(self, prop, arm=None):
+                gv = st["g_left"] if arm == "left" else st["g_right"]
+                return "closed" if gv <= 0.5 else "open"
+
+            def ik_check(self, chains, **kw):
+                st["ik_calls"].append(kw)
+                return {"results": [[{"reachable": True} for _ in chains[0]]]}
+
+            def command(self, cmd):
+                st["cmds"].append(cmd)
+                for side, sub in (cmd.get("arms") or {}).items():
+                    prev_z = float(st[side][2, 3])
+                    if "tcp" in sub:
+                        st[side] = np.asarray(sub["tcp"], dtype=np.float64).copy()
+                    if "gripper" in sub:
+                        if sub["gripper"] == "close":
+                            st[f"g_{side}"] = 0.0
+                            st[f"gap_{'l' if side == 'left' else 'r'}"] = 0.012
+                        else:
+                            st[f"g_{side}"] = 1.0
+                            st[f"gap_{'l' if side == 'left' else 'r'}"] = 0.090
+                    if slip_on_first_test_lift and side == "left" and float(st[side][2, 3]) > prev_z + 0.015 and prev_z < 0.90:
+                        st["test_lift_count"] += 1
+                        if st["test_lift_count"] == 1:
+                            st["gap_l"] = 0.0  # simulate slip during first test-lift!
+
+            def step(self, seconds=0.05):
+                return seconds
+
+        rt = GraspNetRuntime(_BiPort(), None, None, embodiment=spec, enable_dual_view=False)
+        pts_l = np.tile(np.array([0.55, 0.14, 0.88]), (20, 1))
+        pts_r = np.tile(np.array([0.55, -0.14, 0.88]), (20, 1))
+        rt.objects = {
+            1: TrackedObj(id=1, label="left handle", score=0.9, center=np.array([0.55, 0.14, 0.88]), size=np.array([0.04, 0.04, 0.04]), top_z=0.90, bottom_z=0.86, pts_base=pts_l, mask=np.ones((10, 10), bool), box_xyxy=(0, 0, 10, 10)),
+            2: TrackedObj(id=2, label="right handle", score=0.9, center=np.array([0.55, -0.14, 0.88]), size=np.array([0.04, 0.04, 0.04]), top_z=0.90, bottom_z=0.86, pts_base=pts_r, mask=np.ones((10, 10), bool), box_xyxy=(0, 0, 10, 10)),
+        }
+        p_l1 = _mk_plan([0.55, 0.14, 0.88], 0.012)
+        p_l2 = _mk_plan([0.56, 0.15, 0.88], 0.012)
+        p_r1 = _mk_plan([0.55, -0.14, 0.88], 0.012)
+        rt._plan_arm_grasps_for_bimanual = lambda obj, pts, arm, max_plans=8: (
+            ([p_l1, p_l2] if arm == "left" else [p_r1]), {}, np.zeros((0, 3))
+        )
+        rt.verify_holding = lambda label="", use_vlm=True, skip_gap_wide=False: (
+            (st["gap_l"] if rt.active_arm == "left" else st["gap_r"]) >= 0.008,
+            "mock_hold",
+        )
+        res = rt.bimanual_pick(2, 1, lift_dz_m=0.14, test_lift_dz_m=0.025)  # intentionally reversed IDs to check auto-swap
+        return res, rt, st
+
+    # 1. Happy path: auto-swaps IDs, uses strict dual-arm IK flags, runs 2.5cm test-lift + full lift, populates both _arm_held.
+    res_ok, rt_ok, st_ok = _run_case(slip_on_first_test_lift=False)
+    assert res_ok["ok"] is True, res_ok
+    assert res_ok["left_target_id"] == 1 and res_ok["right_target_id"] == 2
+    assert res_ok["test_lift_dz_m"] >= 0.020
+    assert rt_ok._arm_held["left"]["held_id"] == 1
+    assert rt_ok._arm_held["right"]["held_id"] == 2
+    assert all(kw.get("strict_path") is True and kw.get("allow_single_shot") is False and kw.get("skip_sym_fallback") is True for kw in st_ok["ik_calls"])
+
+    # 2. Recovery path: slip on first test-lift lowers, opens, retreats, and succeeds on pair #2.
+    res_rec, rt_rec, _ = _run_case(slip_on_first_test_lift=True)
+    assert res_rec["ok"] is True, res_rec
+    assert len(res_rec["attempts"]) == 2
+    assert res_rec["attempts"][0]["stage"] == "test_lift"
+    assert res_rec["attempts"][1]["stage"] == "done"
+    assert rt_rec._arm_held["left"]["held_id"] == 1 and rt_rec._arm_held["right"]["held_id"] == 2
+
+
+
 
 
 

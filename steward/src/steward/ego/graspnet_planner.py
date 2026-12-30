@@ -1648,3 +1648,74 @@ def plan_collision_free_waypoints(
             if cost[0] <= max_tol_pts:
                 return cand_wps
     return best_wps
+
+
+def rank_bimanual_grasp_pairs(
+    plans_left: Sequence[GraspPlan],
+    plans_right: Sequence[GraspPlan],
+    *,
+    min_sep_m: float = 0.08,
+    min_y_gap_m: float = 0.04,
+    max_pairs: int = 6,
+) -> List[Tuple[float, GraspPlan, GraspPlan, dict]]:
+    """Rank symmetric/balanced left-right grasp pairs using pure 3D geometry and posture.
+
+    Hard safety filters keep the left arm on the ``+Y`` side of the right arm and
+    separate both grasp centers by at least ``min_sep_m``. Balance penalties are soft
+    so asymmetric objects remain graspable while preferring level, width-matched pairs.
+    """
+    scored: List[Tuple[float, GraspPlan, GraspPlan, dict]] = []
+    for pl in plans_left:
+        T_l = np.asarray(pl.T_grasp, dtype=np.float64).reshape(4, 4)
+        p_l = T_l[:3, 3]
+        z_l = T_l[:3, 2]
+        w_l = float(pl.width_m)
+        meta_l = pl.meta or {}
+        jm_l = float(meta_l.get("joint_margin", 0.0) or 0.0)
+        pc_l = float(meta_l.get("posture_cost", 0.0) or 0.0)
+        for pr in plans_right:
+            T_r = np.asarray(pr.T_grasp, dtype=np.float64).reshape(4, 4)
+            p_r = T_r[:3, 3]
+            z_r = T_r[:3, 2]
+            y_gap = float(p_l[1] - p_r[1])
+            sep = float(np.linalg.norm(p_l - p_r))
+            if y_gap < float(min_y_gap_m) or sep < float(min_sep_m):
+                continue
+            w_r = float(pr.width_m)
+            meta_r = pr.meta or {}
+            jm_r = float(meta_r.get("joint_margin", 0.0) or 0.0)
+            pc_r = float(meta_r.get("posture_cost", 0.0) or 0.0)
+            base = 0.5 * (float(pl.score) + float(pr.score))
+            dz = abs(float(p_l[2] - p_r[2]))
+            dw = abs(w_l - w_r)
+            dx = abs(float(p_l[0] - p_r[0]))
+            ori_z_diff = abs(float(z_l[2] - z_r[2]))
+            ori_x_diff = abs(float(z_l[0] - z_r[0]))
+            opposing_y = max(0.0, -float(z_l[1]) * float(z_r[1]))
+            ik_bonus = 0.10 * min(jm_l, jm_r) - 0.12 * 0.5 * (pc_l + pc_r)
+            pair_score = (
+                base
+                - 4.0 * dz
+                - 2.5 * dw
+                - 1.0 * dx
+                - 0.35 * ori_z_diff
+                - 0.25 * ori_x_diff
+                + 0.25 * opposing_y
+                + ik_bonus
+            )
+            diag = {
+                "pair_score": round(float(pair_score), 4),
+                "dz_m": round(dz, 4),
+                "dw_m": round(dw, 4),
+                "dx_m": round(dx, 4),
+                "sep_m": round(sep, 4),
+                "y_gap_m": round(y_gap, 4),
+                "width_l_m": round(w_l, 4),
+                "width_r_m": round(w_r, 4),
+                "source_l": str(meta_l.get("source", "cgn")),
+                "source_r": str(meta_r.get("source", "cgn")),
+            }
+            scored.append((float(pair_score), pl, pr, diag))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return scored[: max(1, int(max_pairs))]
+
