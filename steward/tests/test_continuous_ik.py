@@ -272,3 +272,27 @@ def test_vlm_select_grasp_pose_uses_real_vision_wrapper(monkeypatch):
     assert seen_payloads[0]["thinking"] == {"type": "disabled"}
 
 
+def test_plan_path_single_shot_fallback_flag():
+    base = _MockCpuIKPlanner()
+    w = ContinuousCartesianIKWrapper(base)
+    q0 = np.zeros(8, dtype=np.float64)
+    q0[w.indices] = np.array([0.0, 0.4, -0.5, 0.2, 0.3, -0.2], dtype=np.float64)
+    q_tgt = np.zeros(8, dtype=np.float64)
+    q_tgt[w.indices] = np.array([0.35, 0.60, -0.75, 0.35, -0.15, 0.25], dtype=np.float64)
+    T_tgt = w.fk(q_tgt)
+
+    orig_solve = w._solve_substep
+
+    def _mid_fail_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=None):
+        if w_reg > 0.005:
+            return q_prev.copy(), 0.20, 0.9, 0.0, 5
+        return orig_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=T_root)
+
+    w._solve_substep = _mid_fail_solve
+    assert w.plan_path(q0, T_tgt, allow_single_shot_fallback=False)["status"] == "Fail"
+    res = w.plan_path(q0, T_tgt, allow_single_shot_fallback=True)
+    assert res["status"] == "Success", res
+    assert res["ik"].get("single_shot_fallback") is True
+    assert res["position"].shape[0] >= 2
+
+

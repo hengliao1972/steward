@@ -1006,6 +1006,61 @@ def plan_6dof_grasps(
     if not work_cands:
         return [], stats
 
+    # CGN hor checkpoint on tilted overhead cameras emits backward-leaning approaches (z_x < 0)
+    # outside 6-DoF fixed-base arm manifolds. Keep contact point p and jaw opening axis +X fixed
+    # and sweep +Z into the forward-down reachable cone; all variants still pass collision + IK.
+    if spec.orientation_controllable and (not spec.mobile_base) and int(getattr(spec, "dof", 6)) <= 6:
+        fwd_targets = (
+            np.array([0.4226, 0.0, -0.9063], dtype=np.float64),  # ~+25 deg forward
+            np.array([0.7071, 0.0, -0.7071], dtype=np.float64),  # ~+45 deg forward
+        )
+        aug_cands: List[GraspCandidate] = list(work_cands)
+        for c in work_cands:
+            c_src = str(getattr(c, "source", "cgn") or "cgn")
+            if c_src != "cgn":
+                continue
+            T_c = np.asarray(c.T_base_tcp, dtype=np.float64).reshape(4, 4)
+            if float(T_c[0, 2]) >= -0.15:
+                continue
+            x_ax = T_c[:3, 0].copy()
+            x_n = float(np.linalg.norm(x_ax))
+            if x_n < 1e-6:
+                continue
+            x_ax /= x_n
+            if abs(float(x_ax[0])) > 0.85:
+                continue
+            for tgt_z in fwd_targets:
+                z_new = tgt_z - float(np.dot(tgt_z, x_ax)) * x_ax
+                z_n = float(np.linalg.norm(z_new))
+                if z_n < 1e-6:
+                    continue
+                z_new /= z_n
+                if float(z_new[0]) < 0.15 or float(z_new[2]) > -0.35:
+                    continue
+                y_new = np.cross(z_new, x_ax)
+                y_n = float(np.linalg.norm(y_new))
+                if y_n < 1e-6:
+                    continue
+                y_new /= y_n
+                T_new = np.eye(4, dtype=np.float64)
+                T_new[:3, :3] = np.column_stack([x_ax, y_new, z_new])
+                T_new[:3, 3] = T_c[:3, 3].copy()
+                aug_cands.append(
+                    GraspCandidate(
+                        T_base_tcp=T_new,
+                        score=0.95 * float(c.score),
+                        width_m=float(c.width_m),
+                        contact_pt=None if c.contact_pt is None else np.asarray(c.contact_pt, dtype=np.float64).copy(),
+                        clearance_m=float(c.clearance_m),
+                        ik_ok=bool(c.ik_ok),
+                        ik_score=float(c.ik_score),
+                        rot_delta_deg=float(c.rot_delta_deg),
+                        total_score=float(c.total_score),
+                        source=c_src,
+                    )
+                )
+        work_cands = aug_cands
+
     if abs(float(spec.pinch_center_z_m)) > 1e-6:
         f_zmax = float(getattr(spec, "finger_z_max_m", 0.010))
         mapped_cands: List[GraspCandidate] = []

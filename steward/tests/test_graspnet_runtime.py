@@ -5603,11 +5603,15 @@ def test_robotwin_ee_port_clears_pending_tcp_and_preserves_gripper():
     bot._dirty_cmd = False
     bot._pending_arms = {"left": {}, "right": {}}
     bot._last_gripper_cmd = {"left": None, "right": None}
+    bot._last_plan_status = {
+        "left": {"status": "Idle", "sym_flipped": False, "reason": ""},
+        "right": {"status": "Idle", "sym_flipped": False, "reason": ""},
+    }
     bot._img_cache = {}
     bot._render_synced_step = -1
     bot._dump = lambda: None
     bot._score = lambda: None
-    bot._select_best_sym_tcp_base = lambda _arm, T: T
+    bot._select_best_sym_tcp_base = lambda _arm, T, **kw: (T, True, False, "")
     bot._arm_ee_pose7_world_from_tcp_base = lambda arm, T: np.array([T[0, 3], T[1, 3], T[2, 3], 1.0, 0.0, 0.0, 0.0])
     bot._gripper_val = lambda _arm: 1.0
     bot.env = SimpleNamespace(

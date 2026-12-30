@@ -360,6 +360,10 @@ class RoboTwinEEPort:
 
         self._pending_arms: Dict[str, Dict[str, Any]] = {"left": {}, "right": {}}
         self._last_gripper_cmd: Dict[str, Optional[float]] = {"left": None, "right": None}
+        self._last_plan_status: Dict[str, Dict[str, Any]] = {
+            "left": {"status": "Idle", "sym_flipped": False, "reason": ""},
+            "right": {"status": "Idle", "sym_flipped": False, "reason": ""},
+        }
         self._dirty_cmd = False
         if self._use_t4:
             from sapien3_renderer import Sapien3Renderer
@@ -422,22 +426,42 @@ class RoboTwinEEPort:
                     out[f"{side}_{active[idx].name}"] = [float(pl.lower[k]), float(pl.upper[k])]
         return out
 
-    def _select_best_sym_tcp_base(self, arm: str, T_base_tcp: np.ndarray) -> np.ndarray:
-        """Pick primary or C2 (+Z 180 deg) parallel-jaw pose if primary fails IK."""
+    def _select_best_sym_tcp_base(
+        self,
+        arm: str,
+        T_base_tcp: np.ndarray,
+        *,
+        allow_sym_flip: bool = True,
+        allow_single_shot: bool = False,
+    ) -> Tuple[np.ndarray, bool, bool, str]:
+        """Pick primary or C2 (+Z 180 deg) parallel-jaw pose; reports ``(T, ok, sym_flipped, reason)``."""
         T_prim = np.asarray(T_base_tcp, dtype=np.float64).reshape(4, 4)
         planner = self.env.robot.left_planner if arm == "left" else self.env.robot.right_planner
         entity = self.env.robot.left_entity if arm == "left" else self.env.robot.right_entity
         q_cur = np.asarray(entity.get_qpos(), dtype=np.float64)
-        T_ee_prim = self._ee_link_pose_world_from_tcp_base(arm, T_prim)
-        plan_prim = planner.plan_path(q_cur, self._sapien.Pose(T_ee_prim), arms_tag=arm)
+
+        def _plan(T_tcp: np.ndarray) -> dict:
+            T_ee = self._ee_link_pose_world_from_tcp_base(arm, T_tcp)
+            pose = self._sapien.Pose(T_ee)
+            try:
+                return planner.plan_path(
+                    q_cur,
+                    pose,
+                    arms_tag=arm,
+                    allow_single_shot_fallback=allow_single_shot,
+                )
+            except TypeError:
+                return planner.plan_path(q_cur, pose, arms_tag=arm)
+
+        plan_prim = _plan(T_prim)
         if str(plan_prim.get("status", "")) == "Success":
-            return T_prim
-        T_sym = T_prim @ _Z_FLIP_180_4X4
-        T_ee_sym = self._ee_link_pose_world_from_tcp_base(arm, T_sym)
-        plan_sym = planner.plan_path(q_cur, self._sapien.Pose(T_ee_sym), arms_tag=arm)
-        if str(plan_sym.get("status", "")) == "Success":
-            return T_sym
-        return T_prim
+            return T_prim, True, False, ""
+        if allow_sym_flip:
+            T_sym = T_prim @ _Z_FLIP_180_4X4
+            plan_sym = _plan(T_sym)
+            if str(plan_sym.get("status", "")) == "Success":
+                return T_sym, True, True, ""
+        return T_prim, False, False, str(plan_prim.get("reason") or "ik_failed")
 
     def _build_t4_views(self) -> Dict[str, Dict[str, Any]]:
         views: Dict[str, Dict[str, Any]] = {}
@@ -722,6 +746,7 @@ class RoboTwinEEPort:
                 },
             },
             "tcp": np.round(np.asarray(left_s["tcp_root"]), 6).tolist(),
+            "last_plan_status": {s: dict(v) for s, v in self._last_plan_status.items()},
         }
 
     def _cam_meta(self, name: str) -> dict:
@@ -851,7 +876,7 @@ class RoboTwinEEPort:
         return buf.getvalue()
 
     def command(self, cmd: dict) -> dict:
-        allowed = {"tcp", "gripper", "arm", "arms"}
+        allowed = {"tcp", "gripper", "arm", "arms", "allow_sym_flip"}
         unknown = sorted(set(cmd) - allowed)
         if unknown:
             raise Unsupported(f"unsupported RoboTwin EE command keys: {unknown}")
@@ -865,6 +890,8 @@ class RoboTwinEEPort:
                         if not np.all(np.isfinite(T)):
                             raise Unsupported(f"arms.{side}.tcp: non-finite pose")
                         self._pending_arms[side]["tcp"] = T
+                    if "allow_sym_flip" in sub and sub["allow_sym_flip"] is not None:
+                        self._pending_arms[side]["allow_sym_flip"] = bool(sub["allow_sym_flip"])
                     if "gripper" in sub:
                         gv = _gripper_cmd_to_val(sub["gripper"], self._gripper_val(side))
                         self._pending_arms[side]["gripper"] = gv
@@ -880,6 +907,8 @@ class RoboTwinEEPort:
                     raise Unsupported("tcp: non-finite pose")
                 self._pending_arms[side]["tcp"] = T
                 self._dirty_cmd = True
+            if "allow_sym_flip" in cmd and cmd["allow_sym_flip"] is not None:
+                self._pending_arms[side]["allow_sym_flip"] = bool(cmd["allow_sym_flip"])
             if "gripper" in cmd:
                 gv = _gripper_cmd_to_val(cmd["gripper"], self._gripper_val(side))
                 self._pending_arms[side]["gripper"] = gv
@@ -896,18 +925,50 @@ class RoboTwinEEPort:
             )
 
         if self._dirty_cmd:
-            left_ee = (
-                self._arm_ee_pose7_world_from_tcp_base(
-                    "left", self._select_best_sym_tcp_base("left", self._pending_arms["left"]["tcp"])
+            cmd_sides = [s for s in ("left", "right") if "tcp" in self._pending_arms[s]]
+            for s in ("left", "right"):
+                if s not in cmd_sides:
+                    self._last_plan_status[s] = {"status": "Idle", "sym_flipped": False, "reason": ""}
+
+            chosen_tcp: Dict[str, np.ndarray] = {}
+            any_fail = False
+            for side in cmd_sides:
+                pend_g = self._pending_arms[side].get("gripper")
+                is_open = (float(pend_g) > 0.5) if pend_g is not None else (self._gripper_val(side) > 0.5)
+                explicit_flip = self._pending_arms[side].get("allow_sym_flip")
+                allow_flip = bool(explicit_flip) if explicit_flip is not None else bool(is_open and len(cmd_sides) == 1)
+                allow_ss = bool(is_open and len(cmd_sides) == 1)
+                T_ch, ok, sym_fl, rsn = self._select_best_sym_tcp_base(
+                    side,
+                    self._pending_arms[side]["tcp"],
+                    allow_sym_flip=allow_flip,
+                    allow_single_shot=allow_ss,
                 )
-                if "tcp" in self._pending_arms["left"]
+                chosen_tcp[side] = T_ch
+                self._last_plan_status[side] = {
+                    "status": "Success" if ok else "Fail",
+                    "sym_flipped": bool(sym_fl),
+                    "reason": str(rsn),
+                }
+                if not ok:
+                    any_fail = True
+
+            # Atomic fail-safe: abort entire take_action if any commanded arm fails IK.
+            if any_fail:
+                self._pending_arms["left"].clear()
+                self._pending_arms["right"].clear()
+                self._dirty_cmd = False
+                self._dump()
+                return float(self.sim_t)
+
+            left_ee = (
+                self._arm_ee_pose7_world_from_tcp_base("left", chosen_tcp["left"])
+                if "left" in chosen_tcp
                 else np.asarray(self.env.robot.get_left_ee_pose(), dtype=np.float64)
             )
             right_ee = (
-                self._arm_ee_pose7_world_from_tcp_base(
-                    "right", self._select_best_sym_tcp_base("right", self._pending_arms["right"]["tcp"])
-                )
-                if "tcp" in self._pending_arms["right"]
+                self._arm_ee_pose7_world_from_tcp_base("right", chosen_tcp["right"])
+                if "right" in chosen_tcp
                 else np.asarray(self.env.robot.get_right_ee_pose(), dtype=np.float64)
             )
             left_g = self._pending_arms["left"].get("gripper")

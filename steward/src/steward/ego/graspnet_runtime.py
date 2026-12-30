@@ -30,6 +30,7 @@ from steward.ego.graspnet_planner import (
     GraspPlan,
     estimate_local_support_z,
     extract_background_cloud,
+    grasp_rot_diff_deg,
     is_truly_hollow,
     level_approach_rotation,
     pinch_pose_to_tcp,
@@ -1066,6 +1067,7 @@ class Direct6DoFPort:
         self.step_dt_s: float = 0.05
         self.active_arm: Optional[str] = None
         self._trajectory_mode: bool = False
+        self.last_move_info: dict = {}
 
     def _get(self, path: str, *, timeout: Optional[float] = None) -> bytes:
         with urllib.request.urlopen(f"{self.base_url}{path}", timeout=timeout or self.timeout_s) as r:
@@ -1291,9 +1293,36 @@ class Direct6DoFPort:
         if self._trajectory_mode:
             self.command({"tcp": np.round(T_tgt, 5).tolist()})
             self.step()
-            T_now = self.tcp_pose()
+            prop = self.proprioception()
+            side = str(self.active_arm or "left")
+            lps = (prop.get("last_plan_status") or {}).get(side) if isinstance(prop.get("last_plan_status"), dict) else {}
+            lps = lps if isinstance(lps, dict) else {}
+            arms_d = prop.get("arms") if isinstance(prop.get("arms"), dict) else {}
+            if side in arms_d and isinstance(arms_d[side], dict) and arms_d[side].get("tcp_root") is not None:
+                T_now = np.asarray(arms_d[side]["tcp_root"], dtype=np.float64).reshape(4, 4)
+            else:
+                T_now = self.tcp_pose()
             dp_final = float(np.linalg.norm(T_now[:3, 3] - T_tgt[:3, 3]))
-            da_final = math.radians(rot_diff_deg(T_now[:3, :3], T_tgt[:3, :3])) if eff_ori else 0.0
+            sym_flipped = bool(lps.get("sym_flipped", False))
+            if eff_ori:
+                da_deg = (
+                    grasp_rot_diff_deg(T_now[:3, :3], T_tgt[:3, :3], symmetric_z=True)
+                    if sym_flipped
+                    else rot_diff_deg(T_now[:3, :3], T_tgt[:3, :3])
+                )
+                da_final = math.radians(da_deg)
+            else:
+                da_final = 0.0
+            plan_status = str(lps.get("status", ""))
+            self.last_move_info = {
+                "status": plan_status,
+                "sym_flipped": sym_flipped,
+                "reason": str(lps.get("reason", "")),
+                "dp_m": round(dp_final, 5),
+                "da_deg": round(math.degrees(da_final), 2),
+            }
+            if plan_status == "Fail":
+                return False, False
             return bool(dp_final <= max(tol_pos, 0.015) and da_final <= max(tol_rot_rad, 0.15)), False
         T_cur = self.tcp_pose()
         p0, R0 = T_cur[:3, 3].copy(), T_cur[:3, :3].copy()
@@ -1403,6 +1432,8 @@ class Direct6DoFPort:
                     max_steps_per_wp=max_steps,
                     orientation_controllable=eff_ori,
                 )
+                if (not ok_last) and str((getattr(self, "last_move_info", None) or {}).get("status", "")) == "Fail":
+                    return False
             return ok_last
 
         st = self.tcp_pose()
@@ -4574,15 +4605,17 @@ class GraspNetRuntime:
         except Exception:
             pass
         parts: List[np.ndarray] = [near] if len(near) > 0 else []
-        o_lo = np.asarray(obj.center, dtype=np.float64) - 0.5 * np.asarray(obj.size, dtype=np.float64) - 0.03
-        o_hi = np.asarray(obj.center, dtype=np.float64) + 0.5 * np.asarray(obj.size, dtype=np.float64) + 0.03
-        for other in self.objects.values():
-            if other.id == obj.id or other.pts_base is None or len(other.pts_base) == 0:
-                continue
-            p_lo = np.asarray(other.center, dtype=np.float64) - 0.5 * np.asarray(other.size, dtype=np.float64)
-            p_hi = np.asarray(other.center, dtype=np.float64) + 0.5 * np.asarray(other.size, dtype=np.float64)
-            if np.all(o_lo <= p_hi) and np.all(p_lo <= o_hi):
-                parts.append(np.asarray(other.pts_base, dtype=np.float64).reshape(-1, 3))
+        using_pri_single_view = bool(self.pri_scene_pts_base is not None and len(self.pri_scene_pts_base) >= 200)
+        if not (using_pri_single_view and len(near) >= 150):
+            o_lo = np.asarray(obj.center, dtype=np.float64) - 0.5 * np.asarray(obj.size, dtype=np.float64) - 0.03
+            o_hi = np.asarray(obj.center, dtype=np.float64) + 0.5 * np.asarray(obj.size, dtype=np.float64) + 0.03
+            for other in self.objects.values():
+                if other.id == obj.id or other.pts_base is None or len(other.pts_base) == 0:
+                    continue
+                p_lo = np.asarray(other.center, dtype=np.float64) - 0.5 * np.asarray(other.size, dtype=np.float64)
+                p_hi = np.asarray(other.center, dtype=np.float64) + 0.5 * np.asarray(other.size, dtype=np.float64)
+                if np.all(o_lo <= p_hi) and np.all(p_lo <= o_hi):
+                    parts.append(np.asarray(other.pts_base, dtype=np.float64).reshape(-1, 3))
         if not parts:
             return None
         merged = np.vstack(parts)
@@ -4877,15 +4910,18 @@ class GraspNetRuntime:
             else level_approach_rotation(R_cur_tool, max_tilt_deg=30.0)
         )
 
-        cgn_scene_cv = (
-            self.pri_scene_pts_cv
-            if (self.pri_scene_pts_cv is not None and self.pri_scene_pts_cv.shape[0] >= 200)
-            else self.scene_pts_cv
+        using_pri_cgn = bool(self.pri_scene_pts_cv is not None and self.pri_scene_pts_cv.shape[0] >= 200)
+        cgn_scene_cv = self.pri_scene_pts_cv if using_pri_cgn else self.scene_pts_cv
+        obj_pts_cgn = (
+            obj.pts_base
+            if (using_pri_cgn and obj.pts_base is not None and len(obj.pts_base) >= 15)
+            else obj_pts
         )
-        seed_pts_base = self._extract_cgn_seed_cloud(obj, obj_pts, support_z)
+        obj_pts_cgn_cv = _world_to_opencv(obj_pts_cgn, self.T_base_cam_cv)
+        seed_pts_base = self._extract_cgn_seed_cloud(obj, obj_pts_cgn, support_z)
         seed_pts_cv = _world_to_opencv(seed_pts_base, self.T_base_cam_cv) if seed_pts_base is not None else None
         cgn_cands = self.graspnet.propose(
-            cgn_scene_cv, obj_pts_cv, self.T_base_cam_cv, seed_pts_cam=seed_pts_cv
+            cgn_scene_cv, obj_pts_cgn_cv, self.T_base_cam_cv, seed_pts_cam=seed_pts_cv
         )
         cgn_seed_n = int(len(seed_pts_base)) if seed_pts_base is not None else 0
         cgn_scene_n = int(len(cgn_scene_cv))
@@ -4914,7 +4950,7 @@ class GraspNetRuntime:
         floor_clamp = ref_floor + 0.004
         eff_lift_m = 0.12 if lift else 0.02
         eff_rel_lift_m = 0.10 if lift else 0.02
-        eff_ik_retry_lift_m = 0.07 if lift else 0.01
+        eff_ik_retry_lift_m = 0.04 if lift else 0.01
         plans: List[GraspPlan] = []
         stats: dict = {}
         hybrid_pool = list(cgn_use) + list(geo_cands)
@@ -6415,36 +6451,67 @@ class GraspNetRuntime:
         T_l0 = np.asarray(arms_d["left"]["tcp_root"], dtype=np.float64).reshape(4, 4)
         T_r0 = np.asarray(arms_d["right"]["tcp_root"], dtype=np.float64).reshape(4, 4)
         inw = float(inward_y_m)
-        delta_l = np.array([float(dx_m), float(dy_m) - inw, float(dz_m)], dtype=np.float64)
-        delta_r = np.array([float(dx_m), float(dy_m) + inw, float(dz_m)], dtype=np.float64)
+        if inw > 0.0:
+            inw_eff = min(inw, max(0.0, float(T_l0[1, 3]) - 0.04), max(0.0, -0.04 - float(T_r0[1, 3])))
+        else:
+            inw_eff = inw
+        delta_l = np.array([float(dx_m), float(dy_m) - inw_eff, float(dz_m)], dtype=np.float64)
+        delta_r = np.array([float(dx_m), float(dy_m) + inw_eff, float(dz_m)], dtype=np.float64)
         z_lo = float(self.ws_z_range[0]) + 0.03
         z_hi = float(self.embodiment.z_ceiling_m)
         lo = np.array([float(self.ws_x_range[0]), float(self.ws_y_range[0]), z_lo], dtype=np.float64)
         hi = np.array([float(self.ws_x_range[1]), float(self.ws_y_range[1]), z_hi], dtype=np.float64)
+
+        def _shared_ws_scale(p_l: np.ndarray, d_l: np.ndarray, p_r: np.ndarray, d_r: np.ndarray) -> float:
+            s_lim = 1.0
+            for p0, d in ((p_l, d_l), (p_r, d_r)):
+                for j in range(3):
+                    dj = float(d[j])
+                    if dj > 1e-9:
+                        s_lim = min(s_lim, max(0.0, (float(hi[j]) - float(p0[j])) / dj))
+                    elif dj < -1e-9:
+                        s_lim = min(s_lim, max(0.0, (float(lo[j]) - float(p0[j])) / dj))
+            return max(0.0, float(s_lim))
+
+        def _chain_reachable(resp: Any) -> bool:
+            if not isinstance(resp, dict) or resp.get("results") is None:
+                return True
+            rl = resp.get("results")
+            if not isinstance(rl, list) or not rl or not isinstance(rl[0], list) or not rl[0]:
+                return False
+            return all(bool(step_r.get("reachable")) for step_r in rl[0])
 
         chosen: Optional[Tuple[np.ndarray, np.ndarray, float]] = None
         dx_relaxes = (0.0, -0.05, -0.10) if float(dz_m) > 0.0 else (0.0,)
         for sc in (1.0, 0.75, 0.5):
             for dx_rel in dx_relaxes:
                 shift_x = np.array([float(dx_rel), 0.0, 0.0], dtype=np.float64)
+                d_l = sc * delta_l + shift_x
+                d_r = sc * delta_r + shift_x
+                s_lim = _shared_ws_scale(T_l0[:3, 3], d_l, T_r0[:3, 3], d_r)
+                if s_lim < 0.25:
+                    continue
                 Tl = T_l0.copy()
-                pl = np.clip(T_l0[:3, 3] + sc * delta_l + shift_x, lo, hi)
-                if inw != 0.0:
-                    pl[1] = max(0.04, float(pl[1]))
-                Tl[:3, 3] = pl
                 Tr = T_r0.copy()
-                pr = np.clip(T_r0[:3, 3] + sc * delta_r + shift_x, lo, hi)
-                if inw != 0.0:
-                    pr[1] = min(-0.04, float(pr[1]))
+                pl = T_l0[:3, 3] + s_lim * d_l
+                pr = T_r0[:3, 3] + s_lim * d_r
+                Tl[:3, 3] = pl
                 Tr[:3, 3] = pr
-                ik_l = self.port.ik_check([[Tl.tolist()]], arm="left")
-                ik_r = self.port.ik_check([[Tr.tolist()]], arm="right")
-                rl = (ik_l or {}).get("results") if isinstance(ik_l, dict) else None
-                rr = (ik_r or {}).get("results") if isinstance(ik_r, dict) else None
-                ok_l = (rl is None) or (isinstance(rl, list) and rl and rl[0] and bool(rl[0][0].get("reachable")))
-                ok_r = (rr is None) or (isinstance(rr, list) and rr and rr[0] and bool(rr[0][0].get("reachable")))
-                if ok_l and ok_r:
-                    chosen = (Tl, Tr, sc)
+                two_step = abs(float(pl[2] - T_l0[2, 3])) > 0.08 and abs(inw) < 1e-4
+                if two_step:
+                    Tl_mid = T_l0.copy()
+                    Tl_mid[:3, 3] = 0.5 * (T_l0[:3, 3] + pl)
+                    Tr_mid = T_r0.copy()
+                    Tr_mid[:3, 3] = 0.5 * (T_r0[:3, 3] + pr)
+                    chain_l = [Tl_mid.tolist(), Tl.tolist()]
+                    chain_r = [Tr_mid.tolist(), Tr.tolist()]
+                else:
+                    chain_l = [Tl.tolist()]
+                    chain_r = [Tr.tolist()]
+                ik_l = self.port.ik_check([chain_l], arm="left")
+                ik_r = self.port.ik_check([chain_r], arm="right")
+                if _chain_reachable(ik_l) and _chain_reachable(ik_r):
+                    chosen = (Tl, Tr, round(sc * s_lim, 3))
                     break
             if chosen is not None:
                 break
@@ -6456,7 +6523,7 @@ class GraspNetRuntime:
             }
 
         T_l, T_r, used_scale = chosen
-        if float(dz_m) > 0.08 and abs(inw) < 1e-4:
+        if abs(float(T_l[2, 3] - T_l0[2, 3])) > 0.08 and abs(inw) < 1e-4:
             # Lift heavy two-handled objects in 2 smooth synchronized sub-steps.
             Tl_mid = T_l0.copy()
             Tl_mid[:3, 3] = 0.5 * (T_l0[:3, 3] + T_l[:3, 3])
@@ -6479,16 +6546,48 @@ class GraspNetRuntime:
             else:
                 for _ in range(15):
                     self.port.step()
+            p_step = self.port.proprioception()
+            lps = p_step.get("last_plan_status") if isinstance(p_step.get("last_plan_status"), dict) else {}
+            l_st = str((lps.get("left") or {}).get("status", "")) if isinstance(lps.get("left"), dict) else ""
+            r_st = str((lps.get("right") or {}).get("status", "")) if isinstance(lps.get("right"), dict) else ""
+            if l_st == "Fail" or r_st == "Fail":
+                aa_s = p_step.get("arms") if isinstance(p_step.get("arms"), dict) else {}
+                lp_s = [round(float(v), 3) for v in (np.asarray(aa_s["left"]["tcp_root"], dtype=np.float64)[:3, 3] if "left" in aa_s else T_l0[:3, 3])]
+                rp_s = [round(float(v), 3) for v in (np.asarray(aa_s["right"]["tcp_root"], dtype=np.float64)[:3, 3] if "right" in aa_s else T_r0[:3, 3])]
+                return {
+                    "ok": False,
+                    "skill": "dual_arm_move",
+                    "scale": used_scale,
+                    "left_pos": lp_s,
+                    "right_pos": rp_s,
+                    "message": f"dual_arm_move aborted: IK plan failed ({lps})",
+                }
         p_after = self.port.proprioception()
         aa = p_after.get("arms") if isinstance(p_after.get("arms"), dict) else {}
-        lp = [round(float(v), 3) for v in (np.asarray(aa["left"]["tcp_root"], dtype=np.float64)[:3, 3] if "left" in aa else T_l[:3, 3])]
-        rp = [round(float(v), 3) for v in (np.asarray(aa["right"]["tcp_root"], dtype=np.float64)[:3, 3] if "right" in aa else T_r[:3, 3])]
+        lp_arr = np.asarray(aa["left"]["tcp_root"], dtype=np.float64)[:3, 3] if "left" in aa else T_l[:3, 3]
+        rp_arr = np.asarray(aa["right"]["tcp_root"], dtype=np.float64)[:3, 3] if "right" in aa else T_r[:3, 3]
+        lp = [round(float(v), 3) for v in lp_arr]
+        rp = [round(float(v), 3) for v in rp_arr]
+        z_skew = abs(float(lp_arr[2] - T_l0[2, 3]) - float(rp_arr[2] - T_r0[2, 3]))
+        err_l = float(np.linalg.norm(lp_arr - T_l[:3, 3]))
+        err_r = float(np.linalg.norm(rp_arr - T_r[:3, 3]))
+        if z_skew > 0.04 or max(err_l, err_r) > 0.045:
+            return {
+                "ok": False,
+                "skill": "dual_arm_move",
+                "scale": used_scale,
+                "left_pos": lp,
+                "right_pos": rp,
+                "z_skew_m": round(z_skew, 4),
+                "message": f"dual_arm_move skew/error too large (z_skew={z_skew:.3f}m, err_l={err_l:.3f}m, err_r={err_r:.3f}m)",
+            }
         return {
             "ok": True,
             "skill": "dual_arm_move",
             "scale": used_scale,
             "left_pos": lp,
             "right_pos": rp,
+            "z_skew_m": round(z_skew, 4),
             "message": f"dual_arm_move scale={used_scale} -> left={lp} right={rp}",
         }
 

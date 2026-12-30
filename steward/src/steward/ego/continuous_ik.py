@@ -447,6 +447,69 @@ class ContinuousCartesianIKWrapper:
             return q_hold, np.zeros_like(q_hold), self.dt
         return np.vstack(pos_chunks), np.vstack(vel_chunks), float(total_dur)
 
+    def _try_single_shot_plan(
+        self,
+        q0: np.ndarray,
+        target: np.ndarray,
+        T_root: Optional[np.ndarray],
+        arms_tag: Optional[str],
+        solve_only: bool,
+        total_nfev: int,
+    ) -> Optional[dict]:
+        """Bounded free-space single-shot LM fallback when Cartesian midpoint continuation stalls."""
+        q_cur_act = q0[self.indices]
+        q_mid = 0.5 * (self.lower + self.upper)
+        best: Optional[Tuple[np.ndarray, float, float, float, int]] = None
+        nf_acc = int(total_nfev)
+        for seed in (q_cur_act, q_mid):
+            x_ss, pe_ss, re_ss, _md, nf_ss = self._solve_substep(
+                q0, seed, target, 0.002, 200, T_root=T_root
+            )
+            nf_acc += nf_ss
+            if pe_ss > self.pos_tol_m or re_ss > self.rot_tol_rad:
+                x_p, pe_p, re_p, _md_p, nf_p = self._solve_substep(
+                    q0, x_ss, target, 0.0, 220, T_root=T_root
+                )
+                nf_acc += nf_p
+                if (pe_p + 0.25 * re_p) < (pe_ss + 0.25 * re_ss):
+                    x_ss, pe_ss, re_ss = x_p, pe_p, re_p
+            max_jd = float(np.max(np.abs(x_ss - q_cur_act)))
+            if pe_ss <= self.pos_tol_m and re_ss <= self.rot_tol_rad and max_jd <= 2.2:
+                if best is None or max_jd < best[3]:
+                    best = (x_ss.copy(), float(pe_ss), float(re_ss), max_jd, nf_acc)
+        if best is None:
+            return None
+        x_sol, pe_f, re_f, max_jd, nf_tot = best
+        audit = {
+            "arm": arms_tag,
+            "substeps": 1,
+            "single_shot_fallback": True,
+            "position_error_m": pe_f,
+            "rotation_error_rad": re_f,
+            "max_joint_delta_rad": max_jd,
+            "total_nfev": nf_tot,
+            "success": True,
+        }
+        self.audit.append(audit)
+        if solve_only:
+            return {
+                "status": "Success",
+                "position": x_sol[None, :].copy(),
+                "velocity": np.zeros((1, len(x_sol)), dtype=np.float64),
+                "duration": 0.0,
+                "collision_checked": False,
+                "ik": audit,
+            }
+        pos_traj, vel_traj, duration = self._build_trajectory([q_cur_act.copy(), x_sol.copy()])
+        return {
+            "status": "Success",
+            "position": pos_traj,
+            "velocity": vel_traj,
+            "duration": duration,
+            "collision_checked": False,
+            "ik": audit,
+        }
+
     def plan_path(
         self,
         curr_joint_pos: np.ndarray,
@@ -454,6 +517,7 @@ class ContinuousCartesianIKWrapper:
         constraint_pose: Any = None,
         arms_tag: Optional[str] = None,
         solve_only: bool = False,
+        allow_single_shot_fallback: bool = False,
     ) -> dict:
         if constraint_pose is not None:
             raise NotImplementedError("continuous_ik does not implement constrained/collision-aware paths")
@@ -469,12 +533,13 @@ class ContinuousCartesianIKWrapper:
             target.tobytes(),
             T_root.tobytes() if T_root is not None else b"",
             bool(solve_only),
+            bool(allow_single_shot_fallback),
         )
         if cache_key in self._cache:
             self._cache.move_to_end(cache_key)
             return self._cache[cache_key]
         if solve_only:
-            full_key = (cache_key[0], cache_key[1], cache_key[2], False)
+            full_key = (cache_key[0], cache_key[1], cache_key[2], False, bool(allow_single_shot_fallback))
             if full_key in self._cache:
                 self._cache.move_to_end(full_key)
                 return self._cache[full_key]
@@ -539,6 +604,11 @@ class ContinuousCartesianIKWrapper:
                         "total_nfev": total_nfev,
                         "success": False,
                     }
+                    if allow_single_shot_fallback:
+                        fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
+                        if fb is not None:
+                            self._store_cache(cache_key, fb)
+                            return fb
                     self.audit.append(audit)
                     out_fail = {"status": "Fail", "reason": "branch_jump_exceeded", "ik": audit}
                     self._store_cache(cache_key, out_fail)
@@ -554,6 +624,11 @@ class ContinuousCartesianIKWrapper:
                         "total_nfev": total_nfev,
                         "success": False,
                     }
+                    if allow_single_shot_fallback:
+                        fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
+                        if fb is not None:
+                            self._store_cache(cache_key, fb)
+                            return fb
                     self.audit.append(audit)
                     out_fail = {"status": "Fail", "reason": "substep_unreachable", "ik": audit}
                     self._store_cache(cache_key, out_fail)
@@ -583,6 +658,11 @@ class ContinuousCartesianIKWrapper:
                         "polish_used": polish_used,
                         "success": False,
                     }
+                    if allow_single_shot_fallback:
+                        fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
+                        if fb is not None:
+                            self._store_cache(cache_key, fb)
+                            return fb
                     self.audit.append(audit)
                     out_fail = {"status": "Fail", "reason": "branch_jump_exceeded", "ik": audit}
                     self._store_cache(cache_key, out_fail)
@@ -604,11 +684,17 @@ class ContinuousCartesianIKWrapper:
             "polish_used": polish_used,
             "success": ok,
         }
-        self.audit.append(audit)
         if not ok:
+            if allow_single_shot_fallback:
+                fb = self._try_single_shot_plan(q0, target, T_root, arms_tag, solve_only, total_nfev)
+                if fb is not None:
+                    self._store_cache(cache_key, fb)
+                    return fb
+            self.audit.append(audit)
             out_fail = {"status": "Fail", "reason": "IK residual above tolerance", "ik": audit}
             self._store_cache(cache_key, out_fail)
             return out_fail
+        self.audit.append(audit)
 
         if solve_only:
             out_ok = {

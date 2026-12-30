@@ -1185,6 +1185,150 @@ def test_pick_pca_fallback_only_runs_when_hybrid_empty():
     assert res2["attempts"][0]["source"] == "geometric_tilted"
 
 
+def test_aloha_j4_j5_limits_and_cgn_forward_cone_sweep():
+    from steward.ego.graspnet_planner import plan_6dof_grasps
+
+    emb = get_embodiment("robotwin_aloha_agilex")
+    j_lo = emb.source_metadata["joint_lower_rad"]
+    j_hi = emb.source_metadata["joint_upper_rad"]
+    # J4/J5 relaxed to +-2.60 while J2/J3 stay >= -0.10 to prevent camera-blocking backflips.
+    assert j_lo[3] == pytest.approx(-2.60) and j_hi[3] == pytest.approx(2.60)
+    assert j_lo[4] == pytest.approx(-2.60) and j_hi[4] == pytest.approx(2.60)
+    assert j_lo[1] >= -0.10 and j_lo[2] >= -0.10
+
+    spec = emb.to_planner_spec()
+    # Backward-leaning CGN hor prior pose (z_x = -0.65, x_ax along +Y).
+    app_back = np.array([-0.65, 0.0, -0.76], dtype=np.float64)
+    app_back /= np.linalg.norm(app_back)
+    x_ax = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    y_ax = np.cross(app_back, x_ax)
+    T_back = np.eye(4, dtype=np.float64)
+    T_back[:3, :3] = np.column_stack([x_ax, y_ax, app_back])
+    T_back[:3, 3] = [0.55, 0.0, 0.85]
+    R_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    plans, st_p = plan_6dof_grasps(
+        [GraspCandidate(T_base_tcp=T_back, score=0.60, width_m=0.04, source="cgn")],
+        np.zeros((0, 3)),
+        R_ref=R_down,
+        embodiment=spec,
+        max_plans=6,
+    )
+    assert st_p["raw"] == 1
+    assert len(plans) >= 2
+    fwd_plans = [p for p in plans if float(p.T_grasp[0, 2]) > 0.20]
+    assert fwd_plans, [p.T_grasp[:3, 2].tolist() for p in plans]
+    for fp in fwd_plans:
+        assert np.allclose(fp.T_grasp[:3, 0], x_ax, atol=1e-5)
+        expected_tcp = T_back[:3, 3] - float(spec.pinch_center_z_m) * fp.T_grasp[:3, 2]
+        assert np.allclose(fp.T_grasp[:3, 3], expected_tcp, atol=1e-5)
+
+
+def test_dual_arm_move_shared_scale_and_skew_failure():
+    spec = get_embodiment("robotwin_aloha_agilex").to_planner_spec()
+    R_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    T_l = np.eye(4, dtype=np.float64); T_l[:3, :3] = R_down; T_l[:3, 3] = [0.50, 0.20, 0.90]
+    T_r = np.eye(4, dtype=np.float64); T_r[:3, :3] = R_down; T_r[:3, 3] = [0.50, -0.20, 0.98]
+    st = {
+        "left": T_l.copy(),
+        "right": T_r.copy(),
+        "lps": {"left": {"status": "Success", "sym_flipped": False, "reason": ""}, "right": {"status": "Success", "sym_flipped": False, "reason": ""}},
+        "inject_skew": 0.0,
+        "cmds": [],
+    }
+
+    class _SyncPort:
+        _trajectory_mode = True
+        step_dt_s = 0.05
+        orientation_controllable = True
+        finger_qpos_mode = "opening_sum"
+        max_width_m = 0.090
+        min_hold_gap_m = 0.006
+        active_arm = "left"
+
+        def odometry(self):
+            return None
+
+        def proprioception(self):
+            return {
+                "arms": {
+                    "left": {"tcp_root": st["left"].tolist(), "gripper_val": 0.0, "finger_qpos": [0.015, 0.015]},
+                    "right": {"tcp_root": st["right"].tolist(), "gripper_val": 0.0, "finger_qpos": [0.015, 0.015]},
+                },
+                "gripper": {"state": "closed", "fingerQpos": [0.015, 0.015]},
+                "last_plan_status": {s: dict(v) for s, v in st["lps"].items()},
+            }
+
+        def ik_check(self, chains, arm="left", **kw):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+        def command(self, cmd):
+            st["cmds"].append(cmd)
+            arms = cmd.get("arms", {})
+            if "left" in arms:
+                st["left"] = np.asarray(arms["left"]["tcp"], dtype=np.float64)
+            if "right" in arms:
+                st["right"] = np.asarray(arms["right"]["tcp"], dtype=np.float64)
+                st["right"][2, 3] -= float(st["inject_skew"])
+            return {"ok": True}
+
+        def step(self, seconds=0.05):
+            return seconds
+
+    rt = GraspNetRuntime(_SyncPort(), None, None, embodiment=spec, enable_dual_view=False)
+    # 1. Right arm starts 0.06m below z_ceiling (1.04); requesting dz=0.12 MUST scale BOTH arms to +0.06m (0 Z-skew!).
+    res = rt.dual_arm_move(dz_m=0.12)
+    assert res["ok"] is True, res
+    assert res["scale"] == pytest.approx(0.5, abs=0.01)
+    assert res["z_skew_m"] == pytest.approx(0.0, abs=1e-4)
+    assert st["left"][2, 3] == pytest.approx(0.96, abs=1e-3)
+    assert st["right"][2, 3] == pytest.approx(1.04, abs=1e-3)
+
+    # 2. If post-step actual z_skew > 0.04m, dual_arm_move MUST return ok=False.
+    st["left"] = T_l.copy(); st["right"] = T_r.copy()
+    st["inject_skew"] = 0.08
+    res_sk = rt.dual_arm_move(dz_m=0.05)
+    assert res_sk["ok"] is False and "skew" in res_sk["message"].lower(), res_sk
+
+    # 3. If last_plan_status reports Fail, dual_arm_move MUST return ok=False immediately.
+    st["inject_skew"] = 0.0
+    st["left"] = T_l.copy(); st["right"] = T_r.copy()
+    st["lps"]["right"] = {"status": "Fail", "sym_flipped": False, "reason": "substep_unreachable"}
+    res_fl = rt.dual_arm_move(dz_m=0.05)
+    assert res_fl["ok"] is False and "ik plan failed" in res_fl["message"].lower(), res_fl
+
+
+def test_move_tcp_6dof_sym_flipped_and_ik_fail_abort():
+    from steward.ego.graspnet_runtime import Direct6DoFPort
+
+    port = Direct6DoFPort("http://127.0.0.1:0")
+    port._trajectory_mode = True
+    port.active_arm = "left"
+    R_down = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    R_flip = R_down @ np.diag([-1.0, -1.0, 1.0])
+    T_tgt = np.eye(4, dtype=np.float64); T_tgt[:3, :3] = R_down; T_tgt[:3, 3] = [0.55, 0.15, 0.85]
+    T_flipped = T_tgt.copy(); T_flipped[:3, :3] = R_flip
+    st = {"T": T_flipped.copy(), "lps": {"status": "Success", "sym_flipped": True, "reason": ""}, "cmds": 0}
+
+    port.command = lambda cmd: (st.__setitem__("cmds", st["cmds"] + 1) or {"ok": True})
+    port.step = lambda *a, **kw: 0.05
+    port.tcp_pose = lambda *a, **kw: st["T"].copy()
+    port.proprioception = lambda: {
+        "arms": {"left": {"tcp_root": st["T"].tolist()}},
+        "last_plan_status": {"left": dict(st["lps"])},
+    }
+
+    # 1. 180 deg Z-flip with sym_flipped=True is treated as reached (da ~ 0 deg).
+    ok1, _ = port.move_tcp_6dof(T_tgt, tol_pos=0.015, tol_rot_rad=0.15)
+    assert ok1 is True and port.last_move_info["sym_flipped"] is True and port.last_move_info["da_deg"] < 1.0
+
+    # 2. IK Fail in last_plan_status returns False immediately and aborts move_path_6dof early.
+    st["lps"] = {"status": "Fail", "sym_flipped": False, "reason": "branch_jump_exceeded"}
+    st["cmds"] = 0
+    ok_path = port.move_path_6dof([T_tgt, T_tgt, T_tgt])
+    assert ok_path is False and st["cmds"] == 1
+    assert port.last_move_info["reason"] == "branch_jump_exceeded"
+
+
 
 
 
