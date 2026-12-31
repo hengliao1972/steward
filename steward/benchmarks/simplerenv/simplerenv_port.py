@@ -242,6 +242,7 @@ class NpuRenderCamera:
     def __init__(self, official, renderer):
         self._official, self._renderer = official, renderer
         self.uid, self.camera, self.texture_names = official.uid, official.camera, official.texture_names
+        self.captures = 0
 
     def take_picture(self):
         pass  # drawn on get_images, from the poses of that moment
@@ -275,6 +276,8 @@ class NpuRenderCamera:
             seg = np.zeros((h, w, 4), np.uint32)
             seg[..., 0] = seg[..., 1] = np.asarray(actor, dtype=np.uint32)  # actor-level ids in both channels
             images["Segmentation"] = seg
+        # Count completed observations even when an unchanged scene reuses the worker's previous frame.
+        self.captures += 1
         return images
 
     def get_params(self):
@@ -645,6 +648,10 @@ class SimplerPort:
         self.profile_path, self.body = _load_profile(target_body)
         self.body_id = str(self.body["id"])
         self.is_widowx = self.robot_kind == "widowx"
+        early = os.environ.get("SX_STOP_ON_SUCCESS", "0")
+        if early not in ("0", "1") or (early == "1" and (self.is_widowx or STEP_COUNT != "all")):
+            raise SystemExit("SX_STOP_ON_SUCCESS must be 0 or 1; 1 requires Google Robot with SX_STEP_COUNT=all")
+        self.stop_on_success = early == "1"
         arm_p = self.body["arms"][0]
         self.tool_offset = float(arm_p["tool_offset"])
         self.lateral = float(arm_p["lateral"])
@@ -927,7 +934,7 @@ class SimplerPort:
         while self.t < target - 1e-9:
             if self.over:
                 self._dump()
-                raise EpisodeOver(f"episode over: the official {self.max_steps} control steps are done")
+                raise EpisodeOver(f"episode ended after {self.steps} control steps")
             self.finger_prev = self._finger_metric()
             moving = self._moving()
             self.obs, _r, _term, trunc, info = self.env.step(self._action())
@@ -935,12 +942,11 @@ class SimplerPort:
             if STEP_COUNT == "all" or moving:
                 self.steps += 1
             self.grip_steps += 1
-            # the official evaluator stops at truncation (max_episode_steps); success terminations do not stop it
             self.over = bool(np.asarray(trunc).reshape(-1)[0]) or self.steps >= self.max_steps
             self.t = self.sim_steps * self.dt
             self._score(info)
             if self.over:
-                self._dump()  # the official endpoint: the score is final
+                self._dump()
             if self.frame_dt > 0 and self.t >= self.next_frame:
                 self._frame()
             if time.monotonic() > deadline:
@@ -952,6 +958,38 @@ class SimplerPort:
     # ---- evaluator channel (never on the robot port) ------------------------------------------------------------
     def _score(self, info):
         self.success_now = bool(np.asarray(info.get("success", False)).reshape(-1)[0])
+        # A single wait can span several control steps. Stop before another action changes the verdict.
+        if self.stop_on_success and self.success_now and 1 <= self.steps == self.sim_steps <= self.max_steps:
+            self.over = True
+
+    def _google_t3_runtime(self):
+        """Report only verified worker fields for the RGB-D camera actually observed by the robot."""
+        cameras = self.U._cameras
+        bridges = self.npu_render.bridges
+        card = os.environ.get("NPU_DEVICE", "")
+        if (not card.isascii() or not card.isdecimal() or self.cam != "overhead_camera"
+                or self.cam not in cameras or cameras.keys() != bridges.keys() or self.npu_render.index < 1):
+            raise RuntimeError("Missing SimplerEnv Google Robot T3 camera or device")
+        # The worker groups cameras by resolution. Auxiliary views can have a different size.
+        for uid, camera in cameras.items():
+            bridge = bridges[uid]
+            runtime = bridge.runtime
+            if (runtime.get("physical_card") != card or runtime.get("ready") is not True
+                    or runtime.get("device") != "npu:0" or runtime.get("benchmark") != "simplerenv"
+                    or runtime.get("mode") != "tex_lit" or runtime.get("render_mode") != "SAPIEN2_TEXCLAY_TEX_LIT"
+                    or runtime.get("fallback", False) is not False or runtime.get("cameras") != list(bridge.cameras)
+                    or uid not in bridge.cameras or camera.uid != uid
+                    or runtime.get("resolution") != [bridge.height, bridge.width]
+                    or (camera.camera.height, camera.camera.width) != (bridge.height, bridge.width)
+                    or (uid in self.obs["image"] and camera.captures < 1)):
+                raise RuntimeError(f"Unverified SimplerEnv T3 worker for {uid}")
+        runtime = bridges[self.cam].runtime
+        image = self.obs["image"][self.cam]
+        if (runtime["resolution"] != [512, 640] or image["rgb"].shape != (512, 640, 3)
+                or image["depth"].shape != (512, 640, 1)):
+            raise RuntimeError("Unverified SimplerEnv Google Robot T3 observation")
+        return dict(ready=True, device=runtime["device"], physical_card=card, mode=runtime["mode"],
+                    resolution=runtime["resolution"], camera=self.cam, captures=cameras[self.cam].captures, fallback=False)
 
     def _dump(self, final=False):
         final = final or self.over
@@ -960,8 +998,12 @@ class SimplerPort:
                "control_hz": self.ep["control_freq"], "steps": self.steps, "sim_steps": self.sim_steps,
                "step_count": STEP_COUNT, "sim_t": round(self.t, 3), "n_frames": self.n_frames,
                "telemetry_frames": self.telemetry_frames, "body": self.body_id, "renderer": self.renderer,
-               "official_comparable": self.renderer == "native" and STEP_COUNT == "all", "wall": time.time()}
-        # official score: info["success"] of the final step (the evaluator overwrites it every step until truncation)
+               "official_comparable": self.renderer == "native" and STEP_COUNT == "all" and not self.stop_on_success,
+               "wall": time.time()}
+        if self.stop_on_success:
+            rec["stop_on_success"] = True
+        if self.renderer == "tex_lit" and not self.is_widowx:
+            rec["renderer_runtime"] = self._google_t3_runtime()
         success = {"success": self.success_now}
         if self.sink.f is not None:
             self.sink.write({**rec, **success, "final": final})

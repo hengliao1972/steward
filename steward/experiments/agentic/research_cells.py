@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import stat
 import struct
@@ -31,6 +32,9 @@ FILES = {
 }
 # 24 MiB of staged frames + base64 + escaped source. Motion frames are much smaller.
 CELL_LIMIT = 33 * MIB
+# Large RGB-D packets use a bounded binary stream after the JSON header.
+FRAME_LIMIT = 32 * MIB
+PACKET_LIMIT = 160 * MIB
 PLUGIN_LIMIT = 12 * MIB
 REPLY_LIMIT = 15 * MIB
 IDLE_SECONDS = 1800
@@ -113,6 +117,47 @@ def _names(keys):
         and "f0.npz" in keys,
         "expected public f0..4.npz and up to 16 camera packets",
     )
+
+
+def _stream_layout(sizes):
+    """Validate the logical packet size before reading data or creating an alias."""
+    _names(sizes)
+    total = aliases = 0
+    for name, n in sizes.items():
+        if n == "=f0":
+            aliases += 1
+            _require(aliases == 1 and name.startswith("cam_"), "invalid primary camera alias")
+            n = sizes["f0.npz"]
+        _require(type(n) is int and 0 < n <= FRAME_LIMIT, "oversized RGB-D frame")
+        total += n
+    _require(total <= PACKET_LIMIT, "oversized observation set")
+
+
+def _read_packets(con, sizes, directory):
+    """Stream opaque bytes to private files. Only the worker container decodes images."""
+    _stream_layout(sizes)
+    deadline = time.monotonic() + 10
+    alias = None
+    for name, n in sorted(sizes.items()):
+        if n == "=f0":
+            alias = name
+            continue
+        with (directory / name).open("xb") as dst:
+            while n:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("RGB-D upload timed out")
+                con.settimeout(left)
+                block = con.recv(min(n, 131072))
+                if not block:
+                    raise EOFError
+                dst.write(block)
+                n -= len(block)
+    if alias is not None:
+        try:
+            os.link(directory / "f0.npz", directory / alias)
+        except OSError:
+            shutil.copyfile(directory / "f0.npz", directory / alias)
 
 
 def _error(exc):
@@ -219,7 +264,7 @@ class CellBroker:
             _require(slot.acquire(blocking=False), "sandbox worker limit reached")
             try:
                 if op == "cell":
-                    _send(con, self._cell(source, req["frames"]), REPLY_LIMIT)
+                    _send(con, self._cell(source, req["frames"], con), REPLY_LIMIT)
                 else:
                     self._session(con, source)
             finally:
@@ -234,17 +279,20 @@ class CellBroker:
             with self._lock:
                 self._connections.pop(con, None)
 
-    def _cell(self, source, frames):
+    def _cell(self, source, frames, con=None):
         _require(isinstance(frames, dict))
         _names(frames)
         with tempfile.TemporaryDirectory(prefix="steward-cell-") as tmp:
             directory = Path(tmp)
             # Opaque bytes only. Do not open untrusted NPZs on the host.
-            remaining = 24 * MIB
-            for name, encoded in frames.items():
-                raw = _bytes(encoded, min(8 * MIB, remaining))
-                remaining -= len(raw)
-                (directory / name).write_bytes(raw)
+            if con is not None and type(frames["f0.npz"]) is int:
+                _read_packets(con, frames, directory)
+            else:
+                remaining = 24 * MIB
+                for name, encoded in frames.items():
+                    raw = _bytes(encoded, min(8 * MIB, remaining))
+                    remaining -= len(raw)
+                    (directory / name).write_bytes(raw)
             case = directory / "case"
             image, _ = self._pinned()
             _require(not self._stop.is_set(), "broker shutting down")
@@ -304,9 +352,18 @@ def _connect(path):
     return sock
 
 
-def _rpc(sock, message, cap, timeout):
+def _rpc(sock, message, cap, timeout, packets=None):
     try:
         _send(sock, message, cap)
+        if packets is not None:
+            deadline = time.monotonic() + 10
+            for name, n in sorted(message["frames"].items()):
+                if n != "=f0":
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError("RGB-D upload timed out")
+                    sock.settimeout(left)
+                    sock.sendall(packets[name])
         resp = _receive(sock, REPLY_LIMIT, timeout)
     except EOFError as e:
         raise RuntimeError("sandbox broker disconnected") from e
@@ -333,11 +390,14 @@ def install_client(path):
             names = sorted(p.name for p in frames.iterdir() if FRAME.fullmatch(p.name))
         _names(names)
         data = {}
-        remaining = 24 * MIB
+        remaining = PACKET_LIMIT
         for name in names:
             f = frames / name
-            _require(f.is_file() and not f.is_symlink() and 0 < f.stat().st_size <= min(8 * MIB, remaining))
-            data[name] = f.read_bytes()
+            _require(f.is_file() and not f.is_symlink() and 0 < f.stat().st_size <= min(FRAME_LIMIT, remaining),
+                     "RGB-D frame exceeds worker budget")
+            with f.open("rb") as stream:
+                data[name] = stream.read(min(FRAME_LIMIT, remaining) + 1)
+            _require(0 < len(data[name]) <= min(FRAME_LIMIT, remaining))
             remaining -= len(data[name])
         # Snapshot the bytes sent, rather than trusting the input paths to stay unchanged.
         case.mkdir(parents=True)
@@ -350,9 +410,17 @@ def install_client(path):
         program = case / "inputs" / "program.py"
         program.write_text(source, encoding="utf8")  # match python_worker.run_code's manifest
         program.chmod(0o444)
-        req = dict(op="cell", source=source, frames={k: _b64(v) for k, v in data.items()})
+        sizes = {k: len(v) for k, v in data.items()}
+        large = max(sizes.values()) > 8 * MIB or sum(sizes.values()) > 24 * MIB
+        if large:
+            for name, packet in data.items():
+                if name.startswith("cam_") and packet == data["f0.npz"]:
+                    sizes[name] = "=f0"
+                    break
+            _stream_layout(sizes)
+        req = dict(op="cell", source=source, frames=sizes if large else {k: _b64(v) for k, v in data.items()})
         with _connect(path) as sock:
-            resp = _rpc(sock, req, CELL_LIMIT, 95)
+            resp = _rpc(sock, req, CELL_LIMIT, 95, packets=data if large else None)
         for name, encoded in resp["artifacts"].items():
             _require(name in FILES)
             (case / name).write_bytes(_bytes(encoded, FILES[name]))

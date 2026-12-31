@@ -1,4 +1,4 @@
-"""Serial live v2 validation. Its container, queue and verdict are independent of the required gate."""
+"""Serial live v2.1 checks. Its container, queue and verdict are independent of the required gate."""
 
 import json
 import logging
@@ -24,7 +24,7 @@ CONTAINER_WATCHDOG = 2700
 
 
 def metrics(output):
-    """Publish only bounded integer counters from the isolated container."""
+    """Publish only bounded counters and Boolean SimplerEnv evidence from the isolated container."""
     for line in reversed(output.splitlines()):
         if line.startswith(b"STEWARD_METRICS ") and len(line) < 200:
             try:
@@ -33,7 +33,8 @@ def metrics(output):
                 return {}
             if isinstance(values, dict):
                 return {k: v for k, v in values.items()
-                        if k in {"steps", "limit"} and type(v) is int and 0 <= v < 2**31}
+                        if (k in {"steps", "sim_steps", "limit"} and type(v) is int and 0 <= v < 2**31)
+                        or (k in cases.SIMPLER_FLAGS and type(v) is bool)}
     return {}
 
 
@@ -74,14 +75,22 @@ def classify(code, counts):
 
 def run_matrix(row, key, archive, results):
     for group, entries in cases.CASES.items():
-        for index, task in entries.items():
-            result = {"benchmark": group, "index": index, "task": task}
-            if group == "robocasa":
-                result["seed"] = cases.KITCHENS[index]
+        for index, case in entries.items():
+            result = {"benchmark": group, "index": index, "task": case["task"], "params": case["params"],
+                      "split": case["split"], "splitVersion": case["split_version"]}
+            if "seed" in case["params"]:
+                result["seed"] = int(case["params"]["seed"])
             jobs.update_extension(row["id"], "running", f"Running {group}/{index} ({len(results)+1}/{TOTAL})", results)
             try:
                 code, counts = episode(archive, key, row["id"], group, index)
-                result.update(counts, status=classify(code, counts))
+                status = classify(code, counts)
+                if group == "simplerenv":
+                    if (status in {"passed", "agent_done", "horizon_done", "timeout"}
+                            and not cases.valid_simpler_metrics(counts, code)):
+                        status = "error"
+                    if status != "passed":
+                        counts = dict(counts, success_at_80=False, success_within_80=False)
+                result.update(counts, status=status)
             except (OSError, ValueError, subprocess.SubprocessError):
                 logging.exception("Episode failed: %s %s", group, index)
                 result.update(status="error")
@@ -91,7 +100,7 @@ def run_matrix(row, key, archive, results):
     incomplete = sum(x["status"] in {"agent_done", "horizon_done", "timeout"} for x in results)
     errors = TOTAL - passed - incomplete
     state = "error" if errors else "failure" if incomplete else "success"
-    return state, f"v2 validation: {passed}/{TOTAL} passed, {incomplete} incomplete, {errors} errors"
+    return state, f"v2.1 extensions: {passed}/{TOTAL} passed, {incomplete} incomplete, {errors} errors"
 
 
 def execute(row, key):

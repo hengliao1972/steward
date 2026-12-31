@@ -1,17 +1,29 @@
 """Optional live episodes cannot change required status or claim success without both providers."""
 
-import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
+import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import api
 import cases
+import driver
 import jobs
 import optional
 import report
+
+
+def google_result(steps, *, reason="success", snapshot=True):
+    passed = reason == "success"
+    return dict(steps=steps, sim_steps=steps, horizon_steps=80, max_steps=80, final=True,
+                stop_on_success=True, official_comparable=False,
+                endReason=reason, success=passed, port_snapshot=snapshot, end_at_80=steps == 80,
+                success_within_80=passed, success_at_80=passed and steps == 80)
 
 
 class ExtensionsTests(unittest.TestCase):
@@ -27,45 +39,147 @@ class ExtensionsTests(unittest.TestCase):
         self.sha = "c" * 40
         self.id = jobs.submit("delivery", 96, self.sha, report=True)
 
-    def test_fixed_validation_selectors_reject_renumbering_and_drift(self):
-        self.assertEqual(set(cases.CASES), {"robotwin", "libero", "robocasa"})
-        groups = {}
-        for name, entries in cases.CASES.items():
-            self.assertEqual(len(set(entries.values())), 6)
-            rows = [None] * (max(entries) + 1)
-            for i in entries:
-                rows[i] = cases.selector(name, i)
-            groups[name] = {"validation": rows}
-        raw = json.dumps(dict(version=2, benchmarks=groups)).encode()
+    def test_v21_preserves_the_original_episodes_and_uses_only_six_public_test_rows(self):
+        source = Path(__file__).resolve().parents[1] / "src/steward"
+        raw = (source / "benchmark-splits.v2.1.json").read_bytes().replace(b"\r\n", b"\n")
+        cases.validate(raw)
+        self.assertEqual(optional.TOTAL, 36)
+        self.assertEqual(list(cases.CASES), ["robotwin", "libero", "robocasa", "metaworld", "steward", "simplerenv"])
+        for name, (field, indices, values) in {
+            "robotwin": ("key", [0, 1, 2, 3, 6, 7], [0] * 6),
+            "libero": ("init", [1, 10, 11, 21, 22, 24], [0] * 6),
+            "robocasa": ("seed", [6, 9, 11, 16, 41, 48], [0, 1, 6, 10, 2, 4]),
+            "metaworld": ("variant", [0, 3, 5, 6, 7, 8], [10] * 6),
+            "steward": ("seed", list(range(6)), [100] * 6),
+            "simplerenv": ("idx", [0, 1, 2, 3, 96, 459], [0, 0, 0, 0, 160, 80]),
+        }.items():
+            rows = cases.CASES[name]
+            self.assertEqual(list(rows), indices)
+            self.assertEqual([r["params"][field] for r in rows.values()], list(map(str, values)))
+            self.assertEqual({r["split_version"] for r in rows.values()}, {"v2.1"})
+            self.assertEqual({r["split"] for r in rows.values()}, {"test" if name == "simplerenv" else "validation"})
         with self.assertRaises(ValueError):
+            cases.validate(raw + b" ")
+        with patch.dict(cases.CASES["robotwin"][0]["params"], task="different"), self.assertRaises(ValueError):
             cases.validate(raw)
-        with patch.object(cases, "REVISION", hashlib.sha256(raw).hexdigest()):
-            cases.validate(raw)
-            with patch.dict(cases.CASES["robotwin"], {0: "different"}), self.assertRaises(ValueError):
-                cases.validate(raw)
+
+    def test_reject_mixed_versions_training_data_and_duplicate_indices(self):
+        for change in ({"split_version": "v2"}, {"split": "train"}, {"index": 1},
+                       {"index": False}, {"params": {"key": 0}}, {"group": "unknown"}):
+            data = json.loads(cases.MATRIX.read_bytes())
+            data["cases"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                cases.load_matrix(json.dumps(data))
 
     def test_coverage_rejects_repeated_skills_areas_or_seeds(self):
-        labels, groups = [], {}
-        for group, entries in cases.CASES.items():
-            rows = [None] * (max(entries) + 1)
-            for index, task in entries.items():
-                rows[index] = [len(labels), 0]
-                labels.append(dict(template=f"{group}/{task}", task=len(labels), zone=index))
-            groups[group] = {"validation": rows}
-        taxonomy = dict(revision=cases.REVISION, groups=groups, labels=labels)
+        source = Path(__file__).resolve().parents[1] / "src/steward"
+        taxonomy = json.loads((source / "world/scene_taxonomy.json").read_bytes())
         cases.validate_coverage(taxonomy)
-        with patch.dict(labels[-1], task=labels[-2]["task"]), self.assertRaises(ValueError):
+        first, other = [cases.label(taxonomy, cases.CASES["robocasa"][i]) for i in (6, 9)]
+        for field in ("task", "zone", "template"):
+            with patch.dict(first, {field: other[field]}), self.assertRaises(ValueError):
+                cases.validate_coverage(taxonomy)
+        with patch.dict(cases.CASES["robocasa"][9]["params"], seed="0"), self.assertRaises(ValueError):
             cases.validate_coverage(taxonomy)
-        with patch.dict(labels[-1], zone=labels[-2]["zone"]), self.assertRaises(ValueError):
-            cases.validate_coverage(taxonomy)
-        with patch.dict(cases.KITCHENS, {9: cases.KITCHENS[6]}), self.assertRaises(ValueError):
-            cases.validate_coverage(taxonomy)
-        with patch.dict(labels[0], template="different"), self.assertRaises(ValueError):
-            cases.validate_coverage(taxonomy)
+
+    def test_world_requires_scoring_and_clean_exit(self):
+        cfg = SimpleNamespace(bench="steward_bot", task="puzzle-dog", seed=100)
+        result = dict(task=cfg.task, seed=100, status="passed", success=True, endReason="success",
+                      worker_rc=0, goal_total=9)
+        self.assertEqual(driver.score(cfg, result)[0], 0)
+        for change in (dict(goal_total=0), dict(worker_rc=2), dict(task="other"), dict(status="incomplete")):
+            self.assertEqual(driver.score(cfg, {**result, **change})[0], 1)
+        self.assertEqual(driver.score(cfg, dict(result, status="timeout", success=False, endReason="timeout"))[0], 12)
+
+    def test_google_success_at_any_control_step_keeps_the_step_80_diagnostic(self):
+        cfg = SimpleNamespace(bench="simplerenv")
+        for steps in (1, 12, 79, 80):
+            with self.subTest(steps=steps):
+                code, metrics = driver.score(cfg, google_result(steps))
+                self.assertEqual(code, 0)
+                self.assertTrue(metrics["success_within_80"])
+                self.assertEqual(metrics["success_at_80"], steps == 80)
+                self.assertEqual(optional.metrics(b"STEWARD_METRICS " + json.dumps(metrics).encode()), metrics)
+
+    def test_google_snapshot_never_overrides_a_timeout_or_crash(self):
+        cfg = SimpleNamespace(bench="simplerenv")
+        for reason, code in (("timeout", 12), ("agent_done", 1), ("horizon_done", 1), ("port_crash", 1),
+                             ("ego_crash", 1), ("dsh_crash", 1)):
+            for steps in (12, 80):
+                with self.subTest(reason=reason, steps=steps):
+                    self.assertEqual(driver.score(cfg, google_result(steps, reason=reason))[0], code)
+                    self.assertEqual(driver.score(cfg, dict(google_result(steps), endReason=reason))[0], 1)
+        miss = google_result(80, reason="horizon_done", snapshot=False)
+        self.assertEqual(driver.score(cfg, miss)[0], 11)
+        self.assertEqual(driver.score(cfg, google_result(12, reason="agent_done", snapshot=False))[0], 10)
+        self.assertEqual(driver.score(cfg, google_result(0, reason="agent_done"))[0], 10)
+        self.assertEqual(driver.score(cfg, google_result(79, reason="horizon_done", snapshot=False))[0], 1)
+
+    def test_google_success_requires_a_consistent_final_snapshot(self):
+        cfg = SimpleNamespace(bench="simplerenv")
+        for steps in (0, True, 81):
+            self.assertEqual(driver.score(cfg, google_result(steps))[0], 1)
+        for change in (dict(steps=11), dict(sim_steps=None), dict(sim_steps=12.0), dict(final=False),
+                       dict(horizon_steps=81), dict(max_steps=79), dict(port_snapshot=1), dict(port_snapshot=False),
+                       dict(end_at_80=True), dict(success_at_80=True), dict(success_within_80=None),
+                       dict(stop_on_success=False), dict(official_comparable=True),
+                       dict(success=False), dict(infra_error=True)):
+            with self.subTest(change=change):
+                self.assertEqual(driver.score(cfg, dict(google_result(12), **change))[0], 1)
+
+    def test_driver_applies_replica_parameters_to_all_36_catalog_rows(self):
+        checkout = Path(__file__).resolve().parents[1]
+        root = self.root.resolve() / "bench {offline}"
+        root.mkdir()
+        scenarios = root / "scenarios"
+        scenarios.mkdir()
+        shutil.copy(checkout / "config/examples/benchmark-scenes.toml", scenarios)
+        source = checkout / "src/steward/benchmark-splits.v2.1.json"
+        (root / "config").mkdir()
+        shutil.copy(source, root / "config")
+        worlds = json.loads(source.read_bytes())["benchmarks"]["steward"]
+        # Only the published World names and seed fields are needed to select scenes offline.
+        with (scenarios / "steward.toml").open("w", encoding="utf-8") as catalog:
+            print("version=1", file=catalog)
+            for entries in worlds.values():
+                for row in entries:
+                    print(f'[scene.{row["scenario"]}]\nbody="steward-bot"\npython="python"\n'
+                          'port=["unused"]\nsmoke=["unused"]\nparams={seed="0"}', file=catalog)
+        paths = [str(checkout / "src"), str(checkout / "rsi/src"), *sys.path]
+        with patch.object(sys, "path", paths), patch.dict(os.environ, DSH_HOME="fixture"):
+            from steward_rsi.bench_driver import build_port_command
+
+            for group, rows in cases.CASES.items():
+                for index, row in rows.items():
+                    cfg = driver.configuration(group, index, checkout, root)
+                    self.assertEqual(cfg.ego_engine, "universal")
+                    self.assertIsNone(cfg.baseline_params)
+                    self.assertEqual(cfg._google_80, group == "simplerenv")
+                    self.assertEqual(cfg.port_env.get("SX_STOP_ON_SUCCESS"), "1" if group == "simplerenv" else None)
+                    if group == "steward":
+                        self.assertEqual((cfg.bench, cfg.task, cfg.seed), ("steward_bot", row["task"], 100))
+                        self.assertFalse(cfg.port_cmd_template)
+                        self.assertEqual(cfg.extra_port_args, ["--controller", "robot-1"])
+                        continue
+                    argv, _, env, body = build_port_command(cfg)
+                    for name, value in row["params"].items():
+                        self.assertEqual(argv[argv.index("--" + name) + 1], value)
+                    if group == "metaworld":
+                        self.assertTrue(cfg.port_env["MW_LANG"])
+                    if group == "simplerenv":
+                        self.assertEqual(body, "simplerenv-google-robot")
+                        self.assertEqual(argv, ["env", "-C", str(root), str(root / "envs/simplerenv/bin/python"),
+                                                "-u", str(checkout / "benchmarks/simplerenv/simplerenv_port.py"),
+                                                "--key", row["params"]["key"], "--idx", row["params"]["idx"],
+                                                "--port", str(cfg.port), "--out", str(cfg.out_dir)])
+                        self.assertEqual(env["SX_STOP_ON_SUCCESS"], "1")
+                        self.assertEqual(env["SX_STEP_COUNT"], "all")
+                        self.assertNotIn("LD_PRELOAD", env)
+                        self.assertEqual((cfg.task, cfg.seed), (row["params"]["key"], int(row["params"]["idx"])))
 
     def test_kitchen_seed_must_match_the_reviewed_episode(self):
         params = dict(task="PressChicken", split="pretrain", seed="2")
-        result = dict(mode="agent", scenario="bench:robocasa", split="validation", splitVersion="v2",
+        result = dict(mode="agent", scenario="bench:robocasa", split="validation", splitVersion="v2.1",
                       index=41, params=params, manifestSha256=cases.REVISION,
                       status="incomplete", eval={"success": False})
         cases.check_selection("robocasa", 41, result)
@@ -74,7 +188,7 @@ class ExtensionsTests(unittest.TestCase):
             cases.check_selection("robocasa", 41, result)
 
     def test_score_requires_exact_episode_and_official_result(self):
-        result = dict(mode="agent", scenario="bench:libero", split="validation", splitVersion="v2",
+        result = dict(mode="agent", scenario="bench:libero", split="validation", splitVersion="v2.1",
                       index=24, params={"suite": "libero_spatial", "task-id": "0", "init": "0"},
                       manifestSha256=cases.REVISION, status="passed", eval={"success": True})
         cases.check_selection("libero", 24, result)
@@ -97,7 +211,7 @@ class ExtensionsTests(unittest.TestCase):
         self.assertEqual(optional.classify(0, dict(counts, sam=0)), "missing_live_response")
         self.assertEqual(optional.classify(124, counts), "infrastructure_timeout")
 
-    def test_only_numeric_step_counts_leave_the_container(self):
+    def test_container_output_has_only_bounded_steps_and_boolean_flags(self):
         output = b'log text\nSTEWARD_METRICS {"steps":12,"limit":400,"raw":"untrusted text"}\n'
         self.assertEqual(optional.metrics(output), dict(steps=12, limit=400))
         for data in (b'invalid', b'[]', b'{"steps":-1,"limit":true}', b'{"steps":"1","limit":4294967296}'):
@@ -120,14 +234,18 @@ class ExtensionsTests(unittest.TestCase):
 
     def test_all_cases_run_after_errors_and_report_only_the_latest_sha(self):
         ok = {"deepseek": 1, "sam": 2}
-        calls = [OSError("fixture"), (124, ok), (0, dict(ok, sam=0)), (10, ok)] + [(0, ok)] * 14
+        full = dict(ok, **driver.score(SimpleNamespace(bench="simplerenv"), google_result(80))[1])
+        calls = [OSError("fixture"), (124, ok), (0, dict(ok, sam=0)), (10, ok)] + [(0, ok)] * 26 + [(0, full)] * 6
         with patch.object(optional.worker, "download"), patch.object(optional, "episode", side_effect=calls), \
                 self.assertLogs(level="ERROR"):
             optional.execute(jobs.claim_extension(), "placeholder")
         check = jobs.extension_result(self.id)
         self.assertEqual(check["state"], "error")
         self.assertEqual([r["status"] for r in check["cases"]],
-                         ["error", "infrastructure_timeout", "missing_live_response", "agent_done"] + ["passed"] * 14)
+                         ["error", "infrastructure_timeout", "missing_live_response", "agent_done"] + ["passed"] * 32)
+        self.assertEqual([r["split"] for r in check["cases"]], ["validation"] * 30 + ["test"] * 6)
+        self.assertEqual({r["splitVersion"] for r in check["cases"]}, {"v2.1"})
+        self.assertEqual([r["success_at_80"] for r in check["cases"][-6:]], [True] * 6)
         self.assertEqual(jobs.claim()["id"], self.id)
         jobs.finish(self.id, "success", "Core passed")
         with patch.object(report, "HTTPSConnection") as https:
@@ -140,6 +258,23 @@ class ExtensionsTests(unittest.TestCase):
         self.assertEqual((required["context"], required["state"]), ("steward checks passed", "success"))
         self.assertEqual((optional_status["context"], optional_status["state"]), ("Steward extensions", "error"))
         self.assertEqual(optional_status["target_url"], required["target_url"] + "/extensions")
+
+    def test_host_requires_matching_google_evidence_and_live_responses_before_credit(self):
+        ok = dict(deepseek=1, sam=1)
+        cfg = SimpleNamespace(bench="simplerenv")
+        early = dict(ok, **driver.score(cfg, google_result(12))[1])
+        timeout = dict(ok, **driver.score(cfg, google_result(80, reason="timeout"))[1])
+        calls = [(0, ok)] * 30 + [(0, early), (12, timeout), (0, dict(early, sim_steps=13)),
+                                  (0, dict(early, steps=0, sim_steps=0)), (0, dict(early, sam=0)), (1, early)]
+        with patch.object(optional.worker, "download"), patch.object(optional, "episode", side_effect=calls):
+            optional.execute(jobs.claim_extension(), "placeholder")
+        rows = jobs.extension_result(self.id)["cases"]
+        self.assertEqual(len(rows), 36)
+        self.assertEqual([r["status"] for r in rows[-6:]],
+                         ["passed", "timeout", "error", "error", "missing_live_response", "error"])
+        self.assertEqual([r["success_within_80"] for r in rows[-6:]], [True] + [False] * 5)
+        self.assertTrue(rows[-5]["port_snapshot"] and rows[-5]["end_at_80"])
+        self.assertFalse(any(r["success_at_80"] for r in rows[-6:]))
 
     def test_slow_queue_preserves_each_matrix_and_its_final_publication(self):
         with jobs.transaction() as db:

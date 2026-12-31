@@ -159,6 +159,50 @@ class CellProtocol(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rc._names(["f0.npz", *extras])
 
+    def test_large_primary_is_sent_once_and_both_worker_names_preserve_its_bytes(self):
+        head = b"\x80" * (8 * rc.MIB + 1)
+        for name in ("f0.npz", "cam_head_camera.npz"):
+            (self.frames / name).write_bytes(head)
+        (self.frames / "cam_wide_camera.npz").write_bytes(b"wide")
+        with (patch.object(rc, "_read_packets", wraps=rc._read_packets) as receive,
+              patch.object(python_worker, "_execute", return_value=(0, '{"result":3}', ""))):
+            self.assertEqual(python_worker.run_code("result = 3", self.frames, self.case), 3)
+        sizes = receive.call_args.args[1]
+        self.assertEqual(sizes, {
+            "f0.npz": len(head), "cam_head_camera.npz": "=f0", "cam_wide_camera.npz": 4, "f1.npz": 5,
+        })
+        manifest = json.loads((self.case / "manifest.json").read_bytes())
+        self.assertEqual(set(manifest["files"]), set(sizes))
+        for name in manifest["files"]:
+            self.assertEqual(manifest["files"][name], python_worker.digest(self.frames / name))
+            self.assertEqual(manifest["files"][name], python_worker.digest(self.case / "inputs/data" / name))
+
+    def test_primary_alias_survives_filesystems_without_hardlinks(self):
+        con = Endpoint()
+        con.left = b"frame"
+        with patch.object(rc.os, "link", side_effect=OSError):
+            rc._read_packets(con, {"f0.npz": 5, "cam_head.npz": "=f0"}, self.tmp)
+        self.assertEqual((self.tmp / "cam_head.npz").read_bytes(), b"frame")
+        self.assertFalse((self.tmp / "cam_head.npz").samefile(self.tmp / "f0.npz"))
+
+    def test_stream_rejects_invalid_sizes_and_counts_aliases_in_the_logical_budget(self):
+        full = {f"f{i}.npz": rc.FRAME_LIMIT for i in range(5)}
+        rc._stream_layout(full)
+        for sizes in ({"f0.npz": 0}, {"f0.npz": True}, {"f0.npz": rc.FRAME_LIMIT + 1},
+                      {"f0.npz": 1, "f1.npz": "=f0"}, {"f0.npz": 1, "cam_a.npz": "=f1"},
+                      {"f0.npz": 1, "cam_a.npz": "=f0", "cam_b.npz": "=f0"},
+                      {**full, "cam_head.npz": "=f0"}):
+            with self.subTest(sizes=sizes), self.assertRaises(ValueError):
+                rc._read_packets(None, sizes, self.tmp)
+        self.assertFalse((self.tmp / "f0.npz").exists())
+
+    def test_small_frames_use_the_original_base64_message(self):
+        with patch.object(rc, "_rpc", wraps=rc._rpc) as send:
+            python_worker.run_code("result = {}", self.frames, self.case)
+        self.assertEqual(send.call_args.args[1]["frames"],
+                         {"f0.npz": rc._b64(b"opaque\xff"), "f1.npz": rc._b64(b"prior")})
+        self.assertIsNone(send.call_args.kwargs.get("packets"))
+
     def test_failure_preserves_inputs_and_diagnostics(self):
         with self.assertRaisesRegex(ValueError, "bad script"):
             python_worker.run_code("raise", self.frames, self.case)

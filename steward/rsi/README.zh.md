@@ -246,6 +246,33 @@ curl -s localhost:7400/wca/scene > "$EP/world_state.json"
 - **World-ICL 记忆**。RSI 默认使用 V0 经验卡。在 `[world_icl]` 中设置 `enabled = false` 可同时关闭经验检索、提示注入和 Ego 局内记录。默认的 `inject_only` 模式不会自动演练。若需在评审后自动演练，可设置 `mode = "full"`。省略 `mode` 时，旧配置 `learn = true` 仍会选择该模式。预演、`round --no-review` 和 `round --no-rehearse` 均会跳过自动演练。
 - **8 卡昇腾 NPU 模板与卡健康体检**：见 [`SERVING_NPU.md`](SERVING_NPU.md) 与 `profiles/npu_8card_{4b,180b_quant,api}.toml`；在 NPU 主机上运行 `check` 会自动检查 `npu-smi info`，拦截处于 `Alarm` 异常状态的卡号。
 
+## Universal 在 v2.1 上的评测
+
+[Universal（#130）](https://github.com/hengliao1972/steward/pull/130) 按 SimplerEnv 停止时的环境判定（`SuccessWithSimplerSnapshot`）统计，验证集和测试集合计成功 **634/1,728（36.69%）**。[逐局 CSV](universal-v21.csv) 收录全部计划项，每项只计一次。任务取自 [v2.1 清单](../src/steward/benchmark-splits.v2.1.json)。这次全量评测使用原生渲染、SAM3、World-ICL 经验检索和 DeepSeek Flash，控制推理强度为 `medium`，视觉推理强度为 `low`。单局时限为 1,800 秒，LIBERO 测试集为 720 秒。
+
+| 评测基准 | 划分 | 取样方式 | [#104](https://github.com/hengliao1972/steward/pull/104) | Universal |
+|---|---|---|---:|---:|
+| MetaWorld | 验证 | 9 项任务 × 变体 10–14 | 16/45（35.56%） | 29/45（64.44%） |
+| MetaWorld | 测试 | 5 项任务 × 变体 0–9 | 10/50（20.00%） | 10/50（20.00%） |
+| RoboTwin | 验证 | 8 项任务 × key 10–14 | 22/40（55.00%） | 29/40（72.50%） |
+| RoboTwin | 测试 | 10 项任务 × key 0–4 | 11/50（22.00%） | 28/50（56.00%） |
+| LIBERO | 验证 | 26 项任务 × `init` 0–2，640×480 | 21/78（26.92%） | 55/78（70.51%） |
+| LIBERO | 测试 | PRO 150 项 + Plus 200 项，`init=0`，128×128 | 106/350（30.29%） | 130/350（37.14%） |
+| RoboCasa | 验证 | 53 项 `pretrain` 任务 × 种子 100–104 | — | 31/265（11.70%） |
+| RoboCasa | 测试 | 50 项 `target` 任务 × 种子 200–204 | 13/250（5.20%） | 22/250（8.80%） |
+| Steward 内置 | 验证 | 6 个场景 × 种子 100–104 | — | 1/30（3.33%） |
+| Steward 内置 | 测试 | 6 个场景 × 种子 200–204 | — | 3/30（10.00%） |
+| SimplerEnv | 测试 | 每组 `key` 和 `idx` 运行一次，取停止时的最后一次观测 | — | **296/540（54.81%）** |
+| SimplerEnv | 测试 | 同一批样例的第 80 步结果 | — | 26/540（4.81%） |
+
+**统计范围。** 有历史成绩的七行按局合计，#104 为 199/863（23.06%），Universal 为 303/863（35.11%）。横线表示未公布成绩。原五个集合全部计入后，Universal 为 338/1,188（28.45%）。RoboCasa 的 `pretrain` 表示任务来源，所有集合均只取验证集和测试集。RoboTwin 的 key 指向 clean-50 演示种子表中的位置，指令采用未见过的表述，成绩不能与 RoboTwin 官方分数比较。与 #104 对照时还需考虑初态和模型输出的差异。
+
+**SimplerEnv。** 两行来自同一批 540 局，控制频率为 3 Hz。采用停止时的判定，全体基准的验证集为 145/458（31.66%），测试集为 489/1,270（38.50%）。CSV 的 `Success` 在 SimplerEnv 上只计入实测第 80 步达标的局数。228 局跑到第 80 步，其中 26/228（11.40%）达标。另有 312 局提前结束，第 80 步结果未知。按这一口径，测试集为 219/1,270（17.24%），全量为 364/1,728（21.06%）。
+
+[36 局 CI 检查](../ci/README.zh.md)中的六个 SimplerEnv 样例在第 1 至 80 步内首次获得官方成功判定即停止。历史两列均未逐步记录中间结果，无法据此还原 CI 口径的成绩。
+
+**计数规则。** `Index` 和 `Rep` 从 0 开始，`Attempt` 从 1 开始。仅 5 个计划项因 8 次基础设施故障重试。568 条 `State=agent_done` 记录中，270 局 SimplerEnv 在停止时已达标。其余 298 局主动结束、295 局达到步数或仿真上限和 501 局超时均计为失败，其中 1 局 Steward 在超时停止时已满足目标。1,712/1,728 局（99.07%）的日志同时记录了成功调用 SAM 的在线 Python 程序、插件安装和三种实际回调。
+
 ## Steward 性能基线 V0
 
 自进化后保留了 [15 张经验卡](src/steward_rsi/data/world_icl_v2_unified.json)，记录可复用的操作步骤、检查方法和失败后的调整建议。例如，把物品放入抽屉时，先检查开口，再确认是否抓稳，松手后复查物品的位置。Universal Ego 在 `shadow` 模式下记录尝试并提醒重复失败，不拦截动作。每局仍由评测环境判分。

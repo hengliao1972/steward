@@ -14,21 +14,32 @@
 
 ## 可选的在线验证
 
-每次收到带签名的 PR 事件，[Steward extensions](optional.py) 独立运行 [18 个验证样例](cases.py)。在分支保护中将 `Steward extensions` 保持为可选项。
+每次收到带签名的 PR 事件，[Steward extensions](optional.py) 独立运行 [36 个 v2.1 样例](validation36.json)。分支保护仍只要求 `steward checks passed`，扩展检查保持可选。
 
-按 [Steward 场景分类](../src/steward/world/scene_taxonomy.json)，这些样例覆盖三个 v2 验证集中的全部 11 类任务。每次运行前校验划分清单摘要、任务标识和覆盖范围。索引从零计数。
+前五组各取 6 条验证样例。SimplerEnv 只有测试集，列出的 6 条用作公开回归样例，后续评测时应注明这些样例已公开使用。原三组保留全部 18 项及初始参数。执行前[校验器](cases.py)核对受信清单、划分摘要、任务参数和[场景分类](../src/steward/world/scene_taxonomy.json)。索引从零计数。
 
-| 数据集 | 验证集索引 | 覆盖范围 |
+| 数据集 | 划分索引 | 覆盖范围 |
 | --- | --- | --- |
 | RoboTwin | 0、1、2、3、6、7 | 按铃、双臂交接麦克风、同时提起双瓶、将汉堡和薯条摆上托盘、按颜色匹配鼠标垫、水平摇瓶。覆盖全部五类任务。 |
 | LIBERO | 1、10、11、21、22、24 | 移放两把摩卡壶、收纳黄油并关抽屉、将平底锅放上柜顶、开炉灶、选取牛奶、按相对位置选碗。六类任务覆盖全部五个子套件。 |
 | RoboCasa | 6、9、11、16、41、48 | 按大小选量杯、关冰箱抽屉、取咖啡杯、清洗沥水、使用锅铲、推拉烤架。六个区域使用不同的厨房布局，种子依次为 0、1、6、10、2、4。 |
+| MetaWorld | 0、3、5、6、7、8 | 使用变体 10，按场景指令完成按键、关抽屉、越障搬放、到达、踢球和清扫。 |
+| Steward | 0–5 | 六个内置验证场景各使用种子 100，通过 `steward up` 运行，读取任务报告和目标计数。 |
+| SimplerEnv 测试 | 0、1、2、3、96、459 | 三种罐体姿态各取第 0 项，另取 `move_near` 的第 0、160、80 项。 |
 
 在服务器的私密终端执行 `sudo python3 /opt/steward-ci/configure_status.py --deepseek`，输入专用 DeepSeek API 密钥。命令会重启扩展服务。缺少密钥时扩展检查会报错，配置完成后更新或重新打开 PR。来自复刻仓库的 PR 也会产生 API 费用。[转发服务](relay.py)原样转发项目配置的 DeepSeek Flash 输出和推理词元预算。每局同时只处理一个模型请求，流式响应沿用提供方的 300 秒空闲超时。CI 不额外限制词元预算、请求间隔、流总时长或单局请求次数。SAM 沿用项目的超时、并发和批量配置。
 
-[执行脚本](episode.sh)为每个样例启动独立容器，使用原生 Ego 工具和 CPU 渲染。密钥只保留在主机上，容器使用占位密钥，不挂载加速卡。分割请求发给回环地址端口 18100 上的一个现有 SAM 实例。样例依次执行。[CI 适配器](driver.py)将 v2 场景目录中的任务参数传给[外部基准执行器](../rsi/src/steward_rsi/bench_driver.py)，包括 RoboCasa 的 `pretrain` 划分。模拟器和 Ego 各有最多 240 秒启动时间，随后智能体有 1800 秒执行任务。容器另设 45 分钟保护时限，包含环境准备和清理，卡死超时按基础设施故障处理。
+**托管评测。** 正式受信部署默认对六个基准全部使用 NPU 渲染。RoboTwin 和 Steward 内置场景用 T4，LIBERO、RoboCasa 和 MetaWorld 用 T5。SimplerEnv 的 Google Robot 用 T3（`tex_lit`），与官方原生渲染器不同。这些成绩用于 CI 回归检查。
+
+**独立评测。** 本仓库的[串行执行脚本](episode.sh)为每个样例启动独立容器，使用 CPU 原生渲染。密钥只保留在主机上，容器使用占位密钥。分割请求转发至本机 SAM 服务。[CI 适配器](driver.py)将 v2.1 参数交给[评测执行器](../rsi/src/steward_rsi/bench_driver.py)。外部模拟器和 Ego 各有最多 240 秒启动时间，智能体执行时限为 1,800 秒。内置场景的 1,800 秒包含启动。容器另设 45 分钟保护时限，超时按基础设施故障处理。
+
+[Python 执行代理](../experiments/agentic/research_cells.py)接收的 RGB-D 数据单帧上限为 32 MiB，整组观测上限为 160 MiB。大帧传输时，若 `f0.npz` 和主相机的数据相同，只传一次，计算总大小时仍计两份。小帧沿用原有 JSON 格式。
 
 通过 `GET /steward_data/ci/jobs/<id>/extensions` 查看当前任务、两种服务的响应次数、模拟器步数及官方步数上限。只有官方判定成功且两种服务均有响应才通过。模拟器结束或步数耗尽（`horizon_done`）、智能体自行结束（`agent_done`）、智能体用时耗尽（`timeout`）时，尚未成功的样例记为任务未完成。缺少响应、启动失败和进程崩溃单独记为错误。详细日志保存在 `/var/cache/steward-ci/extensions` 下。新投递 ID 会重新执行，重复投递相同 ID 会复用结果。
+
+CI 为 SimplerEnv 的 Google Robot 显式设置 `SX_STOP_ON_SUCCESS=1`，每个样例只执行一次。在第 1 至 80 步内，官方环境首次判定成功即结束本局。`success_within_80` 记录按此规则及上述服务响应要求判定的通过结果。超时、崩溃或执行零步均无法通过。
+
+`port_snapshot` 记录停止时的环境判定。终局记录中的动作和仿真步数必须一致。`end_at_80` 表示两者均达到 80，`success_at_80` 则要求在第 80 步通过 CI。提前成功的样例可以通过 CI，第 80 步的结果仍未知。[Universal 历史全量评测](../rsi/README.zh.md)分别报告停止时和第 80 步的结果。
 
 ## 运行与恢复
 
@@ -44,6 +55,6 @@
 
 受信任代码放在 `/opt/steward-ci`。HTTP 服务使用安装了[固定依赖](api.lock)的虚拟环境。四个 systemd 单元通过 `steward-ci` 组共享 `/var/lib/steward-ci`。仅两个执行服务可访问 Docker 及其私有缓存。[Nginx 配置](steward-ci.location.conf)把 CI 前缀转发到回环地址，并复用现有数据服务的连接数限制。数据下载路径保持只读。
 
-依赖变更经审查后，在执行服务空闲时进入可信 CI 目录运行 `bash build.sh /path/to/reviewed/steward`。Linux ARM64 主机需要 Docker、Python 3.11 slim 镜像、curl、tar 和 xz。构建过程校验 Node 24 和锁定的安装包，准备 USD 动态库链接并生成 SAM 输入。禁止直接用未经审查的 PR 重建镜像。运行 `venv/bin/python -B -m unittest -v test_api test_report test_sam test_optional test_relay` 可用临时数据库测试接入和回写逻辑，期间不会写入 GitHub。
+依赖变更经审查后，在执行服务空闲时进入可信 CI 目录运行 `bash build.sh /path/to/reviewed/steward`。Linux ARM64 主机需要 Docker、Python 3.11 slim 镜像、curl、tar 和 xz。构建过程校验 Node 24 和锁定的安装包，准备 USD 动态库链接并生成 SAM 输入。禁止直接用未经审查的 PR 重建镜像。在已审核源码的 `steward/ci` 目录运行 `/opt/steward-ci/venv/bin/python -B -m unittest -v test_api test_report test_sam test_optional test_prepare test_relay` 可用临时数据库测试接入和回写逻辑，期间不会写入 GitHub。
 
-构建必需检查的镜像后，在启动 `steward-ci-extensions.service` 前运行 `bash build-extensions.sh /path/to/reviewed/steward`。它使用 `/mnt/sfs_steward/steward-benchmarks` 下受信任的 ARM64 运行库和锁定的数据压缩包。重建时保持扩展执行服务空闲。每个任务用离线依赖编译提交的 Harness。锁定依赖有变更时，需经审查后重建。
+构建必需检查的镜像后，在启动 `steward-ci-extensions.service` 前运行 `bash build-extensions.sh /path/to/reviewed/steward`。它使用 `/mnt/sfs_steward/steward-benchmarks` 下受信任的 ARM64 运行库和锁定的数据压缩包。重建时保持扩展执行服务空闲。SimplerEnv 的 SAPIEN 2 单独使用 NumPy 1.26.4。更换运行库后，单独做一次 80 步兼容性检查并核对终局记录，首帧渲染无法覆盖逆运动学运算。每个任务用离线依赖编译提交的 Harness。锁定依赖有变更时，需经审查后重建。

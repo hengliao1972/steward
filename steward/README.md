@@ -456,7 +456,7 @@ The [core test manifest](tests/core_tests.json) covers HTTP and runtime interfac
 
 The live SAM check sends a synthetic image to the [configured SAM service](config/perception-services.toml) and requires the Steward client to decode a nonempty mask at the original image size. The client requests prompt labels and confidence scores alongside the masks. An outage or incompatible response blocks merging. The core suite also checks that the Python NovelAnything client probes `/api/health` and requires a ready response.
 
-On each PR, the server also runs [18 v2 validation cases](ci/README.md) with DeepSeek and SAM. Keep the separate `Steward extensions` status optional. Its results do not affect the required check.
+On each PR, the server also runs [36 v2.1 cases across six benchmarks](ci/README.md) with DeepSeek and SAM. Keep the separate `Steward extensions` status optional. Its results do not affect the required check.
 
 The [manual x86-64 workflow](../.github/workflows/ci-steward.yml) runs `Steward extensions` in four parallel jobs covering Cobot Magic tasks, AgileX USD tasks, chores and puzzles, and remaining Python extensions. The last group also runs RSI and the Steward Harness and Skill tests. Leave these jobs optional in branch protection. Live SAM localization experiments and live Skill tests remain opt-in.
 

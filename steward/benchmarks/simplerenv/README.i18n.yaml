@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write steward/benchmarks/simplerenv/README.md
+/steward-on-simplerenv:
+  en: a691411f60371461
+  zh: f499c5c0a15834ae
+/steward-on-simplerenv/what-is-official-and-what-is-the-adapter:
+  en: 999ec133813c78b7
+  zh: fc7b3644565f1ecd
+/steward-on-simplerenv/run:
+  en: 2cc9c942b372a7c8
+  zh: e2368dceffd9c52d
+/steward-on-simplerenv/backends:
+  en: fe5aa00ebf789499
+  zh: 8f5daa9ce6e9f9ef

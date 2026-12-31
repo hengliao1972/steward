@@ -456,7 +456,7 @@ steward batch-ab --config steward/config/examples/batch-ab.toml --dry-run
 
 真实 SAM 检查会向[配置中的 SAM 服务](config/perception-services.toml)发送一张合成图，要求 Steward 客户端解码出尺寸与原图一致的非空掩码。客户端在请求掩码时还会请求提示词标签和置信度分数。服务不可达或响应不兼容都会阻止合入。基础测试也验证 Python NovelAnything 客户端调用 `/api/health` 并要求响应明确报告就绪。
 
-每次收到 PR 时，服务器还会使用 DeepSeek 和 SAM 运行 [18 个 v2 验证集样例](ci/README.zh.md)。将独立的 `Steward extensions` 状态保留为可选项，其结果不影响合入必需检查。
+每次收到 PR 时，服务器还会使用 DeepSeek 和 SAM 运行 [6 组共 36 个 v2.1 样例](ci/README.zh.md)。将独立的 `Steward extensions` 状态保留为可选项，其结果不影响合入必需检查。
 
 [手动触发的 x86-64 工作流](../.github/workflows/ci-steward.yml)将 `Steward extensions` 分为四组并行运行，分别覆盖 Cobot Magic 任务、AgileX USD 任务、家务和拼图、其余 Python 扩展测试。最后一组还运行 RSI、Steward Harness 和 Skill 测试。分支保护将这四组检查设为可选。使用真实 SAM 的定位实验和真实 Skill 测试仍需手动启用。
 

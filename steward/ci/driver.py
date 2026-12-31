@@ -16,30 +16,81 @@ def configuration(group, index, checkout, root):
     from steward import benchmark
     from steward_rsi.bench_driver import DriverConfig
 
-    args = Namespace(bench_root=root, split="validation", split_version="v2")
+    case = cases.CASES[group][index]
+    args = Namespace(bench_root=root, split=case["split"], split_version=case["split_version"])
     root, scenes, _ = benchmark._catalog(args)
     row = benchmark._select(root, scenes, args.split, group, args.split_version)[index]
-    spec = scenes[group]
-    overrides = [f"seed={cases.KITCHENS[index]}"] if group == "robocasa" else []
-    if overrides and "seed" in row["fixed"]:
-        raise ValueError("Cannot override a fixed seed")
+    overrides = [f"{k}={v}" for k, v in case["params"].items() if k not in row["fixed"]]
     params = benchmark._parameters(row, overrides)
-    row.update(params=params, mode="agent", renderer="native")
-    cases.check_selection(group, index, row)
+    cases.check_selection(group, index, dict(row, mode="agent", params=params))
+    common = dict(
+        repo_root=checkout.parent, out_dir=Path("/tmp/results/episode"), port=18660,
+        seg_config=checkout / "config/segmentation.toml", dsh_template=Path(os.environ["DSH_HOME"]),
+    )
+    if group == "steward":
+        return DriverConfig(
+            **common, bench="steward_bot", task=case["task"], seed=int(params["seed"]),
+            extra_port_args=["--controller", "robot-1"],
+            port_env=dict(STEWARD_BENCH_ROOT=str(root), STEWARD_BENCH_RENDERER="native",
+                          STEWARD_ASSEMBLY_PROFILE="off", MUJOCO_GL="osmesa", PYOPENGL_PLATFORM="osmesa"),
+        )
+
+    spec = scenes[group]
     body = spec.get("suite_bodies", {}).get(params.get("suite"), spec["body"])
     values = dict(params, root=str(root), python=str(root / spec["python"]), body=body)
     env = {k: v.format_map(values) for k, v in spec.get("env", {}).items()}
     env.update(STEWARD_BODY=body, STEWARD_BENCH_RENDERER="native")
-    # The v2 catalog owns the adapter, working directory, body and split flags.
-    argv = ["env", "-C", str(root), *(a.format_map(values) for a in spec["port"]),
-            "--port", "{port}", "--out", "{out}"]
+    argv = ["env", "-C", str(root), *(a.format_map(values) for a in spec["port"])]
+    if group == "metaworld":
+        taxonomy = json.loads((checkout / "src/steward/world/scene_taxonomy.json").read_bytes())
+        env["MW_LANG"] = cases.label(taxonomy, case)["description"].strip()
+        if not env["MW_LANG"]:
+            raise ValueError("Missing MetaWorld instruction")
+    elif group == "simplerenv":
+        if body != "simplerenv-google-robot":
+            raise ValueError("Expected the SimplerEnv Google Robot")
+        # Keep the port's stop condition in sync with the submitted episode driver.
+        script = "benchmarks/simplerenv/simplerenv_port.py"
+        argv[argv.index("adapters/" + script)] = str(checkout / script)
+        # The CI simulator supplies its own SAPIEN 2 runtime and Vulkan loader.
+        for name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "VK_ICD_FILENAMES", "PYTHONPATH"):
+            env.pop(name, None)
+        env.update(SX_STEP_COUNT="all", SX_STOP_ON_SUCCESS="1")
+    seed_field = {"libero": "init", "robotwin": "key", "robocasa": "seed",
+                  "metaworld": "variant", "simplerenv": "idx"}[group]
+    # The episode driver formats only the two trailing arguments. Paths can contain literal braces.
+    command = shlex.join(argv).replace("{", "{{").replace("}", "}}")
     return DriverConfig(
-        bench=group, task=cases.CASES[group][index],
-        seed=int(params.get("seed", params.get("key", params.get("init", 0)))),
-        repo_root=checkout.parent, out_dir=Path("/tmp/results/episode"), port=18660,
-        body_override=body, port_env=env, port_cmd_template=shlex.join(argv),
-        seg_config=checkout / "config/segmentation.toml", dsh_template=Path(os.environ["DSH_HOME"]),
+        **common, bench=group, task=params["key"] if group == "simplerenv" else case["task"],
+        seed=int(params[seed_field]), body_override=body, port_env=env,
+        port_cmd_template=command + " --port {port} --out {out}",
     )
+
+
+def score(cfg, result):
+    """Require a usable World goal and verify the final SimplerEnv verdict against its counters."""
+    if cfg.bench == "steward_bot":
+        if result.get("task") != cfg.task or result.get("seed") != cfg.seed:
+            return 1, {}
+        if result.get("endReason") != "timeout":
+            status, total = result.get("status"), result.get("goal_total")
+            if (status not in {"passed", "incomplete", "violated"} or type(total) is not int or total <= 0
+                    or result.get("worker_rc") != 0 or result.get("success") != (status == "passed")):
+                return 1, {}
+    code = cases.verdict(result)
+    if cfg.bench == "simplerenv":
+        metrics = dict(steps=result.get("steps"), sim_steps=result.get("sim_steps"), limit=result.get("horizon_steps"))
+        metrics.update({key: result.get(key) for key in cases.SIMPLER_FLAGS})
+        if (result.get("stop_on_success") is not True or result.get("official_comparable") is not False
+                or not cases.valid_simpler_metrics(metrics, code)
+                or type(result.get("max_steps")) is not int or result["max_steps"] != metrics["limit"]):
+            return 1, {}
+    else:
+        metrics = {
+            "steps": result.get("steps", result.get("take_action_cnt")),
+            "limit": result.get("horizon_steps", result.get("step_lim")),
+        }
+    return code, metrics
 
 
 def run(group, index):
@@ -58,11 +109,8 @@ def run(group, index):
             if path.is_file():
                 print(path.read_bytes()[-1200:].decode(errors="replace"))
         return 1
-    verdict = cases.verdict(result)
-    print("STEWARD_METRICS " + json.dumps({
-        "steps": result.get("steps", result.get("take_action_cnt")),
-        "limit": result.get("horizon_steps", result.get("step_lim")),
-    }), flush=True)
+    verdict, metrics = score(cfg, result)
+    print("STEWARD_METRICS " + json.dumps(metrics), flush=True)
     return verdict
 
 

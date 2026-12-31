@@ -72,7 +72,8 @@ class OriginalReplay(unittest.TestCase):
         self.enterContext(patch.object(research_cells, "_connect", return_value=nullcontext()))
         self.enterContext(patch.object(research_cells, "_rpc", self.rpc))
 
-    def rpc(self, sock, message, cap, timeout):
+    def rpc(self, sock, message, cap, timeout, packets=None):
+        self.assertIsNone(packets)
         self.assertEqual(message["op"], "cell")
         self.sent.append(message["source"].encode())
         return self.broker._cell(message["source"], message["frames"])

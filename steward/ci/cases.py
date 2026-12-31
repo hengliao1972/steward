@@ -1,73 +1,115 @@
-"""Pinned v2 validation selectors. Index and fixed parameters must agree before dispatch."""
+"""Reviewed v2.1 episodes for the optional live gate."""
 
 import hashlib
 import json
+from pathlib import Path
 
-REVISION = "ee05797f17a333e95d53bdb9098a9567e33ee1fd11dd229ebb48395da41d5107"
-CASES = {
-    "robotwin": {0: "click_bell", 1: "handover_mic", 2: "pick_dual_bottles",
-                 3: "place_burger_fries", 6: "place_mouse_pad", 7: "shake_bottle_horizontally"},
-    "libero": {1: "libero_10/8", 10: "libero_90/4", 11: "libero_90/41",
-               21: "libero_goal/7", 22: "libero_object/7", 24: "libero_spatial/0"},
-    "robocasa": {6: "ChooseMeasuringCup", 9: "CloseFridgeDrawer", 11: "CoffeeServeMug",
-                 16: "DrainVeggies", 41: "PressChicken", 48: "SlideToasterOvenRack"},
-}
-# Fixed episode seeds keep the six kitchens distinct across reruns.
-KITCHENS = {6: 0, 9: 1, 11: 6, 16: 10, 41: 2, 48: 4}
+REVISION = "207782ef6dfea93a21e2c78d451bb62110ade1214b9616d07e786af872f916b4"
+MATRIX = Path(__file__).with_name("validation36.json")
+# Minimum distinct task types in the published taxonomy.
+COVERAGE = {"robotwin": 5, "libero": 6, "robocasa": 6, "metaworld": 5, "steward": 4, "simplerenv": 2}
 
 
-def selector(group, index):
-    task = CASES[group][index]
-    if group == "libero":
-        suite, task_id = task.split("/")
-        return {"suite": suite, "task-id": task_id}
-    if group == "robocasa":
-        return {"task": task, "split": "pretrain"}
-    return {"task": task}
+def load_matrix(raw):
+    """Read the server-owned selection. Only SimplerEnv uses public test rows."""
+    data = json.loads(raw)
+    groups = {g: {} for g in COVERAGE}
+    if data["version"] != 1:
+        raise ValueError("Unknown CI matrix version")
+    for row in data["cases"]:
+        group, index, params = row["group"], row["index"], row["params"]
+        split = "test" if group == "simplerenv" else "validation"
+        if (group not in groups or row["split"] != split or row["split_version"] != "v2.1"
+                or type(index) is not int or index < 0 or index in groups[group]
+                or not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values())):
+            raise ValueError(f"Invalid v2.1 CI episode: {group}/{index}")
+        groups[group][index] = row
+    if any(len(entries) != 6 or len({r["task"] for r in entries.values()}) != 6 for entries in groups.values()):
+        raise ValueError("Expected six distinct episodes per benchmark")
+    return groups
+
+
+CASES = load_matrix(MATRIX.read_bytes())
 
 
 def validate(raw):
-    manifest = json.loads(raw)
-    if hashlib.sha256(raw).hexdigest() != REVISION or manifest["version"] != 2:
+    """Check fixed selectors against the published split, before applying replica parameters."""
+    if hashlib.sha256(raw).hexdigest() != REVISION:
         raise ValueError("Review validation cases for the new benchmark revision")
-    for group, cases in CASES.items():
-        entries = manifest["benchmarks"][group]["validation"]
-        for i in cases:
-            if selector(group, i) != entries[i]:
-                raise ValueError(f"Changed selector: {group} validation {i}")
+    manifest = json.loads(raw)
+    if manifest["version"] != "2.1":
+        raise ValueError("Expected v2.1 benchmark split")
+    for group, entries in CASES.items():
+        for index, case in entries.items():
+            rows = manifest["benchmarks"][group][case["split"]]
+            if group == "steward":
+                fixed = {"scenario": case["task"]}
+            else:
+                fixed = {k: v for k, v in case["params"].items() if k not in {"seed", "variant", "init"}}
+                if group == "robotwin":
+                    fixed.pop("key")
+            if index >= len(rows) or rows[index] != fixed:
+                raise ValueError(f"Changed selector: {group}/{index}")
+
+
+def label(taxonomy, case):
+    entry = taxonomy["groups"][case["group"]][case["split"]][case["index"]]
+    return taxonomy["labels"][entry[0]]
 
 
 def validate_coverage(taxonomy):
-    """Use Steward's v2 labels to detect repeated tasks, suites or kitchen areas."""
-    if taxonomy["revision"] != REVISION or KITCHENS.keys() != CASES["robocasa"].keys():
-        raise ValueError("Expected the reviewed v2 task labels and kitchen seeds")
-    if len(set(KITCHENS.values())) != 6:
-        raise ValueError("Expected distinct RoboCasa seeds")
+    if taxonomy["revision"] != REVISION:
+        raise ValueError("Expected the reviewed v2.1 task labels")
     covered = set()
-    for group, tasks in CASES.items():
-        entries = taxonomy["groups"][group]["validation"]
-        selected = [taxonomy["labels"][entries[i][0]] for i in tasks]
-        if len(tasks) != 6 or any(row["template"] != f"{group}/{name}"
-                                  for row, name in zip(selected, tasks.values())):
-            raise ValueError(f"Unexpected labels for {group}")
+    for group, entries in CASES.items():
+        selected = []
+        for case in entries.values():
+            row = label(taxonomy, case)
+            task = case["params"]["key"] if group == "simplerenv" else case["task"]
+            if row["template"] != f"{group}/{task}":
+                raise ValueError(f"Unexpected labels for {group}")
+            selected.append(row)
         kinds = {row["task"] for row in selected}
-        if len(kinds) < (5 if group == "robotwin" else 6):
+        if len(kinds) < COVERAGE[group]:
             raise ValueError(f"Repeated task types in {group}")
-        if group == "robocasa" and len({row["zone"] for row in selected}) != 6:
-            raise ValueError("Expected six different kitchen areas")
-        covered.update(kinds)
-    if len(covered) < 11 or len({s.split("/")[0] for s in CASES["libero"].values()}) != 5:
+        if group in {"robotwin", "libero", "robocasa"}:
+            covered.update(kinds)
+        if group in {"robocasa", "metaworld", "steward"} and len({row["zone"] for row in selected}) != 6:
+            raise ValueError(f"Expected six different areas in {group}")
+    if len(covered) < 11 or len({r["params"]["suite"] for r in CASES["libero"].values()}) != 5:
         raise ValueError("Expected 11 task types and all five LIBERO suites")
+    if len({r["params"]["seed"] for r in CASES["robocasa"].values()}) != 6:
+        raise ValueError("Expected distinct RoboCasa seeds")
+    keys = {r["params"]["key"] for r in CASES["simplerenv"].values()}
+    if keys != {"coke_h", "coke_s", "coke_v", "move_near"}:
+        raise ValueError("Missing SimplerEnv task")
 
 
 def check_selection(group, index, result):
-    if (result.get("mode") != "agent" or result.get("scenario") != "bench:" + group
-            or result.get("split") != "validation" or result.get("splitVersion") != "v2"
+    case = CASES[group][index]
+    scenario = case["task"] if group == "steward" else group
+    if (result.get("mode") != "agent" or result.get("scenario") != "bench:" + scenario
+            or result.get("split") != case["split"] or result.get("splitVersion") != case["split_version"]
             or result.get("manifestSha256") != REVISION or result.get("index") != index
-            or not selector(group, index).items() <= result.get("params", {}).items()):
-        raise ValueError("Wrong episode or split")
-    if group == "robocasa" and result["params"].get("seed") != str(KITCHENS[index]):
-        raise ValueError("Unexpected kitchen seed")
+            or result.get("params") != case["params"]):
+        raise ValueError(f"Wrong episode or split: {group}/{index}")
+
+
+SIMPLER_FLAGS = ("final", "port_snapshot", "end_at_80", "success_at_80", "success_within_80")
+
+
+def valid_simpler_metrics(metrics, code):
+    """Match the final Google Robot control and simulation counters to the driver's exit code."""
+    steps, limit = metrics.get("steps"), metrics.get("limit")
+    sim_steps, snapshot = metrics.get("sim_steps"), metrics.get("port_snapshot")
+    passed = code == 0
+    return (type(steps) is int and type(limit) is int and 0 <= steps <= limit == 80
+            and type(sim_steps) is int and sim_steps == steps and metrics.get("final") is True
+            and type(snapshot) is bool and metrics.get("end_at_80") is (steps == limit)
+            and code in (0, 10, 11, 12) and (code != 11 or steps == limit)
+            and (code == 12 or passed == (steps > 0 and snapshot))
+            and metrics.get("success_within_80") is passed
+            and metrics.get("success_at_80") is (passed and steps == limit))
 
 
 def verdict(result):
@@ -81,13 +123,14 @@ def verdict(result):
 
 
 if __name__ == "__main__":
-    from pathlib import Path
     import sys
 
     group, index = sys.argv[1], int(sys.argv[2])
     if sys.argv[3] == "validate":
-        validate(Path("/home/steward-benchmarks/config/benchmark-splits.v2.json").read_bytes())
+        if Path("ci/validation36.json").read_bytes() != MATRIX.read_bytes():
+            raise SystemExit(78)
+        validate(Path("/home/steward-benchmarks/config/benchmark-splits.v2.1.json").read_bytes())
         if json.loads(Path("src/steward/benchmark_downloads.json").read_bytes())["split"] != REVISION:
             raise SystemExit(78)
         validate_coverage(json.loads(Path("src/steward/world/scene_taxonomy.json").read_bytes()))
-        selector(group, index)
+        CASES[group][index]

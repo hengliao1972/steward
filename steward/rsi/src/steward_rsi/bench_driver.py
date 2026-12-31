@@ -19,7 +19,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 from .bench_score import INFRA_END_REASONS
 from .openai_bridge import (CONTROLLER_KEY_ENV, PROXY_PLACEHOLDER_KEY, BridgeConfig, OpenAIBridgeServer,
@@ -41,6 +41,8 @@ END_TIMEOUT = "timeout"
 END_CANCELLED = "cancelled"
 RC_INFRA = 1
 RC_CANCELLED = 130
+_GOOGLE_EPISODES = {"coke_h": 100, "coke_v": 100, "coke_s": 100, "move_near": 240}
+_GOOGLE_STEPS = 80
 
 
 class DriverCancelled(Exception):
@@ -219,6 +221,12 @@ class DriverConfig:
     t4_fd: int | None = None
 
     def __post_init__(self) -> None:
+        if self._google_80 and (type(self.seed) is not int or not 0 <= self.seed < _GOOGLE_EPISODES.get(self.task, 0)):
+            raise ValueError("Expected a SimplerEnv Google Robot key and a valid zero-based idx")
+        if self._google_80:
+            mode = self.port_env.get("SX_STOP_ON_SUCCESS", "0")
+            if mode not in ("0", "1") or (mode == "1" and not self.stop_on_success):
+                raise ValueError("Invalid SimplerEnv stop-on-success configuration")
         if not all(math.isfinite(t) and t > 0 for t in (self.wall_s, self.startup_timeout_s)):
             raise ValueError("wall and startup timeouts must be finite and positive")
         offset = 2 if self.bench == "steward_bot" and not self.port_cmd_template else 1
@@ -228,6 +236,12 @@ class DriverConfig:
             raise FileNotFoundError(self.seg_config)
         if self.model_patch is not None and not self.model_patch.is_file():
             raise FileNotFoundError(self.model_patch)
+
+    @property
+    def _google_80(self) -> bool:
+        """Only an explicit Google Robot body uses the validated 80-step SimplerEnv grid."""
+        return (self.bench == "simplerenv" and self.body_override == "simplerenv-google-robot"
+                and self.baseline_params is None)
 
 
 def resolve_repo_root(explicit: str | Path | None = None) -> Path:
@@ -419,6 +433,56 @@ def _read_eval_json(out_dir: Path) -> dict[str, Any]:
         return obj if isinstance(obj, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _google_report(cfg: DriverConfig, report: dict[str, Any],
+                   phase: Literal["initial", "running", "final"]) -> dict[str, Any]:
+    """Check the Google Robot episode, including the configured scoring rule and renderer."""
+    env = cfg.port_env
+    selection = (env.get("STEWARD_BENCH_RENDERER"), env.get("STEWARD_RENDER_PIPELINE"),
+                 env.get("STEWARD_RENDER_REQUESTED"))
+    t3 = selection == ("tex_lit", "t3", "t3")
+    if t3:
+        card = env.get("NPU_DEVICE")
+        runtime = report.get("renderer_runtime")
+        if (not isinstance(card, str) or not card.isascii() or not card.isdecimal()
+                or env.get("STEWARD_RENDER_FALLBACK") or env.get("STEWARD_RENDER_FAILURE")
+                or not isinstance(runtime, dict) or runtime.get("ready") is not True
+                or runtime.get("fallback") is not False or runtime.get("device") != "npu:0"
+                or runtime.get("physical_card") != card or runtime.get("mode") != "tex_lit"
+                or runtime.get("camera") != "overhead_camera" or runtime.get("resolution") != [512, 640]
+                or any(type(d) is not int for d in runtime["resolution"])
+                or type(runtime.get("captures")) is not int or runtime["captures"] < 1):
+            raise ValueError(f"Unverified SimplerEnv T3 renderer in {phase} report")
+    elif "t3" in selection or "tex_lit" in selection:
+        raise ValueError("Incomplete SimplerEnv T3 renderer selection")
+    early = env.get("SX_STOP_ON_SUCCESS") == "1"
+    if report.get("stop_on_success", False) is not early:
+        raise ValueError(f"Unexpected SimplerEnv stop_on_success in {phase} report")
+    expected = dict(key=cfg.task, idx=cfg.seed, body=cfg.body_override, robot="google_robot_static",
+                    env_name=("MoveNearGoogleBakedTexInScene-v0" if cfg.task == "move_near"
+                              else "GraspSingleOpenedCokeCanInScene-v0"),
+                    control_hz=3, max_steps=_GOOGLE_STEPS, renderer="tex_lit" if t3 else "native",
+                    step_count="all", official_comparable=not (t3 or early))
+    for key, value in expected.items():
+        if type(report.get(key)) is not type(value) or report[key] != value:
+            raise ValueError(f"Unexpected SimplerEnv {key} in {phase} report")
+    steps, final = report.get("steps"), report.get("final")
+    if (report.get("infra_error") or type(steps) is not int or not 0 <= steps <= _GOOGLE_STEPS
+            or type(report.get("sim_steps")) is not int or report["sim_steps"] != steps
+            or type(final) is not bool or (steps == _GOOGLE_STEPS and not final)):
+        raise ValueError(f"Invalid SimplerEnv steps or final flag in {phase} report")
+    if phase == "initial" and (steps or final or not isinstance(report.get("lang"), str) or not report["lang"].strip()):
+        raise ValueError("Expected a fresh SimplerEnv Google Robot episode with an instruction")
+    if ((phase == "final" and not final) or (final and type(report.get("success")) is not bool)
+            or (not final and "success" in report)):
+        raise ValueError(f"Missing or unexpected SimplerEnv verdict in {phase} report")
+    at_limit = steps == _GOOGLE_STEPS
+    adapted = dict(report, horizon_steps=_GOOGLE_STEPS, done=at_limit)
+    if final:
+        passed = report["success"] and (at_limit or (early and steps > 0))
+        adapted.update(port_snapshot=report["success"], end_at_80=at_limit, success=passed)
+    return adapted
 
 
 def build_robot_prompt(cfg: DriverConfig, ego_url: str, instruction: str) -> str:
@@ -862,12 +926,23 @@ def _run_steward_up_episode(cfg: DriverConfig) -> int:
 
 
 def _classify_port_end(*, stopped: bool, timed_out: bool, ev: dict[str, Any],
-                       dsh_rc: int | None, port_rc: int | None, ego_rc: int | None) -> str | None:
+                       dsh_rc: int | None, port_rc: int | None, ego_rc: int | None,
+                       strict_endpoint: bool = False) -> str | None:
     """Return the end reason for the current loop iteration, or ``None`` to keep waiting."""
     if stopped:
         return END_CANCELLED
     if ev.get("infra_error"):
         return "worker_error"
+    if strict_endpoint:
+        # A simultaneous deadline or worker failure takes precedence over a fixed-step verdict.
+        if port_rc not in (None, 0):
+            return "port_crash"
+        if ego_rc is not None:
+            return "ego_crash"
+        if dsh_rc not in (None, 0):
+            return "dsh_crash"
+        if timed_out:
+            return END_TIMEOUT
     if ev.get("success") is True:
         return END_SUCCESS
     steps = ev.get("steps", ev.get("take_action_cnt"))
@@ -1005,6 +1080,7 @@ def _run_port_episode(cfg: DriverConfig) -> int:
     end_reason = "port_startup_failed"
     error = ""
     dsh_rc: int | None = None
+    endpoint_steps: int | None = None
 
     try:
         p_env = _base_child_env(port_extra_env)
@@ -1048,6 +1124,11 @@ def _run_port_episode(cfg: DriverConfig) -> int:
             _validate_selection(cfg, _read_eval_json(cfg.out_dir))
             if not instruction:
                 raise ValueError("Missing validation instruction")
+        initial = None
+        if cfg._google_80:
+            if identity.get("embodiment") != body:
+                raise ValueError("Unexpected SimplerEnv robot identity")
+            initial = _google_report(cfg, _read_eval_json(cfg.out_dir), "initial")
         if not instruction:
             instruction = cfg.task
 
@@ -1058,7 +1139,7 @@ def _run_port_episode(cfg: DriverConfig) -> int:
         budget_file = cfg.out_dir / "public-budget.json"
         if cfg.ego_engine == "universal":
             _unlink_quiet(budget_file)
-            _publish_clock(budget_file, _read_eval_json(cfg.out_dir), cfg.wall_s)
+            _publish_clock(budget_file, initial or _read_eval_json(cfg.out_dir), cfg.wall_s)
             e_env["STEWARD_PUBLIC_BUDGET_FILE"] = str(budget_file.resolve())
         overlay, version, ids = _episode_memory(cfg, instruction, e_env)
         if cfg.baseline_params is not None:
@@ -1155,6 +1236,12 @@ def _run_port_episode(cfg: DriverConfig) -> int:
         deadline = time.monotonic() + cfg.wall_s
         while True:
             ev = _read_eval_json(cfg.out_dir)
+            if cfg._google_80 and (ev or cfg.port_env.get("STEWARD_RENDER_PIPELINE") == "t3"):
+                try:
+                    ev = _google_report(cfg, ev, "running")
+                except ValueError as exc:
+                    end_reason, error = "worker_error", str(exc)
+                    break
             if cfg.ego_engine == "universal":
                 _publish_clock(budget_file, ev, deadline - time.monotonic())
             if (cfg.bench == "robodojo" and ev.get("official") is False
@@ -1170,9 +1257,12 @@ def _run_port_episode(cfg: DriverConfig) -> int:
                 dsh_rc=dsh_proc.poll(),
                 port_rc=port_proc.poll(),
                 ego_rc=ego_proc.poll(),
+                strict_endpoint=cfg._google_80,
             )
             if reason is not None:
                 end_reason = reason
+                if cfg._google_80 and reason in (END_SUCCESS, END_HORIZON):
+                    endpoint_steps = ev["steps"]
                 break
             time.sleep(0.5)
         dsh_rc = dsh_proc.poll()
@@ -1195,6 +1285,20 @@ def _run_port_episode(cfg: DriverConfig) -> int:
         restore_signals()
 
     ev = _read_eval_json(cfg.out_dir)
+    if cfg._google_80:
+        try:
+            ev = _google_report(cfg, ev, "final")
+            if end_reason in (END_SUCCESS, END_HORIZON) and (
+                    ev["steps"] != endpoint_steps or (end_reason == END_HORIZON and not ev["end_at_80"])
+                    or (cfg.stop_on_success and ev["success"] != (end_reason == END_SUCCESS))):
+                raise ValueError("SimplerEnv verdict changed during shutdown")
+        except ValueError as exc:
+            if end_reason not in INFRA_END_REASONS:
+                end_reason = "worker_error" if ev else "missing_report"
+            error = error or str(exc)
+            ev = dict(ev, infra_error=True, error=error)
+        if end_reason in INFRA_END_REASONS or end_reason == END_TIMEOUT:
+            ev["success"] = False
     if end_reason not in INFRA_END_REASONS and not ev.get("infra_error"):
         _verify_rendering(cfg, ev)
         if ev.get("infra_error"):
@@ -1220,6 +1324,9 @@ def _run_port_episode(cfg: DriverConfig) -> int:
     _write_json_atomic(cfg.out_dir / "driver.json", driver_record)
     marked = dict(ev) if ev else {"benchmark": cfg.bench, "task": cfg.task, "seed": cfg.seed}
     marked["endReason"] = end_reason
+    if cfg._google_80:
+        passed = end_reason == END_SUCCESS and ev.get("success") is True and not infra
+        marked.update(success_within_80=passed, success_at_80=passed and ev.get("end_at_80") is True)
     if "STEWARD_RENDER_REQUESTED" in cfg.port_env:
         marked["renderer_requested"] = cfg.port_env["STEWARD_RENDER_REQUESTED"]
     if "STEWARD_RENDER_PIPELINE" in cfg.port_env:

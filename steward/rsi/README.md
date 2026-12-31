@@ -240,6 +240,33 @@ Without modifying `steward/dsh/` or changing the default `toy-assembly` behavior
 - **World-ICL memory**. RSI loads the bundled V0 cards by default. Set `enabled = false` under `[world_icl]` to disable retrieval, controller guidance and the advisory Ego ledger together. The default `inject_only` mode does not start rehearsal. Use `mode = "full"` for automatic rehearsal after review. The older `learn = true` setting still selects this mode when `mode` is omitted. Dry runs, `round --no-review` and `round --no-rehearse` skip automatic rehearsal.
 - **8-card Ascend NPU templates**: see [`SERVING_NPU.md`](SERVING_NPU.md) and `profiles/npu_8card_{4b,180b_quant,api}.toml`. `check` also probes `npu-smi info` on NPU hosts and flags any configured card reporting `Alarm`.
 
+## Universal evaluation on v2.1
+
+[Universal (#130)](https://github.com/hengliao1972/steward/pull/130) scored **634/1,728 (36.69%)** across validation and test using the SimplerEnv verdict at shutdown (`SuccessWithSimplerSnapshot`). The [episode CSV](universal-v21.csv) includes every planned case once. The [v2.1 manifest](../src/steward/benchmark-splits.v2.1.json) supplies the tasks. This full evaluation used native rendering, SAM3, World-ICL retrieval and DeepSeek Flash with `medium` reasoning for control and `low` for vision. The time limit was 1,800 seconds per episode, or 720 seconds for LIBERO test.
+
+| Benchmark | Split | Selection | [#104](https://github.com/hengliao1972/steward/pull/104) | Universal |
+|---|---|---|---:|---:|
+| MetaWorld | Validation | 9 tasks × variants 10–14 | 16/45 (35.56%) | 29/45 (64.44%) |
+| MetaWorld | Test | 5 tasks × variants 0–9 | 10/50 (20.00%) | 10/50 (20.00%) |
+| RoboTwin | Validation | 8 tasks × keys 10–14 | 22/40 (55.00%) | 29/40 (72.50%) |
+| RoboTwin | Test | 10 tasks × keys 0–4 | 11/50 (22.00%) | 28/50 (56.00%) |
+| LIBERO | Validation | 26 tasks × `init` 0–2, 640×480 | 21/78 (26.92%) | 55/78 (70.51%) |
+| LIBERO | Test | 150 PRO + 200 Plus, `init=0`, 128×128 | 106/350 (30.29%) | 130/350 (37.14%) |
+| RoboCasa | Validation | 53 `pretrain` tasks × seeds 100–104 | — | 31/265 (11.70%) |
+| RoboCasa | Test | 50 `target` tasks × seeds 200–204 | 13/250 (5.20%) | 22/250 (8.80%) |
+| Built-in Steward | Validation | 6 scenes × seeds 100–104 | — | 1/30 (3.33%) |
+| Built-in Steward | Test | 6 scenes × seeds 200–204 | — | 3/30 (10.00%) |
+| SimplerEnv | Test | Last observation, one run per `key` and `idx` pair | — | **296/540 (54.81%)** |
+| SimplerEnv | Test | Step 80 in the same runs | — | 26/540 (4.81%) |
+
+**Scope.** The seven rows with published scores total 199/863 (23.06%) for #104 and 303/863 (35.11%) for Universal. A dash marks an unpublished score. All five original collections together give Universal 338/1,188 (28.45%). RoboCasa’s `pretrain` label identifies the task source. All selections exclude the training split. RoboTwin keys index clean-50 demonstration seeds with unseen instructions. These results cannot be compared with official RoboTwin scores. Differences in initial states and model outputs limit direct comparisons with #104.
+
+**SimplerEnv.** The two rows describe the same 540 episodes at 3 Hz. The last observation gives 145/458 (31.66%) on validation and 489/1,270 (38.50%) on test across all benchmarks. The CSV’s `Success` counts only observed step-80 successes for SimplerEnv. Of the 228 runs that reached step 80, 26/228 (11.40%) succeeded there. The other 312 ended early, leaving their step-80 outcomes unknown. This second measure gives 219/1,270 (17.24%) on test and 364/1,728 (21.06%) overall.
+
+For its six SimplerEnv cases, the [36-case CI check](../ci/README.md) stops on the first official success from step 1 through 80. Neither historical column captures every intermediate step, so the CSV cannot reconstruct the CI result.
+
+**Counting.** `Index` and `Rep` start at zero. `Attempt` starts at one. Only five cases required retries after eight infrastructure failures. Of the 568 rows with `State=agent_done`, 270 had a successful SimplerEnv snapshot. The remaining 298 agent exits, 295 horizon limits and 501 timeouts count as failures, including one Steward timeout with a satisfied goal. In 1,712/1,728 episodes (99.07%), logs confirm a successful online Python call with SAM, plugin installation and all three live callbacks.
+
 ## Steward performance baseline V0
 
 The [15 workflow cards](src/steward_rsi/data/world_icl_v2_unified.json) contain reusable action sequences, checks and recovery advice. For example, when placing an object in a drawer, check the opening, confirm the grasp and verify the release. Universal Ego records attempts in `shadow` mode and can warn about repeated failures without blocking an action. The benchmark adapter scores the episode.
