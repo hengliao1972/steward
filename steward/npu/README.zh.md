@@ -104,6 +104,8 @@ python -m steward_npu.renderer_tex <steward.cli arguments>
 
 MuJoCo T4 默认采用 Gouraud 着色，支持纯色及纹理天空盒和固定在世界坐标系中的刚体灯。非纯色天空盒只在未命中几何的像素上由 CPU 采样。双线性过滤在单个立方体面内截断，接缝和抗锯齿效果可能与 OpenGL 不同。T4 按 MuJoCo 3.3 的透视投影系数还原背景深度，结果可能与远裁剪面距离不同。使用分割类型 -1 判断未命中。每盏投影灯使用一张最大 4096 × 4096 的深度图，每层颜色都要多算一次光照。各视角在刚体位姿相同时复用阴影图，运动后重新生成。硬深度测试和 8 位颜色累加会使阴影边缘和高光与原生结果有差异。不透明网格等深时，后绘制的几何体优先。
 
+在 MuJoCo 的 GL8 路径中，T5 分别比较物体位姿和相机外参，FP32 数值一致时复用设备上的对应数据。每个采样点仍独立投影并测试深度。当三个颜色采样点包含中心点且没有投影光源时，工作进程可以将三者合批光栅化。背景只在前景透光处着色，反射只在镜面可见处着色。多个采样点共用中心背景时，背景着色范围取各采样点半透明区域的并集。
+
 T4 Gouraud 对可见圆柱的几何和材质三角形统一使用模型的 `vis.quality.numslices` 切分数。在启用的 site 组内，T4 Gouraud 使用单独的昇腾几何批次处理透明度为负的辅助标记。与 MuJoCo 3.3.1 一致，这些标记不改变 RGB，但可以写入深度和分割结果。天空盒、阴影和反射仍使用主通道的可见性。透明度为零的标记保持隐藏。可通过 `last_timing["worker"]["depth_site_pass"]` 核对是否执行了辅助标记渲染。复用常驻进程时，仿真端和工作进程需要使用匹配的版本。
 
 生成与校验 (`ascendsim/common/npu_ascriptor_t2/src_tree/src/proxy2real_render/ascrip_kernels/README.md`)覆盖 GL8 视口投影和融合着色的工程清单。按算子工程说明 (`ascendsim/common/npu_ascriptor_t2/src_tree/src/proxy2real_render/custom_op/README.md`)构建。Gouraud 默认将顶点量化到 1/256 像素，主通道与辅助标记都需要设备回执。旧版工作进程或算子不能通过该检查。详见[实测与版本选择](validation/T4-GL8.md)。

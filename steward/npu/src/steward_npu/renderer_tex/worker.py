@@ -277,7 +277,9 @@ def _serve(stdin, stdout, blocks, scenes, clear_scenes, vendor, budget, imported
                                   cull=float(message.get("cull", 1.0)), near=float(message["near"]))
                 poses = pose7_to_mat(np.asarray(message["poses"], np.float64), normalize=True)
                 with torch.no_grad():
-                    renderer.reuse_vertices = False
+                    renderer.reuse_vertices = (
+                        shader is not None and renderer.gl8 and shader.layers is not None and shader.layers.alpha is not None
+                    )
                     renderer.vertex_hits = 0
                     room_msaa4 = shader is not None and shader.room_msaa4
                     center_msaa = message.get("center_msaa", False)
@@ -305,9 +307,12 @@ def _serve(stdin, stdout, blocks, scenes, clear_scenes, vendor, budget, imported
                             views = (view, _sample_view(view, (1 / 6, 5 / 6)), _sample_view(view, (5 / 6, 1 / 6)))
                         front_images = None
                         if center_depth:
-                            renderer.reuse_vertices = bool(adaptive and renderer.gl8)
+                            renderer.reuse_vertices = renderer.gl8
                             # Preserve the center ray including translucent geometry, as in single-sample T4.
-                            if adaptive and renderer.gl8:
+                            if center_msaa == 3 and renderer.gl8 and not shader.shadows.casters:
+                                front_images = shader.sample_images(renderer, poses, views)
+                                image = front_images[0]
+                            elif adaptive and renderer.gl8:
                                 from .mujoco_shadows import _RoomRaster
 
                                 if shader.shadows.split is None:

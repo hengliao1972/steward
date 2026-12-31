@@ -23,7 +23,7 @@ class MujocoLayers:
                                   torch.as_tensor(top, device=shader.dev))
 
     def compose(self, rgb, triangle, poses, camera, draw, *, opacity_override=None, room_msaa4=False,
-                mask_background=False):
+                mask_background=False, mask_layers=False):
         """Draw additional views only for surfaces visible in the foreground pass."""
         if self.alpha is None and self.reflector is None:
             return rgb
@@ -34,9 +34,11 @@ class MujocoLayers:
             alpha = self.alpha if opacity_override is None else opacity_override
             opacity = torch.where(hit, alpha[index], 1.)
             if bool((opacity < 1).any()):
-                if mask_background:
-                    # The same center background is broadcast over all color samples.
-                    needed = (opacity < 1).any(dim=0, keepdim=True)
+                if mask_background or mask_layers:
+                    needed = opacity < 1
+                    if mask_background:
+                        # A shared center background must cover the union of all samples.
+                        needed = needed.any(dim=0, keepdim=True)
                     background = draw(camera, self.alpha < 1, False, needed)
                 else:
                     background = draw(camera, self.alpha < 1, False)
@@ -81,7 +83,8 @@ class MujocoLayers:
         try:
             material[:, :3].mul_(float(params[2]))
             material[:, 21:24].mul_(float(params[2]))
-            reflected = draw(mirror @ camera, drop, True)
+            eye = mirror @ camera
+            reflected = draw(eye, drop, True, visible) if mask_layers else draw(eye, drop, True)
         finally:
             material[:, :3].copy_(base)
             material[:, 21:24].copy_(emission)

@@ -161,13 +161,13 @@ class MujocoPBR:
             return self._shade_pass(image, poses, camera, view)
         self.shadows.update(renderer, poses)
 
-        def shade(target, eye):
+        def shade(target, eye, needed=None):
             return self.shadows.apply(target, eye[0], view["intrinsics"],
-                                      lambda: self._shade_pass(target, poses, eye, view), self.passes)
+                                      lambda: self._shade_pass(target, poses, eye, view, needed), self.passes)
 
         rgb = shade(image, camera)
 
-        def draw(eye, drop, mirror):
+        def draw(eye, drop, mirror, needed=None):
             from proxy2real_render.scene import CameraView, Frame
 
             self.passes.append("mirror" if mirror else "opaque")
@@ -182,12 +182,13 @@ class MujocoPBR:
                 layer = renderer.render(renderer.prepare_views(Frame(0, poses, (extra,))), skip_color=True)[0]
             finally:
                 faces.copy_(self.shader.F)
-            return shade(layer, eye[None])
+            return shade(layer, eye[None], needed)
 
         opacity = self.shadows.opacity
         if view.get("msaa4") and self.layers.alpha is not None:
             opacity = _shell_opacity(self.layers.alpha)
-        rgb = self.layers.compose(rgb, image.triangle_raw, poses, camera[0], draw, opacity_override=opacity)
+        rgb = self.layers.compose(rgb, image.triangle_raw, poses, camera[0], draw, opacity_override=opacity,
+                                  mask_layers=renderer.gl8)
         if self.sky is not None:
             import torch
 
@@ -199,6 +200,8 @@ class MujocoPBR:
         """Rasterize neighboring samples with a batch separate from depth and shadow maps."""
         from proxy2real_render.scene import Frame
 
+        if len(views) == 3 and not self.room_msaa4:
+            return renderer.render_samples(renderer.prepare_views(Frame(0, poses, views)))
         images = []
         for start in range(0, len(views), 2):
             pair = views[start:start + 2]
@@ -240,6 +243,8 @@ class MujocoPBR:
         self.passes = ["front"]
 
         sparse_room = self.room_msaa4 and message.get("adaptive_room", False) and renderer.gl8
+        # The body transforms are identical for every color sample and light pass.
+        device_poses = torch.as_tensor(np.asarray(poses, np.float32), device=self.shader.dev)
 
         def raster(eye, mirror, *, front=False, needed=None):
             from dataclasses import replace
@@ -263,7 +268,8 @@ class MujocoPBR:
                 images.extend(self.sample_images(renderer, poses, remaining))
             ids = torch.stack([frame.triangle_raw for frame in images])
             depths = torch.stack([frame.depth_raw_bits for frame in images])
-            eyes = np.repeat(eye[None], len(group), axis=0)
+            eyes = np.repeat(np.asarray(eye, np.float32)[None], len(group), axis=0)
+            device_eyes = torch.as_tensor(eyes, device=self.shader.dev)
             rays = intrinsics if group is views else (group[0].intrinsics,)
 
             def draw_batch(lit=None):
@@ -274,8 +280,8 @@ class MujocoPBR:
                     active = lit if active is None else lit & active
                 shade_ids = ids if active is None else ids.masked_fill(~active, 2147483647)
                 before = self.shader.ascendc_batches
-                rgb, _ = self.shader.shade_batch(depths, shade_ids, poses, eyes, rays,
-                                                 message["height"], message["width"])
+                rgb, _ = self.shader.shade_batch_tensors(
+                    depths, shade_ids, None, device_poses, device_eyes, rays, message["height"], message["width"])
                 if self.shader.ascendc_batches != before + 1:
                     raise RuntimeError("T4 did not run the fused multisample shader")
                 return rgb
@@ -295,11 +301,11 @@ class MujocoPBR:
             self.passes.append("mirror" if mirror else "opaque")
             if not mirror and opaque is not None:
                 background, _ = opaque
-                background_rgb = self._shade_pass(background, poses, eye[None], message)
+                background_rgb = self._shade_pass(background, poses, eye[None], message, needed)
                 return background_rgb
             faces = renderer.scene["Fg"]
             try:
-                if needed is not None:
+                if sparse_room and not mirror:
                     if self.opaque_faces is None:
                         self.opaque_faces = self.shader.F.masked_fill(drop[:, None], 0)
                     faces.copy_(self.opaque_faces)
@@ -320,7 +326,8 @@ class MujocoPBR:
                 self.shell_alpha = _shell_opacity(alpha)
             opacity = self.shell_alpha
         rgb = self.layers.compose(rgb, ids, poses, camera, draw, opacity_override=opacity,
-                                  room_msaa4=self.room_msaa4, mask_background=sparse_room)
+                                  room_msaa4=self.room_msaa4, mask_layers=renderer.gl8,
+                                  mask_background=renderer.gl8 and (center is not None or opaque is not None))
         if background_rgb is not None and alpha is not None:
             weights = alpha[ids.long().clamp(0, len(alpha) - 1)]
             glass = (weights > .15) & (weights < .4) & (ids >= 0) & (ids < len(alpha))
@@ -383,9 +390,12 @@ class MujocoPBR:
             faces.copy_(self.shader.F)
         return torch.where(glass[..., None], result.round().to(torch.uint8), rgb)
 
-    def _shade_pass(self, image, poses, camera, view):
+    def _shade_pass(self, image, poses, camera, view, needed=None):
+        ids = image.triangle_raw[None]
+        if needed is not None:
+            ids = ids.masked_fill(~needed, 2147483647)
         before = self.shader.ascendc_batches
-        rgb, _ = self.shader.shade_batch(image.depth_raw_bits[None], image.triangle_raw[None], poses,
+        rgb, _ = self.shader.shade_batch(image.depth_raw_bits[None], ids, poses,
                                          camera, (tuple(view["intrinsics"]),), view["height"], view["width"])
         if self.shader.ascendc_batches != before + 1:
             raise RuntimeError("T4 did not run the fused shader")

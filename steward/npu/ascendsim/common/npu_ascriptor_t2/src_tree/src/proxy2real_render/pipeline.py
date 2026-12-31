@@ -104,6 +104,7 @@ class Renderer:
         self._stream = torch.npu.current_stream(self.device)
         self._workspace = _StreamWorkspace(self.device, self._stream)
         self.reuse_vertices = False
+        self._transform_inputs = (None, None, None)
         self.vertex_hits = 0
         self._batch_key = None
         self._batch = None
@@ -116,6 +117,7 @@ class Renderer:
             self._close_batch(shadow=False)
             self._close_batch(shadow=True)
             self._close_batch(shadow=False, samples=True)
+            self._transform_inputs = (None, None, None)
             self._workspace.buffers.clear()
 
     def _close_batch(self, *, shadow, samples=False):
@@ -179,7 +181,7 @@ class Renderer:
         return self._calibrations[key]
 
     def prepare_views(self, frame: Frame) -> _BatchInputs:
-        """Prepare calibration and poses on the renderer's owning NPU stream."""
+        """Prepare read-only calibration and transforms on the owning NPU stream."""
         with self._lock:
             self._require_stream()
             return self._prepare_views(frame)
@@ -196,9 +198,17 @@ class Renderer:
         parameters = tuple((*view.intrinsics, self.near if view.near is None else view.near, view.cull)
                            for view in views)
         cameras, rays = self._calibrate(width, height, parameters)
-        poses = torch.tensor(frame.poses, device=self.device, dtype=torch.float32).reshape(-1, 16)
         matrices = np.stack([view.world_from_camera for view in views])
-        world_from_camera = torch.tensor(matrices, device=self.device, dtype=torch.float32).reshape(-1, 16)
+        key = None
+        if self.reuse_vertices and self._geometry_only and "rgb_downsample" not in self.scene:
+            # Jitter changes calibration, while adjacent samples often share both transforms.
+            key = (np.asarray(frame.poses, np.float32).tobytes(), matrices.astype(np.float32).tobytes())
+        previous, poses, world_from_camera = self._transform_inputs
+        if key is None or previous is None or previous[0] != key[0]:
+            poses = torch.tensor(frame.poses, device=self.device, dtype=torch.float32).reshape(-1, 16)
+        if key is None or previous is None or previous[1] != key[1]:
+            world_from_camera = torch.tensor(matrices, device=self.device, dtype=torch.float32).reshape(-1, 16)
+        self._transform_inputs = (key, poses, world_from_camera) if key is not None else (None, None, None)
         cull_exempt_views = sum(1 << i for i, view in enumerate(views) if view.cull_exempt)
         camera_offsets = None
         if "rgb_downsample" in self.scene:
@@ -218,10 +228,6 @@ class Renderer:
                                                       device=self.device, dtype=torch.float32)
             far_planes = self._far_planes[key]
             entity_rgb = torch.tensor(frame.entity_rgb, device=self.device, dtype=torch.float32)
-        key = None
-        if self.reuse_vertices and camera_offsets is None and self._geometry_only:
-            # The transform takes only immutable scene vertices, body poses and camera extrinsics.
-            key = (np.asarray(frame.poses, np.float32).tobytes(), matrices.astype(np.float32).tobytes())
         return _BatchInputs(
             tuple(view.name for view in views), width, height, poses, world_from_camera, cameras, rays,
             cull_exempt_views, camera_offsets, far_planes, entity_rgb, key,
@@ -243,7 +249,7 @@ class Renderer:
             return self._render(views, skip_color=skip_color, shadow=False)
 
     def render_samples(self, views: _BatchInputs) -> tuple[DeviceImage, ...]:
-        """Use the auxiliary raster buffers for paired color samples without evicting the depth camera."""
+        """Rasterize color samples in auxiliary buffers without evicting the depth camera."""
         with self._lock:
             return self._render(views, skip_color=True, shadow=False, samples=True)
 
@@ -326,6 +332,12 @@ class Renderer:
         rgb_h, rgb_w = h // batch.rgb_downsample, w // batch.rgb_downsample
         if depth_bits_only:
             return batch.depth[0, :pixels].reshape(h, w).int()
+        if samples:
+            # Snapshot both planes before the next pair overwrites the auxiliary batch.
+            ids = batch.triangle[:, :pixels].reshape(-1, h, w).clone()
+            depth = batch.depth[:, :pixels].reshape(-1, h, w).clone()
+            return tuple(DeviceImage(camera, batch.rgb[i].clone(), ids[i], depth[i])
+                         for i, camera in enumerate(views.cameras))
         return tuple(
             DeviceImage(
                 camera,
