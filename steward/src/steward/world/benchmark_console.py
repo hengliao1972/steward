@@ -10,7 +10,7 @@ import importlib.util
 import io
 import json
 import os
-import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -90,6 +90,7 @@ class BenchmarkConsole:
         self._closed = False
         self._control = None
         self._preview_url = None
+        self._agent_url = None
         self._process = None
         self._log = None
         self._state = {"status": "idle"}
@@ -174,7 +175,7 @@ class BenchmarkConsole:
                       and all(self._state[k] == selection[k] for k in keys - {"mode"}))
             if self._closed or self._pending or (self._state["status"] == "running" and not resume):
                 raise HttpError(409, "已有 benchmark 任务运行中或控制台正在关闭")
-            self._control = None
+            self._control = self._agent_url = None
             try:
                 if interactive:
                     entry = group["splits"][split][index]
@@ -217,6 +218,7 @@ class BenchmarkConsole:
                     raise
             except (OSError, ValueError, RuntimeError, benchmark.BenchmarkError, DownloadError) as exc:
                 raise HttpError(500, f"无法启动 benchmark：{exc}") from None
+            self._frames = {}
             self._log = log
             self._scenario = "bench:" + scenario
             self._state = dict(selection, status="running")
@@ -523,17 +525,41 @@ class BenchmarkConsole:
     def _read_camera(self, camera):
         if camera.startswith("camera-"):
             camera = self._state["cameras"][int(camera[7:])]
-        with urlopen(self._preview_url + "/camera/rgb?" + urlencode({"camera": camera}), timeout=5) as response:
+        return self._rgb(self._preview_url, camera)
+
+    @staticmethod
+    def _rgb(url, camera):
+        with urlopen(url + "/camera/rgb?" + urlencode({"camera": camera}), timeout=5) as response:
             return response.read()
 
     def frame(self, camera):
         """Serve only this run's observer views, never a browser-supplied address."""
         with self._lock:
             control = self._control
-            if not control:
+            views = self._state.get("agentViews")
+            if not control and not views:
                 return self._preview_frame(camera)
-        # An Agent may hold the simulator for multiple steps. Keep the handoff button responsive.
-        return control.frame(camera)
+            if views:
+                if camera not in views:
+                    raise HttpError(400, "无效的任务相机")
+                self._poll()
+                url = self._agent_url
+                if not url:
+                    if camera not in self._frames:
+                        raise HttpError(409, "没有已保存的画面")
+                    return Binary(self._frames[camera], "image/png")
+        # Simulator reads can block during a move. Keep status and stop responsive.
+        if control:
+            return control.frame(camera)
+        try:
+            frame = self._rgb(url, views[camera])
+        except (OSError, HTTPException) as exc:
+            raise HttpError(502, f"读取任务相机失败：{exc}") from None
+        with self._lock:
+            if self._state.get("agentViews") is not views:
+                raise HttpError(409, "任务已切换")
+            self._frames[camera] = frame
+        return Binary(frame, "image/png")
 
     def _preview_frame(self, camera):
         """Read a preview while the host holds its selection lock."""
@@ -570,6 +596,28 @@ class BenchmarkConsole:
             proc.kill()
             proc.wait()
 
+    def _robot_url(self, mode):
+        """The adapter is often ready long before Ego finishes its initial observation."""
+        for line in os.pread(self._log.fileno(), 32768, 0).splitlines():
+            if line.startswith(b'{"robot":'):
+                try:
+                    url = json.loads(line)["robot"]
+                except (ValueError, KeyError):
+                    continue
+                if isinstance(url, str) and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", url):
+                    return url
+            if mode == "agent" and line.startswith(b"Benchmark run: "):
+                try:
+                    log = (Path(os.fsdecode(line[15:])) / "run.log").resolve()
+                    if not log.is_relative_to(self.root / "batches" / "benchmarks"):
+                        continue
+                    with log.open("rb") as stream:
+                        ready = re.search(rb"^robot port up on (127\.0\.0\.1:[0-9]{1,5})\s", stream.read(65536), re.M)
+                    if ready:
+                        return "http://" + ready[1].decode()
+                except (OSError, ValueError):
+                    continue  # The adapter may still be creating the log.
+
     def _poll(self):
         if self._control:
             self._state = self._control.status()
@@ -580,20 +628,20 @@ class BenchmarkConsole:
         if self._process is None:
             return
         if self._process.poll() is None:
-            if self._state.get("mode") == "serve" and "robot" not in self._state:
-                for line in os.pread(self._log.fileno(), 32768, 0).splitlines():
-                    if line.startswith(b'{"robot":'):
-                        try:
-                            self._state["robot"] = json.loads(line)["robot"]
-                        except (ValueError, KeyError):
-                            # The subprocess may still be writing the address.
-                            continue
+            mode = self._state.get("mode")
+            if mode in ("serve", "agent") and self._log and not self._agent_url and "robot" not in self._state:
+                url = self._robot_url(mode)
+                if url and mode == "serve":
+                    self._state["robot"] = url
+                elif url:
+                    self._agent_url = url
             return
         if self._preview_url:
             self._stop_sensors()
             self._preview_url = self._process = None
             self._state = dict(self._state, status="error", error="场景预览已退出，请检查运行日志并重新启动")
             return
+        self._agent_url = None
         with self._log as log:
             log.seek(max(0, log.tell() - 32768))
             lines = log.read().decode("utf-8", "replace").splitlines()
@@ -623,6 +671,18 @@ class BenchmarkConsole:
             self._poll()
             if (self._state.get("phase") and not self._state.get("controlId")) or self._view is not None:
                 return self._display()
+            url, process = self._agent_url, self._process
+            if not url or "agentViews" in self._state:
+                return self._state
+        try:
+            cameras = windows_benchmark.cameras(url, 2)
+        except (ValueError, OSError, HTTPException):
+            cameras = []  # Retry on the next status poll without failing the task.
+        with self._lock:
+            if cameras and process is self._process and "agentViews" not in self._state:
+                run = time.monotonic_ns()
+                views = {f"run-{run}-{i}": name for i, name in enumerate(cameras)}
+                self._state = dict(self._state, agentViews=views)
             return self._state
 
     def cancel(self, *, closing=False):
