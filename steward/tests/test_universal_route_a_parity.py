@@ -1142,3 +1142,160 @@ def test_place_6dof_into_uses_free_spot_and_records_placed_spots():
     assert spot_calls == [("into", 0)]
     assert len(rt._placed_spots_by_dest["e:2"]) == 1
     assert np.allclose(rt._placed_spots_by_dest["e:2"][0], [0.55, 0.04], atol=1e-6)
+
+
+def test_universal_link_port_fresh_rgbd_and_raw_flange_passthrough():
+    """UniversalLinkAs6DoFPort must fetch fresh rgbd() and pass raw flange poses without double conversion."""
+    import io as _io
+
+    rgb1 = np.full((16, 16, 3), 10, dtype=np.uint8)
+    rgb2 = np.full((16, 16, 3), 200, dtype=np.uint8)
+    depth_mm = np.full((16, 16), 500, dtype=np.uint16)
+    blobs = []
+    for arr in (rgb1, rgb2):
+        b = _io.BytesIO()
+        np.savez(b, rgb=arr, depth=depth_mm, fovy=45.0, header=json.dumps({}))
+        blobs.append(b.getvalue())
+
+    raw_tcp = np.eye(4, dtype=np.float64)
+    raw_tcp[:3, :3] = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+    raw_tcp[:3, 3] = [0.42, -0.05, 0.31]
+    sent_cmds: list[dict] = []
+    ik_seen: list[list] = []
+    rgbd_calls = [0]
+
+    def _fake_rgbd(camera="agentview"):
+        idx = rgbd_calls[0]
+        rgbd_calls[0] += 1
+        return blobs[min(idx, len(blobs) - 1)]
+
+    fake_link = SimpleNamespace(
+        url="",
+        rgbd=_fake_rgbd,
+        ik_check=lambda chains, **kw: (ik_seen.append(chains), {"results": [[{"reachable": True} for _ in c] for c in chains]})[1],
+    )
+    rt = SimpleNamespace(
+        link=fake_link,
+        is_dual_arm=False,
+        _dual_arm_cmd_mode="",
+        _identity={"embodiment": "metaworld-sawyer"},
+        _last_rgbd={"agentview": {"rgb": np.zeros((16, 16, 3), dtype=np.uint8), "depth": np.zeros((16, 16)), "fovy": 45.0}},
+        _read_proprio=lambda: {"tcp": raw_tcp.tolist()},
+        _send_cmd=lambda cmd: (sent_cmds.append(cmd), {})[1],
+        _resolve_graspnet_embodiment=lambda: SimpleNamespace(R_hand_to_tool=np.diag([1.0, -1.0, -1.0]), flange_to_pinch_m=0.10),
+    )
+    port = UniversalLinkAs6DoFPort(rt)
+    out1 = port.rgbd("agentview")
+    out2 = port.rgbd("agentview")
+    assert rgbd_calls[0] == 2
+    assert int(out1["rgb"][0, 0, 0]) == 10 and int(out2["rgb"][0, 0, 0]) == 200
+    assert int(rt._last_rgbd["agentview"]["rgb"][0, 0, 0]) == 200
+    assert np.allclose(port.tcp_pose(), raw_tcp, atol=1e-6)
+    port.command({"tcp": raw_tcp.tolist()})
+    assert np.allclose(np.asarray(sent_cmds[0]["tcp"]), raw_tcp, atol=1e-6)
+    port.ik_check([[raw_tcp.tolist()]])
+    assert np.allclose(np.asarray(ik_seen[0][0][0]), raw_tcp, atol=1e-6)
+
+
+def test_universal_bridge_observe_pick_place_6dof_delegation():
+    """observe_6dof / execute_pick_6dof / execute_place_6dof delegate directly to gn_rt and replace stale ghosts."""
+    from steward.ego.graspnet_runtime import TrackedObj
+    from steward.ego.universal_runtime import _SkillJob, _TrackedObject
+
+    rt = object.__new__(UniversalEgoRuntime)
+    rt.body = "robotwin-aloha-agilex"
+    rt._identity = {"embodiment": rt.body, "controller_mode": "trajectory"}
+    rt.is_dual_arm = True
+    rt.active_arm = "left"
+    rt.holding_left = None
+    rt.holding_right = None
+    rt.held_id = None
+    rt._held_grasp_local = None
+    rt._held_grasp_dz = None
+    rt._held_pick_wy = None
+    rt._held_grasp_local_by_arm = {}
+    rt._held_grasp_dz_by_arm = {}
+    rt._held_pick_wy_by_arm = {}
+    rt._held_obj_offset_tcp = None
+    rt._held_obj_offset_tcp_by_arm = {}
+    rt._bimanual_held_id = None
+    rt._bimanual_lr_offset = None
+    rt._lock = threading.RLock()
+    rt.stamp = 1.0
+    rt.odometry = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+    rt.spec = SimpleNamespace(fixed_base=True)
+    rt._last_rgbd = {}
+    rt._task_instruction = "put can in box"
+    # Pre-populate a stale ghost track that observe_6dof must wipe out.
+    rt.objects = {
+        "e:99": _TrackedObject(
+            id="e:99", category="toy_airplane", categories={"toy_airplane": 1.0}, prompts=["toy_airplane"],
+            prompt_scores={"toy_airplane": 1.0}, center=np.array([0.2, 0.2, 0.9]), size=np.array([0.1, 0.1, 0.1]),
+            yaw=0.0, top_z=0.95, bottom_z=0.85, interior_z=None, rim_z=None, color="",
+            affordances=["graspable"], confidence=0.5, uncertainty_m=0.01, last_seen=0.0,
+        )
+    }
+
+    bridge = UniversalRouteABridge(rt)
+    bridge.vlm_client = VlmFusionClient(VlmConfig(base_url=""))
+    calls: list[tuple] = []
+
+    class _FakeGn:
+        def __init__(self):
+            self.sam_client = object()
+            self.primary_camera = "head_camera"
+            self.task_instruction = ""
+            self.last_prompts = []
+            self.last_rgb = np.zeros((32, 32, 3), dtype=np.uint8)
+            self._last_primary_depth = np.full((32, 32), 0.7)
+            self.last_fovy = 45.0
+            self.last_som_rgb = np.full((32, 32, 3), 123, dtype=np.uint8)
+            self.active_arm = "left"
+            self.held_id = None
+            self.held_obj_offset_tcp = None
+            self._arm_held = {"left": {"held_id": None}, "right": {"held_id": None}}
+            self.objects = {
+                1: TrackedObj(id=1, label="red can", score=0.9, center=np.array([0.4, 0.1, 0.8]), size=np.array([0.06, 0.06, 0.10]), top_z=0.85, bottom_z=0.75, pts_base=np.zeros((0, 3)), mask=np.zeros((32, 32), dtype=bool), box_xyxy=(1, 2, 10, 12)),
+                2: TrackedObj(id=2, label="plastic box", score=0.9, center=np.array([0.5, 0.0, 0.78]), size=np.array([0.2, 0.2, 0.08]), top_z=0.82, bottom_z=0.74, pts_base=np.zeros((0, 3)), mask=np.zeros((32, 32), dtype=bool), box_xyxy=(12, 5, 28, 25)),
+            }
+
+        def observe(self, prompts, active_recenter=False):
+            calls.append(("observe", list(prompts), active_recenter))
+            return {}
+
+        def pick(self, iid, arm=None):
+            calls.append(("pick", iid, arm))
+            self.held_id = iid
+            self._arm_held["left"]["held_id"] = iid
+            return {"ok": True, "holding": True, "held_status": "holding", "hold_src": "gap_wide", "source": "cgn", "stats": {"vlm_grasp_choice": 2}}
+
+        def place(self, iid, mode="on", arm=None):
+            calls.append(("place", iid, mode, arm))
+            self.held_id = None
+            self._arm_held["left"]["held_id"] = None
+            return {"ok": True, "holding": False, "held_status": "released", "hold_src": "open", "off_target_m": 0.01}
+
+    fake_gn = _FakeGn()
+    bridge._gn_rt = fake_gn
+    bridge._get_graspnet_rt = lambda: fake_gn
+
+    obs = bridge.observe_6dof(["red can", "plastic box"], instruction="put can in box", active_recenter=True)
+    assert obs is not None and "e:99" not in rt.objects
+    assert set(rt.objects.keys()) == {"e:1", "e:2"}
+    assert rt._last_som_rgb is fake_gn.last_som_rgb
+    assert calls[0] == ("observe", ["red can", "plastic box"], True)
+
+    # sync_objects_to_graspnet_rt must NOT clobber gn_rt.objects when _gn_owns_perception is True
+    orig_objs_ref = fake_gn.objects
+    bridge.sync_objects_to_graspnet_rt(fake_gn)
+    assert fake_gn.objects is orig_objs_ref
+
+    jp = _SkillJob(id="jp", skill="pick", receipt="rp")
+    assert bridge.execute_pick_6dof(jp, {}, "e:1", arm="left") is True
+    assert jp.state == "succeeded" and rt.holding_left == "e:1"
+    assert bridge.gn_holding_any() is True
+
+    jpl = _SkillJob(id="jpl", skill="place", receipt="rpl")
+    assert bridge.execute_place_6dof(jpl, {"support": "e:2", "into": True, "object": "e:1"}, arm="left") is True
+    assert jpl.state == "succeeded" and rt.holding_left is None
+    assert calls[-1] == ("place", 2, "into", "left")

@@ -25,6 +25,7 @@ from steward.ego.graspnet_runtime import (
     GraspNetRuntime,
     TrackedObj,
     _compute_obj_pca_axes,
+    _decode_rgbd_npz,
     _find_free_place_xy,
 )
 from steward.ego.nav_2d import OccupancyMap2D, RoomMemory3D
@@ -227,6 +228,8 @@ class UniversalLinkAs6DoFPort:
 
     def __init__(self, rt: Any):
         self._rt = rt
+        self.base_url: str = str(getattr(getattr(rt, "link", None), "url", "") or "").rstrip("/")
+        self.timeout_s: float = 180.0
         self.active_arm: str | None = getattr(rt, "active_arm", None) if getattr(rt, "is_dual_arm", False) else None
         self.step_dt_s: float = 0.05
         self.orientation_controllable: bool = True
@@ -237,12 +240,32 @@ class UniversalLinkAs6DoFPort:
         self._trajectory_mode: bool = False
         self.last_move_info: dict[str, Any] | None = None
 
+    def _get(self, path: str, *, timeout: float | None = None) -> bytes:
+        import urllib.request
+
+        if not self.base_url:
+            raise RuntimeError("DirectRobotLink url unavailable on UniversalLinkAs6DoFPort")
+        with urllib.request.urlopen(f"{self.base_url}{path}", timeout=timeout or self.timeout_s) as r:
+            return r.read()
+
+    def _post(self, path: str, payload: dict, *, timeout: float | None = None) -> dict:
+        import json
+        import urllib.request
+
+        if not self.base_url:
+            raise RuntimeError("DirectRobotLink url unavailable on UniversalLinkAs6DoFPort")
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout or self.timeout_s) as r:
+            return json.loads(r.read().decode("utf-8"))
+
     def _spec(self):
         return self._rt._resolve_graspnet_embodiment()
-
-    def _needs_frame_conv(self) -> bool:
-        spec = self._spec()
-        return spec.R_hand_to_tool is not None or float(spec.flange_to_pinch_m) != 0.0
 
     def identity(self) -> dict:
         if isinstance(getattr(self._rt, "_identity", None), dict):
@@ -262,7 +285,7 @@ class UniversalLinkAs6DoFPort:
                     return dict(kin)
             except Exception:
                 pass
-        # Synthesize views from cached RGB-D + URDF camera pose.
+        # Synthesize views from cached RGB-D + URDF camera pose (for mock links).
         views: dict[str, dict] = {}
         odom_zero = {"x": 0.0, "y": 0.0, "yaw": 0.0}
         for cid, rgbd in (getattr(self._rt, "_last_rgbd", None) or {}).items():
@@ -281,6 +304,34 @@ class UniversalLinkAs6DoFPort:
 
     def rgbd(self, camera: str = "agentview") -> dict:
         rt = self._rt
+        if callable(getattr(rt.link, "rgbd", None)):
+            raw = rt.link.rgbd(camera)
+            decoded: dict | None = None
+            if isinstance(raw, (bytes, bytearray)):
+                try:
+                    decoded = _decode_rgbd_npz(bytes(raw))
+                except Exception:
+                    from steward.ego.rgbd_stream import decode_rgbd
+
+                    hdr, rgb, depth = decode_rgbd(bytes(raw))
+                    decoded = {
+                        "rgb": np.asarray(rgb, dtype=np.uint8),
+                        "depth": np.asarray(depth, dtype=np.float64),
+                        "fovy": float((hdr or {}).get("fovy") or 45.0),
+                        "header": dict(hdr or {}),
+                    }
+            elif isinstance(raw, dict):
+                decoded = {
+                    "rgb": np.asarray(raw["rgb"], dtype=np.uint8),
+                    "depth": np.asarray(raw["depth"], dtype=np.float64),
+                    "fovy": float(raw.get("fovy") or 45.0),
+                    "header": dict(raw.get("header") or {}),
+                }
+            if decoded is not None:
+                cache = getattr(rt, "_last_rgbd", None)
+                if isinstance(cache, dict):
+                    cache[camera] = decoded
+                return decoded
         if camera in (getattr(rt, "_last_rgbd", None) or {}):
             cached = rt._last_rgbd[camera]
             rgb = cached.get("rgb")
@@ -292,42 +343,15 @@ class UniversalLinkAs6DoFPort:
                     "fovy": float(cached.get("fovy") or 45.0),
                     "header": dict(cached.get("header") or {}),
                 }
-        if callable(getattr(rt.link, "rgbd", None)):
-            from steward.ego.rgbd_stream import decode_rgbd
-
-            raw = rt.link.rgbd(camera)
-            if isinstance(raw, (bytes, bytearray)):
-                hdr, rgb, depth = decode_rgbd(raw)
-                return {
-                    "rgb": np.asarray(rgb, dtype=np.uint8),
-                    "depth": np.asarray(depth, dtype=np.float64),
-                    "fovy": float((hdr or {}).get("fovy") or 45.0),
-                    "header": dict(hdr or {}),
-                }
-            if isinstance(raw, dict):
-                return raw
         raise KeyError(f"camera {camera!r} unavailable on UniversalEgoRuntime link")
-
-    def _translate_tcp_cmd(self, T_goal: np.ndarray, arm: str | None) -> dict:
-        T_arr = np.asarray(T_goal, dtype=np.float64).reshape(4, 4)
-        if arm is not None and getattr(self._rt, "is_dual_arm", False):
-            if getattr(self._rt, "_dual_arm_cmd_mode", "") == "joints_map":
-                q_dict, _, _, _ = self._rt._solve_dual_arm_6dof_ik(arm, T_arr)
-                return {"joints": q_dict} if q_dict else {}
-            if isinstance(getattr(self._rt, "_identity", None), dict) and self._rt._identity.get("arms"):
-                return {"arms": {arm: {"tcp": np.round(T_arr, 5).tolist()}}}
-            return {f"tcp_{arm}": np.round(T_arr, 5).tolist()}
-        T_send = pinch_to_flange_pose(T_arr, self._spec()) if self._needs_frame_conv() else T_arr
-        return {"tcp": np.round(T_send, 5).tolist()}
 
     def command(self, cmd: dict) -> dict | None:
         if not isinstance(cmd, dict):
             return None
         rt = self._rt
-        eff_arm = self.active_arm if getattr(rt, "is_dual_arm", False) else None
-        out: dict[str, Any] = {}
-        if "arms" in cmd and isinstance(cmd["arms"], dict):
-            if getattr(rt, "_dual_arm_cmd_mode", "") == "joints_map":
+        if getattr(rt, "_dual_arm_cmd_mode", "") == "joints_map":
+            out_j: dict[str, Any] = {}
+            if "arms" in cmd and isinstance(cmd["arms"], dict):
                 j_merged: dict[str, float] = {}
                 g_merged: dict[str, str] = {}
                 for side, sub in cmd["arms"].items():
@@ -339,29 +363,31 @@ class UniversalLinkAs6DoFPort:
                     if "gripper" in sub and sub["gripper"] is not None:
                         g_merged[side] = str(sub["gripper"])
                 if j_merged:
-                    out["joints"] = j_merged
+                    out_j["joints"] = j_merged
                 if g_merged:
-                    out["gripper"] = g_merged
+                    out_j["gripper"] = g_merged
             else:
-                out["arms"] = cmd["arms"]
-        else:
-            if "tcp" in cmd and cmd["tcp"] is not None:
-                out.update(self._translate_tcp_cmd(np.asarray(cmd["tcp"], dtype=np.float64), eff_arm))
-            if "gripper" in cmd and cmd["gripper"] is not None:
-                g_val = cmd["gripper"]
-                if isinstance(g_val, dict):
-                    out["gripper"] = g_val
-                elif eff_arm is not None:
-                    out["gripper"] = {eff_arm: str(g_val)}
-                else:
-                    out["gripper"] = str(g_val)
-            if "base" in cmd and cmd["base"] is not None:
-                out["base"] = [float(v) for v in cmd["base"]]
-            if "joints" in cmd and isinstance(cmd["joints"], dict):
-                out["joints"] = cmd["joints"]
-        if not out:
-            return None
-        res = rt._send_cmd(out)
+                eff_arm = self.active_arm if getattr(rt, "is_dual_arm", False) else None
+                if "tcp" in cmd and cmd["tcp"] is not None and eff_arm is not None:
+                    q_d, _, _, _ = rt._solve_dual_arm_6dof_ik(eff_arm, np.asarray(cmd["tcp"], dtype=np.float64))
+                    if q_d:
+                        out_j["joints"] = q_d
+                if "gripper" in cmd and cmd["gripper"] is not None:
+                    g_val = cmd["gripper"]
+                    out_j["gripper"] = g_val if isinstance(g_val, dict) else ({eff_arm: str(g_val)} if eff_arm else str(g_val))
+                if "base" in cmd and cmd["base"] is not None:
+                    out_j["base"] = [float(v) for v in cmd["base"]]
+                if "joints" in cmd and isinstance(cmd["joints"], dict):
+                    out_j["joints"] = cmd["joints"]
+            if not out_j:
+                return None
+            res_j = rt._send_cmd(out_j)
+            return res_j if isinstance(res_j, dict) else None
+        # Raw passthrough matching Direct6DoFPort.command (no double frame conversion).
+        payload = dict(cmd)
+        if self.active_arm and "arm" not in payload and "arms" not in payload:
+            payload["arm"] = self.active_arm
+        res = rt._send_cmd(payload)
         return res if isinstance(res, dict) else None
 
     def step(self, seconds: float | None = None) -> float:
@@ -371,24 +397,67 @@ class UniversalLinkAs6DoFPort:
 
     def ik_check(self, chains: list, **kwargs) -> dict | None:
         rt = self._rt
-        arm = kwargs.get("arm", self.active_arm if getattr(rt, "is_dual_arm", False) else None)
-        ik_fn = rt._make_graspnet_ik_check_fn(self._spec(), arm=arm)
-        if ik_fn is None:
+        if getattr(rt, "_dual_arm_cmd_mode", "") == "joints_map":
+            arm = kwargs.get("arm", self.active_arm if getattr(rt, "is_dual_arm", False) else None)
+            ik_fn = rt._make_graspnet_ik_check_fn(self._spec(), arm=arm)
+            if ik_fn is None:
+                return None
+            try:
+                return ik_fn(chains, **{k: v for k, v in kwargs.items() if k != "arm"})
+            except TypeError:
+                return ik_fn(chains)
+        if not callable(getattr(rt.link, "ik_check", None)):
             return None
+        payload_kw = dict(kwargs)
+        if self.active_arm and "arm" not in payload_kw:
+            payload_kw["arm"] = self.active_arm
         try:
-            return ik_fn(chains, **{k: v for k, v in kwargs.items() if k != "arm"})
-        except TypeError:
-            return ik_fn(chains)
+            return rt.link.ik_check(chains, **payload_kw)
+        except Exception:
+            return None
 
     def tcp_pose(self, prop: dict | None = None, *, arm: str | None = None) -> np.ndarray:
-        eff_arm = arm if arm is not None else (self.active_arm if getattr(self._rt, "is_dual_arm", False) else None)
-        return self._rt._current_tcp_pose(prop, arm=eff_arm)
+        """Match ``Direct6DoFPort.tcp_pose`` without applying double flange<->pinch conversion."""
+        p = prop if prop is not None else self.proprioception()
+        eff_arm = arm if arm is not None else self.active_arm
+        if eff_arm and isinstance(p, dict) and isinstance(p.get("arms"), dict):
+            arm_d = p["arms"].get(eff_arm)
+            if isinstance(arm_d, dict) and arm_d.get("tcp_root") is not None:
+                arr_a = np.asarray(arm_d["tcp_root"], dtype=np.float64)
+                if arr_a.shape == (4, 4) and np.all(np.isfinite(arr_a)):
+                    return arr_a.copy()
+        if isinstance(p, dict):
+            raw = p.get("tcp")
+            if raw is not None:
+                arr = np.asarray(raw, dtype=np.float64)
+                if arr.shape == (4, 4) and np.all(np.isfinite(arr)):
+                    return arr.copy()
+            tib = p.get("tcpInBase")
+            if isinstance(tib, dict) and tib.get("p") is not None and tib.get("q") is not None:
+                from steward.math3d import matrix_from_quat
 
-    def odometry(self, prop: dict | None = None) -> tuple[float, float, float]:
+                pos = np.asarray(tib["p"], dtype=np.float64).reshape(3)
+                quat = np.asarray(tib["q"], dtype=np.float64).reshape(4)
+                if np.all(np.isfinite(pos)) and np.all(np.isfinite(quat)):
+                    T = np.eye(4, dtype=np.float64)
+                    T[:3, :3] = matrix_from_quat(quat)
+                    T[:3, 3] = pos
+                    return T
+        if callable(getattr(self._rt.link, "tcp_pose", None)):
+            arr_t = self._rt.link.tcp_pose()
+            if arr_t is not None:
+                arr_f = np.asarray(arr_t, dtype=np.float64)
+                if arr_f.shape == (4, 4) and np.all(np.isfinite(arr_f)):
+                    return arr_f.copy()
+        return self._rt._current_tcp_pose(p, arm=eff_arm)
+
+    def odometry(self, prop: dict | None = None) -> tuple[float, float, float] | None:
         od = (prop or {}).get("odometry") if isinstance(prop, dict) else None
         if not isinstance(od, dict):
-            od = getattr(self._rt, "odometry", {}) or {}
-        return (float(od.get("x", 0.0)), float(od.get("y", 0.0)), float(od.get("yaw", 0.0)))
+            od = getattr(self._rt, "odometry", None)
+        if not isinstance(od, dict) or not all(k in od for k in ("x", "y", "yaw")):
+            return None
+        return (float(od["x"]), float(od["y"]), float(od["yaw"]))
 
     def move_base(
         self,
@@ -401,7 +470,14 @@ class UniversalLinkAs6DoFPort:
         max_steps: int = 120,
         dt_s: float = 0.05,
     ) -> bool:
-        return bool(self._rt._drive_base(float(x), float(y), float(yaw), max_steps=int(max_steps)))
+        try:
+            return bool(
+                Direct6DoFPort.move_base(
+                    self, x, y, yaw, tol_pos=tol_pos, tol_yaw=tol_yaw, max_steps=max_steps, dt_s=dt_s  # type: ignore[arg-type]
+                )
+            )
+        except Exception:
+            return bool(self._rt._drive_base(float(x), float(y), float(yaw), max_steps=int(max_steps)))
 
     @staticmethod
     def finger_gap(
@@ -420,32 +496,31 @@ class UniversalLinkAs6DoFPort:
     def set_gripper(
         self, action: str, max_settle_steps: int = 12, min_hold_gap_m: float | None = None
     ) -> dict:
-        eff_arm = self.active_arm if getattr(self._rt, "is_dual_arm", False) else None
-        return dict(self._rt._set_gripper(action, arm=eff_arm) or {})
+        return Direct6DoFPort.set_gripper(
+            self, action, max_settle_steps=max_settle_steps, min_hold_gap_m=min_hold_gap_m  # type: ignore[arg-type]
+        )
 
     def move_tcp_6dof(
         self,
         T_goal: np.ndarray,
         *,
-        tol_pos: float = 0.015,
-        tol_rot_rad: float = 0.18,
+        tol_pos: float = 0.012,
+        tol_rot_rad: float = 0.10,
         step_m: float = 0.085,
         max_steps_per_wp: int = 18,
         contact_stop_z: float | None = None,
         orientation_controllable: bool | None = None,
     ) -> tuple[bool, bool]:
-        eff_arm = self.active_arm if getattr(self._rt, "is_dual_arm", False) else None
-        ok, cs = self._rt._move_tcp_6dof(
+        return Direct6DoFPort.move_tcp_6dof(
+            self,  # type: ignore[arg-type]
             T_goal,
             tol_pos=tol_pos,
             tol_rot_rad=tol_rot_rad,
             step_m=step_m,
             max_steps_per_wp=max_steps_per_wp,
             contact_stop_z=contact_stop_z,
-            arm=eff_arm,
+            orientation_controllable=orientation_controllable,
         )
-        self.last_move_info = {"status": "Success" if ok else "Fail", "contact_stopped": bool(cs)}
-        return ok, cs
 
     def move_path_6dof(
         self,
@@ -458,22 +533,16 @@ class UniversalLinkAs6DoFPort:
         step_m: float = 0.07,
         orientation_controllable: bool | None = None,
     ) -> bool:
-        if not poses:
-            return True
-        ok_last = True
-        for idx, pose_m in enumerate(poses):
-            is_last = idx == len(poses) - 1
-            ok_last, _ = self.move_tcp_6dof(
-                pose_m,
-                tol_pos=tol_pos if is_last else pass_tol,
-                tol_rot_rad=tol_rot_rad if is_last else max(tol_rot_rad, 0.25),
-                step_m=step_m,
-                max_steps_per_wp=max_steps,
-                orientation_controllable=orientation_controllable,
-            )
-            if not ok_last and is_last:
-                return False
-        return ok_last
+        return Direct6DoFPort.move_path_6dof(
+            self,  # type: ignore[arg-type]
+            poses,
+            pass_tol=pass_tol,
+            tol_pos=tol_pos,
+            tol_rot_rad=tol_rot_rad,
+            max_steps=max_steps,
+            step_m=step_m,
+            orientation_controllable=orientation_controllable,
+        )
 
     def move_tcp_collision_free(
         self,
@@ -489,20 +558,18 @@ class UniversalLinkAs6DoFPort:
         tol_pos: float = 0.018,
         orientation_controllable: bool | None = None,
     ) -> bool:
-        eff_arm = self.active_arm if getattr(self._rt, "is_dual_arm", False) else None
-        return bool(
-            self._rt._move_tcp_collision_free(
-                T_goal,
-                obs_pts,
-                horiz_radius_m=horiz_radius_m,
-                z_below_m=z_below_m,
-                z_above_m=z_above_m,
-                z_ceiling_m=z_ceiling_m,
-                prefer_high_transit=prefer_high_transit,
-                step_m=step_m,
-                tol_pos=tol_pos,
-                arm=eff_arm,
-            )
+        return Direct6DoFPort.move_tcp_collision_free(
+            self,  # type: ignore[arg-type]
+            T_goal,
+            obs_pts,
+            horiz_radius_m=horiz_radius_m,
+            z_below_m=z_below_m,
+            z_above_m=z_above_m,
+            z_ceiling_m=z_ceiling_m,
+            prefer_high_transit=prefer_high_transit,
+            step_m=step_m,
+            tol_pos=tol_pos,
+            orientation_controllable=orientation_controllable,
         )
 
 
@@ -521,6 +588,7 @@ class UniversalRouteABridge:
         self._int_to_eid: dict[int, str] = {}
         self._next_int_id: int = 1
         self._has_occ_points: bool = False
+        self._gn_owns_perception: bool = False
 
     def _map_id(self, eid: str) -> int:
         if eid not in self._eid_to_int:
@@ -540,15 +608,10 @@ class UniversalRouteABridge:
                 gn_client = rt._get_graspnet_client() if rt._resolve_graspnet_url() else _NoOpGraspNetClient()
             except Exception:
                 gn_client = _NoOpGraspNetClient()
-            wri_cam = next((c for c in rt._cameras if rt._is_wrist_camera(c)), None)
-            self._gn_rt = GraspNetRuntime(
-                self._gn_port,  # type: ignore[arg-type]
-                rt._sam_client(),
-                gn_client,  # type: ignore[arg-type]
-                primary_camera=rt._primary_camera,
-                wrist_camera=wri_cam or "",
-                embodiment=spec,
-                enable_dual_view=bool(wri_cam),
+            common_kw = dict(
+                enable_dual_view=True,
+                som_min_px=384,
+                sam_min_px=512,
                 vlm_hold_fn=lambda w_rgb, p_rgb, lbl: vlm_verify_holding(self.vlm_client, w_rgb, p_rgb, lbl),
                 vlm_pour_fn=lambda bw, aw, bp, ap, hl, dl: vlm_verify_pour(self.vlm_client, bw, aw, bp, ap, hl, dl),
                 vlm_grasp_fn=lambda crgb, task, lbl, arm, k: vlm_select_grasp_pose(
@@ -556,24 +619,169 @@ class UniversalRouteABridge:
                 ),
                 task_instruction=str(getattr(rt, "_task_instruction", "") or ""),
             )
+            try:
+                ident = self._gn_port.identity()
+                bench_hint = str(ident.get("benchmark") or ident.get("suite") or "") or None
+                self._gn_rt = GraspNetRuntime.from_port_identity(
+                    self._gn_port,  # type: ignore[arg-type]
+                    rt._sam_client(),
+                    gn_client,  # type: ignore[arg-type]
+                    benchmark=bench_hint,
+                    **common_kw,
+                )
+            except Exception as exc:
+                logger.debug("GraspNetRuntime.from_port_identity failed (%s); using direct init", exc)
+                wri_cam = next((c for c in rt._cameras if rt._is_wrist_camera(c)), None)
+                self._gn_rt = GraspNetRuntime(
+                    self._gn_port,  # type: ignore[arg-type]
+                    rt._sam_client(),
+                    gn_client,  # type: ignore[arg-type]
+                    primary_camera=rt._primary_camera,
+                    wrist_camera=wri_cam or "",
+                    embodiment=spec,
+                    enable_dual_view=bool(wri_cam),
+                    som_min_px=384,
+                    sam_min_px=512,
+                    vlm_hold_fn=common_kw["vlm_hold_fn"],
+                    vlm_pour_fn=common_kw["vlm_pour_fn"],
+                    vlm_grasp_fn=common_kw["vlm_grasp_fn"],
+                    task_instruction=common_kw["task_instruction"],
+                )
+            sim_sp = getattr(self._gn_rt, "sim_spec", None)
+            if sim_sp is not None and getattr(sim_sp, "control_dt_s", None):
+                self._gn_port.step_dt_s = float(sim_sp.control_dt_s)
         else:
             self._gn_rt.task_instruction = str(getattr(rt, "_task_instruction", "") or "")
-            self._gn_rt.embodiment = spec
+            if not self._gn_owns_perception:
+                self._gn_rt.embodiment = spec
             if rt._resolve_graspnet_url() and isinstance(self._gn_rt.graspnet, _NoOpGraspNetClient):
                 try:
                     self._gn_rt.graspnet = rt._get_graspnet_client()
                 except Exception:
                     pass
         if getattr(rt, "is_dual_arm", False):
-            self._gn_rt.active_arm = getattr(rt, "active_arm", "left")
-            self._gn_port.active_arm = self._gn_rt.active_arm
+            cur_arm = getattr(self._gn_rt, "active_arm", None) or getattr(rt, "active_arm", "left")
+            self._gn_rt.active_arm = cur_arm
+            self._gn_port.active_arm = cur_arm
         else:
             self._gn_rt.active_arm = None
             self._gn_port.active_arm = None
         return self._gn_rt
 
+    def _infer_affordances(self, gobj: TrackedObj) -> list[str]:
+        parts = [str(gobj.label or "").lower()] + [str(k).lower() for k in (gobj.labels or {}).keys()]
+        blob = " ".join(parts)
+        if any(tok in blob for tok in ("tabletop", "worktop", "table", "counter", "floor", "wall", "desk")):
+            return ["support"]
+        if any(
+            tok in blob
+            for tok in (
+                "box", "basket", "bin", "drawer", "tray", "bowl", "plate", "coaster",
+                "pot", "pan", "sink", "shelf", "rack", "cabinet", "oven", "microwave",
+                "toaster", "machine", "mug", "cup",
+            )
+        ):
+            return ["graspable", "support", "container", "pressable"]
+        return ["graspable", "pressable"]
+
+    def _sync_gn_objects_to_rt(self, gn_rt: GraspNetRuntime) -> list[dict[str, Any]]:
+        """Authoritatively replace ``rt.objects`` from ``gn_rt.objects`` (zero stale ghosts)."""
+        from steward.ego.universal_runtime import _TrackedObject
+
+        rt = self._rt
+        new_objs: dict[str, Any] = {}
+        new_e2i: dict[str, int] = {}
+        new_i2e: dict[int, str] = {}
+        stamp = float(getattr(rt, "stamp", 0.0))
+        with rt._lock:
+            for iid, gobj in gn_rt.objects.items():
+                eid = f"e:{iid}"
+                new_e2i[eid] = int(iid)
+                new_i2e[int(iid)] = eid
+                c_w = np.asarray(rt._graspnet_base_pos_to_world(gobj.center), dtype=np.float64)
+                dz = float(c_w[2] - float(gobj.center[2]))
+                pts_b = gobj.pts_base if (gobj.pts_base is not None and len(gobj.pts_base) > 0) else None
+                pts_w = (
+                    np.asarray(rt._graspnet_base_pts_to_world(pts_b), dtype=np.float64)
+                    if (pts_b is not None and hasattr(rt, "_graspnet_base_pts_to_world"))
+                    else (pts_b + np.array([0.0, 0.0, dz]) if pts_b is not None else None)
+                )
+                sz = np.asarray(gobj.size, dtype=np.float64).copy()
+                cat = str(gobj.label or "object").strip().lower().replace(" ", "_") or "object"
+                lbls = {str(k): float(v) for k, v in (gobj.labels or {cat: float(gobj.score)}).items()}
+                prompts_l = list(lbls.keys()) if lbls else [str(gobj.label or "object")]
+                top_z_w = float(gobj.top_z) + dz
+                bot_z_w = float(gobj.bottom_z) + dz
+                new_objs[eid] = _TrackedObject(
+                    id=eid,
+                    category=cat,
+                    categories=lbls,
+                    prompts=prompts_l,
+                    prompt_scores=lbls,
+                    center=c_w,
+                    size=sz,
+                    yaw=math.radians(float(gobj.axis_yaw_deg)) if gobj.axis_yaw_deg is not None else 0.0,
+                    top_z=top_z_w,
+                    bottom_z=bot_z_w,
+                    interior_z=(bot_z_w + 0.015) if bool(getattr(gobj, "is_hollow", False)) else None,
+                    rim_z=top_z_w if bool(getattr(gobj, "is_hollow", False)) else None,
+                    color="",
+                    affordances=self._infer_affordances(gobj),
+                    confidence=float(gobj.score),
+                    uncertainty_m=0.01,
+                    last_seen=stamp,
+                    points=pts_w,
+                    camera=gn_rt.primary_camera,
+                    label=str(gobj.label or "object"),
+                    cam_bboxes={gn_rt.primary_camera: [float(v) for v in gobj.box_xyxy]},
+                )
+            rt.objects = new_objs
+            self._eid_to_int = new_e2i
+            self._int_to_eid = new_i2e
+            if int(max(new_i2e.keys(), default=0)) + 1 > self._next_int_id:
+                self._next_int_id = max(new_i2e.keys()) + 1
+            if getattr(gn_rt, "last_som_rgb", None) is not None:
+                rt._last_som_rgb = gn_rt.last_som_rgb
+            if getattr(gn_rt, "last_rgb", None) is not None and isinstance(getattr(rt, "_last_rgbd", None), dict):
+                rt._last_rgbd[gn_rt.primary_camera] = {
+                    "rgb": gn_rt.last_rgb,
+                    "depth": getattr(gn_rt, "_last_primary_depth", None),
+                    "fovy": float(getattr(gn_rt, "last_fovy", 45.0) or 45.0),
+                    "header": {},
+                }
+            summaries = [rt._obj_to_summary(o, stamp) for o in rt.objects.values()]
+        return summaries
+
+    def _sync_gn_held_to_rt(self, gn_rt: GraspNetRuntime) -> None:
+        rt = self._rt
+        with rt._lock:
+            if getattr(rt, "is_dual_arm", False):
+                arm_held_map = getattr(gn_rt, "_arm_held", None) or {}
+                cur_arm = getattr(gn_rt, "active_arm", None)
+                for side in ("left", "right"):
+                    if side == cur_arm:
+                        hid_i = gn_rt.held_id
+                    else:
+                        hid_i = (arm_held_map.get(side) or {}).get("held_id")
+                    he = self._int_to_eid.get(hid_i) if hid_i is not None else None
+                    rt._set_arm_held(side, he, None)
+                    self.hold_tracker.mark_held(side, he, source="graspnet_rt" if he else "released")
+            else:
+                hid_i = gn_rt.held_id
+                he = self._int_to_eid.get(hid_i) if hid_i is not None else None
+                rt._set_arm_held(None, he, None)
+                self.hold_tracker.mark_held(None, he, source="graspnet_rt" if he else "released")
+                if gn_rt.held_obj_offset_tcp is not None and he is not None:
+                    rt._held_obj_offset_tcp = np.asarray(gn_rt.held_obj_offset_tcp, dtype=np.float64).copy()
+                elif he is None:
+                    rt._held_obj_offset_tcp = None
+
     def sync_objects_to_graspnet_rt(self, gn_rt: GraspNetRuntime) -> None:
         rt = self._rt
+        if self._gn_owns_perception:
+            # Preserve gn_rt's authoritative objects, scene clouds, held_pts_tcp, _placed_spots, and _arm_held.
+            gn_rt.task_instruction = str(getattr(rt, "_task_instruction", "") or "")
+            return
         cloud = rt._live_scene_cloud()
         if cloud is not None:
             pts_cv, pts_base, T_bc = cloud
@@ -641,6 +849,10 @@ class UniversalRouteABridge:
             gn_rt.held_status = "released"
 
     def sync_back_from_graspnet_rt(self, gn_rt: GraspNetRuntime) -> None:
+        if self._gn_owns_perception:
+            self._sync_gn_objects_to_rt(gn_rt)
+            self._sync_gn_held_to_rt(gn_rt)
+            return
         rt = self._rt
         with rt._lock:
             for iid, gobj in gn_rt.objects.items():
@@ -670,6 +882,165 @@ class UniversalRouteABridge:
                 if arm is None and rt.held_id is not None:
                     rt._set_arm_held(None, None, None)
                     self.hold_tracker.mark_held(None, None, source="released")
+
+    def gn_holding_any(self) -> bool:
+        gn_rt = self._gn_rt
+        if gn_rt is None or not self._gn_owns_perception:
+            return False
+        if gn_rt.held_id is not None:
+            return True
+        for sh in (getattr(gn_rt, "_arm_held", None) or {}).values():
+            if isinstance(sh, dict) and sh.get("held_id") is not None:
+                return True
+        return False
+
+    def observe_6dof(
+        self,
+        prompts: Sequence[str],
+        *,
+        instruction: str = "",
+        active_recenter: bool = False,
+    ) -> dict | None:
+        """Delegate open-vocab observation directly to ``GraspNetRuntime.observe`` + Tier-2 VLM."""
+        rt = self._rt
+        gn_rt = self._get_graspnet_rt()
+        if gn_rt.sam_client is None:
+            return None
+        if instruction:
+            gn_rt.task_instruction = str(instruction)
+        clean_prompts = [str(p).strip() for p in (prompts or ()) if str(p).strip()]
+        if not clean_prompts:
+            if getattr(gn_rt, "last_prompts", None):
+                clean_prompts = list(gn_rt.last_prompts)
+            else:
+                try:
+                    clean_prompts = list(rt._collect_prompts(None)[0][:20])
+                except Exception:
+                    clean_prompts = []
+        if not clean_prompts:
+            return None
+        gn_rt.observe(clean_prompts, active_recenter=bool(active_recenter))
+        # Automatic Tier-2 VLM 0..1000 grounding + SAM3 refinement (matches eval_route_a.py).
+        if self.vlm_client.enabled and gn_rt.last_rgb is not None:
+            try:
+                img_dim = int(max(gn_rt.last_rgb.shape[:2]))
+                if needs_tier2_grounding(clean_prompts, list(gn_rt.objects.values()), img_dim, task_text=instruction):
+                    grounded = vlm_ground_missing_objects(
+                        self.vlm_client,
+                        instruction or ", ".join(clean_prompts),
+                        gn_rt.last_rgb,
+                        [o.to_summary() for o in gn_rt.objects.values()],
+                    )
+                    if grounded and callable(getattr(gn_rt, "ground_vlm_targets", None)):
+                        gn_rt.ground_vlm_targets(grounded, camera=gn_rt.primary_camera)
+            except Exception as exc:
+                logger.warning("bridge observe_6dof tier2 grounding failed: %s", exc)
+        self._gn_owns_perception = True
+        summaries = self._sync_gn_objects_to_rt(gn_rt)
+        self._sync_gn_held_to_rt(gn_rt)
+        return {
+            "t": round(float(getattr(rt, "stamp", 0.0)), 3),
+            "visible": list(rt.objects.keys()),
+            "objects": summaries,
+            "perceptionStatus": "ok",
+        }
+
+    def execute_pick_6dof(
+        self, job: Any, plan: dict, tid: str, *, arm: str | None = None
+    ) -> bool:
+        """Delegate 6-DoF pick directly to ``GraspNetRuntime.pick`` when it owns perception."""
+        if not self._gn_owns_perception:
+            return False
+        try:
+            gn_rt = self._get_graspnet_rt()
+            iid = self._eid_to_int.get(tid)
+            if iid is None or iid not in gn_rt.objects:
+                job.state = "failed"
+                job.message = f"unknown target {tid}"
+                job.postcondition = {
+                    "held": None,
+                    "holding": False,
+                    "holding_status": "released",
+                    "grasp_mode": "graspnet_6dof",
+                }
+                return True
+            if self._gn_rt is not None and arm is not None and getattr(self._rt, "is_dual_arm", False):
+                gn_rt.active_arm = arm
+                if self._gn_port is not None:
+                    self._gn_port.active_arm = arm
+            res = gn_rt.pick(iid, arm=arm)
+            self.sync_back_from_graspnet_rt(gn_rt)
+            if not isinstance(res, dict):
+                return False
+            ok = bool(res.get("ok"))
+            stats = res.get("stats") if isinstance(res.get("stats"), dict) else {}
+            eff_arm = res.get("arm") or arm
+            held_eid = self._int_to_eid.get(gn_rt.held_id) if (ok and gn_rt.held_id is not None) else (tid if ok else None)
+            job.state = "succeeded" if ok else "failed"
+            job.message = str(res.get("message") or ("picked" if ok else "pick failed"))
+            job.postcondition = {
+                "held": held_eid if ok else None,
+                "holding": bool(res.get("holding", ok)),
+                "holding_status": str(res.get("held_status") or ("holding" if ok else "released")),
+                "hold_source": str(res.get("hold_src") or ("verified" if ok else "none")),
+                "grasp_mode": "graspnet_6dof",
+                "grasp_source": res.get("source") or stats.get("source"),
+                "grasp_stats": stats,
+                **({"vlm_grasp_choice": stats["vlm_grasp_choice"]} if stats.get("vlm_grasp_choice") is not None else {}),
+                **({"arm": eff_arm} if eff_arm is not None else {}),
+            }
+            return True
+        except Exception as exc:
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+                raise
+            logger.warning("bridge pick_6dof failed: %s", exc)
+            job.state = "failed"
+            job.message = f"pick_6dof error: {exc}"
+            return True
+
+    def execute_place_6dof(
+        self, job: Any, plan: dict, *, arm: str | None = None
+    ) -> bool:
+        """Delegate 6-DoF place directly to ``GraspNetRuntime.place`` / ``place_at``."""
+        if not self._gn_owns_perception:
+            return False
+        try:
+            gn_rt = self._get_graspnet_rt()
+            sup_id = plan.get("support") or plan.get("relationAnchor")
+            raw_mode = plan.get("placeMode") or plan.get("relation") or ("into" if plan.get("into") else "on")
+            mode = str(raw_mode or "on").strip().lower()
+            if isinstance(sup_id, str) and self._eid_to_int.get(sup_id) in gn_rt.objects:
+                res = gn_rt.place(self._eid_to_int[sup_id], mode=mode, arm=arm)
+            elif plan.get("objectSpot") or plan.get("spot"):
+                sp = plan.get("objectSpot") or plan.get("spot")
+                sp_b = np.asarray(self._rt._graspnet_world_pos_to_base(np.asarray(sp[:3], dtype=float)), dtype=np.float64)
+                res = gn_rt.place_at(float(sp_b[0]), float(sp_b[1]), arm=arm)
+            else:
+                return False
+            self.sync_back_from_graspnet_rt(gn_rt)
+            if not isinstance(res, dict):
+                return False
+            ok = bool(res.get("ok"))
+            job.state = "succeeded" if ok else "failed"
+            job.message = str(res.get("message") or ("placed" if ok else "place failed"))
+            job.postcondition = {
+                "released": plan.get("object") if ok else None,
+                "on": sup_id,
+                "into": bool(mode == "into"),
+                "place_mode": "graspnet_6dof",
+                "holding_after": not ok if res.get("held_status") == "holding" else bool(res.get("holding") is True),
+                "holding_status_after": str(res.get("held_status") or ("released" if ok else "unverified")),
+                "hold_source_after": str(res.get("hold_src") or res.get("release_status") or ""),
+                "off_target_m": res.get("off_target_m"),
+            }
+            return True
+        except Exception as exc:
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+                raise
+            logger.warning("bridge place_6dof failed: %s", exc)
+            job.state = "failed"
+            job.message = f"place_6dof error: {exc}"
+            return True
 
     # ------------------------------------------------------------------ VLM + perception fusion
     def select_grasp_with_vlm(

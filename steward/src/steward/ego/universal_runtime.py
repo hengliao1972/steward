@@ -8399,6 +8399,33 @@ class NativeEgoRuntime:
             val = req.get(key)
             if isinstance(val, str) and val.strip():
                 extra.append(val.strip())
+        if (
+            self._graspnet_enabled()
+            and callable(getattr(self.link, "rgbd", None))
+            and self._sam_client() is not None
+            and "steward-bot" not in str(self.body or "").lower()
+        ):
+            try:
+                bridge_obs = self._get_route_a_bridge()
+                is_empty = (
+                    self.held_id is None
+                    and (not self.is_dual_arm or (self.holding_left is None and self.holding_right is None))
+                    and not bridge_obs.gn_holding_any()
+                )
+                recenter = bool(req.get("recenter")) or bool(bridge_obs._gn_owns_perception and is_empty)
+                res_gn = bridge_obs.observe_6dof(
+                    extra,
+                    instruction=getattr(self, "_task_instruction", ""),
+                    active_recenter=recenter,
+                )
+                if res_gn is not None:
+                    return res_gn
+            except (_EpisodeEnded, _SkillAborted):
+                raise
+            except Exception as exc:
+                import logging
+
+                logging.getLogger(__name__).warning("observe_6dof failed (%s); falling back to native observe", exc)
         res, status = self._refresh_live(
             t0, extra_prompts=extra or None, force=True, save_images=True,
         )
@@ -12440,10 +12467,14 @@ class NativeEgoRuntime:
                                 or self.held_id is not None
                                 or self._is_holding_now()
                             )
+                            if not holding_now and self._graspnet_enabled():
+                                holding_now = self._get_route_a_bridge().gn_holding_any()
                             if not holding_now:
                                 issues.append("gripper is empty; pick an object before calling place")
                     else:
                         holding_now = self.held_id is not None or self._is_holding_now()
+                        if not holding_now and self._graspnet_enabled():
+                            holding_now = self._get_route_a_bridge().gn_holding_any()
                         if not holding_now:
                             issues.append("gripper is empty; pick an object before calling place")
 
@@ -12914,6 +12945,7 @@ class NativeEgoRuntime:
                                     "object": held_id_use or "held",
                                     "support": on_id,
                                     "into": use_into,
+                                    **({"placeMode": str(params.get("placeMode") or params.get("mode"))} if (params.get("placeMode") or params.get("mode")) else {}),
                                     **({"interiorDrop": True} if interior_drop else {}),
                                     "centerOnSupport": offset is None and directional_spot is None and not auto_offset_applied,
                                     "spot": obj_spot,
@@ -18158,6 +18190,9 @@ class NativeEgoRuntime:
             return
 
         if self.fixed_base and self._graspnet_enabled(arm=arm):
+            bridge_pk = self._get_route_a_bridge()
+            if bridge_pk._gn_owns_perception and bridge_pk.execute_pick_6dof(job, plan, tid, arm=arm):
+                return
             if self._execute_pick_graspnet(job, plan, tid, obj, arm=arm):
                 return
             if not self._supports_planar_fallback():
@@ -18243,6 +18278,9 @@ class NativeEgoRuntime:
                     self._align_base_lateral(tx, ty, arm=arm)
 
         if not self.fixed_base and self._graspnet_enabled(arm=arm):
+            bridge_pk_m = self._get_route_a_bridge()
+            if bridge_pk_m._gn_owns_perception and bridge_pk_m.execute_pick_6dof(job, plan, tid, arm=arm):
+                return
             with self._lock:
                 fresh_obj = self.objects.get(tid, obj)
             if self._execute_pick_graspnet(job, plan, tid, fresh_obj, arm=arm):
@@ -19331,6 +19369,9 @@ class NativeEgoRuntime:
                 return
 
         if self.fixed_base and self._graspnet_enabled(arm=arm):
+            bridge_pl_f = self._get_route_a_bridge()
+            if bridge_pl_f._gn_owns_perception and bridge_pl_f.execute_place_6dof(job, plan, arm=arm):
+                return
             self._execute_place_6dof(job, plan, arm=arm)
             return
         has_front = isinstance(front_normal, (list, tuple)) and len(front_normal) >= 2
@@ -19532,6 +19573,9 @@ class NativeEgoRuntime:
 
         if not self.fixed_base and self._graspnet_enabled(arm=arm):
             plan_6dof = dict(plan, objectSpot=[ox_tgt, oy_tgt, sz], gripSpot=[sx, sy, sz])
+            bridge_pl_m = self._get_route_a_bridge()
+            if bridge_pl_m._gn_owns_perception and bridge_pl_m.execute_place_6dof(job, plan_6dof, arm=arm):
+                return
             self._execute_place_6dof(job, plan_6dof, arm=arm)
             return
 
