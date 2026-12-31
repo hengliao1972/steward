@@ -87,7 +87,9 @@ class RendererTests(unittest.TestCase):
             cameras = rf.InProcessMjCameras(port, Mock(return_value=renderer))
             cameras.render("registry", 2, 2)
             port.camera_pose.assert_called_once_with("registry")
-            renderer.update_from_pose.assert_called_once_with(port.d, pose, scene_option=option.return_value)
+            renderer.update_from_pose.assert_called_once_with(
+                port.d, pose, scene_option=option.return_value, camera_name="registry",
+            )
             renderer.update_scene.assert_not_called()
             plugin = rf._MjRendererInstanceAdapter(port, renderer)
             plugin.render("model", 2, 2)
