@@ -795,3 +795,42 @@ def test_agent_views_before_ego_ready_and_after_stop(panel, monkeypatch):
     child.terminate.side_effect = lambda: setattr(child.poll, "return_value", 130)
     assert panel.cancel()["status"] == "stopped"
     assert panel.frame(key).data == b"last"
+
+
+@pytest.mark.parametrize("score, unit", [
+    ({"steps": 7, "horizon_steps": 1200}, None),
+    ({"take_action_cnt": 7, "step_lim": 1200}, "actions"),
+])
+def test_console_activity_reads_complete_records_and_keeps_score(panel, monkeypatch, score, unit):
+    out = panel.root / "batches" / "benchmarks" / "run"
+    out.mkdir(parents=True)
+    evaluator = out / "eval.json"
+    evaluator.write_text(json.dumps(dict(score, success=False)))
+    child = Mock()
+    child.poll.return_value = None
+
+    def launch(args, **kwargs):
+        assert kwargs["env"]["STEWARD_CONSOLE_PROGRESS"] == "1"
+        child.log = kwargs["stdout"]
+        child.log.write(f"Benchmark run: {out}\n".encode())
+        child.log.flush()
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    assert panel.start(request(panel) | {"mode": "agent"})["activity"]["kind"] == "loading"
+    child.log.write(b'Benchmark activity: {"kind":"ego"}\nBenchmark activity: {"kind":"tool",')
+    child.log.flush()
+    status = panel.status()
+    assert status["activity"]["kind"] == "ego"
+    assert (status["steps"], status["horizon"], status.get("stepUnit")) == (7, 1200, unit)
+    evaluator.write_text("{")
+    child.log.write(b'"tool":"ego_run_python","since":12}\n')
+    child.log.flush()
+    status = panel.status()
+    assert status["activity"] == {"kind": "tool", "tool": "ego_run_python", "since": 12}
+    assert status["steps"] == 7
+    child.log.write(b'{"scenario":"bench:sample","status":"incomplete"}\n')
+    child.log.flush()
+    child.poll.return_value = child.returncode = 0
+    final = panel.status()
+    assert final["status"] == "incomplete" and "activity" not in final

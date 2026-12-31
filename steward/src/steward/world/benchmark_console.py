@@ -210,8 +210,9 @@ class BenchmarkConsole:
                         raise
                     return self._state
                 log = tempfile.TemporaryFile()
+                env = dict(os.environ, STEWARD_CONSOLE_PROGRESS="1") if mode == "agent" else None
                 try:
-                    self._process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log,
+                    self._process = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                                      stderr=subprocess.STDOUT, start_new_session=True)
                 except OSError:
                     log.close()
@@ -222,6 +223,10 @@ class BenchmarkConsole:
             self._log = log
             self._scenario = "bench:" + scenario
             self._state = dict(selection, status="running")
+            if mode == "agent":
+                self._started = time.monotonic()
+                self._activity_offset = 0
+                self._state.update(activity={"kind": "loading", "since": time.time()}, elapsed=0)
             return self._state
 
     def control(self, request):
@@ -611,12 +616,43 @@ class BenchmarkConsole:
                     log = (Path(os.fsdecode(line[15:])) / "run.log").resolve()
                     if not log.is_relative_to(self.root / "batches" / "benchmarks"):
                         continue
+                    self._state = dict(self._state, directory=str(log.parent))
                     with log.open("rb") as stream:
                         ready = re.search(rb"^robot port up on (127\.0\.0\.1:[0-9]{1,5})\s", stream.read(65536), re.M)
                     if ready:
                         return "http://" + ready[1].decode()
                 except (OSError, ValueError):
                     continue  # The adapter may still be creating the log.
+
+    def _agent_progress(self):
+        """Consume complete CLI records without moving the child's shared output offset."""
+        data = os.pread(self._log.fileno(), 65536, self._activity_offset)
+        prefix = benchmark.ACTIVITY_PREFIX.encode()
+        for line in data.splitlines(keepends=True):
+            if not line.endswith(b"\n"):
+                if len(data) == 65536:
+                    self._activity_offset += len(line)
+                break
+            self._activity_offset += len(line)
+            if not line.startswith(prefix):
+                continue
+            try:
+                event = json.loads(line[len(prefix):])
+            except ValueError:
+                continue
+            if isinstance(event, dict) and isinstance(event.get("kind"), str):
+                self._state = dict(self._state, activity=event)
+        self._state = dict(self._state, elapsed=round(time.monotonic() - self._started, 1))
+        if "directory" not in self._state:
+            return
+        try:
+            score = benchmark._score(Path(self._state["directory"]), initial=True)
+        except (OSError, ValueError, benchmark.BenchmarkError):
+            return  # The evaluator can be rewriting its file.
+        if "take_action_cnt" in score:
+            self._state.update(steps=score["take_action_cnt"], horizon=score.get("step_lim"), stepUnit="actions")
+        elif "steps" in score:
+            self._state.update(steps=score["steps"], horizon=score.get("horizon_steps"))
 
     def _poll(self):
         if self._control:
@@ -635,6 +671,8 @@ class BenchmarkConsole:
                     self._state["robot"] = url
                 elif url:
                     self._agent_url = url
+            if mode == "agent" and self._log:
+                self._agent_progress()
             return
         if self._preview_url:
             self._stop_sensors()
@@ -642,6 +680,9 @@ class BenchmarkConsole:
             self._state = dict(self._state, status="error", error="场景预览已退出，请检查运行日志并重新启动")
             return
         self._agent_url = None
+        if self._state.get("mode") == "agent":
+            self._agent_progress()
+            self._state.pop("activity", None)
         with self._log as log:
             log.seek(max(0, log.tell() - 32768))
             lines = log.read().decode("utf-8", "replace").splitlines()
