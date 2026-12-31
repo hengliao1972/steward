@@ -210,7 +210,12 @@
   #benchHint, #benchResult { overflow-wrap: anywhere; margin-top: 8px; color: var(--muted); font-size: 13px; }
   #benchResult:not(:empty) { color: var(--text); }
   #benchStop { color: var(--ego); }
-  #benchCameras[hidden], #previewCameras[hidden], #benchFiles[hidden], #benchCameras [hidden] { display: none; }
+  #agentViews { grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); }
+  #agentViews .viewport { cursor: default; touch-action: auto; }
+  #agentViews .empty[hidden] { display: none; }
+  #agentViews img { object-fit: contain; }
+  #agentViews .card:only-child { width: min(100%, 800px); justify-self: center; }
+  #agentViews[hidden], #benchCameras[hidden], #previewCameras[hidden], #benchFiles[hidden], #benchCameras [hidden] { display: none; }
   #previewCameras { grid-template-columns: minmax(0, 560px) minmax(0, 300px); justify-content: center; align-items: start; }
   #previewCameras.single { grid-template-columns: minmax(0, 560px); }
   #previewCameras .viewport { aspect-ratio: 1; cursor: default; touch-action: auto; }
@@ -277,7 +282,8 @@
     #benchCameras .top { grid-template-columns: minmax(0, 1fr); }
     #benchCameras .grid3, #benchCameras .panes { grid-template-columns: minmax(0, 1fr); }
     #benchPanel { margin: 8px 8px 0; }
-    #benchCameras, #previewCameras { padding: 8px; gap: 8px; }
+    #agentViews { grid-template-columns: minmax(0, 1fr); }
+    #agentViews, #benchCameras, #previewCameras { padding: 8px; gap: 8px; }
     #previewCameras, #previewCameras.single, #previewCameras.interactive, #previewCameras.interactive.single { grid-template-columns: minmax(0, 512px); }
     #previewCameras.interactive #armPanel { grid-column: auto; grid-row: 2; }
     #previewWristCard { width: min(100%, 300px); }
@@ -353,6 +359,13 @@
     <div class="matrixScroll"><table id="benchMatrix" aria-label="环境与主任务分布"></table></div>
   </details>
 </section>
+<div class="wrap" id="agentViews" hidden></div>
+<template id="agentCamera">
+  <section class="card">
+    <h2></h2>
+    <div class="viewport"><img><div class="empty" role="status">正在读取相机画面…</div></div>
+  </section>
+</template>
 <div class="wrap" id="previewCameras" hidden>
   <section class="card">
     <h2>场景相机 <span class="pill" id="previewSource"></span></h2>
@@ -2598,11 +2611,50 @@ function scenePicker() {
       : '勾选保存成功轨迹后，可启动端口录制并连接外部控制器。';
     return '外部场景独立运行，自检不调用模型。';
   }
+  function showAgentViews() {
+    const grid = $('agentViews');
+    grid.hidden = !job.agentViews || !matches();
+    if (grid.hidden) return;
+    const views = Object.entries(job.agentViews);
+    if (grid.dataset.run !== views[0][0]) {
+      grid.dataset.run = views[0][0];
+      grid.style.setProperty('--columns', views.length === 4 ? 2 : Math.min(3, views.length));
+      grid.replaceChildren();
+      for (const [key, name] of views) {
+        const card = $('agentCamera').content.firstElementChild.cloneNode(true);
+        card.querySelector('h2').textContent = name;
+        const img = card.querySelector('img');
+        img.alt = name;
+        img.dataset.camera = key;
+        grid.append(card);
+      }
+    }
+    for (const img of grid.querySelectorAll('img')) {
+      if (img.dataset.pending || (!running() && img.hasAttribute('src'))) continue;
+      // Keep the last good frame visible while the next one loads.
+      const next = new Image();
+      img.dataset.pending = '1';
+      next.onload = () => {
+        next.onload = next.onerror = null;
+        next.alt = img.alt;
+        next.dataset.camera = img.dataset.camera;
+        img.nextElementSibling.hidden = true;
+        img.replaceWith(next);
+      };
+      next.onerror = () => {
+        delete img.dataset.pending;
+        if (!img.hasAttribute('src')) img.nextElementSibling.textContent =
+          running() ? '相机暂不可用，正在重试…' : '没有已保存的画面';
+      };
+      next.src = '/console/benchmark/frame?camera=' + img.dataset.camera + '&t=' + Date.now();
+    }
+  }
   const hasFrames = () => job.snapshots || (job.status === 'running' && (job.mode === 'preview' || job.phase));
   function describe() {
     buttons();
     if (world()) renderBodies();
     renderTask();
+    showAgentViews();
     const live = hasFrames() && matches();
     $('benchCameras').hidden = !live || initialPreview();
     $('previewCameras').hidden = !live || !initialPreview();
@@ -2646,7 +2698,7 @@ function scenePicker() {
     describe();
   }
   function restore() {
-    if ((running() || job.phase) && data.revision === job.revision && data.groups[job.benchmark]?.splits[job.split]?.[job.index]) {
+    if ((running() || job.phase || job.agentViews) && data.revision === job.revision && data.groups[job.benchmark]?.splits[job.split]?.[job.index]) {
       choose(job.benchmark, job.split, job.index);
       return;
     }
@@ -2703,6 +2755,7 @@ function scenePicker() {
     else feedback([job.benchmark, job.split, '#' + job.index,
       job.cameras && job.instruction ? '' : job.task, job.controlId && running() ? armPhases[job.phase] : states[job.status] || job.status,
       !job.controlId && job.phase,
+      running() && job.mode === 'agent' && !job.controlId && !job.phase && !job.agentViews && '等待场景相机就绪…',
       job.packages && ('资源包 ' + job.prepared + '/' + job.packages),
       job.horizon && (job.steps + '/' + job.horizon + ' 步'), job.elapsed && (job.elapsed + ' 秒'),
       running() && job.robot && '机器人端口 ' + job.robot,
@@ -2710,7 +2763,7 @@ function scenePicker() {
       job.trajectory?.status === 'skipped' && '未保存轨迹',
       job.trajectory?.status === 'error' && '轨迹保存失败，请检查运行日志',
       job.error].filter(Boolean).join(' · '));
-    if (running()) timer = setTimeout(checkRun, job.phase === 'moving' ? 300 : job.phase ? 1000 : 2000);
+    if (running()) timer = setTimeout(checkRun, job.agentViews && !$('agentViews').hidden ? 500 : job.phase === 'moving' ? 300 : job.phase ? 1000 : 2000);
   }
   async function checkRun() {
     const id = ++requestId;
