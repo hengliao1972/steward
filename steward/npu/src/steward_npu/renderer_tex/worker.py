@@ -25,6 +25,14 @@ from steward_npu.renderer_tex.background import clear_depth, paint_sky
 from steward_npu.renderer_tex.codes import segmentation_tables
 
 
+def _resolve_samples(rgb, count, height, width):
+    """Average 2–4 uint8 samples on device using the host resolve's half-up rounding."""
+    import torch
+
+    total = rgb.reshape(count, height, width, 3).sum(dim=0, dtype=torch.float32)
+    return total.add_(count // 2).div_(count).to(torch.uint8)
+
+
 def _edge_aa(rgb):
     """Smooth staircase corners in linear RGB on the render device, with replicated borders."""
     import torch
@@ -94,7 +102,7 @@ def _room_views(view, triangles, alpha):
     """Use all four GL samples when the center image contains substantial translucent coverage."""
     if alpha is not None:
         hit = (triangles >= 0) & (triangles < len(alpha))
-        opacity = alpha[triangles.long().clamp(0, len(alpha) - 1)]
+        opacity = alpha.index_select(0, triangles.flatten().long().clamp(0, len(alpha) - 1)).view_as(hit)
         glass = hit & (opacity < .995)
         # A tinted foreground is more sensitive to resampling than clear window glass.
         tinted = glass & (opacity >= .15)
@@ -108,7 +116,7 @@ def _opaque_sample(triangles, alpha):
     if alpha is None:
         return True
     hit = (triangles >= 0) & (triangles < len(alpha))
-    opacity = alpha[triangles.long().clamp(0, len(alpha) - 1)]
+    opacity = alpha.index_select(0, triangles.flatten().long().clamp(0, len(alpha) - 1)).view_as(hit)
     return not bool((hit & (opacity < .995)).any())
 
 
@@ -320,7 +328,7 @@ def _serve(stdin, stdout, blocks, scenes, clear_scenes, vendor, budget, imported
                             views = (view, _sample_view(view, (1 / 6, 5 / 6)), _sample_view(view, (5 / 6, 1 / 6)))
                         front_images = None
                         if center_depth:
-                            renderer.reuse_vertices = bool(adaptive and renderer.gl8)
+                            renderer.reuse_vertices = renderer.gl8
                             # Preserve the center ray including translucent geometry, as in single-sample T4.
                             if adaptive and renderer.gl8:
                                 from .mujoco_shadows import _RoomRaster
@@ -363,9 +371,15 @@ def _serve(stdin, stdout, blocks, scenes, clear_scenes, vendor, budget, imported
                         if shader is None or not renderer.gl8 or multisample or color_view is not view:
                             raise ValueError("Edge antialiasing requires single-sample MuJoCo GL8 color")
                         rgb = _edge_aa(rgb.reshape(height, width, 3))
+                    # A cube sky depends on the individual camera rays and must
+                    # still be painted before the multisample average.
+                    resolved = multisample and sky_mask is None
+                    if resolved:
+                        rgb = _resolve_samples(rgb, len(views), height, width)
                     triangle = image.triangle_raw.reshape(height, width).long()
-                    index = torch.clamp(triangle, max=code.shape[0] - 1)
-                    ids = code[index]  # (H, W, 2) objid, objtype
+                    background_id = code.shape[0] - 1
+                    index = torch.where((triangle >= 0) & (triangle < background_id), triangle, background_id)
+                    ids = code.index_select(0, index.reshape(-1)).view(height, width, 2)
                     depth = image.depth_raw_bits.reshape(height, width).to(torch.int32).view(torch.float32)
                     far = float(message["far"])
                     background = clear_depth(message["near"], far) if shader is not None else far
@@ -382,7 +396,7 @@ def _serve(stdin, stdout, blocks, scenes, clear_scenes, vendor, budget, imported
                     pixels = height * width
                     colors = np.ndarray((height, width, 3), np.uint8, block.buf, 0)
                     output = colors
-                    if color_view is not view:
+                    if color_view is not view and not resolved:
                         shape = (len(views), height, width, 3) if multisample else (
                             color_view.height, color_view.width, 3)
                         colors = np.empty(shape, np.uint8)
@@ -390,7 +404,7 @@ def _serve(stdin, stdout, blocks, scenes, clear_scenes, vendor, budget, imported
                     torch.from_numpy(np.ndarray((height, width), np.float32, block.buf, pixels * 3)).copy_(depth)
                     segmentation = np.ndarray((height, width, 2), np.int32, block.buf, pixels * 7)
                     torch.from_numpy(segmentation).copy_(ids)
-                    if multisample:
+                    if multisample and not resolved:
                         samples = colors
                         if sky_mask is not None:
                             for frame, mask, eye in zip(samples, sky_mask.cpu().numpy(), views, strict=True):

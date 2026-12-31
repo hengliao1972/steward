@@ -110,6 +110,8 @@ Supported benchmark and RSI launchers prefer T5 on the eight MuJoCo benchmarks w
 
 The MuJoCo exporter checks material texture IDs, repeat factors and uniform mapping flags on each scene update. Editing any of them invalidates the cached export. Texture pixels remain static per model. T5 filters selected single-sample RGB views on the device after shading. See the [camera policy](../benchmarks/robot_ports/README.md).
 
+The MuJoCo worker passes the validated scene directly to the deferred shader. It still reads the exported geometry and textures from the disk cache. For multisample RGB without a per-ray skybox, the worker averages the samples on the NPU before copying the result to shared memory. Skybox views keep the per-sample sky lookup before averaging. Neither path averages depth or object IDs.
+
 ## T2 texture renderer (`npu_tex`)
 
 `renderer_tex/` is a second, independent rendering backend. It draws live MuJoCo scenes with the AscendSim Ascriptor T2 renderer (Ascend C operators): unlit textured clay, i.e. the material colour or texture texel multiplied by a fixed directional clay factor, with no lights, shadows or specular. Depth (metres, MuJoCo convention) and segmentation (`objid`, `objtype` per pixel) follow `mujoco.Renderer`. It is not limited to the toy profile and draws boxes, cylinders, spheres, capsules, planes and meshes, including mesh UV textures and cube textures (2D texgen textures are exported but have not been compared with native images yet). Back faces are culled as in MuJoCo; `STEWARD_NPU_TEX_CULL=0` draws both sides. `mjGEOM_SDF` geoms, height fields, skyboxes and site textures are not drawn.

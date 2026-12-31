@@ -58,7 +58,7 @@ def _hash_arrays(digest, model, names):
         array = np.ascontiguousarray(value)
         digest.update(name.encode())
         digest.update(str(array.shape).encode())
-        digest.update(array.tobytes())
+        digest.update(array.reshape(-1).view(np.uint8))
 
 
 # Small per-geom arrays: checked every frame so that run-time edits (colour, visibility) re-export.

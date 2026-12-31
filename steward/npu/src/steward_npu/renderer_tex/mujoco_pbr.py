@@ -8,8 +8,6 @@ import json
 
 import numpy as np
 
-from . import paths
-
 
 def _textures(tex):
     uv, texture_ids = tex["tri_uv"], tex["tri_tex"]
@@ -24,6 +22,10 @@ def _textures(tex):
         center = vectors.mean(axis=1)
         axis = np.abs(center).argmax(axis=1)
         faces = axis * 2 + (center[np.arange(len(axis)), axis] < 0)
+        face_slots = np.full((len(groups), 6), -1, np.int32)
+        for group, textures in enumerate(groups):
+            if len(textures) == 6:
+                face_slots[group] = textures
         for i, coords in enumerate(((-3, -2), (3, -2), (1, 3), (1, -3), (1, -2), (-1, -2))):
             rows = cube[faces == i]
             if not rows.size:
@@ -31,7 +33,9 @@ def _textures(tex):
             v = vectors[faces == i]
             scale = np.maximum(np.abs(v[:, :, i // 2]), 1e-5)
             uv[rows] = .5 + .5 * np.stack([v[:, :, abs(c) - 1] * np.sign(c) for c in coords], -1) / scale[:, :, None]
-            slots[rows] = [groups[int(s)][i] for s in texture_ids[rows]]
+            slots[rows] = face_slots[texture_ids[rows], i]
+        if (slots[cube] < 0).any():
+            raise ValueError("Cube texture requires six face slots")
     used = np.unique(slots[slots >= 0])
     images = [(tex[f"tex_{i}"], None, False, 12) for i in used]
     return uv, np.where(slots >= 0, np.searchsorted(used, slots), -1).astype(np.int16), images
@@ -103,7 +107,7 @@ class MujocoPBR:
     """One fused shader per exported scene. The camera headlight follows each view."""
 
     def __init__(self, geometry, textures, vendor, shading, *, room_shadows=False, room_msaa4=False, shadow_limit=4096):
-        from steward_npu.sim_bridge import DeferredPBRShader, SceneCache
+        from steward_npu.sim_bridge import DeferredPBRShader
         from steward_npu.sim_bridge.pbr_shader import MAX_PBR_LIGHTS
 
         if shading not in ("gouraud", "ggx"):
@@ -115,11 +119,7 @@ class MujocoPBR:
         scene, self.headlight = snapshot(geometry, textures, gouraud=gouraud)
         if len(scene.lights) > MAX_PBR_LIGHTS:
             raise ValueError(f"T4 supports at most {MAX_PBR_LIGHTS} lights")
-        _, scenes, _, _, _ = SceneCache(paths.cache_dir() / "pbr").get_or_write(
-            scene, task="mujoco", name="model", cam_name="cam", width=1, height=1,
-            K=np.eye(3), cam2world_cv=np.eye(4), include_lit=True,
-        )
-        self.shader = DeferredPBRShader(geometry, scenes / "mujoco", "npu:0", vendor=vendor,
+        self.shader = DeferredPBRShader(None, scene, "npu:0", vendor=vendor,
                                         mujoco_modulate=True, mujoco_gouraud=gouraud)
         if not self.shader.using_ascendc:
             raise RuntimeError("T4 requires SapienBatchPbrShade")
@@ -322,7 +322,8 @@ class MujocoPBR:
         rgb = self.layers.compose(rgb, ids, poses, camera, draw, opacity_override=opacity,
                                   room_msaa4=self.room_msaa4, mask_background=sparse_room)
         if background_rgb is not None and alpha is not None:
-            weights = alpha[ids.long().clamp(0, len(alpha) - 1)]
+            safe_ids = ids.reshape(-1).long().clamp(0, len(alpha) - 1)
+            weights = alpha.index_select(0, safe_ids).view_as(ids)
             glass = (weights > .15) & (weights < .4) & (ids >= 0) & (ids < len(alpha))
             # Reserve extra passes for close-ups where tinted shells cover over one eighth of the view.
             if bool(glass.sum() * 8 > ids.numel()):

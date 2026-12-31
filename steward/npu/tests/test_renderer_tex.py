@@ -688,6 +688,19 @@ class PortSamplingTests(unittest.TestCase):
 
 
 class RGBPassTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "requires torch")
+    def test_device_resolve_matches_integer_average_for_every_total(self):
+        import torch
+
+        for count in (2, 3, 4):
+            total = np.arange(255 * count + 1)
+            samples = np.clip(total - 255 * np.arange(count)[:, None], 0, 255).astype(np.uint8)
+            colors = np.repeat(samples[:, None, :, None], 3, axis=-1)
+            actual = worker._resolve_samples(torch.from_numpy(colors), count, 1, len(total))
+            expected = (colors.sum(axis=0, dtype=np.uint16) + count // 2) // count
+            np.testing.assert_array_equal(actual.numpy(), expected)
+
+
     @unittest.skipUnless(importlib.util.find_spec("torch") is not None, "torch not installed")
     def test_depth_reuse_skips_misses_but_rejects_translucent_hits(self):
         import torch

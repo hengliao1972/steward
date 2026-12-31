@@ -11,7 +11,7 @@ class MujocoLayers:
         self.shader = shader
         self.reflector = self.alpha = None
         with np.load(textures) as tex:
-            alpha = tex["tri_rgba"][:, 3]
+            alpha = tex["tri_rgba"][:, 3].copy()
             if (alpha < 1).any():
                 self.alpha = torch.as_tensor(alpha, device=shader.dev)
             if "reflector" in tex:
@@ -32,7 +32,7 @@ class MujocoLayers:
         index = torch.where(hit, triangle, 0).long()
         if self.alpha is not None:
             alpha = self.alpha if opacity_override is None else opacity_override
-            opacity = torch.where(hit, alpha[index], 1.)
+            opacity = torch.where(hit, alpha.index_select(0, index.reshape(-1)).view_as(index), 1.)
             if bool((opacity < 1).any()):
                 if mask_background:
                     # The same center background is broadcast over all color samples.
@@ -43,7 +43,7 @@ class MujocoLayers:
                 if room_msaa4:
                     background, outside = background
                     # Approximate diffuse light transmitted through clear panes facing the void.
-                    clear = outside & (self.alpha[index] < .15)
+                    clear = outside & (self.alpha.index_select(0, index.reshape(-1)).view_as(index) < .15)
                     fill = (127.5 * opacity)[..., None]
                     background = torch.where(clear[..., None], fill, background.float())
                 rgb = torch.lerp(background.float(), rgb.float(), opacity[..., None]).round().to(torch.uint8)
@@ -56,7 +56,7 @@ class MujocoLayers:
         normal = transform[:3, :3] @ params[6:]
         if (camera[:3, 3] - point) @ normal <= 0:
             return rgb
-        visible = hit & top[index]
+        visible = hit & top.index_select(0, index.reshape(-1)).view_as(index)
         if not bool(visible.any()):
             return rgb
 
@@ -67,7 +67,8 @@ class MujocoLayers:
         planes = torch.as_tensor(np.column_stack((local_n, offset)), dtype=torch.float32, device=shader.dev)
         coeff = planes.index_select(0, shader.vobj)
         distance = (shader.V * coeff[:, :3]).sum(1) + coeff[:, 3]
-        drop = surface | (distance[shader.F] < -1e-6).all(dim=1)
+        behind = distance.index_select(0, shader.F.reshape(-1)).view_as(shader.F) < -1e-6
+        drop = surface | behind.all(dim=1)
         if self.alpha is not None:
             drop = drop | (self.alpha < .995)
         mirror = np.eye(4)
