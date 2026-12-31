@@ -389,19 +389,40 @@ def test_universal_extra_skills_predict_and_bridge_dispatch(tmp_path, monkeypatc
         proprioception=lambda: {
             "stamp": 0.0,
             "joints": {},
-            "gripper": {"state": "open", "holding": False},
+            "gripper": {"state": "closed" if rt.held_id else "open", "holding": bool(rt.held_id)},
             "tcp": np.eye(4).tolist(),
             "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
         },
     )
     rt = NativeEgoRuntime(link, body="libero-mounted-panda", out_dir=tmp_path)
+    rt.objects = {key: SimpleNamespace(category="object") for key in ("e:1", "e:2")}
     for skill, params in (
         ("push", {"target": "e:1", "direction_xy": [1.0, 0.0]}),
         ("push_to", {"target": "e:1", "dest": "e:2"}),
         ("shake", {"axis": "horizontal"}),
     ):
+        rt.held_id = "e:1" if skill == "shake" else None
         pred = rt.predict(skill, params)
         assert pred["feasible"] is True, (skill, pred)
+        assert pred["plan"]["skill"] == skill
+    rt.held_id = None
+    for skill, params in (
+        ("push", {"target": "e:1", "direction_xy": [0, 0]}),
+        ("push", {"target": "e:1", "direction_xy": [1, 0], "distance_m": -1}),
+        ("push", {"target": "e:1", "direction_xy": [1, float("nan")]}),
+        ("push_to", {"target": "e:1"}),
+        ("push_to", {"target": "e:1", "dest": "e:1"}),
+        ("push_to", {"target": "e:1", "dest": "e:9"}),
+        ("shake", {}),
+    ):
+        refused = rt.predict(skill, params)
+        assert not refused["feasible"] and refused["issues"]
+        with pytest.raises(ValueError, match="not feasible"):
+            rt._consume_receipt(refused["id"])
+    rt.held_id = "e:1"
+    for args in ({"axis": "unknown"}, {"cycles": 1.5}, {"cycles": True}, {"amplitude_m": 0.9}):
+        assert not rt.predict("shake", args)["feasible"]
+    rt.held_id = None
 
     # Mock GraspNetRuntime inside bridge to verify all 5 non-pick 6-DoF delegations
     bridge = rt._get_route_a_bridge()
@@ -432,7 +453,7 @@ def test_universal_extra_skills_predict_and_bridge_dispatch(tmp_path, monkeypatc
 
         def push_to(self, tid, did):
             called.append(("push_to", tid, did))
-            return {"ok": True, "message": "pushed"}
+            return {"ok": True, "message": "pushed", "pushed_m": 0.188}
 
         def shake(self, axis="horizontal", amplitude_m=0.08, cycles=2, arm=None):
             called.append(("shake", axis, cycles))
@@ -452,12 +473,60 @@ def test_universal_extra_skills_predict_and_bridge_dispatch(tmp_path, monkeypatc
     assert bridge.execute_press_toggle_6dof(job, "press", {"target": "e:1"}) is True
     assert bridge.execute_pour_6dof(job, {"on": "e:2"}) is True
     assert bridge.execute_push_6dof(job, {"target": "e:1", "dest": "e:2"}) is True
-    assert bridge.execute_shake_6dof(job, {"axis": "horizontal", "cycles": 2}) is True
+    assert job.postcondition["skill"] == "push_to"
+    assert job.postcondition["tcpTravelM"] == 0.188 and "TCP travel" in job.message
+    assert not bridge.execute_shake_6dof(job, pred["plan"])  # no longer held
+    rt.held_id = "e:1"
+    assert bridge.execute_shake_6dof(job, pred["plan"]) is True
     assert [c[0] for c in called] == ["open", "toggle", "press", "pour", "push_to", "shake"]
 
     # Off mode cleanly disables graspnet delegation
     rt._graspnet_mode = "off"
     assert rt._graspnet_enabled() is False
+
+
+def test_contact_skills_use_the_requested_hand_and_recheck_its_load(tmp_path, monkeypatch):
+    from steward.ego.universal_runtime import _SkillBudgetExceeded, _SkillJob
+
+    monkeypatch.setenv("STEWARD_GRASPNET_MODE", "geometric")
+    link = SimpleNamespace(identity=lambda: {"robotId": "r1", "embodiment": "robotwin-aloha-agilex"})
+    rt = NativeEgoRuntime(link, body="robotwin-aloha-agilex", out_dir=tmp_path)
+    rt._read_proprio = lambda: {}
+    rt._dual_arm_cmd_mode = "tcp"
+    rt.active_arm = "left"
+    rt.holding_left, rt.holding_right = None, "e:2"
+    rt.objects = {key: SimpleNamespace(category="object") for key in ("e:1", "e:2")}
+    assert not rt.predict("shake", {"arm": "L"})["feasible"]
+    push = {"target": "e:1", "direction_xy": [1, 0]}
+    assert not rt.predict("push", dict(push, arm="R"))["feasible"]
+    assert rt.predict("push", dict(push, arm="L"))["plan"]["arm"] == "left"
+    receipt = rt.predict("shake", {"arm": "R"})
+    plan = receipt["plan"]
+    assert receipt["feasible"] and plan["arm"] == "right" and plan["target"] == "e:2"
+
+    bridge = rt._get_route_a_bridge()
+    bridge._gn_owns_perception = True
+    gn = MagicMock(active_arm="left", held_id=None)
+    bridge._get_graspnet_rt = lambda: gn
+    bridge.sync_back_from_graspnet_rt = lambda _: None
+    def switch(arm):
+        gn.active_arm = arm
+        gn.held_id = bridge._map_id("e:2")
+        return {"ok": True}
+
+    gn.use_arm.side_effect = switch
+    gn.shake.return_value = {"ok": True}
+    job = _SkillJob(id="j1", skill="shake", receipt=receipt["id"])
+    assert bridge.execute_shake_6dof(job, plan)
+    gn.use_arm.assert_called_once_with("right")
+    assert gn.shake.call_args.kwargs["arm"] == "right"
+    gn.held_id = bridge._map_id("e:1")
+    assert not bridge.execute_shake_6dof(job, plan)
+    assert gn.shake.call_count == 1
+    gn.held_id = bridge._map_id("e:2")
+    gn.shake.side_effect = _SkillBudgetExceeded("timeout")
+    with pytest.raises(_SkillBudgetExceeded):
+        bridge.execute_shake_6dof(job, plan)
 
 
 def test_metaworld_place_envelope_guard_and_trajectory_move_ticks(tmp_path, monkeypatch):
@@ -1335,6 +1404,10 @@ def test_unified_universal_ego_runtime_inherits_route_a_bridge(tmp_path, monkeyp
             return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
 
     rt = UniversalEgoRuntime(_FakeLink(), body="metaworld-sawyer", out_dir=tmp_path)
+    assert rt.control()["contactSkills"] is True
+    rt._graspnet_mode = "off"
+    assert rt.control()["contactSkills"] is False
+    rt._graspnet_mode = "geometric"
     assert rt.engine_name == "universal"
     assert rt._task_instruction == "pick the red cube"
     assert rt._supports_planar_fallback() is False

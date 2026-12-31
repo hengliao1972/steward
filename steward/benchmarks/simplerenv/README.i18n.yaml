@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write steward/benchmarks/simplerenv/README.md
 /steward-on-simplerenv:
-  en: a691411f60371461
-  zh: f499c5c0a15834ae
+  en: 4ab64037d7b92041
+  zh: 4d0879791a191ff2
 /steward-on-simplerenv/what-is-official-and-what-is-the-adapter:
-  en: 999ec133813c78b7
-  zh: fc7b3644565f1ecd
+  en: cd7eaa19c6f86e1a
+  zh: 1a9a8dfc49f725b1
 /steward-on-simplerenv/run:
-  en: 2cc9c942b372a7c8
-  zh: e2368dceffd9c52d
+  en: 12f05830f616c75f
+  zh: 594a3679037ff403
 /steward-on-simplerenv/backends:
   en: fe5aa00ebf789499
   zh: 8f5daa9ce6e9f9ef

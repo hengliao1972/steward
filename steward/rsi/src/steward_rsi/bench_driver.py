@@ -241,7 +241,7 @@ class DriverConfig:
     def _google_80(self) -> bool:
         """Only an explicit Google Robot body uses the validated 80-step SimplerEnv grid."""
         return (self.bench == "simplerenv" and self.body_override == "simplerenv-google-robot"
-                and self.baseline_params is None)
+                and (self.baseline_params is None or set(self.baseline_params) == {"key", "idx"}))
 
 
 def resolve_repo_root(explicit: str | Path | None = None) -> Path:
@@ -276,9 +276,24 @@ def _merge_port_args(default_args: list[str], extra_args: list[str]) -> list[str
     return [*filtered, *extra_args]
 
 
+def _simpler_settings(cfg: DriverConfig) -> dict:
+    """Read public simulator settings from the same checkout as the robot port."""
+    name = {"simplerenv": "simplerenv_google_robot", "simplerenv_widowx": "simplerenv_widowx"}.get(cfg.bench)
+    if not name:
+        return {}
+    path = cfg.repo_root / "steward/src/steward/ego/specs/simulators" / f"{name}.json"
+    return json.loads(path.read_bytes()) if path.is_file() else {}
+
+
 def build_port_command(cfg: DriverConfig) -> tuple[list[str], Path, dict[str, str], str]:
     """Return ``(argv, cwd, extra_env, default_body)`` for the benchmark robot port process."""
-    port_py = cfg.port_python or sys.executable
+    settings = _simpler_settings(cfg) if not cfg.port_cmd_template else {}
+    launch = settings.get("launch", {})
+    port_py = cfg.port_python or (os.environ.get(launch["python_env_var"]) if launch else None) or sys.executable
+    if launch:
+        task = launch["tasks"].get(cfg.task)
+        if task is None or type(cfg.seed) is not int or not 0 <= cfg.seed < task["episodes"]:
+            raise ValueError(f"Invalid {cfg.bench} task or idx: {cfg.task!r}, {cfg.seed!r}")
     fmt = {
         "python": port_py,
         "bench": cfg.bench,
@@ -312,6 +327,13 @@ def build_port_command(cfg: DriverConfig) -> tuple[list[str], Path, dict[str, st
     argv = [port_py, str(script_path), *merged_args]
     cwd = cfg.repo_root / spec.cwd_rel
     extra_env = dict(cfg.port_env)
+    if launch:
+        if body != spec.default_body:
+            raise ValueError(f"{cfg.bench} expects {spec.default_body}, got {body}")
+        for key, value in launch["env"].items():
+            extra_env.setdefault(key, value)
+        extra_env.setdefault("STEWARD_BODY", body)
+        extra_env.setdefault("STEWARD_BENCH_RENDERER", launch["default_renderer"])
     if spec.profile_yaml:
         profile_rel = spec.profile_yaml.format(body=body)
         extra_env.setdefault("STEWARD_BODY", body)
@@ -487,10 +509,15 @@ def _google_report(cfg: DriverConfig, report: dict[str, Any],
 
 def build_robot_prompt(cfg: DriverConfig, ego_url: str, instruction: str) -> str:
     """Use the promoted Explorer instructions for measured ports and the body brief elsewhere."""
-    if cfg.ego_engine == "universal" and cfg.bench in {"libero", "robotwin", "robocasa", "robodojo"}:
+    if cfg.ego_engine == "universal" and cfg.bench in {
+        "libero", "libero_plus", "libero_pro", "robotwin", "robocasa", "robodojo", "simplerenv", "simplerenv_widowx",
+    }:
         root = _agentic_dir()
         policy = runpy.run_path(str(root / "lite_policy.py"))
         template = (root / "universal" / "prompt.txt").read_text(encoding="utf-8")
+        hints = _simpler_settings(cfg).get("vlm_prompt_hints", [])
+        if hints:
+            template = template.rstrip() + "\n" + "\n".join(hints) + "\n"
         return policy["render"](instruction, template, "", bidirectional=True, wall_s=cfg.wall_s)
     steward_py = cfg.steward_python or sys.executable
     helper = (
@@ -1013,8 +1040,15 @@ def _validate_selection(cfg: DriverConfig, report: dict) -> None:
                 or report.get("development_success") is not False or report.get("renderer") != "mujoco-cpu"):
             raise ValueError("Expected a fresh RoboDojo CPU episode")
         actual = {key: str(report.get(key)) for key in ("task", "seed", "layout", "renderer", "layout_sha256")}
-    elif cfg.bench == "libero":
+    elif cfg.bench == "metaworld":
+        if report.get("steps") != 0 or report.get("success") is not False:
+            raise ValueError("Expected a fresh MetaWorld episode")
+        actual = {"task": report.get("task"), "variant": str(report.get("variant"))}
+    elif cfg.bench in {"libero", "libero_pro", "libero_plus"}:
         actual = {"suite": report.get("suite"), "task-id": str(report.get("task_id")), "init": str(report.get("init"))}
+    elif cfg._google_80:
+        _google_report(cfg, report, "initial")
+        actual = {"key": report["key"], "idx": str(report["idx"])}
     elif cfg.bench == "robotwin":
         actual = {"task": report.get("task"), "key": str(report.get("key"))}
         if report.get("seed") != cfg.robotwin_seed:
@@ -1138,6 +1172,9 @@ def _run_port_episode(cfg: DriverConfig) -> int:
         e_env["STEWARD_EGO_ENGINE"] = cfg.ego_engine
         budget_file = cfg.out_dir / "public-budget.json"
         if cfg.ego_engine == "universal":
+            # The port identity need not carry the operator's language. Give the
+            # grasp selector the same public instruction as the controller.
+            e_env["STEWARD_EGO_INSTRUCTION"] = instruction
             _unlink_quiet(budget_file)
             _publish_clock(budget_file, initial or _read_eval_json(cfg.out_dir), cfg.wall_s)
             e_env["STEWARD_PUBLIC_BUDGET_FILE"] = str(budget_file.resolve())
@@ -1148,8 +1185,11 @@ def _run_port_episode(cfg: DriverConfig) -> int:
                          STEWARD_VLM_RESCAN_REASONING_EFFORT="low", STEWARD_VLM_TIMEOUT_S="36",
                          STEWARD_VLM_BUDGET_S="36", STEWARD_STARTUP_VLM_BUDGET_S="55",
                          STEWARD_LIVE_OBSERVE_BUDGET_S="45", STEWARD_EGO_HTTP_BUDGET_S="55")
-            if e_env["STEWARD_WORLD_ICL"] != "0" and (not ids or not overlay or version != 3):
-                raise ValueError("Missing V0 workflow cards for the port instruction")
+            if e_env["STEWARD_WORLD_ICL"] != "0":
+                # MetaWorld was added after V0. A taxonomy instruction may match no
+                # library cards. Still verify the version and the live Ego guidance.
+                if version != 3 or bool(ids) != bool(overlay) or (not ids and cfg.bench not in {"metaworld", "simplerenv", "simplerenv_widowx"}):
+                    raise ValueError("Missing V0 workflow cards for the port instruction")
         src_dir = str(cfg.repo_root / "steward" / "src")
         e_env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{e_env['PYTHONPATH']}" if e_env.get("PYTHONPATH") else src_dir
         ego_group = _ManagedGroup()
@@ -1164,7 +1204,7 @@ def _run_port_episode(cfg: DriverConfig) -> int:
 
         end_reason = "driver_error"
         if cfg.baseline_params is not None:
-            if ids:
+            if ids or (cfg.bench in {"metaworld", "simplerenv", "simplerenv_widowx"} and e_env["STEWARD_WORLD_ICL"] != "0"):
                 status = _http_json("GET", f"{ego_url}/ego/world_icl")
                 guide = _http_json("GET", f"{ego_url}/ego/world_icl/guidance")
                 expected = json.loads((cfg.out_dir / "wicl_guidance.json").read_bytes())

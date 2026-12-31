@@ -65,11 +65,15 @@ def compute_finger_gap_m(
 
     Supported modes:
       - ``"opening_sum"``: ``sum(|q|)`` (e.g. Franka Panda, ALOHA, WidowX).
+      - ``"angular_custom"``: hinge angles do not supply a metric gap (NaN).
       - ``"closing_sum"``: ``max(0, max_width_m - sum(|q|))`` (e.g. MetaWorld Sawyer).
       - ``"normalized_0_1"``: ``max_width_m * (1 - clamp(mean(q), 0, 1))`` where ``0=open, 1=closed``
         (e.g. Robotiq 2F-85 normalized control).
     """
     m = str(mode).strip().lower()
+    if m == "angular_custom":
+        # No metric gap follows from hinge angles without a linkage model.
+        return math.nan
     if m == "closing_sum":
         return max(0.0, float(max_width_m) - sum(abs(float(q)) for q in finger_qpos))
     if m == "normalized_0_1":
@@ -755,4 +759,8 @@ def resolve_from_identity(
     if emb_prof is None:
         emb_prof = emb_by_id["franka_panda"]
 
+    # SimplerEnv /identity names the body, without a benchmark or task.
+    # The two robots have distinct cameras and control rates.
+    if sim_spec is None and emb_prof.id in {"simplerenv_google_robot", "simplerenv_widowx"}:
+        sim_spec = sim_by_id[emb_prof.id]
     return RuntimeSpecBundle(embodiment=emb_prof, simulator=sim_spec)

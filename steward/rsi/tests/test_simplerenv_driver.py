@@ -67,6 +67,46 @@ class SimplerEnvDriverTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.config(task="unknown")
 
+    def test_pinned_baseline_selector_preserves_endpoint(self):
+        cfg = self.config(baseline_params={"key": "coke_h", "idx": "0"})
+        self.assertTrue(cfg._google_80)
+        driver._validate_selection(cfg, report())
+        with self.assertRaises(ValueError):
+            driver._validate_selection(cfg, report(idx=1))
+        early = driver._google_report(cfg, report(32, final=True, success=True), "final")
+        self.assertTrue(early["port_snapshot"])
+        self.assertFalse(early["success"])
+
+    def test_native_launch_and_public_prompt(self):
+        root = Path(__file__).resolve().parents[3]
+        for bench, body, task, idx, camera, robot in (
+            ("simplerenv", BODY, "move_near", 239, "overhead_camera", "google_robot"),
+            ("simplerenv_widowx", "simplerenv-widowx", "widowx_stack_cube", 23, "3rd_view_camera", "widowx"),
+        ):
+            cfg = self.config(repo_root=root, bench=bench, body_override=body, task=task, seed=idx, port_env={})
+            with patch.dict(os.environ, STEWARD_SIMPLERENV_PYTHON="/sim/python"):
+                argv, cwd, env, selected = driver.build_port_command(cfg)
+            self.assertEqual((argv[0], selected), ("/sim/python", body))
+            self.assertTrue((cwd / "simplerenv_port.py").is_file())
+            self.assertEqual(argv[argv.index("--idx")+1], str(idx))
+            self.assertEqual(env["STEWARD_BODY"], body)
+            self.assertEqual(env["SX_ROBOT"], robot)
+            self.assertEqual((env["SX_STEP_COUNT"], env["STEWARD_BENCH_RENDERER"]), ("all", "native"))
+            prompt = driver.build_robot_prompt(cfg, "", "pick up the object")
+            self.assertIn(camera, prompt)
+            self.assertNotIn(task, prompt)
+            with self.assertRaises(ValueError):
+                driver.build_port_command(self.config(repo_root=root, bench=bench, body_override=body,
+                                                      task=task, seed=idx+1, port_env={}))
+
+    def test_libero_variants_check_the_suite_and_initial_state(self):
+        selector = {"suite": "test_suite", "task-id": "0", "init": "0"}
+        for name in ("libero_pro", "libero_plus"):
+            cfg = self.config(bench=name, baseline_params=selector)
+            driver._validate_selection(cfg, dict(suite="test_suite", task_id=0, init=0))
+            with self.assertRaises(ValueError):
+                driver._validate_selection(cfg, dict(suite="test_suite", task_id=0, init=1))
+
     def test_initial_and_terminal_reports_must_match_the_requested_episode(self):
         cfg = self.config()
         for phase, rec in (("initial", report()), ("final", report(80, final=True, success=True))):

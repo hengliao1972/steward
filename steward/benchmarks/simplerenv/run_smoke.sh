@@ -5,13 +5,17 @@
 #
 # Environment (defaults in brackets):
 #   PYTHON [python3]  KEY [coke_h]  IDX [0]  PORT [20961]  OUT [./smoke_out]
-#   STEWARD_BODY [simplerenv-google-robot]  STEWARD_BENCH_RENDERER [native]
+#   STEWARD_BODY [inferred from KEY]  STEWARD_BENCH_RENDERER [native]
 #   VK_ICD_FILENAMES [unset = system Vulkan driver]  (point it at Mesa lavapipe's ICD json on CPU-only hosts)
 # Exit code 0 = pass. Results: $OUT/smoke.json, frames $OUT/<camera>.png, port log $OUT/port.log.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-PYTHON=${PYTHON:-python3}
+PYTHON=${PYTHON:-${STEWARD_SIMPLERENV_PYTHON:-python3}}
 KEY=${KEY:-coke_h}; IDX=${IDX:-0}; PORT=${PORT:-20961}
+case "$KEY" in
+  widowx_*) expected_body=simplerenv-widowx ;;
+  *) expected_body=simplerenv-google-robot ;;
+esac
 OUT=${OUT:-$PWD/smoke_out}
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$OUT"
@@ -29,7 +33,7 @@ for _ in $(seq 1 1800); do
 done
 grep -q "robot port up" "$OUT/port.log" || { echo "port did not start in 30 min"; exit 1; }
 echo "port up after $(( $(date +%s) - T0 )) s"
-"$PYTHON" - "$PORT" "$OUT" "${STEWARD_BODY:-simplerenv-google-robot}" <<'EOF'
+"$PYTHON" - "$PORT" "$OUT" "$expected_body" <<'EOF'
 import io, json, sys, urllib.request
 import numpy as np
 from PIL import Image
@@ -55,8 +59,13 @@ sens = json.loads(get("/sensors"))
 res["cameras"] = [c["id"] for c in sens["cameras"]]
 kin = json.loads(get("/sensors/kinematics"))
 res["kinematics"] = {"reference_camera": kin["reference_camera"], "views": sorted(kin["views"])}
-res["kinematics_ok"] = (kin["reference_camera"] == "overhead_camera" == res["cameras"][0] and sorted(kin["views"]) == sorted(res["cameras"])
-                        and np.allclose(kin["views"]["overhead_camera"]["camera_to_reference"], np.eye(4)))
+camera = "3rd_view_camera" if body == "simplerenv-widowx" else "overhead_camera"
+view = kin["views"][camera]
+matrix = np.asarray(view["camera_to_base"])
+res["kinematics_ok"] = bool(kin["reference_camera"] == camera and res["cameras"] == [camera]
+                            and list(kin["views"]) == [camera] and np.allclose(view["camera_to_reference"], np.eye(4))
+                            and matrix.shape == (4, 4) and np.isfinite(matrix).all()
+                            and np.isclose(np.linalg.det(matrix[:3, :3]), 1) and view["fx"] > 0 and view["fy"] > 0)
 ok &= res["kinematics_ok"]
 res["images"] = {}
 for c in sens["cameras"]:

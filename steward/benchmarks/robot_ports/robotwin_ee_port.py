@@ -1020,13 +1020,20 @@ class RoboTwinEEPort:
             if right_g is None:
                 right_g = self._gripper_val("right")
             action = np.concatenate([left_ee, [float(left_g)], right_ee, [float(right_g)]])
+            cmd_grip_sides = [
+                (s, float(self._pending_arms[s]["gripper"]))
+                for s in ("left", "right")
+                if "gripper" in self._pending_arms[s]
+            ]
             self.env.take_action(action, action_type="ee")
-            for s in ("left", "right"):
-                if "gripper" in self._pending_arms[s]:
-                    self._last_gripper_cmd[s] = float(self._pending_arms[s]["gripper"])
+            for s, g_tgt in cmd_grip_sides:
+                self._last_gripper_cmd[s] = g_tgt
             self._pending_arms["left"].clear()
             self._pending_arms["right"].clear()
-            for _ in range(self.settle_steps):
+            n_settle = max(self.settle_steps, 40) if cmd_grip_sides else self.settle_steps
+            for _ in range(n_settle):
+                for s, g_tgt in cmd_grip_sides:
+                    self.env.robot.set_gripper(g_tgt, s)
                 self.env.scene.step()
             self._dirty_cmd = False
             self.steps += 1
@@ -1039,6 +1046,10 @@ class RoboTwinEEPort:
         else:
             n_sub = max(1, int(round(float(seconds) / max(self.dt, 1e-3))))
             for _ in range(n_sub * 10):
+                for s in ("left", "right"):
+                    g_last = self._last_gripper_cmd.get(s)
+                    if g_last is not None:
+                        self.env.robot.set_gripper(float(g_last), s)
                 self.env.scene.step()
             self.sim_t += float(seconds)
             self._img_cache.clear()

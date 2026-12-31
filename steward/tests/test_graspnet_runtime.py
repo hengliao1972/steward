@@ -5593,6 +5593,7 @@ def test_robotwin_ee_port_clears_pending_tcp_and_preserves_gripper():
     from robotwin_ee_port import RoboTwinEEPort
 
     actions: list[np.ndarray] = []
+    gripper_commands = []
     cur_l = np.array([0.1, 0.2, 0.3, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
     cur_r = np.array([0.4, 0.5, 0.6, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
 
@@ -5623,6 +5624,7 @@ def test_robotwin_ee_port_clears_pending_tcp_and_preserves_gripper():
         robot=SimpleNamespace(
             get_left_ee_pose=lambda: cur_l.copy(),
             get_right_ee_pose=lambda: cur_r.copy(),
+            set_gripper=lambda value, side: gripper_commands.append((side, value)),
         ),
         take_action=lambda act, action_type="ee": actions.append(np.asarray(act, dtype=np.float64).copy()),
         scene=SimpleNamespace(step=lambda: None),
@@ -5634,6 +5636,8 @@ def test_robotwin_ee_port_clears_pending_tcp_and_preserves_gripper():
     bot.wait_until(None, 0.05, 5.0)
     assert bot._pending_arms["left"] == {} and bot._pending_arms["right"] == {}
     assert np.allclose(actions[-1][:3], [0.5, 0.2, 0.8]) and actions[-1][7] == 0.0
+    assert gripper_commands == [("left", 0.0)] * 40
+    gripper_commands.clear()
 
     # Right arm command must NOT replay stale left TCP, and MUST preserve left gripper=0.0
     T_r = np.eye(4, dtype=np.float64)
@@ -5643,6 +5647,12 @@ def test_robotwin_ee_port_clears_pending_tcp_and_preserves_gripper():
     assert np.allclose(actions[-1][:3], cur_l[:3])  # live left EE pose, NOT stale [0.5, 0.2, 0.8]
     assert actions[-1][7] == 0.0  # preserved closed left gripper
     assert np.allclose(actions[-1][8:11], [0.6, -0.2, 0.8])
+    assert not gripper_commands
+
+    # An idle wait maintains the last explicit target without replaying a TCP command.
+    bot.wait_until(None, 0.05, 5.0)
+    assert len(actions) == 2
+    assert gripper_commands == [("left", 0.0)] * 10
 
 
 def test_pca_axes_and_place_auto_align_axis_match_dest():

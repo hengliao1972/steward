@@ -79,6 +79,8 @@ class HoldStateTracker:
             return float("nan")
         if not all(math.isfinite(v) for v in vals):
             return float("nan")
+        if mode == "angular_custom":
+            return float("nan")
         if mode == "closing_sum":
             # MetaWorld Sawyer r_close in [0, 0.04], l_close in [-0.03, 0] -> closed when span grows.
             closed_span = sum(abs(v) for v in vals[:2])
@@ -802,7 +804,7 @@ class UniversalRouteABridge:
         empty_mask = np.zeros((h, w), dtype=bool)
         with rt._lock:
             objs_snap = list(rt.objects.items())
-            held_eid = rt.held_id
+            held_eid = rt._arm_held(gn_rt.active_arm) if rt.is_dual_arm and gn_rt.active_arm else rt.held_id
         for eid, obj in objs_snap:
             iid = self._map_id(eid)
             c_base = np.asarray(rt._graspnet_world_pos_to_base(obj.center), dtype=np.float64)
@@ -1601,14 +1603,31 @@ class UniversalRouteABridge:
             logger.warning("bridge pour failed, falling back: %s", exc)
             return False
 
+    def _contact_runtime(self, plan: dict) -> GraspNetRuntime:
+        rt = self._rt
+        arm = plan.get("arm")
+        held = rt._arm_held(arm) if arm else rt.held_id
+        expected = plan.get("target") if plan.get("skill") == "shake" else None
+        if held != expected:
+            raise ValueError("working hand changed after prediction")
+        gn_rt = self._get_graspnet_rt()
+        if arm and arm != gn_rt.active_arm and not gn_rt.use_arm(arm)["ok"]:
+            raise ValueError(f"cannot select {arm} arm")
+        self.sync_objects_to_graspnet_rt(gn_rt)
+        if self._gn_owns_perception:
+            held_id = gn_rt.held_id
+            if ((held_id is None) != (expected is None)
+                    or (held_id is not None and self._int_to_eid.get(held_id) != expected)):
+                raise ValueError("working hand disagrees with the current grasp state")
+        return gn_rt
+
     def execute_push_6dof(self, job: Any, plan: dict) -> bool:
         target = plan.get("target") or plan.get("entity")
         dest = plan.get("dest") or plan.get("to") or plan.get("on")
         if not isinstance(target, str):
             return False
         try:
-            gn_rt = self._get_graspnet_rt()
-            self.sync_objects_to_graspnet_rt(gn_rt)
+            gn_rt = self._contact_runtime(plan)
             tid = self._map_id(target)
             if tid not in gn_rt.objects:
                 return False
@@ -1627,18 +1646,23 @@ class UniversalRouteABridge:
             ok = bool(res.get("ok"))
             job.state = "succeeded" if ok else "failed"
             job.message = str(res.get("message") or res.get("reason") or ("push ok" if ok else "push failed"))
-            job.postcondition = {"mode": "graspnet_6dof", "skill": "push", "ok": ok, "target": target}
+            job.postcondition = {"mode": "graspnet_6dof", "skill": "push_to" if dest else "push", "ok": ok, "target": target}
+            if "pushed_m" in res:
+                job.postcondition["tcpTravelM"] = res["pushed_m"]
+                job.message = (f"Push on {target}: TCP travel {res['pushed_m']} m. "
+                               "Measure the object's displacement with fresh RGB-D.")
+                if not ok:
+                    job.message += " " + str(res.get("reason") or res.get("message") or "Push failed.")
             return True
         except Exception as exc:
-            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted", "_SkillBudgetExceeded"):
                 raise
             logger.warning("bridge push failed: %s", exc)
             return False
 
     def execute_shake_6dof(self, job: Any, plan: dict) -> bool:
         try:
-            gn_rt = self._get_graspnet_rt()
-            self.sync_objects_to_graspnet_rt(gn_rt)
+            gn_rt = self._contact_runtime(plan)
             axis = str(plan.get("axis") or "horizontal")
             amp = float(plan.get("amplitude_m") or 0.08)
             cycles = int(plan.get("cycles") or 2)
@@ -1652,7 +1676,7 @@ class UniversalRouteABridge:
             job.postcondition = {"mode": "graspnet_6dof", "skill": "shake", "ok": ok}
             return True
         except Exception as exc:
-            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted", "_SkillBudgetExceeded"):
                 raise
             logger.warning("bridge shake failed: %s", exc)
             return False

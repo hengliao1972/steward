@@ -1,6 +1,6 @@
 {
   "id": "simplerenv_google_robot",
-  "aliases": ["simplerenv-google-robot", "google-robot"],
+  "aliases": ["simplerenv-google-robot", "google-robot", "google_robot_static"],
   "description": "SimplerEnv Google Robot 7-DoF arm (wide 14.37cm angular parallel-jaw gripper)",
   "arm_dof": 7,
   "orientation_controllable": true,
@@ -42,6 +42,7 @@
     "flange_to_pinch_m": 0.0,
     "finger_qpos_mode": "angular_custom",
     "min_hold_gap_m": 0.010,
+    "hold_feedback_mode": "port_boolean",
     "width_grasp_check_reliable": false,
     "static_boxes": [
       {

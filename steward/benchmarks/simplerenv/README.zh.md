@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-`simplerenv_port.py` 为 SimplerEnv 官方 Google Robot 视觉匹配任务的单个回合提供 Steward HTTP 机器人端口。它只负责在 Steward 与基准环境之间转换请求和数据。
+在一次回合中，`simplerenv_port.py` 将 Steward 的 HTTP 请求转换为 SimplerEnv 的官方观测与动作。任务键决定使用 Google Robot 还是 WidowX。下表列出 Google Robot 的设置。
 
 SimplerEnv 使用 SAPIEN 2，保留自己的图像叠加流程。由于渲染器没有实现 T4 融合着色器，端口拒绝 `STEWARD_BENCH_RENDERER=t4`。
 
@@ -29,7 +29,9 @@ SimplerEnv 使用 SAPIEN 2，保留自己的图像叠加流程。由于渲染器
 | 机器人本体参数 | `steward/embodiments/generated/simplerenv-google-robot.yaml` |
 | 动作 | 评测器的控制模式 `arm_pd_ee_delta_pose_align_interpolate_by_planner_gripper_pd_joint_target_delta_pos_interpolate_by_planner` |
 
-此处不包含抽屉、将苹果放入抽屉和 WidowX（Bridge）任务。抽屉需要光线追踪着色器，WidowX 使用不同的机器人本体。
+WidowX 使用 `simplerenv-widowx` 本体和 `3rd_view_camera`，控制频率为 5 Hz。勺子、胡萝卜和叠方块任务各限 60 步，茄子任务限 120 步。每个任务的 `--idx` 取 0 到 23。抽屉任务需要光线追踪着色器，当前未接入。
+
+两种机械臂均通过 `/sensors/proprioception` 返回基座坐标系下的工具中心点位姿，`tcp` 为 4×4 矩阵，`tcpInBase` 为位置和四元数。`/command` 的 `tcp` 字段接受同一坐标系下的绝对位姿矩阵或 `move_tcp_delta` 指令。无效矩阵返回 HTTP 400，原目标保持不变。
 
 机器人端口只返回机器人侧的数据。设置了 `$STEWARD_EVAL_FD` 时，端口向该文件描述符发送成功判定。未设置时，端口只在达到配置的终止条件或收到 SIGTERM 时把判定写入 `<out>/eval.json`。
 
@@ -37,11 +39,12 @@ SimplerEnv 使用 SAPIEN 2，保留自己的图像叠加流程。由于渲染器
 
 ```sh
 python simplerenv_port.py --key coke_h --idx 12 --port 20961 --out runs/coke_h_12
+python simplerenv_port.py --key widowx_stack_cube --idx 0 --port 20962 --out runs/widowx_stack_cube_0
 ```
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|
-| `STEWARD_BODY` | `simplerenv-google-robot` | 配置标识 |
+| `STEWARD_BODY` | 根据任务选择 | 配置标识 |
 | `STEWARD_PROFILE_DIR` | 从此文件所在位置向上查找 | 包含 `<id>.yaml` 的目录 |
 | `STEWARD_EVAL_FD` | 未设置 | 评测器管道 |
 | `SIMPLER_OVERLAY_DIR` | `<ManiSkill2_real2sim ASSET_DIR>/real_inpainting` | 官方叠加图像 |

@@ -1,7 +1,7 @@
 """MetaWorld robot port: one MetaWorld v3 task variant behind Steward's HTTP robot port.
 
 The episode is MetaWorld's own environment class (``metaworld.env_dict.ALL_V3_ENVIRONMENTS[task]``) with the task
-variant ``metaworld.MT1(task, seed=0).train_tasks[k]``, reset once, then at most ``max_path_length`` (500) official
+variant k indexed across successive MT1 seeds from zero. Reset once, then at most ``max_path_length`` (500) official
 ``env.step`` calls. Success: ``info["success"]`` of every env.step (MetaWorld's own evaluation flag), on the evaluator
 channel only (``<out>/eval.json``).
 
@@ -96,6 +96,17 @@ def _configure_goal_site_visibility(model, data, target_pos=None) -> list[str]:
     return kept
 
 
+def _variant_task(mt1, task: str, variant: int):
+    """Keep seed-zero indices stable and use the next seed for each additional block."""
+    if type(variant) is not int or variant < 0:
+        raise ValueError("Expected a non-negative MetaWorld variant index")
+    tasks = mt1(task, seed=0).train_tasks
+    seed, index = divmod(variant, len(tasks))
+    if seed:
+        tasks = mt1(task, seed=seed).train_tasks
+    return tasks[index]
+
+
 class MetaWorldPort(lb.LiberoPort):
     """Reuses the LIBERO port's sensor, imaging and evaluator code paths; the environment is MetaWorld's."""
 
@@ -116,9 +127,9 @@ class MetaWorldPort(lb.LiberoPort):
         os.makedirs(out, exist_ok=True)
         self.task_key, self.variant = task, variant
         self.instruction = os.environ.get("MW_LANG") or TASK_TEXT.get(task, "")
+        selected = _variant_task(metaworld.MT1, task, variant)
         self.env = ALL_V3_ENVIRONMENTS[task](render_mode=None)
-        tasks = metaworld.MT1(task, seed=0).train_tasks
-        self.env.set_task(tasks[variant])
+        self.env.set_task(selected)
         self.mw_obs, _ = self.env.reset()
         self.max_steps = int(self.env.max_path_length)
         self.m, self.d = self.env.model, self.env.data
@@ -386,7 +397,7 @@ class MetaWorldPort(lb.LiberoPort):
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--task", required=True)
-    ap.add_argument("--variant", type=int, default=0, help="index into MT1(task, seed=0).train_tasks")
+    ap.add_argument("--variant", type=int, default=0, help="zero-based task index across successive MT1 seeds")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=21001)
     ap.add_argument("--out", required=True)

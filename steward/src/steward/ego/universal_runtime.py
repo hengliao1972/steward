@@ -488,7 +488,7 @@ def _is_pure_pressable_obj(obj: Any) -> bool:
         or ("pressable" in affs and "graspable" not in affs)
     )
 _DIRECT_SKILLS = tuple(dict.fromkeys((*PUBLIC_SKILLS, "look_around", "press", "turn_on", "turn_off")))
-_EXTRA_ROUTE_A_SKILLS = frozenset({"push", "push_to", "shake"})
+_CONTACT_SKILLS = ("push", "push_to", "shake")
 _COLORS: dict[str, list[float]] = {
     "red": [0.85, 0.15, 0.15],
     "green": [0.15, 0.70, 0.25],
@@ -1980,7 +1980,8 @@ class NativeEgoRuntime:
         self._held_obj_offset_tcp_by_arm: dict[str | None, np.ndarray | None] = {}
         self._route_a_bridge: Any = None
         self._task_instruction: str = str(
-            (self._identity or {}).get("lang") or (self._identity or {}).get("instruction") or ""
+            os.environ.get("STEWARD_EGO_INSTRUCTION", "").strip()
+            or (self._identity or {}).get("lang") or (self._identity or {}).get("instruction") or ""
         )
         self._kin_views_cache: dict[str, dict] | None = None
         self._kin_views_cache_stamp: float = -1.0
@@ -2221,6 +2222,10 @@ class NativeEgoRuntime:
         cam_id = camera or self._primary_camera
         if cam_id not in self._cameras:
             cam_id = self._primary_camera
+        if getattr(self, "body", "") in {"simplerenv-google-robot", "simplerenv-widowx"}:
+            calibrated = self._port_camera_pose_from_kin(cam_id, odometry=odometry)
+            if calibrated is not None:
+                return calibrated
         link_id, sensor = self._cameras[cam_id]
         poses = self._link_poses(joints=joints, odometry=odometry)
         return pose_compose(poses[link_id], sensor["mount"])
@@ -12191,6 +12196,59 @@ class NativeEgoRuntime:
             return sup_bz - below_top >= 0.025
         return sup_bz >= 0.030
 
+    def _plan_contact_skill(self, skill: str, params: dict, arm: str | None) -> dict:
+        """Resolve observed IDs and the working hand before the plugin reviews the plan."""
+        if arm == "both" or (not self.is_dual_arm and arm in ("left", "right")):
+            raise ValueError("select one available arm")
+        side = self._canon_arm(arm) if self.is_dual_arm else None
+        if not self._graspnet_enabled(arm=side):
+            raise ValueError("6-DoF contact skills unavailable")
+        plan = {"arm": side} if side else {}
+        held = self._arm_held(side) if side else self.held_id
+
+        def number(value):
+            return type(value) in (int, float) and math.isfinite(value)
+
+        allowed = {
+            "push": {"target", "entity", "direction_xy", "direction", "distance_m"},
+            "push_to": {"target", "entity", "dest", "to", "on"},
+            "shake": {"axis", "amplitude_m", "cycles"},
+        }
+        if set(params) - allowed[skill] - {"arm"}:
+            raise ValueError(f"unexpected parameters for {skill}")
+        if skill == "shake":
+            if held is None:
+                raise ValueError("shake requires a held object on the requested arm")
+            axis = params.get("axis", "horizontal")
+            amp = params.get("amplitude_m", 0.08)
+            cycles = params.get("cycles", 2)
+            if axis not in ("horizontal", "vertical"):
+                raise ValueError("shake axis must be horizontal or vertical")
+            if not number(amp) or not 0.03 <= amp <= 0.14:
+                raise ValueError("shake amplitude_m must be between 0.03 and 0.14")
+            if type(cycles) is not int or not 1 <= cycles <= 4:
+                raise ValueError("shake cycles must be an integer from 1 to 4")
+            return dict(plan, target=held, axis=axis, amplitude_m=amp, cycles=cycles)
+
+        if held is not None:
+            raise ValueError("push requires an empty working hand")
+        target = params.get("target", params.get("entity"))
+        if not isinstance(target, str) or target not in self.objects:
+            raise ValueError("push requires an observed target ID")
+        if skill == "push_to":
+            dest = params.get("dest", params.get("to", params.get("on")))
+            if not isinstance(dest, str) or dest not in self.objects or dest == target:
+                raise ValueError("push_to requires a different observed destination ID")
+            return dict(plan, target=target, dest=dest)
+        direction = params.get("direction_xy", params.get("direction"))
+        if (not isinstance(direction, (list, tuple)) or len(direction) != 2
+                or not all(map(number, direction)) or not 1e-6 <= math.hypot(*direction) < math.inf):
+            raise ValueError("push requires a finite nonzero direction_xy pair")
+        distance = params.get("distance_m", 0.20)
+        if not number(distance) or distance <= 0 or distance > self.spec.reach_max * 2:
+            raise ValueError("push distance_m must be positive and within the arm workspace diameter")
+        return dict(plan, target=target, direction_xy=list(direction), distance_m=distance)
+
     def predict(self, skill: str, params: dict) -> dict:
         params = dict(params or {})
         self._read_proprio()
@@ -12209,10 +12267,13 @@ class NativeEgoRuntime:
             elif norm_arm_req == "both" and not self.is_dual_arm:
                 issues.append("arm='both' requires a dual-arm robot")
 
-            if skill not in _DIRECT_SKILLS and skill not in _EXTRA_ROUTE_A_SKILLS:
-                issues.append(f"unknown skill {skill!r}; known: {', '.join(_DIRECT_SKILLS)}")
-            elif skill in _EXTRA_ROUTE_A_SKILLS:
-                plan.update(params)
+            if skill not in _DIRECT_SKILLS and skill not in _CONTACT_SKILLS:
+                issues.append(f"unknown skill {skill!r}; known: {', '.join(self.advertised_skills)}")
+            elif skill in _CONTACT_SKILLS:
+                try:
+                    plan.update(self._plan_contact_skill(skill, params, norm_arm_req))
+                except (ValueError, OverflowError) as exc:
+                    issues.append(str(exc))
             elif skill == "navigate":
                 if self.fixed_base:
                     issues.append("fixed base: navigate is not supported on this robot")
@@ -16827,7 +16888,12 @@ class NativeEgoRuntime:
                 ident = dict(self._identity) if isinstance(self._identity, dict) else {}
                 ident.setdefault("embodiment", self.body)
                 bundle = resolve_from_identity(ident)
-                self._graspnet_embodiment = bundle.embodiment.to_planner_spec()
+                if bundle.simulator and bundle.simulator.id in {"simplerenv_google_robot", "simplerenv_widowx"}:
+                    self._graspnet_embodiment = bundle.embodiment.to_planner_spec(
+                        control_dt_s=bundle.simulator.control_dt_s
+                    )
+                else:
+                    self._graspnet_embodiment = bundle.embodiment.to_planner_spec()
             except Exception:
                 self._graspnet_embodiment = DEFAULT_EMBODIMENT
         return self._graspnet_embodiment

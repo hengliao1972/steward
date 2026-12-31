@@ -7,6 +7,7 @@ import importlib.util
 import pathlib
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -22,6 +23,20 @@ def _load_port_module():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_variant_keeps_seed_zero_and_advances_by_complete_task_blocks():
+    mp = _load_port_module()
+
+    def mt1(task, seed):
+        return SimpleNamespace(train_tasks=[(task, seed, i) for i in range(50)])
+
+    task = "drawer-close-v3"
+    for variant, seed, index in ((0, 0, 0), (49, 0, 49), (50, 1, 0), (104, 2, 4)):
+        assert mp._variant_task(mt1, task, variant) == (task, seed, index)
+    for invalid in (-1, True, 1.5):
+        with pytest.raises(ValueError):
+            mp._variant_task(mt1, task, invalid)
 
 
 def test_is_active_goal_site_filters_correctly():

@@ -57,6 +57,8 @@ for (const explicitWaypoints of [true, false]) {
     assert.match(tools.get('skill_run').description, /sam=true.*on_estimate.*on_plan.*on_motion/)
     const params = tools.get('ego_predict').parameters.properties
     assert.equal(params.skill.enum.includes('move_arms'), explicitWaypoints)
+    for (const name of ['push', 'push_to', 'shake']) assert(!params.skill.enum.includes(name))
+    assert(!('direction_xy' in params))
     assert.equal('waypoints' in params, explicitWaypoints)
     for (const name of ['ego_gripper', 'ego_move_tcp_delta', 'ego_base_delta']) assert.equal(tools.has(name), explicitWaypoints)
     await assert.rejects(invoke('ego_predict', { skill: 'pick', waypoints: [] }))
@@ -153,3 +155,21 @@ test('Research parameters retain native Python validation and reject out-of-boun
   const args = { sam_prompt: 'cup', source: 'result={}', sam: true }
   assert.deepEqual(await invoke('ego_run_python', args), args)
 })
+
+for (const explicitWaypoints of [true, false]) {
+  test('Contact predictions follow the runtime capability, explicit=' + explicitWaypoints, async t => {
+    const { tools, calls, register, invoke } = connect(t, { ...universal, explicitWaypoints, contactSkills: true })
+    await register()
+    const fields = tools.get('ego_predict').parameters.properties
+    for (const [skill, params] of [
+      ['push', { target: 'a', direction_xy: [0, 1], distance_m: 0.12 }],
+      ['push_to', { target: 'a', dest: 'b', arm: 'R' }],
+      ['shake', { axis: 'vertical', cycles: 2, amplitude_m: 0.06 }],
+    ]) {
+      assert(fields.skill.enum.includes(skill))
+      for (const name of Object.keys(params)) assert(name in fields)
+      await invoke('ego_predict', { skill, ...params })
+      assert.deepEqual(calls.at(-1), ['/ego/predict', { skill, params }])
+    }
+  })
+}

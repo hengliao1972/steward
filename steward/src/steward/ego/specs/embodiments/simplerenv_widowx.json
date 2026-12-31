@@ -1,6 +1,6 @@
 {
   "id": "simplerenv_widowx",
-  "aliases": ["simplerenv-widowx", "widowx", "widowx-250"],
+  "aliases": ["simplerenv-widowx", "widowx", "widowx-250", "widowx_sink_camera_setup"],
   "description": "SimplerEnv / BridgeData WidowX 250 6-DoF arm (narrow 5.2cm parallel-jaw gripper)",
   "arm_dof": 6,
   "orientation_controllable": true,
@@ -42,6 +42,7 @@
     "flange_to_pinch_m": 0.0,
     "finger_qpos_mode": "opening_sum",
     "min_hold_gap_m": 0.006,
+    "hold_feedback_mode": "port_boolean",
     "width_grasp_check_reliable": true,
     "static_boxes": [
       {

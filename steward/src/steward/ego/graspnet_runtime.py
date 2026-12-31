@@ -1466,7 +1466,7 @@ class Direct6DoFPort:
     active_arm: Optional[str] = None
     _trajectory_mode: bool = False
 
-    def __init__(self, base_url: str, timeout_s: float = 60.0):
+    def __init__(self, base_url: str, timeout_s: float = 180.0):
         self.base_url = base_url.rstrip("/")
         self.timeout_s = float(timeout_s)
         self.orientation_controllable: bool = True
@@ -1498,10 +1498,10 @@ class Direct6DoFPort:
         return json.loads(self._get("/identity", timeout=20.0).decode("utf-8"))
 
     def proprioception(self) -> dict:
-        return json.loads(self._get("/sensors/proprioception", timeout=25.0).decode("utf-8"))
+        return json.loads(self._get("/sensors/proprioception", timeout=60.0).decode("utf-8"))
 
     def kinematics(self) -> dict:
-        return json.loads(self._get("/sensors/kinematics", timeout=25.0).decode("utf-8"))
+        return json.loads(self._get("/sensors/kinematics", timeout=60.0).decode("utf-8"))
 
     def rgbd(self, camera: str = "agentview") -> dict:
         return _decode_rgbd_npz(self._get(f"/sensors/rgbd?camera={camera}", timeout=self.timeout_s))
@@ -1510,11 +1510,11 @@ class Direct6DoFPort:
         payload = dict(cmd)
         if self.active_arm and "arm" not in payload and "arms" not in payload:
             payload["arm"] = self.active_arm
-        return self._post("/command", payload, timeout=60.0)
+        return self._post("/command", payload, timeout=max(180.0, self.timeout_s))
 
     def step(self, seconds: Optional[float] = None) -> float:
         dt = self.step_dt_s if seconds is None else float(seconds)
-        res = self._post("/clock/wait", {"seconds": float(dt), "timeoutS": 115.0}, timeout=120.0)
+        res = self._post("/clock/wait", {"seconds": float(dt), "timeoutS": 235.0}, timeout=240.0)
         return float(res["t"])
 
     def ik_check(self, chains: list, **kwargs) -> Optional[dict]:

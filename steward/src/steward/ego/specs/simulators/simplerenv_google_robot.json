@@ -1,33 +1,97 @@
 {
   "id": "simplerenv_google_robot",
-  "aliases": ["simplerenv_google_robot", "simplerenv-google-robot", "google_robot_fractal"],
+  "aliases": [
+    "simplerenv_google_robot",
+    "simplerenv-google-robot",
+    "google_robot_fractal",
+    "google_robot_static"
+  ],
   "description": "SimplerEnv Google Robot Fractal benchmark (wide 14.37cm angular gripper)",
   "default_embodiment": "simplerenv_google_robot",
-  "port_script": null,
+  "port_script": "../simplerenv/simplerenv_port.py",
   "action_interface": "tcp_6dof_delta",
   "ik_mode": "none",
-  "control_dt_s": 0.333,
+  "control_dt_s": 0.3333333333333333,
   "control_freq_hz": 3,
-  "max_steps": 120,
-  "default_resolution": [640, 512],
+  "max_steps": 80,
+  "default_resolution": [
+    640,
+    512
+  ],
   "cameras": {
     "primary": "overhead_camera",
     "wrist": null,
-    "available": ["overhead_camera"],
+    "available": [
+      "overhead_camera"
+    ],
     "upright_flip_cameras": []
   },
   "semantic_frame": {
     "convention": "canonical_front_viewer",
     "reference_frame": "base_link",
-    "front_vec": [1.0, 0.0, 0.0],
-    "right_vec": [0.0, 1.0, 0.0],
-    "up_vec": [0.0, 0.0, 1.0],
+    "front_vec": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "right_vec": [
+      0.0,
+      1.0,
+      0.0
+    ],
+    "up_vec": [
+      0.0,
+      0.0,
+      1.0
+    ],
     "summary": "Overhead camera looking at Google Robot manipulation scene."
   },
   "hidden_goal_tasks": [],
   "quirks": [
-    "wide_144mm_jaw_objects_gt_80mm_need_geometric_proposer",
-    "angular_finger_joints_use_eih_vlm_or_depth_not_width",
-    "single_overhead_camera_no_wrist_cam"
+    "fixed_root_no_base_translation",
+    "tcp_delta_in_base_frame",
+    "gripper_settle_steps_count_toward_horizon",
+    "final_step_verdict",
+    "single_rgbd_camera_no_wrist",
+    "finger_angles_are_not_metric_gaps",
+    "rgb_background_overlay"
+  ],
+  "launch": {
+    "python_env_var": "STEWARD_SIMPLERENV_PYTHON",
+    "default_python": "python3",
+    "frame_dt_env_var": "SX_FRAME_DT",
+    "task_flag": "--key",
+    "variant_flag": "--idx",
+    "default_renderer": "native",
+    "env": {
+      "SX_ROBOT": "google_robot",
+      "SX_STEP_COUNT": "all"
+    },
+    "tasks": {
+      "coke_h": {
+        "episodes": 100,
+        "max_steps": 80
+      },
+      "coke_s": {
+        "episodes": 100,
+        "max_steps": 80
+      },
+      "coke_v": {
+        "episodes": 100,
+        "max_steps": 80
+      },
+      "move_near": {
+        "episodes": 240,
+        "max_steps": 80
+      }
+    }
+  },
+  "split_counts": {
+    "test": 540
+  },
+  "vlm_prompt_hints": [
+    "仅有 overhead_camera。RGB 合成背景与模拟深度可能不同，按可见物体和有效深度估计位置。",
+    "底座固定。使用基座坐标系的 TCP 增量，不能平移底座。夹爪编码器是角度，依据 holding 和物体随动判断抓持。",
+    "观测等待和夹爪稳定动作都消耗步数。按剩余预算规划，达到目标后保持稳定到第 80 步，提前结束只产生快照。"
   ]
 }

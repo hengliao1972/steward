@@ -10,6 +10,7 @@ from steward.ego.perception_python import PythonPerception, public_frame
 from steward.ego.plus_bench_hooks import Hooks
 from steward.ego.point_location import LOCATE, PointLocator
 from steward.ego import universal_hooks, universal_objects
+from steward.ego.universal_runtime import _CONTACT_SKILLS
 
 
 class _SnapshotLink:
@@ -119,6 +120,8 @@ class UniversalPrograms:
         super().__init__(*args, **kwargs)
         if self.out_dir is None:
             raise ValueError("Universal requires an episode output directory")
+        if self._graspnet_enabled():
+            self.advertised_skills = (*self.advertised_skills, *_CONTACT_SKILLS)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.corrections = universal_objects.attach(self)
         self.cells = _Cells(self)
@@ -179,6 +182,7 @@ class UniversalPrograms:
         return dict(super().control(), engine=self.engine_name, assemblyProfile='off',
                     perceptionPython=True, pythonBeliefMode='correct-egostate', runtimePlugins=True,
                     explicitWaypoints=self.lite is not None, requirePlugin=True,
+                    contactSkills=self._graspnet_enabled(),
                     rgbdEstimator='universal', **(self.locator.capabilities() if self.locator else {}))
 
     def program_routes(self):
