@@ -1190,7 +1190,7 @@ def test_robotwin_fixed_base_prompt_priority_and_place_clamp():
 
     T_into, dest_i = _run_place(True)
     assert np.allclose(T_into[:2, 3], [0.50, 0.20], atol=1e-6)
-    assert T_into[2, 3] >= dest_i.top_z + 0.025 - 1e-6
+    assert dest_i.bottom_z + 0.025 - 1e-6 <= T_into[2, 3] < dest_i.top_z
 
     T_on, _ = _run_place(False)
     assert float(np.linalg.norm(T_on[:2, 3] - np.array([0.50, 0.20]))) <= 0.06 + 1e-6

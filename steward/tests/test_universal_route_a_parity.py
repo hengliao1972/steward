@@ -661,9 +661,10 @@ def test_place_6dof_mobile_redock_when_out_of_reach():
     rt._read_proprio = lambda: {"gripper": {"state": "closed", "holding": True}}
     rt._arm_holding_check = lambda g, a: bool(g.get("holding"))
     rt._arm_held = lambda a: "e:1"
-    rt._current_tcp_pose = lambda h=None, arm=None: np.array([[0, 1, 0, 0.4], [1, 0, 0, 0.0], [0, 0, -1, 1.0], [0, 0, 0, 1]], dtype=float)
+    tcp_pos = {"p": np.array([0.4, 0.0, 1.0])}
+    rt._current_tcp_pose = lambda h=None, arm=None: np.array([[0, 1, 0, tcp_pos["p"][0]], [1, 0, 0, tcp_pos["p"][1]], [0, 0, -1, tcp_pos["p"][2]], [0, 0, 0, 1]], dtype=float)
     rt._live_scene_cloud = lambda cam_id=None: None
-    rt._compute_stand_base = lambda x, y, target_z=None, arm=None: (x - 0.55, y, 0.0)
+    rt._compute_stand_base = lambda x, y, target_z=None, prefer_standoff=False, arm=None: (x - 0.55, y, 0.0)
     rt._nav_step_cap = lambda n: n
     drives = []
 
@@ -675,7 +676,13 @@ def test_place_6dof_mobile_redock_when_out_of_reach():
     rt._drive_base = _drive
     moves = []
     rt._move_tcp_collision_free = lambda T_g, *a, **kw: moves.append(("hov", T_g.copy())) or True
-    rt._move_tcp_6dof = lambda T_g, *a, **kw: moves.append(("mv", T_g.copy())) or (True, False)
+
+    def _mv_mock(T_g, *a, **kw):
+        moves.append(("mv", T_g.copy()))
+        tcp_pos["p"] = T_g[:3, 3].copy()
+        return (True, False)
+
+    rt._move_tcp_6dof = _mv_mock
     rt._set_gripper = lambda action, **kw: {"state": "open", "holding": False}
     rt._step_clock = lambda dt: None
     rt._set_arm_held = lambda arm, tid, local: setattr(rt, "held_id", tid)
@@ -688,3 +695,450 @@ def test_place_6dof_mobile_redock_when_out_of_reach():
     assert len(drives) == 1
     T_pl = next(T for tag, T in moves if tag == "mv")
     assert abs(float(T_pl[0, 3]) - 0.55) < 1e-3
+
+
+def test_vlm_fusion_deepseek_anthropic_fallback(monkeypatch):
+    """VlmFusionClient falls back to DeepSeek /v1/messages when STEWARD_VLM_BASE_URL is unset."""
+    received = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(n).decode("utf-8"))
+            received.append((self.path, self.headers.get("x-api-key"), body))
+            resp = {"content": [{"type": "text", "text": '{"holding": true, "reason": "ok"}'}]}
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.delenv("STEWARD_VLM_BASE_URL", raising=False)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy-local-test-key")
+        monkeypatch.setenv("DEEPSEEK_BASE_URL", f"http://127.0.0.1:{srv.server_port}")
+        client = VlmFusionClient()
+        assert client.enabled is True
+        assert vlm_verify_holding(client, _make_dummy_rgb(), None, "cup") is True
+        assert received and received[0][0] == "/v1/messages"
+        assert received[0][1] == "dummy-local-test-key"
+        assert received[0][2].get("thinking") == {"type": "disabled"}
+
+        # STEWARD_VLM_BASE_URL takes priority when both are set
+        oai_srv = _MockVlmServer([{"holding": False, "reason": "empty"}])
+        try:
+            monkeypatch.setenv("STEWARD_VLM_BASE_URL", oai_srv.url)
+            assert vlm_verify_holding(client, _make_dummy_rgb(), None, "cup") is False
+            assert len(oai_srv.requests) == 1
+        finally:
+            oai_srv.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_close_skill_calls_close_articulated():
+    """execute_open_close_6dof('close') must call close_articulated, not open_articulated."""
+    from steward.ego.universal_runtime import _SkillJob
+
+    rt = object.__new__(UniversalEgoRuntime)
+    bridge = UniversalRouteABridge(rt)
+    called = []
+
+    class _FakeGn:
+        objects = {1: SimpleNamespace(center=np.zeros(3))}
+        held_id = None
+        held_status = "released"
+        held_obj_offset_tcp = None
+        active_arm = None
+
+        def open_articulated(self, iid, pull_dist_m=None, arm=None):
+            called.append(("open", iid, pull_dist_m))
+            return {"ok": True, "message": "opened"}
+
+        def close_articulated(self, iid, push_dist_m=0.34):
+            called.append(("close", iid, push_dist_m))
+            return {"ok": True, "message": "closed"}
+
+    bridge._get_graspnet_rt = lambda: _FakeGn()
+    bridge.sync_objects_to_graspnet_rt = lambda g: None
+    bridge.sync_back_from_graspnet_rt = lambda g: None
+    bridge._eid_to_int = {"e:1": 1}
+    bridge._int_to_eid = {1: "e:1"}
+
+    job = _SkillJob(id="jc", skill="close", receipt="rc")
+    assert bridge.execute_open_close_6dof(job, "close", {"target": "e:1"}) is True
+    assert job.state == "succeeded"
+    assert called == [("close", 1, 0.34)]
+
+
+def test_hold_state_tracker_wrist_depth_thin_wall():
+    """Thin-wall cup gap in (hold_flush_gap, min_hold_gap] returns holding via gap_wrist_depth."""
+    tracker = HoldStateTracker()
+    emb = SimpleNamespace(
+        hold_feedback_mode="finger_gap",
+        max_width_m=0.09,
+        finger_qpos_mode="opening_sum",
+        width_grasp_check_reliable=True,
+        min_hold_gap_m=0.006,
+        hold_wide_gap_m=0.014,
+        hold_flush_gap_m=0.0025,
+    )
+    # 4mm thin wall cup rim, no VLM
+    res = tracker.verify(
+        "right",
+        {"state": "closed", "fingerQpos": [0.002, -0.002]},
+        emb,
+        vlm_client=None,
+        wrist_held_points=True,
+    )
+    assert res == (True, "holding", "gap_wrist_depth")
+    # Flush zero gap still rejected even if wrist depth sees something
+    res_f = tracker.verify(
+        "right",
+        {"state": "closed", "fingerQpos": [0.0005, -0.0005]},
+        emb,
+        vlm_client=None,
+        wrist_held_points=True,
+    )
+    assert res_f == (False, "released", "gap_flush_conflict")
+
+
+def test_place_6dof_occluded_container_and_mobile_abort():
+    """into=True release with tight TCP error succeeds despite stale track; mobile >0.20m aborts before open."""
+    from steward.ego.universal_runtime import _SkillJob, _TrackedObject
+
+    def _mk_rt(fixed: bool, tcp_after_move: list[float]):
+        rt = object.__new__(UniversalEgoRuntime)
+        rt.body = "libero-mounted-panda" if fixed else "robocasa-panda-omron"
+        rt._identity = {"embodiment": rt.body, "controller_mode": "trajectory" if fixed else "position"}
+        rt.is_dual_arm = False
+        rt.spec = SimpleNamespace(grid_arm=None, fixed_base=fixed, lift_min=0.02)
+        rt.odometry = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+        rt._lock = threading.RLock()
+        rt.held_id = "e:1"
+        rt._last_grasp_T = None
+        rt._last_grasp_T_by_arm = {}
+        rt._held_obj_offset_tcp = None
+        rt._held_obj_offset_tcp_by_arm = {}
+        rt._graspnet_embodiment = None
+        rt._primary_camera = "agentview"
+        rt._cameras = {}
+        rt._last_rgbd = {}
+        rt.objects = {
+            "e:1": _TrackedObject(
+                id="e:1", category="tin_can", categories={"tin_can": 1.0}, prompts=["tin can"], prompt_scores={"tin can": 1.0},
+                center=np.array([0.55, 0.22, 0.90]), size=np.array([0.06, 0.06, 0.10]), yaw=0.0,
+                top_z=0.95, bottom_z=0.85, interior_z=None, rim_z=None, color="red",
+                affordances=["graspable"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+            ),
+            "e:2": _TrackedObject(
+                id="e:2", category="plastic_box", categories={"plastic_box": 1.0}, prompts=["plastic box"], prompt_scores={"plastic box": 1.0},
+                center=np.array([0.54, 0.00, 0.80]), size=np.array([0.20, 0.20, 0.08]), yaw=0.0,
+                top_z=0.84, bottom_z=0.76, interior_z=0.78, rim_z=0.84, color="blue",
+                affordances=["container"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+            ),
+        }
+        rt.link = SimpleNamespace(ik_check=None)
+        opened = []
+        rt._read_proprio = lambda: {"gripper": {"state": "closed" if not opened else "open", "holding": not bool(opened)}}
+        rt._arm_holding_check = lambda g, a: bool(g.get("holding"))
+        rt._arm_held = lambda a: "e:1" if not opened else None
+        T_ret = np.array([[0, 1, 0, tcp_after_move[0]], [1, 0, 0, tcp_after_move[1]], [0, 0, -1, tcp_after_move[2]], [0, 0, 0, 1]], dtype=float)
+        rt._current_tcp_pose = lambda h=None, arm=None: T_ret.copy()
+        rt._live_scene_cloud = lambda cam_id=None: None
+        rt._compute_stand_base = lambda x, y, target_z=None, prefer_standoff=False, arm=None: (0.0, 0.0, 0.0)
+        rt._drive_base = lambda *a, **kw: True
+        rt._nav_step_cap = lambda n: n
+        rt._move_tcp_collision_free = lambda *a, **kw: True
+        rt._move_tcp_6dof = lambda *a, **kw: (True, False)
+        rt._set_gripper = lambda action, **kw: (opened.append(action) if action == "open" else None) or {"state": action, "holding": False}
+        rt._step_clock = lambda dt: None
+        rt._set_arm_held = lambda arm, tid, local: setattr(rt, "held_id", tid)
+        rt._safe_post_motion_reobserve = lambda **kw: 1.0
+        return rt, opened
+
+    # 1. Occluded container release with tight TCP error -> succeeds with placed_pos at destination
+    rt_ok, op_ok = _mk_rt(True, [0.54, 0.00, 0.865])
+    j_ok = _SkillJob(id="jo", skill="place", receipt="ro")
+    rt_ok._execute_place_6dof(j_ok, {"support": "e:2", "into": True, "objectSpot": [0.54, 0.00, 0.82], "gripSpot": [0.54, 0.00, 0.82], "spot": [0.54, 0.00, 0.82]})
+    assert op_ok == ["open"]
+    assert j_ok.state == "succeeded", j_ok.message
+    assert j_ok.postcondition["on_target"] is True
+
+    # 2. Mobile base TCP error > 0.20m -> aborts BEFORE opening gripper
+    rt_ab, op_ab = _mk_rt(False, [0.20, 0.00, 0.90])
+    j_ab = _SkillJob(id="ja", skill="place", receipt="ra")
+    rt_ab._execute_place_6dof(j_ab, {"support": "e:2", "into": False, "objectSpot": [0.54, 0.00, 0.86], "gripSpot": [0.54, 0.00, 0.86], "spot": [0.54, 0.00, 0.86]})
+    assert op_ab == []
+    assert j_ab.state == "failed" and j_ab.postcondition["holding_after"] is True
+
+
+def test_predict_press_and_pour_bypass_envelope_when_graspnet_enabled(tmp_path, monkeypatch):
+    """Fixed-base 6-DoF press/turn_on/turn_off/pour must bypass planar _check_envelope."""
+    from steward.ego.universal_runtime import _TrackedObject
+
+    monkeypatch.setenv("STEWARD_GRASPNET_MODE", "hybrid")
+    monkeypatch.setenv("STEWARD_GRASPNET_URL", "http://127.0.0.1:18269")
+    monkeypatch.delenv("STEWARD_VLM_BASE_URL", raising=False)
+    link = SimpleNamespace(
+        identity=lambda: {"robotId": "r1", "embodiment": "metaworld-sawyer"},
+        proprioception=lambda: {
+            "stamp": 0.0,
+            "joints": {},
+            "gripper": {"state": "closed", "holding": True},
+            "tcp": np.eye(4).tolist(),
+            "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
+        },
+    )
+    rt = UniversalEgoRuntime(link, body="metaworld-sawyer", out_dir=tmp_path)
+    rt.held_id = "e:cup"
+    rt.objects["e:btn"] = _TrackedObject(
+        id="e:btn", category="button", categories={"button": 1.0}, prompts=["button"], prompt_scores={"button": 1.0},
+        center=np.array([0.65, 0.0, 0.15]), size=np.array([0.04, 0.04, 0.04]), yaw=0.0,
+        top_z=0.17, bottom_z=0.13, interior_z=None, rim_z=None, color="red",
+        affordances=["pressable"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+    )
+    rt.objects["e:cup"] = _TrackedObject(
+        id="e:cup", category="cup", categories={"cup": 1.0}, prompts=["cup"], prompt_scores={"cup": 1.0},
+        center=np.array([0.45, 0.0, 0.15]), size=np.array([0.06, 0.06, 0.08]), yaw=0.0,
+        top_z=0.19, bottom_z=0.11, interior_z=None, rim_z=None, color="white",
+        affordances=["graspable"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+    )
+    rt.objects["e:bowl"] = _TrackedObject(
+        id="e:bowl", category="bowl", categories={"bowl": 1.0}, prompts=["bowl"], prompt_scores={"bowl": 1.0},
+        center=np.array([0.65, 0.1, 0.12]), size=np.array([0.12, 0.12, 0.06]), yaw=0.0,
+        top_z=0.15, bottom_z=0.09, interior_z=0.10, rim_z=0.15, color="blue",
+        affordances=["container"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+    )
+    for skill, params in (
+        ("press", {"target": "e:btn"}),
+        ("turn_on", {"target": "e:btn"}),
+        ("pour", {"on": "e:bowl"}),
+    ):
+        pred = rt.predict(skill, params)
+        assert pred["feasible"] is True, f"{skill} unexpectedly infeasible: {pred.get('issues')}"
+
+
+def test_execute_place_6dof_preserves_side_grasp_orientation_and_uses_route_a_landing_z():
+    """place_6dof must preserve rigid-body side-grasp rotation and use Route-A on/into landing Z without rim clamp."""
+    from steward.ego.universal_runtime import _SkillJob, _TrackedObject
+
+    # Side-grasp rotation: wrist approach (+Z) horizontal along +X (90 deg tilt from vertical!)
+    R_side = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=float)
+    T_cur = np.eye(4, dtype=float)
+    T_cur[:3, :3] = R_side
+    T_cur[:3, 3] = [0.40, 0.00, 0.95]
+
+    def _run_place(into: bool, dest_bot: float, dest_top: float, held_h: float):
+        captured: list[np.ndarray] = []
+        rt = object.__new__(UniversalEgoRuntime)
+        rt.body = "robotwin-aloha-agilex"
+        rt._identity = {"embodiment": rt.body, "controller_mode": "trajectory"}
+        rt.is_dual_arm = False
+        rt.spec = SimpleNamespace(grid_arm=None, fixed_base=True, lift_min=0.02)
+        rt.odometry = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+        rt._lock = threading.RLock()
+        rt.held_id = "e:1"
+        rt._last_grasp_T = None
+        rt._last_grasp_T_by_arm = {}
+        rt._held_obj_offset_tcp = None
+        rt._held_obj_offset_tcp_by_arm = {}
+        rt._graspnet_embodiment = None
+        rt._primary_camera = "head_camera"
+        rt._cameras = {}
+        rt._last_rgbd = {}
+        rt.objects = {
+            "e:1": _TrackedObject(
+                id="e:1", category="empty_cup", categories={"empty_cup": 1.0}, prompts=["cup"], prompt_scores={"cup": 1.0},
+                center=np.array([0.40, 0.00, 0.95]), size=np.array([0.07, 0.07, held_h]), yaw=0.0,
+                top_z=0.95 + 0.5 * held_h, bottom_z=0.95 - 0.5 * held_h, interior_z=None, rim_z=None, color="red",
+                affordances=["graspable"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+            ),
+            "e:2": _TrackedObject(
+                id="e:2", category="dest", categories={"dest": 1.0}, prompts=["dest"], prompt_scores={"dest": 1.0},
+                center=np.array([0.55, 0.00, 0.5 * (dest_bot + dest_top)]), size=np.array([0.20, 0.20, dest_top - dest_bot]), yaw=0.0,
+                top_z=dest_top, bottom_z=dest_bot, interior_z=dest_bot + 0.01, rim_z=dest_top, color="blue",
+                affordances=["support"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+            ),
+        }
+        rt.link = SimpleNamespace(ik_check=None)
+        opened = []
+        rt._read_proprio = lambda: {"gripper": {"state": "closed" if not opened else "open", "holding": not bool(opened)}}
+        rt._arm_holding_check = lambda g, a: bool(g.get("holding"))
+        rt._arm_held = lambda a: "e:1" if not opened else None
+        rt._current_tcp_pose = lambda h=None, arm=None: T_cur.copy()
+        rt._live_scene_cloud = lambda cam_id=None: None
+        rt._move_tcp_collision_free = lambda *a, **kw: True
+
+        def _fake_move(T_tgt, **kw):
+            captured.append(np.asarray(T_tgt, dtype=float).copy())
+            return True, False
+
+        rt._move_tcp_6dof = _fake_move
+        rt._set_gripper = lambda action, **kw: (opened.append(action) if action == "open" else None) or {"state": action, "holding": False}
+        rt._set_arm_held = lambda arm, tid, local: setattr(rt, "held_id", tid)
+        rt._safe_post_motion_reobserve = lambda **kw: 1.0
+        job = _SkillJob(id="jp", skill="place", receipt="rp")
+        # Deliberately pass raw dest_top in plan["spot"][2] (the old buggy value).
+        rt._execute_place_6dof(
+            job,
+            {
+                "support": "e:2",
+                "into": into,
+                "objectSpot": [0.55, 0.00, dest_top],
+                "gripSpot": [0.55, 0.00, dest_top],
+                "spot": [0.55, 0.00, dest_top],
+            },
+        )
+        return captured[0]
+
+    # 1. "on" coaster (top=0.745, held_h=0.09) -> z = 0.745 + 0.015 + 0.35*0.09 = 0.7915, side rot preserved!
+    T_on = _run_place(into=False, dest_bot=0.740, dest_top=0.745, held_h=0.09)
+    assert np.allclose(T_on[:3, :3], R_side, atol=1e-6)
+    assert math.isclose(T_on[2, 3], 0.745 + 0.015 + 0.35 * 0.09, abs_tol=1e-4)
+
+    # 2. "into" plastic box (bot=0.76, top=0.84, held_h=0.10) -> z = 0.76 + 0.025 + 0.35*0.10 = 0.820 (NOT >= top+0.025 = 0.865!)
+    T_in = _run_place(into=True, dest_bot=0.76, dest_top=0.84, held_h=0.10)
+    assert np.allclose(T_in[:3, :3], R_side, atol=1e-6)
+    assert math.isclose(T_in[2, 3], 0.76 + 0.025 + 0.35 * 0.10, abs_tol=1e-4)
+    assert T_in[2, 3] < 0.84
+
+
+def test_vlm_fusion_deepseek_retries_without_thinking_on_empty_json(monkeypatch):
+    """When effort='low' returns stop_reason='max_tokens' with empty text, retry once with thinking disabled."""
+    import io as _io
+    import urllib.request as _ureq
+
+    calls: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, body: dict):
+            self._raw = json.dumps(body).encode("utf-8")
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=45.0):
+        payload = json.loads(req.data.decode("utf-8"))
+        calls.append(payload)
+        if len(calls) == 1:
+            return _FakeResp({"stop_reason": "max_tokens", "content": [{"type": "thinking", "thinking": "..."}]})
+        return _FakeResp({"stop_reason": "end_turn", "content": [{"type": "text", "text": '{"skill": "done"}'}]})
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy-test-key")
+    monkeypatch.delenv("STEWARD_VLM_BASE_URL", raising=False)
+    monkeypatch.setattr(_ureq, "urlopen", _fake_urlopen)
+
+    out = VlmFusionClient().chat_json("sys", "usr", [], effort_override="low", max_tokens=128)
+    assert out == {"skill": "done"}
+    assert len(calls) == 2
+    assert calls[0].get("output_config") == {"effort": "low"}
+    assert "output_config" not in calls[1]
+    assert calls[1].get("thinking") == {"type": "disabled"}
+
+
+def test_pure_6dof_never_falls_back_to_planar_on_press_or_open_close():
+    """Pure 6-DoF ports must fail cleanly instead of sending planar lift/reach/wrist_* commands."""
+    from steward.ego.universal_runtime import _SkillJob
+
+    rt_chk = object.__new__(UniversalEgoRuntime)
+    rt_chk.spec = SimpleNamespace(fixed_base=True)
+    rt_chk.body = "robotwin-aloha-agilex"
+    rt_chk._identity = {"embodiment": "robotwin-aloha-agilex", "controller_mode": "trajectory"}
+    assert rt_chk._supports_planar_fallback() is False
+
+    for method_name, skill_name in (("_execute_press", "press"), ("_execute_open_close", "close")):
+        rt = object.__new__(UniversalEgoRuntime)
+        rt._graspnet_enabled = lambda: True
+        rt._supports_planar_fallback = lambda: False
+        fake_bridge = SimpleNamespace(
+            execute_press_toggle_6dof=lambda *a, **kw: False,
+            execute_open_close_6dof=lambda *a, **kw: False,
+        )
+        rt._get_route_a_bridge = lambda: fake_bridge
+        job = _SkillJob(id="j1", skill=skill_name, receipt="r1")
+        getattr(rt, method_name)(job, skill_name, {"target": "e:1"})
+        assert job.state == "failed"
+        assert "6-DoF execution unavailable" in job.message
+
+
+def test_place_6dof_into_uses_free_spot_and_records_placed_spots():
+    """place_6dof must call find_free_place_spot on into=True and record placed XY per destination."""
+    from steward.ego.universal_runtime import _SkillJob, _TrackedObject
+
+    rt = object.__new__(UniversalEgoRuntime)
+    rt.body = "robotwin-aloha-agilex"
+    rt._identity = {"embodiment": rt.body, "controller_mode": "trajectory"}
+    rt.is_dual_arm = False
+    rt.spec = SimpleNamespace(grid_arm=None, fixed_base=True, lift_min=0.02)
+    rt.odometry = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+    rt._lock = threading.RLock()
+    rt.held_id = "e:1"
+    rt._last_grasp_T = None
+    rt._last_grasp_T_by_arm = {}
+    rt._held_obj_offset_tcp = None
+    rt._held_obj_offset_tcp_by_arm = {}
+    rt._graspnet_embodiment = None
+    rt._primary_camera = "head_camera"
+    rt._cameras = {}
+    rt._last_rgbd = {}
+    rt.objects = {
+        "e:1": _TrackedObject(
+            id="e:1", category="tin_can", categories={"tin_can": 1.0}, prompts=["can"], prompt_scores={"can": 1.0},
+            center=np.array([0.45, 0.0, 0.90]), size=np.array([0.06, 0.06, 0.10]), yaw=0.0,
+            top_z=0.95, bottom_z=0.85, interior_z=None, rim_z=None, color="red",
+            affordances=["graspable"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+        ),
+        "e:2": _TrackedObject(
+            id="e:2", category="plastic_box", categories={"plastic_box": 1.0}, prompts=["box"], prompt_scores={"box": 1.0},
+            center=np.array([0.55, 0.0, 0.80]), size=np.array([0.24, 0.24, 0.08]), yaw=0.0,
+            top_z=0.84, bottom_z=0.76, interior_z=0.78, rim_z=0.84, color="blue",
+            affordances=["container"], confidence=0.9, uncertainty_m=0.01, last_seen=0.0, points=None,
+        ),
+    }
+    rt.link = SimpleNamespace(ik_check=None)
+    opened: list[str] = []
+    rt._read_proprio = lambda: {"gripper": {"state": "closed" if not opened else "open", "holding": not bool(opened)}}
+    rt._arm_holding_check = lambda g, a: bool(g.get("holding"))
+    rt._arm_held = lambda a: "e:1" if not opened else None
+    T_cur = np.eye(4, dtype=float)
+    T_cur[:3, 3] = [0.55, 0.04, 0.82]
+    rt._current_tcp_pose = lambda h=None, arm=None: T_cur.copy()
+    rt._live_scene_cloud = lambda cam_id=None: (np.zeros((10, 3)), np.full((10, 3), [0.55, 0.0, 0.76]), np.eye(4))
+    rt._move_tcp_collision_free = lambda *a, **kw: True
+    rt._move_tcp_6dof = lambda *a, **kw: (True, False)
+    rt._set_gripper = lambda action, **kw: (opened.append(action) if action == "open" else None) or {"state": action, "holding": False}
+    rt._set_arm_held = lambda arm, tid, local: setattr(rt, "held_id", tid)
+    rt._safe_post_motion_reobserve = lambda **kw: 1.0
+
+    spot_calls: list[tuple[str, int]] = []
+    fake_bridge = SimpleNamespace(
+        find_free_place_spot=lambda dest, sc, tcp, hxy, mode, occupied_xys=None, prefer_side_y=0.0: (
+            spot_calls.append((mode, len(occupied_xys or ()))),
+            (0.55, 0.04, True),
+        )[1],
+        verify_holding_3state=lambda *a, **kw: (False, "released", "open"),
+    )
+    rt._get_route_a_bridge = lambda: fake_bridge
+    job = _SkillJob(id="j_in", skill="place", receipt="r_in")
+    rt._execute_place_6dof(
+        job,
+        {"support": "e:2", "into": True, "objectSpot": [0.55, 0.0, 0.82], "gripSpot": [0.55, 0.0, 0.82], "spot": [0.55, 0.0, 0.82]},
+    )
+    assert job.state == "succeeded"
+    assert spot_calls == [("into", 0)]
+    assert len(rt._placed_spots_by_dest["e:2"]) == 1
+    assert np.allclose(rt._placed_spots_by_dest["e:2"][0], [0.55, 0.04], atol=1e-6)

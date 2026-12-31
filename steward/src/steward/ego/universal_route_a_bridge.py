@@ -115,6 +115,7 @@ class HoldStateTracker:
         vlm_client: VlmFusionClient | None = None,
         wrist_rgb: np.ndarray | None = None,
         pri_rgb: np.ndarray | None = None,
+        wrist_held_points: bool | None = None,
         port_holding_fallback: bool | None = None,
         close_gap_m: float | None = None,
         after_open: bool = False,
@@ -189,13 +190,19 @@ class HoldStateTracker:
             if gap >= hold_wide_gap:
                 return _finish(True, "gap_wide")
             if gap <= hold_flush_gap:
-                return _finish(False, "gap_flush")
+                return _finish(False, "gap_flush_conflict" if wrist_held_points else "gap_flush")
 
-        # EIH VLM fallback (critical for MetaWorld Sawyer where finger-gap feedback is unreliable).
+        # EIH VLM fallback (critical for MetaWorld Sawyer and thin-wall cups/rims).
         if vlm_client is not None and vlm_client.enabled and wrist_rgb is not None:
             verdict = vlm_verify_holding(vlm_client, wrist_rgb, pri_rgb, target_label or "object")
             if isinstance(verdict, bool):
                 return _finish(verdict, "eih_vlm")
+
+        # Wrist-depth fallback for thin-walled objects (e.g. empty cup rim < min_hold_gap_m).
+        if wrist_held_points is True and (
+            not width_reliable or (gap_finite and gap > hold_flush_gap)
+        ):
+            return _finish(True, "gap_wrist_depth")
 
         if width_reliable and gap_finite:
             if gap > min_hold_gap:
@@ -716,6 +723,73 @@ class UniversalRouteABridge:
         reordered = [plans[idx]] + [p for i, p in enumerate(plans) if i != idx]
         return reordered, choice
 
+    def _select_wrist_camera(self, arm: str | None) -> str | None:
+        rt = self._rt
+        cams = list(getattr(rt, "_cameras", None) or ())
+        if not cams:
+            cams = list((getattr(rt, "_last_rgbd", None) or {}).keys())
+        if arm in ("left", "right"):
+            preferred = f"{arm}_camera"
+            if preferred in cams:
+                return preferred
+            for cid in cams:
+                low = cid.lower()
+                if arm in low and hasattr(rt, "_is_wrist_camera") and rt._is_wrist_camera(cid):
+                    return cid
+        for cid in cams:
+            if hasattr(rt, "_is_wrist_camera") and rt._is_wrist_camera(cid):
+                return cid
+        return None
+
+    def _compute_wrist_held_points(
+        self,
+        wrist_depth: np.ndarray | None,
+        wrist_fovy: float,
+        wrist_cid: str,
+        arm: str | None,
+        spec: Any,
+    ) -> bool | None:
+        if wrist_depth is None:
+            return None
+        rt = self._rt
+        try:
+            from steward.ego.graspnet_planner import unproject_depth_to_clouds
+
+            cam_info = rt._port_camera_to_base_cv(wrist_cid) if hasattr(rt, "_port_camera_to_base_cv") else None
+            if cam_info is not None:
+                T_bc, fovy_eff = cam_info
+                R_cv = T_bc[:3, :3]
+                R_st = np.column_stack([R_cv[:, 2], -R_cv[:, 0], -R_cv[:, 1]])
+                from steward.math3d import quat_from_matrix
+
+                cam_pose = {"p": T_bc[:3, 3].tolist(), "q": list(quat_from_matrix(R_st))}
+            else:
+                odom_zero = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+                cam_pose = rt._camera_pose(wrist_cid, odometry=odom_zero)
+                fovy_eff = float(wrist_fovy or 45.0)
+            w_arr = np.asarray(wrist_depth, dtype=np.float64)
+            w_stride = 2 if max(w_arr.shape[:2]) >= 256 else 1
+            _, w_pts, _ = unproject_depth_to_clouds(
+                w_arr, fovy_eff, cam_pose, min_depth=0.05, max_depth=0.35, stride=w_stride
+            )
+            if w_pts.shape[0] == 0:
+                return False
+            T_tcp = rt._current_tcp_pose(arm=arm)
+            R_tool = T_tcp[:3, :3]
+            pts_tcp = (w_pts - T_tcp[:3, 3]) @ R_tool
+            max_w = float(getattr(spec, "max_width_m", 0.08))
+            hw = max(0.045, 0.55 * max_w)
+            z_hi = max(0.085, max_w + 0.005)
+            in_hold = (
+                (np.abs(pts_tcp[:, 0]) <= hw)
+                & (np.abs(pts_tcp[:, 1]) <= hw)
+                & (pts_tcp[:, 2] >= 0.005)
+                & (pts_tcp[:, 2] <= z_hi)
+            )
+            return bool(int(np.count_nonzero(in_hold)) >= 8)
+        except Exception:
+            return None
+
     def verify_holding_3state(
         self,
         arm: str | None,
@@ -728,29 +802,64 @@ class UniversalRouteABridge:
         rt = self._rt
         spec = rt._resolve_graspnet_embodiment()
         wrist_rgb = None
+        wrist_depth = None
+        wrist_fovy = 45.0
         pri_rgb = None
+        wrist_held_pts: bool | None = None
         rgbd_map = getattr(rt, "_last_rgbd", None) or {}
         pri_cam = getattr(rt, "_primary_camera", "")
-        if pri_cam and pri_cam in rgbd_map:
-            pri_rgb = rgbd_map[pri_cam].get("rgb")
-        for cid, entry in rgbd_map.items():
-            if hasattr(rt, "_is_wrist_camera") and rt._is_wrist_camera(cid) and entry.get("rgb") is not None:
-                wrist_rgb = entry.get("rgb")
-                break
-        if wrist_rgb is None and not getattr(spec, "width_grasp_check_reliable", True):
-            for cid in (getattr(rt, "_cameras", None) or ()):
-                if hasattr(rt, "_is_wrist_camera") and rt._is_wrist_camera(cid):
-                    try:
-                        if callable(getattr(rt.link, "rgbd", None)):
-                            from steward.ego.rgbd_stream import decode_rgbd
+        wrist_cid = self._select_wrist_camera(arm)
 
-                            raw = rt.link.rgbd(cid)
-                            if isinstance(raw, (bytes, bytearray)):
-                                _, w_arr, _ = decode_rgbd(raw)
-                                wrist_rgb = np.asarray(w_arr, dtype=np.uint8)
-                                break
-                    except Exception:
-                        pass
+        # Capture fresh post-lift RGB-D when VLM or wrist-depth disambiguation may be needed.
+        g_dict = grip_hdr if isinstance(grip_hdr, dict) else {}
+        g_st = str(g_dict.get("state") or "").strip().lower()
+        max_w = float(getattr(spec, "max_width_m", 0.08))
+        gap_mode = str(getattr(spec, "finger_qpos_mode", "opening_sum"))
+        min_hold_gap = float(getattr(spec, "min_hold_gap_m", 0.004))
+        hold_wide_gap = float(getattr(spec, "hold_wide_gap_m", max(0.012, min_hold_gap * 2.0)))
+        width_reliable = bool(getattr(spec, "width_grasp_check_reliable", True))
+        gap_val = self.hold_tracker._extract_finger_gap(g_dict, max_width_m=max_w, mode=gap_mode)
+        need_fresh = (
+            not after_open
+            and g_st != "open"
+            and g_dict.get("holding") is not True
+            and (not width_reliable or not math.isfinite(gap_val) or gap_val < hold_wide_gap)
+        )
+
+        if need_fresh and wrist_cid and callable(getattr(rt.link, "rgbd", None)):
+            try:
+                from steward.ego.rgbd_stream import decode_rgbd
+
+                raw_w = rt.link.rgbd(wrist_cid)
+                if isinstance(raw_w, (bytes, bytearray)):
+                    dec_w = decode_rgbd(raw_w)
+                    wrist_rgb = np.asarray(dec_w["rgb"], dtype=np.uint8)
+                    wrist_depth = dec_w.get("depth")
+                    wrist_fovy = float(dec_w.get("fovy") or 45.0)
+                    rgbd_map[wrist_cid] = dec_w
+            except Exception:
+                pass
+        if need_fresh and self.vlm_client.enabled and pri_cam and callable(getattr(rt.link, "rgbd", None)):
+            try:
+                from steward.ego.rgbd_stream import decode_rgbd
+
+                raw_p = rt.link.rgbd(pri_cam)
+                if isinstance(raw_p, (bytes, bytearray)):
+                    dec_p = decode_rgbd(raw_p)
+                    pri_rgb = np.asarray(dec_p["rgb"], dtype=np.uint8)
+                    rgbd_map[pri_cam] = dec_p
+            except Exception:
+                pass
+
+        if pri_rgb is None and pri_cam and pri_cam in rgbd_map:
+            pri_rgb = rgbd_map[pri_cam].get("rgb")
+        if wrist_rgb is None and wrist_cid and wrist_cid in rgbd_map:
+            wrist_rgb = rgbd_map[wrist_cid].get("rgb")
+            wrist_depth = rgbd_map[wrist_cid].get("depth")
+            wrist_fovy = float(rgbd_map[wrist_cid].get("fovy") or 45.0)
+        if need_fresh and wrist_cid and wrist_depth is not None:
+            wrist_held_pts = self._compute_wrist_held_points(wrist_depth, wrist_fovy, wrist_cid, arm, spec)
+
         fallback_bool = None
         if isinstance(grip_hdr, dict):
             try:
@@ -765,6 +874,7 @@ class UniversalRouteABridge:
             vlm_client=self.vlm_client,
             wrist_rgb=wrist_rgb,
             pri_rgb=pri_rgb,
+            wrist_held_points=wrist_held_pts,
             port_holding_fallback=fallback_bool,
             close_gap_m=close_gap_m,
             after_open=after_open,
@@ -918,6 +1028,9 @@ class UniversalRouteABridge:
         tcp_pos_base: np.ndarray,
         held_xy_m: float,
         mode: str,
+        *,
+        occupied_xys: Sequence[np.ndarray] | None = None,
+        prefer_side_y: float = 0.0,
     ) -> tuple[float, float, bool]:
         rt = self._rt
         pts_w = dest_obj.points if (dest_obj.points is not None and len(dest_obj.points) > 0) else None
@@ -942,7 +1055,58 @@ class UniversalRouteABridge:
             box_xyxy=(0, 0, w - 1, h - 1),
         )
         sp = scene_pts_base if scene_pts_base is not None else np.zeros((0, 3), dtype=np.float64)
-        return _find_free_place_xy(dummy, sp, tcp_pos_base, float(held_xy_m), mode)
+        return _find_free_place_xy(
+            dummy,
+            sp,
+            tcp_pos_base,
+            float(held_xy_m),
+            mode,
+            occupied_xys=list(occupied_xys) if occupied_xys else None,
+            prefer_side_y=float(prefer_side_y),
+        )
+
+    def propose_pca_fallback(
+        self,
+        obj: Any,
+        obj_pts_base: np.ndarray | None,
+        bg_for_col: np.ndarray | None,
+    ) -> list[Any]:
+        """Delegate 3D PCA side/oblique fallback grasp generation to ``GraspNetRuntime``."""
+        try:
+            rt = self._rt
+            gn_rt = self._get_graspnet_rt()
+            c_b = np.asarray(rt._graspnet_world_pos_to_base(obj.center), dtype=np.float64)
+            dz = float(c_b[2] - float(obj.center[2]))
+            pts_b = (
+                np.asarray(obj_pts_base, dtype=np.float64)
+                if (obj_pts_base is not None and len(obj_pts_base) > 0)
+                else np.zeros((0, 3), dtype=np.float64)
+            )
+            m_xy, y_deg, elong, s_norm = (
+                _compute_obj_pca_axes(pts_b) if pts_b.shape[0] >= 6 else (None, None, 1.0, None)
+            )
+            h, w = 240, 320
+            g_obj = TrackedObj(
+                id=0,
+                label=str(getattr(obj, "category", "object")),
+                score=float(getattr(obj, "confidence", 0.7) or 0.7),
+                center=c_b,
+                size=np.asarray(obj.size, dtype=np.float64),
+                top_z=float(obj.top_z) + dz,
+                bottom_z=float(obj.bottom_z) + dz,
+                pts_base=pts_b,
+                mask=np.zeros((h, w), dtype=bool),
+                box_xyxy=(0, 0, w - 1, h - 1),
+                major_axis_xy=m_xy,
+                axis_yaw_deg=y_deg,
+                elongation=float(elong),
+                surface_normal=s_norm,
+            )
+            pca_cands, _, _ = gn_rt._propose_pca_fallback_grasps(g_obj, pts_b, bg_for_col)
+            return list(pca_cands or ())
+        except Exception as exc:
+            logger.debug("bridge propose_pca_fallback failed: %s", exc)
+            return []
 
     # ------------------------------------------------------------------ 6-DoF skill delegations
     def execute_bimanual_pick_6dof(
@@ -970,6 +1134,8 @@ class UniversalRouteABridge:
             }
             return True
         except Exception as exc:
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+                raise
             logger.warning("bridge bimanual_pick failed, falling back: %s", exc)
             return False
 
@@ -984,9 +1150,11 @@ class UniversalRouteABridge:
             if iid not in gn_rt.objects:
                 return False
             pull_d = float(plan.get("distance_m")) if plan.get("distance_m") is not None else None
-            if skill == "close" and pull_d is None:
-                pull_d = -0.22
-            res = gn_rt.open_articulated(iid, pull_dist_m=pull_d, arm=plan.get("arm"))
+            if skill == "close":
+                push_d = abs(pull_d) if pull_d is not None else 0.34
+                res = gn_rt.close_articulated(iid, push_dist_m=push_d)
+            else:
+                res = gn_rt.open_articulated(iid, pull_dist_m=pull_d, arm=plan.get("arm"))
             self.sync_back_from_graspnet_rt(gn_rt)
             if not isinstance(res, dict):
                 return False
@@ -1001,6 +1169,8 @@ class UniversalRouteABridge:
             job.postcondition = {"mode": "graspnet_6dof", "skill": skill, "ok": ok, "target": target}
             return True
         except Exception as exc:
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+                raise
             logger.warning("bridge open_close(%s) failed, falling back: %s", skill, exc)
             return False
 
@@ -1030,6 +1200,8 @@ class UniversalRouteABridge:
             job.postcondition = {"mode": "graspnet_6dof", "skill": skill, "ok": ok, "target": target}
             return True
         except Exception as exc:
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+                raise
             logger.warning("bridge press_toggle(%s) failed, falling back: %s", skill, exc)
             return False
 
@@ -1053,6 +1225,8 @@ class UniversalRouteABridge:
             job.postcondition = {"mode": "graspnet_6dof", "skill": "pour", "ok": ok, "dest": dest, "vlm_pour": res.get("vlm_pour")}
             return True
         except Exception as exc:
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+                raise
             logger.warning("bridge pour failed, falling back: %s", exc)
             return False
 
@@ -1085,6 +1259,8 @@ class UniversalRouteABridge:
             job.postcondition = {"mode": "graspnet_6dof", "skill": "push", "ok": ok, "target": target}
             return True
         except Exception as exc:
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+                raise
             logger.warning("bridge push failed: %s", exc)
             return False
 
@@ -1105,6 +1281,8 @@ class UniversalRouteABridge:
             job.postcondition = {"mode": "graspnet_6dof", "skill": "shake", "ok": ok}
             return True
         except Exception as exc:
+            if type(exc).__name__ in ("_EpisodeEnded", "_SkillAborted"):
+                raise
             logger.warning("bridge shake failed: %s", exc)
             return False
 

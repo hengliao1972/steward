@@ -13,7 +13,9 @@ import io
 import json
 import logging
 import math
+import os
 import re
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -103,7 +105,7 @@ def _extract_json_dict(text: str) -> dict[str, Any]:
 
 
 class VlmFusionClient:
-    """OpenAI-compatible ``/chat/completions`` multimodal JSON client."""
+    """Multimodal JSON client supporting Steward OpenAI VLM and DeepSeek Anthropic fallback."""
 
     def __init__(self, config: VlmConfig | None = None):
         self._explicit_config = config
@@ -114,9 +116,130 @@ class VlmFusionClient:
             return self._explicit_config
         return VlmConfig.from_env()
 
+    def _deepseek_env(self) -> tuple[str, str, str]:
+        """Return ``(api_key, base_url, model)`` for DeepSeek Anthropic fallback."""
+        if self._explicit_config is not None:
+            return "", "", ""
+        key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        if not key:
+            return "", "", ""
+        base_url = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/anthropic").strip().rstrip("/")
+        model = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash").strip() or "deepseek-flash"
+        return key, base_url, model
+
     @property
     def enabled(self) -> bool:
-        return bool(self.config.enabled)
+        if self.config.enabled:
+            return True
+        return bool(self._deepseek_env()[0])
+
+    def _chat_json_deepseek_anthropic(
+        self,
+        key: str,
+        base_url: str,
+        model: str,
+        system_prompt: str,
+        user_text: str,
+        images: Sequence[tuple[str, np.ndarray]],
+        *,
+        effort_override: str | None = "none",
+        timeout_s: float = 45.0,
+        max_tokens: int = 1024,
+    ) -> dict[str, Any]:
+        msg_content: list[dict[str, Any]] = []
+        for label, img in images:
+            if img is None:
+                continue
+            try:
+                buf = io.BytesIO()
+                im = Image.fromarray(np.asarray(img, dtype=np.uint8))
+                if im.mode != "RGB":
+                    im = im.convert("RGB")
+                im.save(buf, format="JPEG", quality=90)
+                b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                msg_content.append({"type": "text", "text": f"[Image: {label}]"})
+                msg_content.append({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/jpeg", "data": b64},
+                })
+            except Exception as exc:
+                logger.warning("vlm_fusion: failed to encode image %r: %s", label, exc)
+        msg_content.append({"type": "text", "text": str(user_text or "")})
+
+        headers = {
+            "content-type": "application/json",
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+        }
+        effort = str(effort_override or os.environ.get("DEEPSEEK_EFFORT", "none")).strip().lower()
+        payload: dict[str, Any] = {
+            "model": model,
+            "max_tokens": int(max_tokens),
+            "temperature": 0.0,
+            "system": str(system_prompt or ""),
+            "messages": [{"role": "user", "content": msg_content}],
+        }
+        if effort in ("none", "off", "disabled"):
+            payload["thinking"] = {"type": "disabled"}
+        elif effort in ("low", "medium", "high", "max"):
+            payload["output_config"] = {"effort": effort}
+
+        url = base_url if base_url.endswith("/v1/messages") else f"{base_url}/v1/messages"
+        eff_timeout = max(5.0, float(timeout_s))
+
+        def _send_once(body: dict[str, Any]) -> dict[str, Any] | None:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            for attempt, delay in enumerate((0.0, 1.5, 4.0)):
+                if delay > 0.0:
+                    time.sleep(delay)
+                try:
+                    with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (429, 502, 503, 504) and attempt < 2:
+                        continue
+                    logger.warning("vlm_fusion: deepseek HTTP %s from %s", exc.code, url)
+                    return None
+                except Exception as exc:
+                    if attempt < 2:
+                        continue
+                    logger.warning("vlm_fusion: deepseek request failed: %s", type(exc).__name__)
+                    return None
+            return None
+
+        data = _send_once(payload)
+        if not isinstance(data, dict):
+            return {}
+
+        def _parse_resp(resp_obj: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
+            blocks = resp_obj.get("content") or []
+            txt = "\n".join(
+                str(b.get("text") or "")
+                for b in blocks
+                if isinstance(b, dict) and b.get("type") == "text"
+            )
+            return _extract_json_dict(txt), str(resp_obj.get("stop_reason") or ""), txt
+
+        parsed, stop_reason, text = _parse_resp(data)
+        if not parsed and effort not in ("none", "off", "disabled"):
+            retry_payload = dict(payload)
+            retry_payload.pop("output_config", None)
+            retry_payload["thinking"] = {"type": "disabled"}
+            retry_data = _send_once(retry_payload)
+            if isinstance(retry_data, dict):
+                parsed, stop_reason, text = _parse_resp(retry_data)
+        if not parsed:
+            logger.warning(
+                "vlm_fusion: deepseek returned empty/non-JSON response (stop_reason=%s, text_len=%d)",
+                stop_reason or "unknown",
+                len(text),
+            )
+        return parsed
 
     def chat_json(
         self,
@@ -134,7 +257,20 @@ class VlmFusionClient:
         """
         cfg = self.config
         if not cfg.enabled:
-            return {}
+            ds_key, ds_url, ds_model = self._deepseek_env()
+            if not ds_key:
+                return {}
+            return self._chat_json_deepseek_anthropic(
+                ds_key,
+                ds_url,
+                ds_model,
+                system_prompt,
+                user_text,
+                images,
+                effort_override=effort_override,
+                timeout_s=float(timeout_s) if timeout_s is not None else 45.0,
+                max_tokens=max_tokens,
+            )
         content: list[dict[str, Any]] = []
         for label, img in images:
             if img is None:
