@@ -767,6 +767,28 @@ class HarnessChat:
         with self._lock:
             return [entry.to_dict() for entry in self._entries if entry.agent == "robot"]
 
+    def robot_activity(self) -> dict:
+        """Read only timing and tool names. Never fetch robot state or forward tool payloads."""
+        with self._lock:
+            agent = self.agents["robot"]
+            wait = self._wait_of(agent)
+            if not wait:
+                return {"kind": "agent"}
+            activity = {"kind": wait["kind"], "since": wait["since"]}
+            if wait.get("tool"):
+                activity["tool"] = wait["tool"]
+            # A result can arrive while a different tool is still open.
+            for entry in reversed(self._entries):
+                if entry.agent != "robot":
+                    continue
+                if entry.role == "user":
+                    break
+                if entry.role == "tool":
+                    if entry.status == "running":
+                        return {"kind": "tool", "tool": entry.tool, "since": entry.t}
+                    activity.setdefault("lastTool", entry.tool)
+            return activity
+
     def turn_status(self, key: str) -> tuple[bool, str | None, str | None]:
         """Return whether the target is busy, its latest turn error, and its session ID."""
         with self._lock:

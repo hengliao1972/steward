@@ -410,12 +410,43 @@ def _connect(proc, out, port, body, timeout, cancel=None):
     return url
 
 
+ACTIVITY_PREFIX = "Benchmark activity: "
+
+
+def _emit_activity(activity):
+    # Timestamp the transition even when the Console page is closed.
+    print(ACTIVITY_PREFIX + json.dumps({"since": time.time(), **activity}), flush=True)
+
+
+def _console_activity(runtime):
+    """Emit transitions only. Sampling must not block on a robot HTTP request."""
+    previous = None
+
+    def report(chat):
+        nonlocal previous
+        activity = chat.robot_activity()
+        lite = getattr(getattr(runtime, "lite", None), "current", None)
+        native = getattr(runtime, "current_job", None)
+        if lite and lite.get("state") == "running":
+            activity = {"kind": "skill", "skill": lite["skill"], "id": lite["id"]}
+        elif getattr(native, "state", None) == "running":
+            activity = {"kind": "skill", "skill": native.skill, "id": native.id}
+        if activity != previous:
+            _emit_activity(activity)
+            previous = activity
+
+    return report
+
+
 def _drive(args, proc, out, url, body, mode, capture=None):
     from steward import rsi_v11
     from steward.cli import SEGMENTATION_CONFIG, _chat_config, _segmenter, _start_ego
     from steward.world.chat import robot_settings
 
     with ExitStack() as stack:
+        console = mode == "agent" and os.environ.get("STEWARD_CONSOLE_PROGRESS") == "1"
+        if console:
+            _emit_activity({"kind": "ego"})
         info = {"robot": url, "body": body}
         chat_config = _chat_config(args) if mode == "agent" else None
         if mode != "serve":
@@ -467,10 +498,13 @@ def _drive(args, proc, out, url, body, mode, capture=None):
         if mode != "agent":
             proc.wait()
             _check_alive(proc)
-        return _drive_agent(proc, out, api, chat_config, on_chat=capture.attach if capture else None)
+        if console:
+            _emit_activity({"kind": "agent"})
+        return _drive_agent(proc, out, api, chat_config, on_chat=capture.attach if capture else None,
+                            progress=_console_activity(runtime) if console else None)
 
 
-def _drive_agent(proc, out, api, config, stop=None, on_chat=None):
+def _drive_agent(proc, out, api, config, stop=None, on_chat=None, progress=None):
     """Dispatch the adapter instruction once to a dedicated Ego session and read its official score."""
     from steward.world.chat import HarnessChat
 
@@ -503,11 +537,15 @@ def _drive_agent(proc, out, api, config, stop=None, on_chat=None):
                 if error:
                     raise BenchmarkError(f"Ego task failed: {error}")
                 break
+            if progress:
+                progress(chat)
             if stop is None:
                 time.sleep(.2)
             elif stop.wait(.2):
                 chat.stop_turn("robot")
                 return {"status": "stopped", "sessionId": session}
+    if progress:
+        _emit_activity({"kind": "scoring"})
     _check_alive(proc)
     if initial.get("final") is False and "env_name" in initial:
         # The SimplerEnv adapter publishes its final record when the port stops.

@@ -381,3 +381,21 @@ def test_ephemeral_robot_port_uses_the_local_bound_address(tmp_path, monkeypatch
     )
     monkeypatch.setattr(benchmark, "urlopen", lambda *a, **kw: BytesIO(b'{"embodiment":"example"}'))
     assert benchmark._connect(SimpleNamespace(poll=lambda: None), tmp_path, 0, "example", 2) == "http://127.0.0.1:23456"
+
+
+def test_console_activity_prioritizes_background_motion_and_only_reports_changes(capsys):
+    chat = SimpleNamespace(robot_activity=lambda: {"kind": "llm", "since": 5.0})
+    runtime = SimpleNamespace(lite=SimpleNamespace(current=None), current_job=None)
+    report = benchmark._console_activity(runtime)
+    report(chat)
+    report(chat)
+    runtime.lite.current = dict(id="lite-job-1", skill="move_arms", state="running")
+    report(chat)
+    runtime.lite.current["state"] = "succeeded"
+    runtime.current_job = SimpleNamespace(id="job-1", skill="navigate", state="running")
+    report(chat)
+    runtime.current_job.state = "failed"
+    report(chat)
+    rows = [json.loads(line.removeprefix(benchmark.ACTIVITY_PREFIX)) for line in capsys.readouterr().out.splitlines()]
+    assert [row["kind"] for row in rows] == ["llm", "skill", "skill", "llm"]
+    assert [row["skill"] for row in rows[1:3]] == ["move_arms", "navigate"]

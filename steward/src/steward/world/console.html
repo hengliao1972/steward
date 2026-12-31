@@ -209,6 +209,15 @@
   #benchLoad:enabled { color: var(--gt); border-color: var(--gt); }
   #benchHint, #benchResult { overflow-wrap: anywhere; margin-top: 8px; color: var(--muted); font-size: 13px; }
   #benchResult:not(:empty) { color: var(--text); }
+  #benchActivity { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; padding-top: 12px;
+    margin-top: 12px; border-top: 1px solid var(--line); font-size: 13px; font-variant-numeric: tabular-nums; }
+  #benchStage { color: var(--gt); display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+  #benchStage::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  #benchStage[data-kind="llm"] { color: #c4acff; }
+  #benchStage[data-kind="loading"], #benchStage[data-kind="ego"] { color: #ffd27a; }
+  #benchStage[data-kind="skill"] { color: #8fe0b8; }
+  #benchDetail { color: var(--muted); overflow-wrap: anywhere; }
+  #benchActivity .spacer { flex: 1; }
   #benchStop { color: var(--ego); }
   #agentViews { grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); }
   #agentViews .viewport { cursor: default; touch-action: auto; }
@@ -352,6 +361,10 @@
   <div id="task"></div>
   <div class="err" id="benchError" role="alert"></div>
   <div id="benchHint" role="status"></div>
+  <div id="benchActivity" hidden>
+    <strong id="benchStage" role="status"></strong><span id="benchDetail"></span>
+    <span class="spacer"></span><span id="benchElapsed"></span><span id="benchSteps"></span>
+  </div>
   <div id="benchResult" aria-live="polite"></div>
   <details id="benchFiles" hidden><summary>运行目录</summary><code id="benchPath"></code></details>
   <details id="benchCategories" hidden>
@@ -2611,6 +2624,29 @@ function scenePicker() {
       : '勾选保存成功轨迹后，可启动端口录制并连接外部控制器。';
     return '外部场景独立运行，自检不调用模型。';
   }
+  function showActivity() {
+    const a = job.activity || job.chat?.agents?.robot?.wait;
+    $('benchActivity').hidden = !(running() && matches() && a && job.mode === 'agent');
+    if ($('benchActivity').hidden) return;
+    const stages = {loading: '加载场景', ego: '初始化 Ego', agent: '启动智能体', llm: '等待模型',
+      skill: '执行技能', scoring: '核对任务结果'};
+    const tools = {ego_observe: '视觉感知', ego_locate: '视觉定位', ego_capture_cameras: '采集画面',
+      ego_candidates: '查找候选物体', ego_camera_calibration: '读取相机标定', ego_gripper_pose: '读取夹爪位姿',
+      ego_run_python: 'Python 分析', ego_predict: '动作预测', skill_run: '调用技能',
+      skill_status: '检查技能状态', ego_base_delta: '底盘控制', ego_plugin_install: '安装插件'};
+    const stage = stages[a.kind] || tools[a.tool] || (a.tool ? '执行工具' : '运行中');
+    $('benchStage').dataset.kind = a.kind;
+    setText($('benchStage'), stage);
+    const seconds = Math.max(0, Math.floor(Date.now() / 1000 - a.since));
+    const recent = a.lastTool && !a.tool ? '上次调用 ' + a.lastTool : '';
+    setText($('benchDetail'), [a.skill || a.tool, Number.isFinite(seconds) && '已持续 ' + seconds + ' 秒', recent]
+      .filter(Boolean).join(' · '));
+    const t = Math.floor(job.elapsed);
+    const pad = n => String(n).padStart(2, '0');
+    setText($('benchElapsed'), Number.isFinite(t) ? '已运行 ' + pad(Math.floor(t / 60)) + ':' + pad(t % 60) : '');
+    const unit = job.stepUnit === 'actions' ? '动作次数' : '仿真步数';
+    setText($('benchSteps'), job.steps == null ? '' : unit + ' ' + job.steps + (job.horizon ? ' / ' + job.horizon : ''));
+  }
   function showAgentViews() {
     const grid = $('agentViews');
     grid.hidden = !job.agentViews || !matches();
@@ -2654,6 +2690,7 @@ function scenePicker() {
     buttons();
     if (world()) renderBodies();
     renderTask();
+    showActivity();
     showAgentViews();
     const live = hasFrames() && matches();
     $('benchCameras').hidden = !live || initialPreview();
@@ -2661,7 +2698,7 @@ function scenePicker() {
     $('previewCameras').classList.toggle('interactive', Boolean(interactive()));
     $('armPanel').hidden = !interactive();
     $('benchFiles').hidden = running() || !matches() || !job.directory;
-    setText($('benchHint'), running() && !matches() ? '请先停止正在运行的任务，再加载所选场景。' : hint());
+    setText($('benchHint'), !$('benchActivity').hidden ? '' : running() && !matches() ? '请先停止正在运行的任务，再加载所选场景。' : hint());
     if (!running() && !busy && !matches()) feedback('');
   }
   function showScenes() {
@@ -2751,19 +2788,19 @@ function scenePicker() {
     setText($('benchPath'), job.directory || '');
     const states = { preparing: job.mode === 'smoke' ? '正在准备并自检…' : '正在下载或校验资源并启动仿真器…', running: live ? '预览中' : '运行中', stopped: '已停止', smoke_passed: '自检通过', passed: '任务成功',
       incomplete: '任务未成功', error: '运行出错', unscored: '无评分' };
-    if (!running() && !matches()) feedback('');
+    if (!$('benchActivity').hidden || (!running() && !matches())) feedback('');
     else feedback([job.benchmark, job.split, '#' + job.index,
       job.cameras && job.instruction ? '' : job.task, job.controlId && running() ? armPhases[job.phase] : states[job.status] || job.status,
       !job.controlId && job.phase,
       running() && job.mode === 'agent' && !job.controlId && !job.phase && !job.agentViews && '等待场景相机就绪…',
       job.packages && ('资源包 ' + job.prepared + '/' + job.packages),
-      job.horizon && (job.steps + '/' + job.horizon + ' 步'), job.elapsed && (job.elapsed + ' 秒'),
+      job.horizon && (job.steps + '/' + job.horizon + (job.stepUnit === 'actions' ? ' 次动作' : ' 步')), job.elapsed && (job.elapsed + ' 秒'),
       running() && job.robot && '机器人端口 ' + job.robot,
       job.trajectory?.status === 'saved' && '轨迹已保存到 ' + job.trajectory.path,
       job.trajectory?.status === 'skipped' && '未保存轨迹',
       job.trajectory?.status === 'error' && '轨迹保存失败，请检查运行日志',
       job.error].filter(Boolean).join(' · '));
-    if (running()) timer = setTimeout(checkRun, job.agentViews && !$('agentViews').hidden ? 500 : job.phase === 'moving' ? 300 : job.phase ? 1000 : 2000);
+    if (running()) timer = setTimeout(checkRun, !$('benchActivity').hidden ? 500 : job.phase === 'moving' ? 300 : job.phase ? 1000 : 2000);
   }
   async function checkRun() {
     const id = ++requestId;

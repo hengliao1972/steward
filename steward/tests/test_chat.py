@@ -238,9 +238,12 @@ def test_robot_wait_reports_llm_then_run_code_then_llm_again(tmp_path):
         assert gate.exists()
         wait = chat.state()["agents"]["robot"]["wait"]
         assert wait["kind"] == "run_code" and wait["tool"] == "run_code" and wait["detail"] == "inspect pieces"
+        activity = chat.robot_activity()
+        assert activity["tool"] == "run_code" and "detail" not in activity
         while (chat.state()["agents"]["robot"].get("wait") or {}).get("kind") != "llm" and time.time() < deadline:
             time.sleep(0.02)
         assert chat.state()["agents"]["robot"]["wait"]["kind"] == "llm"
+        assert chat.robot_activity()["lastTool"] == "run_code"
         _wait_idle(chat, "robot")
     finally:
         ego.stop()
