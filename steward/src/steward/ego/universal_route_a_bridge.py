@@ -1,4 +1,4 @@
-"""Route-A bridge layer for :class:`steward.ego.universal_runtime.UniversalEgoRuntime`.
+"""Route-A bridge layer for :class:`steward.ego.universal_runtime.NativeEgoRuntime` / :class:`steward.ego.universal.UniversalEgoRuntime`.
 
 Reuses Steward's existing ``GraspNetRuntime`` skills, ``graspnet_planner``
 helpers, ``nav_2d`` occupancy/room memory, and :mod:`steward.ego.vlm_fusion`
@@ -220,7 +220,7 @@ class HoldStateTracker:
 
 
 class UniversalLinkAs6DoFPort:
-    """Adapter exposing a ``UniversalEgoRuntime`` instance as a ``Direct6DoFPort``.
+    """Adapter exposing a ``NativeEgoRuntime`` / ``UniversalEgoRuntime`` instance as a ``Direct6DoFPort``.
 
     Every motion tick routes through ``rt._step_clock`` and ``rt._send_cmd`` so
     per-skill budgets, aborts, episode-end checks, and step counters remain unified.
@@ -343,7 +343,7 @@ class UniversalLinkAs6DoFPort:
                     "fovy": float(cached.get("fovy") or 45.0),
                     "header": dict(cached.get("header") or {}),
                 }
-        raise KeyError(f"camera {camera!r} unavailable on UniversalEgoRuntime link")
+        raise KeyError(f"camera {camera!r} unavailable on NativeEgoRuntime link")
 
     def command(self, cmd: dict) -> dict | None:
         if not isinstance(cmd, dict):
@@ -574,7 +574,7 @@ class UniversalLinkAs6DoFPort:
 
 
 class UniversalRouteABridge:
-    """Lazy Route-A capability bridge owned by ``UniversalEgoRuntime``."""
+    """Lazy Route-A capability bridge owned by ``NativeEgoRuntime`` / ``UniversalEgoRuntime``."""
 
     def __init__(self, rt: Any):
         self._rt = rt

@@ -1,4 +1,4 @@
-"""Unit & integration tests for full Route-A parity in UniversalEgoRuntime."""
+"""Unit & integration tests for full Route-A parity in NativeEgoRuntime."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from steward.ego.universal_route_a_bridge import (
     UniversalLinkAs6DoFPort,
     UniversalRouteABridge,
 )
-from steward.ego.universal_runtime import UniversalEgoRuntime
+from steward.ego.universal_runtime import NativeEgoRuntime
 from steward.ego.vlm_fusion import (
     VlmFusionClient,
     draw_coord_grid_1000,
@@ -269,13 +269,16 @@ def test_universal_runtime_route_a_helpers_and_nav_path(tmp_path, monkeypatch):
                 "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
             }
 
+        def sensors(self):
+            return {"cameras": [], "joints": {}, "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0}}
+
         def ik_check(self, chains, **kwargs):
             # Capture received flange pose
             self.last_chains = chains
             return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
 
     link = _FakeLink()
-    rt = UniversalEgoRuntime(link, body="metaworld-sawyer", out_dir=tmp_path)
+    rt = NativeEgoRuntime(link, body="metaworld-sawyer", out_dir=tmp_path)
     assert rt._task_instruction == "pick the red cube"
     assert rt._supports_planar_fallback() is False
 
@@ -295,7 +298,7 @@ def test_universal_runtime_route_a_helpers_and_nav_path(tmp_path, monkeypatch):
     assert rt._graspnet_enabled() is False
 
     # Verify mobile nav_2d A* path integration
-    rt_mob = UniversalEgoRuntime(
+    rt_mob = NativeEgoRuntime(
         SimpleNamespace(
             identity=lambda: {"robotId": "m1", "embodiment": "steward-bot"},
             proprioception=lambda: {"stamp": 0.0, "joints": {}, "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0}},
@@ -339,7 +342,7 @@ def test_universal_vlm_grasp_reordering_and_tier2_grounding(tmp_path):
                 return [(0.88, m)]
 
         sam = _MockSam()
-        rt = object.__new__(UniversalEgoRuntime)
+        rt = object.__new__(NativeEgoRuntime)
         rt._lock = threading.RLock()
         rt.objects = {}
         rt._primary_camera = "agentview"
@@ -391,7 +394,7 @@ def test_universal_extra_skills_predict_and_bridge_dispatch(tmp_path, monkeypatc
             "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
         },
     )
-    rt = UniversalEgoRuntime(link, body="libero-mounted-panda", out_dir=tmp_path)
+    rt = NativeEgoRuntime(link, body="libero-mounted-panda", out_dir=tmp_path)
     for skill, params in (
         ("push", {"target": "e:1", "direction_xy": [1.0, 0.0]}),
         ("push_to", {"target": "e:1", "dest": "e:2"}),
@@ -474,7 +477,7 @@ def test_metaworld_place_envelope_guard_and_trajectory_move_ticks(tmp_path, monk
             "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
         },
     )
-    rt = UniversalEgoRuntime(link_mw, body="metaworld-sawyer", out_dir=tmp_path / "mw")
+    rt = NativeEgoRuntime(link_mw, body="metaworld-sawyer", out_dir=tmp_path / "mw")
     rt.held_id = "e:1"
     rt.objects["e:1"] = _TrackedObject(
         id="e:1", category="red_cube", categories={"red_cube": 1.0}, prompts=["red cube"], prompt_scores={"red cube": 1.0},
@@ -500,7 +503,7 @@ def test_metaworld_place_envelope_guard_and_trajectory_move_ticks(tmp_path, monk
     T_goal = np.eye(4, dtype=np.float64)
     T_goal[:3, 3] = [0.30, 0.10, 0.20]
     counts = {"cmd": 0, "tick": 0}
-    rt_t = object.__new__(UniversalEgoRuntime)
+    rt_t = object.__new__(NativeEgoRuntime)
     rt_t.body = "robotwin_aloha_agilex"
     rt_t._graspnet_embodiment = None
     rt_t._identity = {"controller_mode": "trajectory", "arms": ["left", "right"]}
@@ -517,7 +520,7 @@ def test_metaworld_place_envelope_guard_and_trajectory_move_ticks(tmp_path, monk
     # Dual-arm _current_tcp_pose accepts tcp_root (RoboTwin EE port format)
     T_rt = np.eye(4, dtype=np.float64)
     T_rt[:3, 3] = [0.45, -0.20, 0.80]
-    rt_tr_p = object.__new__(UniversalEgoRuntime)
+    rt_tr_p = object.__new__(NativeEgoRuntime)
     rt_tr_p.is_dual_arm = True
     rt_tr_p._identity = {"arms": ["left", "right"], "controller_mode": "trajectory"}
     assert np.allclose(
@@ -530,7 +533,7 @@ def test_metaworld_place_envelope_guard_and_trajectory_move_ticks(tmp_path, monk
 def test_set_gripper_trajectory_and_finger_gap_settle():
     """Trajectory ports always tick once on close; 6-DoF finger_gap ports settle by gap delta."""
     # 1. Dual-arm trajectory port (holding=False must STILL execute 1 tick!)
-    rt_tr = object.__new__(UniversalEgoRuntime)
+    rt_tr = object.__new__(NativeEgoRuntime)
     rt_tr._identity = {"controller_mode": "trajectory", "arms": ["left", "right"]}
     rt_tr.is_dual_arm = True
     rt_tr._dual_grip_mode = "gripper_side_map"
@@ -549,7 +552,7 @@ def test_set_gripper_trajectory_and_finger_gap_settle():
     assert [e[0] for e in tr_events] == ["cmd", "tick"]
 
     # 2. Single-arm finger_gap 6-DoF port settles after min_steps=4 + 2 flat ticks (not 0 or 12)
-    rt_fg = object.__new__(UniversalEgoRuntime)
+    rt_fg = object.__new__(NativeEgoRuntime)
     rt_fg._identity = {"embodiment": "libero-mounted-panda"}
     rt_fg.is_dual_arm = False
     rt_fg._in_planned_dwell = False
@@ -590,7 +593,7 @@ def test_move_tcp_6dof_sawyer_ignores_rotation_and_flies_through():
     sent_rots = []
     pos_state = {"p": T_cur[:3, 3].copy(), "ticks": 0}
 
-    rt = object.__new__(UniversalEgoRuntime)
+    rt = object.__new__(NativeEgoRuntime)
     rt._identity = {"embodiment": "metaworld-sawyer"}
     rt.is_dual_arm = False
     rt._resolve_graspnet_embodiment = lambda: SimpleNamespace(
@@ -627,7 +630,7 @@ def test_place_6dof_mobile_redock_when_out_of_reach():
     """Mobile base place_6dof re-docks before building T_place when r_xy_b > 0.72m."""
     from steward.ego.universal_runtime import _SkillJob, _TrackedObject
 
-    rt = object.__new__(UniversalEgoRuntime)
+    rt = object.__new__(NativeEgoRuntime)
     rt.body = "robocasa-panda-omron"
     rt._identity = {"embodiment": "robocasa-panda-omron", "tcpControl": "absolute"}
     rt.is_dual_arm = False
@@ -747,7 +750,7 @@ def test_close_skill_calls_close_articulated():
     """execute_open_close_6dof('close') must call close_articulated, not open_articulated."""
     from steward.ego.universal_runtime import _SkillJob
 
-    rt = object.__new__(UniversalEgoRuntime)
+    rt = object.__new__(NativeEgoRuntime)
     bridge = UniversalRouteABridge(rt)
     called = []
 
@@ -815,7 +818,7 @@ def test_place_6dof_occluded_container_and_mobile_abort():
     from steward.ego.universal_runtime import _SkillJob, _TrackedObject
 
     def _mk_rt(fixed: bool, tcp_after_move: list[float]):
-        rt = object.__new__(UniversalEgoRuntime)
+        rt = object.__new__(NativeEgoRuntime)
         rt.body = "libero-mounted-panda" if fixed else "robocasa-panda-omron"
         rt._identity = {"embodiment": rt.body, "controller_mode": "trajectory" if fixed else "position"}
         rt.is_dual_arm = False
@@ -897,7 +900,7 @@ def test_predict_press_and_pour_bypass_envelope_when_graspnet_enabled(tmp_path, 
             "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
         },
     )
-    rt = UniversalEgoRuntime(link, body="metaworld-sawyer", out_dir=tmp_path)
+    rt = NativeEgoRuntime(link, body="metaworld-sawyer", out_dir=tmp_path)
     rt.held_id = "e:cup"
     rt.objects["e:btn"] = _TrackedObject(
         id="e:btn", category="button", categories={"button": 1.0}, prompts=["button"], prompt_scores={"button": 1.0},
@@ -938,7 +941,7 @@ def test_execute_place_6dof_preserves_side_grasp_orientation_and_uses_route_a_la
 
     def _run_place(into: bool, dest_bot: float, dest_top: float, held_h: float):
         captured: list[np.ndarray] = []
-        rt = object.__new__(UniversalEgoRuntime)
+        rt = object.__new__(NativeEgoRuntime)
         rt.body = "robotwin-aloha-agilex"
         rt._identity = {"embodiment": rt.body, "controller_mode": "trajectory"}
         rt.is_dual_arm = False
@@ -1054,14 +1057,14 @@ def test_pure_6dof_never_falls_back_to_planar_on_press_or_open_close():
     """Pure 6-DoF ports must fail cleanly instead of sending planar lift/reach/wrist_* commands."""
     from steward.ego.universal_runtime import _SkillJob
 
-    rt_chk = object.__new__(UniversalEgoRuntime)
+    rt_chk = object.__new__(NativeEgoRuntime)
     rt_chk.spec = SimpleNamespace(fixed_base=True)
     rt_chk.body = "robotwin-aloha-agilex"
     rt_chk._identity = {"embodiment": "robotwin-aloha-agilex", "controller_mode": "trajectory"}
     assert rt_chk._supports_planar_fallback() is False
 
     for method_name, skill_name in (("_execute_press", "press"), ("_execute_open_close", "close")):
-        rt = object.__new__(UniversalEgoRuntime)
+        rt = object.__new__(NativeEgoRuntime)
         rt._graspnet_enabled = lambda: True
         rt._supports_planar_fallback = lambda: False
         fake_bridge = SimpleNamespace(
@@ -1079,7 +1082,7 @@ def test_place_6dof_into_uses_free_spot_and_records_placed_spots():
     """place_6dof must call find_free_place_spot on into=True and record placed XY per destination."""
     from steward.ego.universal_runtime import _SkillJob, _TrackedObject
 
-    rt = object.__new__(UniversalEgoRuntime)
+    rt = object.__new__(NativeEgoRuntime)
     rt.body = "robotwin-aloha-agilex"
     rt._identity = {"embodiment": rt.body, "controller_mode": "trajectory"}
     rt.is_dual_arm = False
@@ -1202,7 +1205,7 @@ def test_universal_bridge_observe_pick_place_6dof_delegation():
     from steward.ego.graspnet_runtime import TrackedObj
     from steward.ego.universal_runtime import _SkillJob, _TrackedObject
 
-    rt = object.__new__(UniversalEgoRuntime)
+    rt = object.__new__(NativeEgoRuntime)
     rt.body = "robotwin-aloha-agilex"
     rt._identity = {"embodiment": rt.body, "controller_mode": "trajectory"}
     rt.is_dual_arm = True
@@ -1299,3 +1302,43 @@ def test_universal_bridge_observe_pick_place_6dof_delegation():
     assert bridge.execute_place_6dof(jpl, {"support": "e:2", "into": True, "object": "e:1"}, arm="left") is True
     assert jpl.state == "succeeded" and rt.holding_left is None
     assert calls[-1] == ("place", 2, "into", "left")
+
+
+def test_unified_universal_ego_runtime_inherits_route_a_bridge(tmp_path, monkeypatch):
+    """Unified steward.ego.universal.UniversalEgoRuntime inherits Route-A bridge & parity helpers."""
+    from steward.ego.universal import UniversalEgoRuntime
+
+    monkeypatch.setenv("STEWARD_GRASPNET_MODE", "geometric")
+    monkeypatch.delenv("STEWARD_VLM_BASE_URL", raising=False)
+
+    assert issubclass(UniversalEgoRuntime, NativeEgoRuntime)
+    assert hasattr(UniversalEgoRuntime, "_get_route_a_bridge")
+    assert hasattr(UniversalEgoRuntime, "_supports_planar_fallback")
+
+    class _FakeLink:
+        def identity(self):
+            return {"robotId": "r1", "embodiment": "metaworld-sawyer", "lang": "pick the red cube"}
+
+        def proprioception(self):
+            return {
+                "stamp": 0.0,
+                "joints": {},
+                "gripper": {"state": "open", "holding": None, "fingerQpos": [0.0, 0.0]},
+                "tcp": np.eye(4).tolist(),
+                "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0},
+            }
+
+        def sensors(self):
+            return {"cameras": [], "joints": {}, "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0}}
+
+        def ik_check(self, chains, **kwargs):
+            return {"results": [[{"reachable": True} for _ in ch] for ch in chains]}
+
+    rt = UniversalEgoRuntime(_FakeLink(), body="metaworld-sawyer", out_dir=tmp_path)
+    assert rt.engine_name == "universal"
+    assert rt._task_instruction == "pick the red cube"
+    assert rt._supports_planar_fallback() is False
+    bridge = rt._get_route_a_bridge()
+    assert isinstance(bridge, UniversalRouteABridge)
+    assert callable(rt.program_routes)
+    assert "/ego/perception/python" in {p for _, p in rt.program_routes()}

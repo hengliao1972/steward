@@ -36,7 +36,7 @@ from steward.ego.graspnet_planner import (
     unproject_depth_to_clouds,
     world_pts_to_opencv,
 )
-from steward.ego.universal_runtime import DirectRobotLink, UniversalEgoRuntime
+from steward.ego.universal_runtime import DirectRobotLink, NativeEgoRuntime
 from steward.math3d import matrix_from_quat
 
 
@@ -204,7 +204,7 @@ def test_collision_free_waypoint_planner_direct_gate_and_detour():
 
 
 def test_universal_runtime_graspnet_pick_mock_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """End-to-end mock-HTTP check: UniversalEgoRuntime uses GraspNet + /ik + 6-DoF /command."""
+    """End-to-end mock-HTTP check: NativeEgoRuntime uses GraspNet + /ik + 6-DoF /command."""
     T_grasp = np.eye(4, dtype=np.float64)
     T_grasp[:3, :3] = _tool_down(0.0)
     T_grasp[:3, 3] = [0.48, 0.05, 0.02]
@@ -341,7 +341,7 @@ def test_universal_runtime_graspnet_pick_mock_http(tmp_path: Path, monkeypatch: 
 
     try:
         monkeypatch.setenv("STEWARD_GRASPNET_URL", f"http://127.0.0.1:{cgn_port}")
-        rt = UniversalEgoRuntime(
+        rt = NativeEgoRuntime(
             DirectRobotLink(f"http://127.0.0.1:{bot_port}"),
             body="libero-mounted-panda",
             out_dir=tmp_path / "gn_pick",
@@ -549,7 +549,7 @@ def test_universal_runtime_rim_grasp_place_offset_compensation(tmp_path: Path, m
 
     try:
         monkeypatch.setenv("STEWARD_GRASPNET_URL", f"http://127.0.0.1:{cgn_port}")
-        rt = UniversalEgoRuntime(DirectRobotLink(f"http://127.0.0.1:{bot_port}"), body="libero-mounted-panda", out_dir=tmp_path / "rim")
+        rt = NativeEgoRuntime(DirectRobotLink(f"http://127.0.0.1:{bot_port}"), body="libero-mounted-panda", out_dir=tmp_path / "rim")
         from steward.ego.universal_runtime import _TrackedObject
         rt._last_rgbd["agentview"] = {
             "rgb": np.full((32, 32, 3), 120, dtype=np.uint8),
@@ -879,7 +879,7 @@ def test_graspnet_client_crops_before_subsampling_and_sends_npz(monkeypatch):
 def test_universal_runtime_graspnet_hybrid_and_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Verify hybrid CGN+geometric merging, graceful CGN error fallback, geometric & off modes."""
     import types
-    from steward.ego.universal_runtime import UniversalEgoRuntime, _SkillJob, _TrackedObject
+    from steward.ego.universal_runtime import NativeEgoRuntime, _SkillJob, _TrackedObject
 
     def _make_rt(mode: str, url: str = ""):
         monkeypatch.setenv("STEWARD_GRASPNET_MODE", mode)
@@ -892,7 +892,7 @@ def test_universal_runtime_graspnet_hybrid_and_fallback(tmp_path: Path, monkeypa
         T_cur[:3, :3] = _tool_down(0.0)
         T_cur[:3, 3] = [0.40, 0.0, 0.25]
 
-        rt = object.__new__(UniversalEgoRuntime)
+        rt = object.__new__(NativeEgoRuntime)
         rt.body = "libero-mounted-panda"
         rt._identity = {"robotId": "r1", "embodiment": "libero-mounted-panda"}
         rt.is_dual_arm = False
@@ -993,9 +993,9 @@ def test_universal_runtime_graspnet_mobile_base_frame_transform():
     """Verify world<->base transforms under non-zero odometry and _supports_tcp_6dof gating."""
     import math
     import types
-    from steward.ego.universal_runtime import UniversalEgoRuntime
+    from steward.ego.universal_runtime import NativeEgoRuntime
 
-    rt = object.__new__(UniversalEgoRuntime)
+    rt = object.__new__(NativeEgoRuntime)
     rt.body = "robocasa-pandaomron"
     rt._identity = {"robotId": "r1", "embodiment": "robocasa-pandaomron", "episode": "robocasa-TurnOnBlender"}
     rt.is_dual_arm = False
@@ -1019,7 +1019,7 @@ def test_universal_runtime_graspnet_mobile_base_frame_transform():
     assert np.allclose(pts_base[0], p_base, atol=1e-9)
 
     # Linear-arm steward-bot must NOT enable 6-DoF TCP path.
-    rt_lin = object.__new__(UniversalEgoRuntime)
+    rt_lin = object.__new__(NativeEgoRuntime)
     rt_lin.body = "steward-bot"
     rt_lin._identity = {"embodiment": "steward-bot"}
     rt_lin.is_dual_arm = False
@@ -1062,7 +1062,7 @@ def test_universal_runtime_all5_env_routing_and_dual_arm_ik():
     """Verify RoboCasa tcpControl, benchmarkRobot/pandaomron aliases, and dual-arm 6-DoF routing/IK."""
     import types
     from steward.ego.specs import resolve_from_identity
-    from steward.ego.universal_runtime import UniversalEgoRuntime
+    from steward.ego.universal_runtime import NativeEgoRuntime
 
     # 1. Spec registry alias lookups
     b_rt = resolve_from_identity({"benchmarkRobot": "aloha-agilex"})
@@ -1071,7 +1071,7 @@ def test_universal_runtime_all5_env_routing_and_dual_arm_ik():
     assert b_rc.embodiment.id == "robocasa_panda_omron"
 
     # 2. RoboCasa tcpControl="absolute" enables 6-DoF even when spec.grid_arm is non-None
-    rt_rc = object.__new__(UniversalEgoRuntime)
+    rt_rc = object.__new__(NativeEgoRuntime)
     rt_rc.body = "robocasa-panda-omron"
     rt_rc._identity = {"embodiment": "robocasa-panda-omron", "tcpControl": "absolute"}
     rt_rc.is_dual_arm = False
@@ -1088,7 +1088,7 @@ def test_universal_runtime_all5_env_routing_and_dual_arm_ik():
     T_left = np.eye(4, dtype=np.float64)
     T_left[:3, :3] = _tool_down(0.0)
     T_left[:3, 3] = [0.45, 0.25, 0.90]
-    rt_da = object.__new__(UniversalEgoRuntime)
+    rt_da = object.__new__(NativeEgoRuntime)
     rt_da.body = "robotwin_aloha_agilex"
     rt_da._identity = {"embodiment": "robotwin_aloha_agilex", "arms": ["left", "right"]}
     rt_da.is_dual_arm = True
@@ -1111,7 +1111,7 @@ def test_universal_runtime_all5_env_routing_and_dual_arm_ik():
     assert sent and "arms" in sent[0] and "left" in sent[0]["arms"] and "tcp" in sent[0]["arms"]["left"]
 
     # 4. Dual-arm _dual_arm_ik_check_fn returns structured results for chains
-    rt_ik = object.__new__(UniversalEgoRuntime)
+    rt_ik = object.__new__(NativeEgoRuntime)
     rt_ik.is_dual_arm = True
     rt_ik.arm_joints = {"left": ("j1", "j2", "j3")}
     rt_ik._arm_flange_link_and_bias = lambda side: (None, [0.0, 0.0, 0.0])
@@ -1128,14 +1128,14 @@ def test_universal_runtime_all5_env_routing_and_dual_arm_ik():
 def test_robotwin_fixed_base_prompt_priority_and_place_clamp():
     """Verify robotwin_ee_port fixedRoot, extra_prompts priority, and place_6dof into centering/clamp."""
     import types
-    from steward.ego.universal_runtime import UniversalEgoRuntime, _SkillJob, _TrackedObject
+    from steward.ego.universal_runtime import NativeEgoRuntime, _SkillJob, _TrackedObject
 
     # 1. robotwin_ee_port identity advertises fixedRoot/fixedHeading + valid footprint so Universal never sends {"base": ...}
     ee_src = (Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports" / "robotwin_ee_port.py").read_text(encoding="utf-8")
     assert '"fixedRoot": True' in ee_src and '"fixedHeading": True' in ee_src and '"footprint": [0.70, 0.70]' in ee_src
 
     # 2. _collect_prompts places extra_prompts BEFORE static segmenter vocabulary
-    rt_p = object.__new__(UniversalEgoRuntime)
+    rt_p = object.__new__(NativeEgoRuntime)
     rt_p.segmenter = types.SimpleNamespace(config=types.SimpleNamespace(vocabulary={"cabinet": "cabinet", "table": "table"}, crop_prompts=("mug",)))
     rt_p._dynamic_prompts = []
     prompts, _ = rt_p._collect_prompts(["orange juice", "basket"])
@@ -1148,7 +1148,7 @@ def test_robotwin_fixed_base_prompt_priority_and_place_clamp():
         T_cur[:3, :3] = _tool_down(0.0)
         T_cur[:3, 3] = [0.45, 0.0, 0.25]
         moves = []
-        rt = object.__new__(UniversalEgoRuntime)
+        rt = object.__new__(NativeEgoRuntime)
         rt.body = "libero-mounted-panda"
         rt._identity = {"embodiment": "libero-mounted-panda"}
         rt.is_dual_arm = False

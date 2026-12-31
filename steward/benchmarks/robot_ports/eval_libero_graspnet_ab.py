@@ -345,8 +345,8 @@ def run_one_episode(
         instruction = str(ev0.get("lang") or "")
         rec["lang"] = instruction
 
-        # Set process-level env for UniversalEgoRuntime in this worker thread via explicit attr below.
-        from steward.ego.universal_runtime import DirectRobotLink, UniversalEgoRuntime
+        # Set process-level env for NativeEgoRuntime in this worker thread via explicit attr below.
+        from steward.ego.universal_runtime import DirectRobotLink, NativeEgoRuntime
 
         class _PatientRobotLink(DirectRobotLink):
             """Allow first-frame NPU tex_lit shader warmup (>10s) without HTTP timeout."""
@@ -358,7 +358,7 @@ def run_one_episode(
 
         seg = _make_segmenter(sam3_url)
         link = _PatientRobotLink(f"http://127.0.0.1:{port}")
-        rt = UniversalEgoRuntime(link, body="libero-mounted-panda", segmenter=seg, out_dir=ep_dir / "ego")
+        rt = NativeEgoRuntime(link, body="libero-mounted-panda", segmenter=seg, out_dir=ep_dir / "ego")
         rt._graspnet_url = graspnet_url.strip() if mode == "graspnet" else ""
 
         # Initial observation (without the 10.5s live deadline so tex_lit + SAM 3.1 finish cleanly).
