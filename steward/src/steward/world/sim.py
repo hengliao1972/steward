@@ -958,8 +958,9 @@ class WorldSim:
                 self.step(n)
                 self._clock.notify_all()
             # Python locks are not fair: running flat out, this thread would take the lock straight
-            # back and starve requests that need it (a robot registering its first hold).
-            time.sleep(0)
+            # back and starve requests that need it (a robot registering its first hold, or the
+            # main thread serving a queued render request on Windows).
+            time.sleep(0.001)
 
     # ------------------------------------------------------------------ clock
     def wait_until(self, t: float | None = None, hold: str | None = None, timeout: float | None = None,
