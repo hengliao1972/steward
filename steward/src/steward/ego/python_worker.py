@@ -50,23 +50,38 @@ def _execute(case, image_id):
     deadline = time.monotonic() + 60
     out, err = bytearray(), bytearray()
     try:
-        with selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ, (out, STDOUT_LIMIT))
-            selector.register(process.stderr, selectors.EVENT_READ, (err, STDERR_LIMIT))
-            while selector.get_map():
-                remain = deadline - time.monotonic()
-                if remain <= 0:
-                    raise TimeoutError("code cell exceeded 60 s")
-                for key, _ in selector.select(remain):
-                    data = os.read(key.fileobj.fileno(), 65536)
-                    if not data:
-                        selector.unregister(key.fileobj)
-                        continue
-                    target, limit = key.data
-                    if len(target) + len(data) > limit:
-                        raise ValueError("code cell output exceeded limit")
-                    target.extend(data)
-        status = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+        if os.name == "nt":
+            # Windows selectors only serve sockets, not subprocess pipes; communicate() pumps
+            # both pipes on helper threads and enforces the same deadline and output limits.
+            try:
+                raw_out, raw_err = process.communicate(timeout=max(0.1, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise TimeoutError("code cell exceeded 60 s") from None
+            if len(raw_out) > STDOUT_LIMIT or len(raw_err) > STDERR_LIMIT:
+                raise ValueError("code cell output exceeded limit")
+            out.extend(raw_out)
+            err.extend(raw_err)
+            status = process.returncode
+        else:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ, (out, STDOUT_LIMIT))
+                selector.register(process.stderr, selectors.EVENT_READ, (err, STDERR_LIMIT))
+                while selector.get_map():
+                    remain = deadline - time.monotonic()
+                    if remain <= 0:
+                        raise TimeoutError("code cell exceeded 60 s")
+                    for key, _ in selector.select(remain):
+                        data = os.read(key.fileobj.fileno(), 65536)
+                        if not data:
+                            selector.unregister(key.fileobj)
+                            continue
+                        target, limit = key.data
+                        if len(target) + len(data) > limit:
+                            raise ValueError("code cell output exceeded limit")
+                        target.extend(data)
+            status = process.wait(timeout=max(0.1, deadline - time.monotonic()))
     finally:
         if process.poll() is None:
             process.kill()
