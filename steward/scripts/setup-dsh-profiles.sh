@@ -3,7 +3,8 @@
 #   var/dsh/rsi profile "rsi"  (RSI native decisions)
 #   var/dsh/robot-1  profile "ego"   (RSI programmatic tools, from the shipped headless template by default)
 #   var/dsh/world    profile "world" (World Harness, from the shipped web template)
-# Everything goes through upstream launcher commands; no upstream file is modified.
+# Everything goes through upstream launcher commands; the only installed-file hardening is the
+# PTC run_code sandbox patch applied by dsh/scripts/apply-ptc-sandbox.mjs right after install.
 set -euo pipefail
 
 STEWARD="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,6 +13,9 @@ VAR="${STEWARD_DSH_VAR:-$STEWARD/var/dsh}"
 ROBOT_TEMPLATE="${ROBOT_TEMPLATE:-headless}"
 
 (cd "$STEWARD/dsh" && pnpm install && pnpm run build)
+
+# Harden the installed run_code runtime: Node permission model + eval-scoped network guard.
+node "$STEWARD/dsh/scripts/apply-ptc-sandbox.mjs"
 
 setup_profile() {
   local home="$1" profile="$2" template="$3" bundle="$4"

@@ -3,7 +3,8 @@
 #   var\dsh\rsi profile "rsi"  (RSI native decisions)
 #   var\dsh\robot-1  profile "ego"   (RSI programmatic tools, from the shipped headless template by default)
 #   var\dsh\world    profile "world" (World Harness, from the shipped web template)
-# Everything goes through upstream launcher commands; no upstream file is modified.
+# Everything goes through upstream launcher commands; the only installed-file hardening is the
+# PTC run_code sandbox patch applied by dsh\scripts\apply-ptc-sandbox.mjs right after install.
 . (Join-Path $PSScriptRoot 'steward-env.ps1')
 $robotTemplate = if ($env:ROBOT_TEMPLATE) { $env:ROBOT_TEMPLATE } else { 'headless' }
 $previousDshHome = $env:DSH_HOME
@@ -12,6 +13,10 @@ pnpm --dir (Join-Path $StewardRoot 'dsh') install
 Assert-Exit 'pnpm install'
 pnpm --dir (Join-Path $StewardRoot 'dsh') run build
 Assert-Exit 'Steward DSH plugin build'
+
+# Harden the installed run_code runtime: Node permission model + eval-scoped network guard.
+node (Join-Path $StewardRoot 'dsh\scripts\apply-ptc-sandbox.mjs')
+Assert-Exit 'PTC sandbox patch'
 Assert-DshLauncher
 
 function Add-StewardPlugin([string]$HomeDir, [string]$ProfileName, [string]$Bundle) {

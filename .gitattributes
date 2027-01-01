@@ -16,3 +16,6 @@ docs/persistence-changes/historical-formats/*.schema.json linguist-generated=tru
 
 # Unified patch blank context lines require their leading space.
 patches/*.patch whitespace=-blank-at-eol
+
+# Archived diff of a third-party file (tabs are significant context lines).
+steward/dsh/guard/ptc-runtime-sandbox.patch whitespace=-space-before-tab,-blank-at-eol,-blank-at-eof
