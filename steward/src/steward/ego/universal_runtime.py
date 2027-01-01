@@ -1891,6 +1891,7 @@ class NativeEgoRuntime:
         self.jobs: dict[str, _SkillJob] = {}
         self.current_job: _SkillJob | None = None
         self._stop_event = threading.Event()
+        self._telemetry_stop = threading.Event()
         self._worker_thread: threading.Thread | None = None
         self._skill_budget_active: bool = False
         self._skill_clock_ticks: int = 0
@@ -1955,7 +1956,8 @@ class NativeEgoRuntime:
         }
         self.segmentation_preview = SegmentationPreview()
         self.boot = uuid.uuid4().hex
-        self.view = ViewLoop("direct-macro-view", self._render_stub_view)
+        self._view_renderer = None
+        self.view = ViewLoop("ego", self._render_view, self._close_view_renderer)
 
         # Best-effort proprioception probe so port-only dual-arm robots (e.g. aloha-viperx, RBY1M bimanual)
         # advertise selectable_arms before server.py constructs EgoIdentity.
@@ -1995,6 +1997,27 @@ class NativeEgoRuntime:
         if not cams:
             raise ValueError("robot model has no camera")
         return cams
+
+    def _render_view(self, settings: ViewSettings) -> tuple[bytes, str, dict]:
+        if self._view_renderer is None:
+            try:
+                from steward.ego.view import EgoViewRenderer
+                self._view_renderer = EgoViewRenderer()
+            except Exception:
+                self._view_renderer = False
+        if self._view_renderer is False:
+            return self._render_stub_view(settings)
+        scene = self._telemetry_scene()
+        return self._view_renderer.render(scene, settings), "image/jpeg", {
+            "esVersion": self.version, "t": round(self.stamp, 3)}
+
+    def _close_view_renderer(self) -> None:
+        if self._view_renderer:
+            try:
+                self._view_renderer.close()
+            except Exception:
+                pass
+            self._view_renderer = None
 
     def _render_stub_view(self, settings: ViewSettings) -> tuple[bytes, str, dict]:
         img = Image.new("RGB", (settings.width, settings.height), (24, 28, 34))
@@ -2042,9 +2065,80 @@ class NativeEgoRuntime:
             except Exception as exc:
                 self.last_error = f"initial observe warning: {exc}"
                 self.alert(self.last_error, "runtime", level="warning")
+        if callable(getattr(self.link, "telemetry", None)):
+            self._telemetry_thread = threading.Thread(
+                target=self._telemetry_loop, name="ego-telemetry", daemon=True
+            )
+            self._telemetry_thread.start()
+        self.view.start()
+
+    def _telemetry_scene(self) -> dict:
+        """Publish the Ego-State in the schema the World observer and console consume."""
+        summary = self.summary()
+        roles = {
+            obj["id"]: (obj.get("role") or obj.get("category") or "object",
+                        float(obj.get("roleConfidence", 1.0)))
+            for obj in summary.get("objects", [])
+        }
+        variances = {
+            obj["id"]: float(obj.get("uncertaintyM") or 0.01) ** 2
+            for obj in summary.get("objects", [])
+        }
+        scene = self.ego_state().to_dict()
+
+        def _normalize_est(est):
+            unc = est.get("unc") if isinstance(est, dict) else None
+            if isinstance(unc, dict) and unc.get("kind") is None:
+                if "p" in unc:
+                    unc["kind"] = "categorical"
+                elif "cov" in unc:
+                    unc["kind"] = "gaussian"
+
+        for ent in scene.get("entities", []):
+            _normalize_est(ent.get("category"))
+            _normalize_est(ent.get("pose"))
+            for var in (ent.get("stateVars") or {}).values():
+                _normalize_est(var)
+            if ent.get("id") in variances:
+                cov = [0.0] * 36
+                variance = variances[ent["id"]]
+                cov[0] = cov[7] = cov[14] = variance
+                (ent.get("pose") or {})["unc"] = {"kind": "gaussian", "cov": cov}
+            if ent.get("id") == SELF_ID:
+                ent["role"] = "robot"
+                body = ent.get("body") or {}
+                if not body.get("links"):
+                    body.update(kind="rigid", root={"value": "planar"},
+                                links=[{"id": "body", "name": "body",
+                                        "inertial": {"value": {"mass": 1.0}}}], joints=[])
+                    ent["body"] = body
+                continue
+            category = (ent.get("category") or {}).get("value")
+            ent["role"] = "environment" if category == "wall" else "object"
+            role, confidence = roles.get(ent.get("id"), (category or "object", 1.0))
+            ent.setdefault("stateVars", {})["role"] = {
+                "value": role,
+                "unc": {"kind": "categorical", "p": {role: confidence}},
+                "src": "inferred",
+            }
+        return scene
+
+    def _telemetry_loop(self) -> None:
+        """Mirror stock Ego Runtime's periodic telemetry POST to the World observer."""
+        last = None
+        while not self._telemetry_stop.is_set():
+            try:
+                key = (self.version, round(self.stamp, 3))
+                if key != last:
+                    self.link.telemetry(self._telemetry_scene())
+                    last = key
+            except Exception:
+                pass
+            self._telemetry_stop.wait(0.5)
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._telemetry_stop.set()
         if hasattr(self.link, "closed"):
             self.link.closed = True
         self.view.stop()
