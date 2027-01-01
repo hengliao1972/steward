@@ -108,10 +108,16 @@ class Fastening:
                         key = (driver["entity"] if driver else None, feature.entity, hole["key"], None)
                         candidates[key] = (feature, screw, hole, None)
         else:
+            entries = np.array([h["entry"] for h in holes]) if holes else None
+            near_reach = 1.5 * (cfg.radial + cfg.gap)
             for feature in self.inventory["screw"]:
                 if feature.entity in held or STATE_KEY in sim.template.entity(feature.entity).state_vars:
                     continue
                 screw = feature.at(self.pose(feature))
+                # mating() needs the tip within radial (lateral) and gap (axial) of an upper entry,
+                # so a screw whose tip is farther than that from every free entry cannot mate.
+                if not self.blind and (not holes or float(np.linalg.norm(entries - screw["tip"], axis=1).min()) > near_reach):
+                    continue
                 for driver in drivers:
                     if driver is not None and not driving(driver, screw, cfg):
                         continue
