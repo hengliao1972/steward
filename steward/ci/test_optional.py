@@ -39,10 +39,13 @@ class ExtensionsTests(unittest.TestCase):
         self.sha = "c" * 40
         self.id = jobs.submit("delivery", 96, self.sha, report=True)
 
-    def test_v21_preserves_the_original_episodes_and_uses_only_six_public_test_rows(self):
+    def test_v22_preserves_the_original_episodes_and_uses_only_six_public_test_rows(self):
         source = Path(__file__).resolve().parents[1] / "src/steward"
-        raw = (source / "benchmark-splits.v2.1.json").read_bytes().replace(b"\r\n", b"\n")
+        raw = (source / "benchmark-splits.v2.2.json").read_bytes().replace(b"\r\n", b"\n")
         cases.validate(raw)
+        previous = (source / "benchmark-splits.v2.1.json").read_bytes().replace(b"\r\n", b"\n")
+        with self.assertRaises(ValueError):
+            cases.validate(previous)
         self.assertEqual(optional.TOTAL, 36)
         self.assertEqual(list(cases.CASES), ["robotwin", "libero", "robocasa", "metaworld", "steward", "simplerenv"])
         for name, (field, indices, values) in {
@@ -56,7 +59,7 @@ class ExtensionsTests(unittest.TestCase):
             rows = cases.CASES[name]
             self.assertEqual(list(rows), indices)
             self.assertEqual([r["params"][field] for r in rows.values()], list(map(str, values)))
-            self.assertEqual({r["split_version"] for r in rows.values()}, {"v2.1"})
+            self.assertEqual({r["split_version"] for r in rows.values()}, {"v2.2"})
             self.assertEqual({r["split"] for r in rows.values()}, {"test" if name == "simplerenv" else "validation"})
         with self.assertRaises(ValueError):
             cases.validate(raw + b" ")
@@ -64,7 +67,7 @@ class ExtensionsTests(unittest.TestCase):
             cases.validate(raw)
 
     def test_reject_mixed_versions_training_data_and_duplicate_indices(self):
-        for change in ({"split_version": "v2"}, {"split": "train"}, {"index": 1},
+        for change in ({"split_version": "v2.1"}, {"split_version": "v2"}, {"split": "train"}, {"index": 1},
                        {"index": False}, {"params": {"key": 0}}, {"group": "unknown"}):
             data = json.loads(cases.MATRIX.read_bytes())
             data["cases"][0].update(change)
@@ -75,12 +78,22 @@ class ExtensionsTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / "src/steward"
         taxonomy = json.loads((source / "world/scene_taxonomy.json").read_bytes())
         cases.validate_coverage(taxonomy)
+        with self.assertRaises(ValueError):
+            cases.validate_coverage(dict(taxonomy, revision=cases.REVISION))
         first, other = [cases.label(taxonomy, cases.CASES["robocasa"][i]) for i in (6, 9)]
         for field in ("task", "zone", "template"):
             with patch.dict(first, {field: other[field]}), self.assertRaises(ValueError):
                 cases.validate_coverage(taxonomy)
         with patch.dict(cases.CASES["robocasa"][9]["params"], seed="0"), self.assertRaises(ValueError):
             cases.validate_coverage(taxonomy)
+
+    def test_v22_rejects_missing_or_small_frames_on_ports_reporting_camera_size(self):
+        for bench in ("libero", "robocasa", "robotwin"):
+            cfg = SimpleNamespace(bench=bench)
+            result = dict(success=True, endReason="success")
+            self.assertEqual(driver.score(cfg, result)[0], 1)
+            self.assertEqual(driver.score(cfg, dict(result, camera_size=[128, 128]))[0], 1)
+            self.assertEqual(driver.score(cfg, dict(result, camera_size=[640, 480]))[0], 0)
 
     def test_world_requires_scoring_and_clean_exit(self):
         cfg = SimpleNamespace(bench="steward_bot", task="puzzle-dog", seed=100)
@@ -134,7 +147,7 @@ class ExtensionsTests(unittest.TestCase):
         scenarios = root / "scenarios"
         scenarios.mkdir()
         shutil.copy(checkout / "config/examples/benchmark-scenes.toml", scenarios)
-        source = checkout / "src/steward/benchmark-splits.v2.1.json"
+        source = checkout / "src/steward/benchmark-splits.v2.2.json"
         (root / "config").mkdir()
         shutil.copy(source, root / "config")
         worlds = json.loads(source.read_bytes())["benchmarks"]["steward"]
@@ -162,6 +175,14 @@ class ExtensionsTests(unittest.TestCase):
                         self.assertEqual(cfg.extra_port_args, ["--controller", "robot-1"])
                         continue
                     argv, _, env, body = build_port_command(cfg)
+                    for key, value in {
+                        "robotwin": {"RT_CAMERA_TYPE": "Large_D435"},
+                        "robocasa": {"RC_CAMERA_SIZE": "640x480"},
+                        "libero": {"LB_IMG": "640x480"},
+                        "metaworld": {"MW_IMG": "480"},
+                        "simplerenv": {},
+                    }[group].items():
+                        self.assertEqual(env[key], value)
                     for name, value in row["params"].items():
                         self.assertEqual(argv[argv.index("--" + name) + 1], value)
                     if group == "metaworld":
@@ -179,7 +200,7 @@ class ExtensionsTests(unittest.TestCase):
 
     def test_kitchen_seed_must_match_the_reviewed_episode(self):
         params = dict(task="PressChicken", split="pretrain", seed="2")
-        result = dict(mode="agent", scenario="bench:robocasa", split="validation", splitVersion="v2.1",
+        result = dict(mode="agent", scenario="bench:robocasa", split="validation", splitVersion="v2.2",
                       index=41, params=params, manifestSha256=cases.REVISION,
                       status="incomplete", eval={"success": False})
         cases.check_selection("robocasa", 41, result)
@@ -188,7 +209,7 @@ class ExtensionsTests(unittest.TestCase):
             cases.check_selection("robocasa", 41, result)
 
     def test_score_requires_exact_episode_and_official_result(self):
-        result = dict(mode="agent", scenario="bench:libero", split="validation", splitVersion="v2.1",
+        result = dict(mode="agent", scenario="bench:libero", split="validation", splitVersion="v2.2",
                       index=24, params={"suite": "libero_spatial", "task-id": "0", "init": "0"},
                       manifestSha256=cases.REVISION, status="passed", eval={"success": True})
         cases.check_selection("libero", 24, result)
@@ -244,7 +265,7 @@ class ExtensionsTests(unittest.TestCase):
         self.assertEqual([r["status"] for r in check["cases"]],
                          ["error", "infrastructure_timeout", "missing_live_response", "agent_done"] + ["passed"] * 32)
         self.assertEqual([r["split"] for r in check["cases"]], ["validation"] * 30 + ["test"] * 6)
-        self.assertEqual({r["splitVersion"] for r in check["cases"]}, {"v2.1"})
+        self.assertEqual({r["splitVersion"] for r in check["cases"]}, {"v2.2"})
         self.assertEqual([r["success_at_80"] for r in check["cases"][-6:]], [True] * 6)
         self.assertEqual(jobs.claim()["id"], self.id)
         jobs.finish(self.id, "success", "Core passed")

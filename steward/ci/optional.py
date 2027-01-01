@@ -1,4 +1,4 @@
-"""Serial live v2.1 checks. Its container, queue and verdict are independent of the required gate."""
+"""Serial live v2.2 checks. Its container, queue and verdict are independent of the required gate."""
 
 import json
 import logging
@@ -100,7 +100,7 @@ def run_matrix(row, key, archive, results):
     incomplete = sum(x["status"] in {"agent_done", "horizon_done", "timeout"} for x in results)
     errors = TOTAL - passed - incomplete
     state = "error" if errors else "failure" if incomplete else "success"
-    return state, f"v2.1 extensions: {passed}/{TOTAL} passed, {incomplete} incomplete, {errors} errors"
+    return state, f"v2.2 extensions: {passed}/{TOTAL} passed, {incomplete} incomplete, {errors} errors"
 
 
 def execute(row, key):

@@ -14,24 +14,24 @@ If you enable a merge queue, first configure a [GitHub App webhook](https://docs
 
 ## Optional live validation
 
-For each signed PR delivery, [Steward extensions](optional.py) runs [36 v2.1 cases](validation36.json) independently. Keep only `steward checks passed` required in branch protection.
+For each signed PR delivery, [Steward extensions](optional.py) runs [36 v2.2 cases](validation36.json) independently. Keep only `steward checks passed` required in branch protection.
 
-The first five groups use six validation cases each. SimplerEnv has only a test split. Treat these six cases as public regression examples and disclose their use in later evaluations. The original three groups retain their 18 selectors and initial conditions. Before dispatch, the [validator](cases.py) checks the trusted list, split digest, task parameters and [scene labels](../src/steward/world/scene_taxonomy.json). Indices start at zero.
+The first five groups use six validation cases each. SimplerEnv has only a test split. Treat these six cases as public regression examples and disclose their use in later evaluations. All 36 cases retain their zero-based v2.1 indices and task parameters. Before dispatch, the [validator](cases.py) checks the trusted list, the [v2.2 split](../src/steward/benchmark-splits.v2.2.json) version and digest, task parameters and [v2.1 scene labels](../src/steward/world/scene_taxonomy.json). Archived jobs and scores retain their original version.
 
-| Benchmark | Split indices | Coverage |
-| --- | --- | --- |
-| RoboTwin | 0, 1, 2, 3, 6, 7 | Press a bell, hand over a microphone, lift two bottles, arrange a meal, match a mouse to its pad and shake a bottle. These cover all five task types. |
-| LIBERO | 1, 10, 11, 21, 22, 24 | Move two moka pots, store butter and close a drawer, lift a pan onto a cabinet, turn on a stove, select milk and locate a bowl between objects. Six task types span all five suites. |
-| RoboCasa | 6, 9, 11, 16, 41, 48 | Select a measuring cup, close a fridge drawer, serve a mug, wash produce, use a spatula and slide an oven rack. Six areas use distinct kitchen layouts with seeds 0, 1, 6, 10, 2, 4 in order. |
-| MetaWorld | 0, 3, 5, 6, 7, 8 | Use variant 10 and the scene instructions for button pressing, drawer closing, pick and place over a wall, reaching, soccer and sweeping. |
-| Steward | 0–5 | Run all six built-in validation scenes with seed 100 through `steward up`. Read the task report and goal count. |
-| SimplerEnv test | 0, 1, 2, 3, 96, 459 | Use index 0 for each of three can orientations and indices 0, 160 and 80 for `move_near`. |
+| Benchmark | Split indices | Primary camera (width × height in pixels) | Coverage |
+| --- | --- | --- | --- |
+| RoboTwin | 0, 1, 2, 3, 6, 7 | 640×480 | Press a bell, hand over a microphone, lift two bottles, arrange a meal, match a mouse to its pad and shake a bottle. These cover all five task types. |
+| LIBERO | 1, 10, 11, 21, 22, 24 | 640×480 | Move two moka pots, store butter and close a drawer, lift a pan onto a cabinet, turn on a stove, select milk and locate a bowl between objects. Six task types span all five suites. |
+| RoboCasa | 6, 9, 11, 16, 41, 48 | 640×480 | Select a measuring cup, close a fridge drawer, serve a mug, wash produce, use a spatula and slide an oven rack. Six areas use distinct kitchen layouts with seeds 0, 1, 6, 10, 2, 4 in order. |
+| MetaWorld | 0, 3, 5, 6, 7, 8 | 480×480 | Use variant 10 and the scene instructions for button pressing, drawer closing, pick and place over a wall, reaching, soccer and sweeping. |
+| Internal TestBench (`steward`) | 0–5 | 2560×1920 | Run all six built-in validation scenes with seed 100 through `steward up`. Read the task report and goal count. |
+| SimplerEnv test | 0, 1, 2, 3, 96, 459 | 640×512 | Use index 0 for each of three can orientations and indices 0, 160 and 80 for `move_near`. |
 
 On the server, run `sudo python3 /opt/steward-ci/configure_status.py --deepseek` in a private terminal and enter a dedicated DeepSeek API key. This restarts the optional service. A missing key produces an extension error. Update or reopen the PR after setup. PRs from forks can incur API charges. The [relay](relay.py) forwards the project’s DeepSeek Flash output and thinking budgets unchanged. It allows one active model request per episode and uses the provider’s 300-second stream idle timeout. CI imposes no extra token budget, request interval, total stream duration or per-episode request count. SAM uses the project’s timeout, concurrency and batch size.
 
-**Hosted validation.** The trusted deployment uses NPU rendering for all six benchmarks by default. RoboTwin and built-in Steward use T4. LIBERO, RoboCasa and MetaWorld use T5. Google Robot in SimplerEnv uses T3 (`tex_lit`), which differs from the official native renderer. Treat these scores as CI regression results.
+**Hosted validation.** The trusted deployment uses NPU rendering for all six benchmarks by default. RoboTwin and Internal TestBench use T4. LIBERO, RoboCasa and MetaWorld use T5. Google Robot in SimplerEnv uses T3 (`tex_lit`), which differs from the official native renderer. Treat these scores as CI regression results.
 
-**Standalone validation.** The repository’s [serial runner](episode.sh) starts a fresh container per case with native CPU rendering. Only the host holds the credential. The container uses a placeholder key and forwards segmentation requests to a local SAM service. The [CI adapter](driver.py) passes v2.1 parameters to the [episode driver](../rsi/src/steward_rsi/bench_driver.py). Each external simulator and Ego gets up to 240 seconds to start, followed by 1,800 seconds for the agent. Built-in scenes include startup in the 1,800 seconds. A 45-minute container watchdog reports an infrastructure failure if the driver stalls.
+**Standalone validation.** The repository’s [serial runner](episode.sh) starts a fresh container per case with native CPU rendering. Only the host holds the credential. The container uses a placeholder key and forwards segmentation requests to a local SAM service. The [CI adapter](driver.py) passes v2.2 parameters to the [episode driver](../rsi/src/steward_rsi/bench_driver.py). RoboTwin, LIBERO and RoboCasa results must report `camera_size` as `[640, 480]`. Each external simulator and Ego gets up to 240 seconds to start, followed by 1,800 seconds for the agent. Built-in scenes include startup in the 1,800 seconds. A 45-minute container watchdog reports an infrastructure failure if the driver stalls.
 
 The [Python execution broker](../experiments/agentic/research_cells.py) accepts RGB-D packets up to 32 MiB per frame and 160 MiB per observation set. For large transfers, it sends identical `f0.npz` and primary camera data once. Both names count toward the size limit. Small frames retain the original JSON format.
 

@@ -1,10 +1,11 @@
-"""Reviewed v2.1 episodes for the optional live gate."""
+"""Reviewed v2.2 episodes for the optional live gate."""
 
 import hashlib
 import json
 from pathlib import Path
 
-REVISION = "207782ef6dfea93a21e2c78d451bb62110ade1214b9616d07e786af872f916b4"
+REVISION = "cd4569672a435f7a286c42525a430d88efd9f6f95d1fb463f793fb718f1be942"
+TASK_REVISION = "207782ef6dfea93a21e2c78d451bb62110ade1214b9616d07e786af872f916b4"
 MATRIX = Path(__file__).with_name("validation36.json")
 # Minimum distinct task types in the published taxonomy.
 COVERAGE = {"robotwin": 5, "libero": 6, "robocasa": 6, "metaworld": 5, "steward": 4, "simplerenv": 2}
@@ -19,10 +20,10 @@ def load_matrix(raw):
     for row in data["cases"]:
         group, index, params = row["group"], row["index"], row["params"]
         split = "test" if group == "simplerenv" else "validation"
-        if (group not in groups or row["split"] != split or row["split_version"] != "v2.1"
+        if (group not in groups or row["split"] != split or row["split_version"] != "v2.2"
                 or type(index) is not int or index < 0 or index in groups[group]
                 or not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values())):
-            raise ValueError(f"Invalid v2.1 CI episode: {group}/{index}")
+            raise ValueError(f"Invalid v2.2 CI episode: {group}/{index}")
         groups[group][index] = row
     if any(len(entries) != 6 or len({r["task"] for r in entries.values()}) != 6 for entries in groups.values()):
         raise ValueError("Expected six distinct episodes per benchmark")
@@ -37,8 +38,9 @@ def validate(raw):
     if hashlib.sha256(raw).hexdigest() != REVISION:
         raise ValueError("Review validation cases for the new benchmark revision")
     manifest = json.loads(raw)
-    if manifest["version"] != "2.1":
-        raise ValueError("Expected v2.1 benchmark split")
+    if (manifest["version"] != "2.2"
+            or manifest["observation_protocol"]["task_manifest_sha256"] != TASK_REVISION):
+        raise ValueError("Expected v2.2 benchmark split")
     for group, entries in CASES.items():
         for index, case in entries.items():
             rows = manifest["benchmarks"][group][case["split"]]
@@ -58,7 +60,7 @@ def label(taxonomy, case):
 
 
 def validate_coverage(taxonomy):
-    if taxonomy["revision"] != REVISION:
+    if taxonomy["revision"] != TASK_REVISION:
         raise ValueError("Expected the reviewed v2.1 task labels")
     covered = set()
     for group, entries in CASES.items():
@@ -129,8 +131,8 @@ if __name__ == "__main__":
     if sys.argv[3] == "validate":
         if Path("ci/validation36.json").read_bytes() != MATRIX.read_bytes():
             raise SystemExit(78)
-        validate(Path("/home/steward-benchmarks/config/benchmark-splits.v2.1.json").read_bytes())
-        if json.loads(Path("src/steward/benchmark_downloads.json").read_bytes())["split"] != REVISION:
+        validate(Path("/home/steward-benchmarks/config/benchmark-splits.v2.2.json").read_bytes())
+        if json.loads(Path("src/steward/benchmark_downloads.json").read_bytes())["splitV22"] != REVISION:
             raise SystemExit(78)
         validate_coverage(json.loads(Path("src/steward/world/scene_taxonomy.json").read_bytes()))
         CASES[group][index]

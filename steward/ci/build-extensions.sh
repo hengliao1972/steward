@@ -14,7 +14,7 @@ src=/mnt/sfs_steward/steward-benchmarks
 docker run --rm --runtime runc --network none --user 0 --entrypoint python \
     -v "$data/bench:/home/steward-benchmarks" -v "$src/downloads:$src/downloads:ro" \
     -v "$PWD/prepare.py:/prepare.py:ro" -v "$source_dir/src/steward/benchmark_downloads.json:/pins.json:ro" \
-    -v "$source_dir/src/steward/benchmark-splits.v2.1.json:/split.json:ro" \
+    -v "$source_dir/src/steward/benchmark-splits.v2.2.json:/split.json:ro" \
     -v "$data/inside/cases.py:/cases.py:ro" -v "$data/inside/validation36.json:/validation36.json:ro" \
     steward-ci:extensions /prepare.py /pins.json /split.json
 

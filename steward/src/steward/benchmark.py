@@ -67,7 +67,7 @@ def add_options(parser: argparse.ArgumentParser) -> None:
 
 def _version_option(parser):
     parser.add_argument("--split-version", choices=tuple(SPLIT_PATHS),
-                        help="partition for --split (default v2.1 for the published catalog, v2 or v1 for older local catalogs)")
+                        help="partition for --split (published default v2.2, use v2.1 to replay the 128x128 LIBERO test)")
 
 
 def add_list_options(parser: argparse.ArgumentParser) -> None:
@@ -226,11 +226,27 @@ def _roles(data, groups, scenes):
     return holdouts, archived, ports
 
 
+def _observation(data, group, label, index, entry):
+    """Resolve camera settings before converting a LIBERO test index to a port-local index."""
+    protocol = data["observation_protocol"]
+    profile = protocol["profiles"][group]
+    if group == "libero" and label == "test":
+        for rule in data["libero_test"]["protocol"]["image_resolution_overrides"]:
+            if rule["split"] != label or index not in rule["indices"]:
+                continue
+            if any(entry.get(k) != v for k, v in rule["match"].items()):
+                raise BenchmarkError(f"invalid camera override for {group}/{label}/{index}")
+            width, height = rule["image_resolution"]
+            cameras = [dict(c, width=width, height=height) for c in profile["cameras"]]
+            profile = dict(profile, cameras=cameras, env=profile["env"] | rule["env"])
+    return {"observation": profile, "taxonomyRevision": protocol["task_manifest_sha256"]}
+
+
 def _select(root, scenes, split, benchmark, version=None):
     """Validate every collection before returning any row, even for a single index."""
     version, raw = split_manifest(root, version)
     data = json.loads(raw)
-    expected = {"v1": 1, "v2": 2, "v2.1": "2.1"}[version]
+    expected = {"v1": 1, "v2": 2, "v2.1": "2.1", "v2.2": "2.2"}[version]
     if (not isinstance(data, dict) or type(data.get("version")) is not type(expected) or data["version"] != expected
             or not isinstance(data.get("benchmarks"), dict)):
         raise BenchmarkError(f"invalid benchmark split manifest: {SPLIT_PATHS[version]}")
@@ -252,7 +268,7 @@ def _select(root, scenes, split, benchmark, version=None):
             for index, entry in enumerate(entries):
                 if not isinstance(entry, dict) or not all(isinstance(v, str) for v in entry.values()):
                     raise BenchmarkError(f"invalid scene in {group}/{label}/{index}")
-                libero_test = version == "v2.1" and group == "libero" and label == "test"
+                libero_test = version in ("v2.1", "v2.2") and group == "libero" and label == "test"
                 name = entry.get("scenario") if group == "steward" or libero_test else group
                 if name not in scenes or (group == "steward" and (set(entry) != {"scenario"} or name in groups)):
                     raise BenchmarkError(f"unexpected scene {name!r} in {group}/{label}")
@@ -277,6 +293,8 @@ def _select(root, scenes, split, benchmark, version=None):
                 seen.add(key)
                 covered.add(name)
                 if (split is None or label == split) and benchmark in (None, group, name):
+                    if version == "v2.2":
+                        extra.update(_observation(data, group, label, index, entry))
                     rows.append({"scenario": "bench:" + name, "benchmark": collection, "split": label,
                                  "splitVersion": version, "holdout": libero_test or group in holdouts,
                                  "index": position, "params": params,
@@ -287,7 +305,7 @@ def _select(root, scenes, split, benchmark, version=None):
         reason = ""
         if benchmark in archived:
             reason = " (archived)"
-        elif benchmark in test_only or (version == "v2.1" and benchmark in source_counts):
+        elif benchmark in test_only or (version in ("v2.1", "v2.2") and benchmark in source_counts):
             reason = " (test-only)"
         raise BenchmarkError(f"no scenes for {benchmark!r} in {version}/{split}{reason}")
     return rows
@@ -307,6 +325,8 @@ def console_catalog():
                              "missing": [] if cache or group == "steward" else _missing(root, spec)}
         entries = groups[group]["splits"].setdefault(row["split"], [])
         item = {"name": name, "params": row["params"], "index": row["index"]}
+        if "observation" in row and spec.get("native"):
+            item.update(observation=row["observation"], splitVersion=row["splitVersion"])
         if "liberoIndex" in row:
             item.update(taskName=row["taskName"], liberoIndex=row["liberoIndex"])
         entries.append(item)
@@ -336,7 +356,10 @@ def console_catalog():
             elif spec["body"] != name + "-panda" or "env" not in params or not params.get("seed", "").isdecimal():
                 continue
             groups[name].update(preview=True, previewCameras=list(cameras))
-    return {"revision": rows[0]["manifestSha256"], "groups": groups, "requiresLinux": os.name != "posix"}
+    catalog = {"revision": rows[0]["manifestSha256"], "groups": groups, "requiresLinux": os.name != "posix"}
+    if "taxonomyRevision" in rows[0]:
+        catalog["taxonomyRevision"] = rows[0]["taxonomyRevision"]
+    return catalog
 
 
 def _free_port() -> int:
@@ -603,13 +626,25 @@ def _command(root, spec, params, body, port, out, renderer, *, smoke=False):
 
 
 def _select_camera_size(env, entry):
-    """Hand the caller's camera size to the port. The LIBERO v2.1 test protocol fixes 128x128, so its episodes ask for
-    that size instead of the port's default; an explicit ``LB_IMG`` still wins, and the port records the size."""
+    """Apply pinned v2.2 settings per episode. Older splits retain caller overrides."""
+    if "observation" in entry:
+        env.update(entry["observation"]["env"])
+        return
     if "liberoIndex" in entry:
         env.setdefault("LB_IMG", "128")
     for key in ("LB_IMG", "RC_CAMERA_SIZE", "MS_IMG", "MS3_IMG", "MS3_FETCH_IMG", "CV_IMG", "RT_CAMERA_TYPE"):
         if key in os.environ:
             env[key] = os.environ[key]
+
+
+def _check_camera_size(entry, score):
+    """Reject inconsistent sensor reports before accepting an episode score."""
+    cameras = entry.get("observation", {}).get("cameras")
+    if not cameras or ("camera_size" not in score and "liberoIndex" not in entry):
+        return
+    expected = [cameras[0]["width"], cameras[0]["height"]]
+    if score.get("camera_size") != expected:
+        raise BenchmarkError(f"v2.2 expected camera_size {expected}, got {score.get('camera_size')}")
 
 
 def check_libero_test(entry, score):
@@ -619,7 +654,9 @@ def check_libero_test(entry, score):
     params = entry["params"]
     if (score.get("task") != entry["taskName"] or score.get("suite") != params["suite"]
             or str(score.get("task_id")) != params["task-id"] or str(score.get("init")) != params["init"]):
-        raise BenchmarkError(f"LIBERO v2.1 task mismatch, expected {params['suite']}/{entry['taskName']} at init 0")
+        raise BenchmarkError(f"LIBERO {entry.get('splitVersion', 'v2.1')} task mismatch, "
+                             f"expected {params['suite']}/{entry['taskName']} at init 0")
+    _check_camera_size(entry, score)
 
 
 def _episode(args, root, spec, out, result):
@@ -716,6 +753,7 @@ def _episode(args, root, spec, out, result):
             score = _score(out)
             if score.get("final") is not True:
                 raise BenchmarkError("missing final evaluator verdict")
+            _check_camera_size(result, score)
             pipeline = result["renderer_pipeline"]
             if group.replace("-", "_") in AUTO_PORTS and pipeline in ("t4", "t5"):
                 try:
@@ -783,7 +821,7 @@ def run_scenario(args) -> int:
         root, scenes, cache = _catalog(args)
         if args.split:
             rows = _select(root, scenes, args.split, name, cache.split_version if cache else args.split_version)
-            if args.all and name is None and mode == "agent" and (rows[0]["splitVersion"] in ("v2", "v2.1") or args.save_trajectory):
+            if args.all and name is None and mode == "agent" and (rows[0]["splitVersion"] != "v1" or args.save_trajectory):
                 rows = [row for row in rows if not scenes[row["scenario"].removeprefix("bench:")].get("port_only")]
                 if not rows:
                     raise BenchmarkError("no agent-enabled episodes in this split")

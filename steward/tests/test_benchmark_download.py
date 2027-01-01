@@ -298,6 +298,38 @@ def test_up_native_root_reaches_child_processes_and_restores_env(monkeypatch, tm
     assert cdn.installation() == Path("previous")
 
 
+def test_v22_reuses_cache_and_keeps_v21_pinned(published):
+    urls, requests, pins = published
+    pins.update(splitV1=pins["split"], splitV2=sha256(b"v2").hexdigest(),
+                split=sha256(cdn.PACKAGED_SPLIT.read_bytes().replace(b"\r\n", b"\n")).hexdigest())
+    cdn.PINS.write_text(json.dumps(pins))
+    previous = cdn.DownloadCache()
+    previous.catalog("test")
+    old = previous.root / cdn.SPLIT_PATHS["v2.1"]
+    target = previous.root / cdn.SPLIT_PATHS["v2.2"]
+    current = cdn.PACKAGED_SPLIT.with_name(target.name).read_bytes().replace(b"\r\n", b"\n")
+    pins["splitV22"] = sha256(current).hexdigest()
+    cdn.PINS.write_text(json.dumps(pins))
+    cache = cdn.DownloadCache()
+    assert cache.root == previous.root
+    urls.clear()
+    requests.clear()
+    for version in (None, "v2.1", "v2.2"):
+        cache.catalog("test", version)
+        assert cache.split_version == (version or "v2.2")
+        assert target.read_bytes() == current and sha256(old.read_bytes()).hexdigest() == pins["split"]
+        if version is None:
+            target.write_bytes(b"corrupt")
+            cache.catalog("test")
+    assert not requests
+    old.unlink()
+    target.unlink()
+    (cache.root / cdn.SPLIT_PATHS["v2"]).write_bytes(b"v2")
+    assert cdn.split_manifest(cache.root, None) == ("v2.2", current)
+    assert cdn.split_manifest(cache.root, "v2.1")[0] == "v2.1"
+    assert cdn.split_manifest(cache.root, "v2") == ("v2", b"v2")
+
+
 def test_v21_reuses_installed_assets_and_repairs_only_the_pinned_split(published):
     urls, requests, pins = published
     cdn.PINS.write_bytes((json.dumps(pins, indent=2) + "\n").encode())

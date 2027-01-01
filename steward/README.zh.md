@@ -198,7 +198,7 @@ Universal Ego 为实时感知预留 10.5 秒。`/ego/observe` 或 `/ego/candidat
 
 向深容器放置物体时，`place` 可以估计容器内部高度。要放在表面，可指定 `into: false`。释放动作完成后，如果看不到物体，技能可能返回 `succeeded` 和 `verified: false`。若回撤中断，只有新观测确认放置成功时技能才会报告成功，否则返回 `failed`。重试前请先检查夹爪和物体位置。
 
-`/console` 默认按 **Benchmark** 选择场景。依次选择集合、数据集划分和场景 ID。要加载未划分的本地场景，或当前划分清单与已发布的 v2.1 清单不一致时，请使用此方式。
+`/console` 默认按 **Benchmark** 选择场景。依次选择集合、数据集划分和场景 ID。要加载未划分的本地场景，或自定义划分与已发布的任务不一致时，请使用此方式。
 
 要跨集合选场景，切换到**按场景和任务**。表格按 6 类环境和 13 类主任务统计 4,054 个场景实例。切换到任务模板计数后，同一任务的光照、相机视角等变体合并统计，全表共有 674 个不同模板。点击环境与主任务交叉处的数字，再选择任务模板和场景实例。
 
@@ -269,31 +269,45 @@ RoboTwin、SimplerEnv 和内置任务在运动过程中以 20 FPS 录制所有�
 
 新接入的端口若控制间隔超过 100 毫秒，需实现 `subscribe_video_steps(callback)`。每个物理步以控制记录的仿真时钟调用 `callback(simulation_time_s, render)`。录制器仅在需要采样时调用 `render()`。该函数返回相机 ID 到实时 RGB 数组的映射，无需触发 Agent 观测或推进物理仿真。没有独立视频时钟且采样间隔超过 100 毫秒时，实时导出会报错。
 
-`--split train|validation|test` 在已发布的目录中默认使用 [v2.1 清单](src/steward/benchmark-splits.v2.1.json)。挂载目录已有官方 v2 清单时，Steward 直接读取随包提供的 v2.1，不改写挂载目录。自定义 v2 和只有 v1 的目录沿用原划分。复现旧实验时，在 `benchmark list` 和 `up` 中都指定原来的 `--split-version v1` 或 `--split-version v2`。复用从零开始的 `index` 前请核对 `manifestSha256`。
+`--split train|validation|test` 在已发布的目录中默认使用 [v2.2 清单](src/steward/benchmark-splits.v2.2.json)。挂载目录中的清单与官方 v2 或 v2.1 完全一致时，Steward 直接读取随包提供的 v2.2，不改写挂载目录。自定义 v2 和只有 v1 的目录沿用原划分。复现实验时，在 `benchmark list` 和 `up` 中都指定原来的 `--split-version`。复用从零开始的 `index` 前请核对 `manifestSha256`。
 
-| 集合 | 训练 | 验证 | 测试 |
-|---|---:|---:|---:|
-| RoboCasa | 213 | 53 | 50 |
-| LIBERO | 104 | 26 | 350 |
-| RoboTwin | 32 | 8 | 10 |
-| MetaWorld | 36 | 9 | 5 |
-| Steward | 22 | 6 | 6 |
-| 五个纯测试集合 | 0 | 0 | 3,104 |
-| ALOHA（仅端口） | 0 | 0 | 20 |
-| 合计 | 407 | 102 | 3,545 |
+v2.2 沿用 v2.1 的任务和索引，并规定每局的 RGB-D 相机输出尺寸，优先于相机尺寸环境变量。下表按宽 × 高列出视频编码和模型预处理前的像素尺寸。
 
-v2.1 保留 v2 的训练集和验证集，仅调整 LIBERO 测试集。RoboCasa Target 和 MetaWorld ML45 测题保留在测试集。VLABench、SimplerEnv、MolmoSpaces、CALVIN 和 ManiSkill3 只用于测试。表中统计场景条目，不展开多个随机种子。跨集合运行全部智能体任务时排除 ALOHA，测试集共 3,525 条。
+| 集合 | 训练 | 验证 | 测试 | RGB-D 分辨率 |
+|---|---:|---:|---:|---|
+| RoboCasa | 213 | 53 | 50 | 640×480 |
+| LIBERO | 104 | 26 | 350 | 640×480，其中 28 项噪声测试使用 128×128 |
+| RoboTwin | 32 | 8 | 10 | 640×480 |
+| MetaWorld | 36 | 9 | 5 | 480×480 |
+| Internal TestBench（`steward`） | 22 | 6 | 6 | 头部 2560×1920，广角 480×360，双腕各 640×400 |
+| SimplerEnv | 0 | 0 | 540 | 俯视 640×512，辅助 128×128 |
+| **六套小计** | **407** | **102** | **961** | — |
+| VLABench | 0 | 0 | 2,460 | 480×480 |
+| MolmoSpaces | 0 | 0 | 69 | 渲染器报告的原生尺寸 |
+| CALVIN | 0 | 0 | 27 | 640×480 |
+| ManiSkill3 | 0 | 0 | 8 | 640×480 |
+| ALOHA（仅端口） | 0 | 0 | 20 | 640×480 |
+| **全库合计** | **407** | **102** | **3,545** | — |
+
+全库共 4,054 条，按多个随机种子展开前统计。前六套基准共 1,470 条，其中验证和测试共 1,063 条。RoboCasa Target 和 MetaWorld ML45 测题保留在测试集。跨集合运行全部智能体任务时排除 ALOHA，测试集共 3,525 条。
 
 LIBERO 的 350 项测试衡量熟悉任务在不同干扰下的鲁棒性，基础任务可能与训练集重合。编号 0–149 包含 LIBERO-PRO 全部 150 项，编号 150–349 包含 LIBERO-Plus 固定的 200 项，分别从空间关系、物体、目标和长程任务中各选 50 项。在控制台或命令行单独选择 `libero-pro` 或 `libero-plus` 时，子集内编号从 0 开始。例如，LIBERO 第 150 号对应 Plus 第 0 号。汇总时每项只计一次。
 
 910B 共享目录提供 `bin/steward-libero`，可直接列出和检查场景。适配器缺少独立的 Python 入口时使用 `envs/libero/bin/python`。PRO 从 LIBERO-PRO 读取物体模型和初态。命令行和控制台按场地选择相机安装位置，覆盖客厅和书房。使用 `--bench-mode smoke` 可检查双相机和机械臂动作，无需调用模型。
 
 ```sh
+steward benchmark list --split-version v2.2 --split test --benchmark libero
+steward up --scenario bench:libero --split-version v2.2 --split test --index 150 --bench-mode agent
+```
+
+v2.2 中的 150 项 PRO 和 172 项 Plus 测试共 322 项，均使用 640×480。另 28 项 Plus 的 `Sensor Noise` 测试要求方图，两路相机均保留 128×128，对应 LIBERO 编号 193–199、243–249、293–299、343–349。报告成绩时请注明版本。[v2.1](src/steward/benchmark-splits.v2.1.json) 的 350 项测试均采用 128×128。复现该版本的评测设置时，请确保未设置 `LB_IMG`，再运行以下命令。
+
+```sh
 steward benchmark list --split-version v2.1 --split test --benchmark libero
 steward up --scenario bench:libero --split-version v2.1 --split test --index 150 --bench-mode agent
 ```
 
-为便于比较，每项固定 `init=0`，运行一局。使用原生 MuJoCo EGL 渲染，分辨率 128×128，控制频率 20 Hz，每局最多 600 步、限时 720 秒。智能体只使用 RGB、深度、机器人本体状态和语言指令。保留原有扰动设置，禁止读取模拟器真值。按模拟器的官方目标条件判定成功，超时和未完成计为失败，基础设施故障的局次重跑。分别报告 PRO 和 Plus 的成功率，按基础套件和扰动类型列出分项成绩。清单记录了每局的评测设置，选择划分后仍需单独设置每局限时。
+两个版本的 LIBERO 测试均固定 `init=0`，每项运行一局。使用原生 MuJoCo EGL 渲染，控制频率 20 Hz，每局最多 600 步、限时 720 秒。智能体只使用 RGB、深度、机器人本体状态和语言指令。保留原有扰动设置，禁止读取模拟器真值。按模拟器的官方目标条件判定成功，超时和未完成计为失败，基础设施故障的局次重跑。分别报告 PRO 和 Plus 的成功率，按基础套件和扰动类型列出分项成绩。清单记录了每局的评测设置，选择划分后仍需单独设置每局限时。
 
 自带场景集合名为 `steward`。从筛选结果复制 `index`，或用 `--all` 依次运行所选场景，默认运行第一项。按划分运行时不能改写固定参数。省略划分可手动选场景。划分适用于 benchmark 命令和控制台，不会过滤历史训练数据或独立运行的 RSI 实验。
 
@@ -456,7 +470,7 @@ steward batch-ab --config steward/config/examples/batch-ab.toml --dry-run
 
 真实 SAM 检查会向[配置中的 SAM 服务](config/perception-services.toml)发送一张合成图，要求 Steward 客户端解码出尺寸与原图一致的非空掩码。客户端在请求掩码时还会请求提示词标签和置信度分数。服务不可达或响应不兼容都会阻止合入。基础测试也验证 Python NovelAnything 客户端调用 `/api/health` 并要求响应明确报告就绪。
 
-每次收到 PR 时，服务器还会使用 DeepSeek 和 SAM 运行 [6 组共 36 个 v2.1 样例](ci/README.zh.md)。将独立的 `Steward extensions` 状态保留为可选项，其结果不影响合入必需检查。
+每次收到 PR 时，服务器还会使用 DeepSeek 和 SAM 运行 [6 组共 36 个 v2.2 样例](ci/README.zh.md)。将独立的 `Steward extensions` 状态保留为可选项，其结果不影响合入必需检查。
 
 [手动触发的 x86-64 工作流](../.github/workflows/ci-steward.yml)将 `Steward extensions` 分为四组并行运行，分别覆盖 Cobot Magic 任务、AgileX USD 任务、家务和拼图、其余 Python 扩展测试。最后一组还运行 RSI、Steward Harness 和 Skill 测试。分支保护将这四组检查设为可选。使用真实 SAM 的定位实验和真实 Skill 测试仍需手动启用。
 

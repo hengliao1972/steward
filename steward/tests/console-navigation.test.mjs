@@ -336,7 +336,7 @@ test('slow updates coalesce to the latest position and failure stops movement vi
   assert.match(h.errors[0], /视角更新失败.*offline.*重新操作/);
 });
 
-function benchmarkHarness(taxonomy) {
+function benchmarkHarness(taxonomy, revisions = { revision: 'v1' }) {
   const nodes = new Map();
   const $ = id => {
     if (!nodes.has(id)) nodes.set(id, {
@@ -351,7 +351,7 @@ function benchmarkHarness(taxonomy) {
   const rows = Array.from({ length: 52 }, (_, index) => ({ name: 'demo', index, params: { task: 'move-' + index } }));
   const api = async (method, path, body) => {
     if (path === '/console/benchmark/taxonomy') return taxonomy;
-    if (path === '/console/benchmarks') return { revision: 'v1', groups: {
+    if (path === '/console/benchmarks') return { ...revisions, groups: {
       demo: { splits: { train: rows, test: [{ ...rows[0] }] }, missing: [] },
       'libero-plus': { splits: { test: [{ name: 'libero-plus', index: 0, liberoIndex: 150,
         params: { suite: 'libero_spatial' }, taskName: 'bowl_table_12' }] }, missing: [] },
@@ -813,6 +813,26 @@ test('Category counts group variants but launch the original split and scene ind
   $('benchByGroup').onclick();
   await $('benchLoad').onclick();
   assert.equal(calls[3], 'local');
+});
+
+test('The v2.2 catalog uses v2.1 categories and launches the selected v2.2 episode', async () => {
+  const source = {
+    revision: 'v2.1', environments: ['桌面'], tasks: ['移放'], variants: ['基准'],
+    labels: [{ template: 'move', environment: '桌面', task: '移放', zone: '料箱', description: '移动方块' }],
+    groups: { demo: { test: [[0, 0]] } },
+  };
+  const { $, choose, calls, context } = benchmarkHarness(source, { revision: 'v2.2', taxonomyRevision: 'v2.1' });
+  await $('benchRefresh').onclick();
+  choose('benchGroup', 'demo');
+  choose('benchSplit', 'test');
+  choose('benchScene', '0');
+  await $('benchByTask').onclick();
+  assert.equal($('benchCategories').hidden, false);
+  assert.equal($('benchTemplate').value, 'move');
+  await $('benchLoad').onclick();
+  assert.deepEqual(JSON.parse(calls[0]), { benchmark: 'demo', split: 'test', index: 0, revision: 'v2.2', mode: 'smoke' });
+  assert.throws(() => context.indexCategories(source, { taxonomyRevision: 'v2.1' }), /版本不一致/);
+  assert.throws(() => context.indexCategories(source, { revision: 'v2.1', taxonomyRevision: 'other' }), /版本不一致/);
 });
 
 test('Unavailable category data never changes the selected Benchmark scene', async () => {

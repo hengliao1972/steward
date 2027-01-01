@@ -5,6 +5,7 @@
     "scenarios/steward-open.toml": "77049e50527e2d8166a759f4a770fd43a8cbc91b377df373e65c33f41aa6b53c"
   },
   "split": "207782ef6dfea93a21e2c78d451bb62110ade1214b9616d07e786af872f916b4",
+  "splitV22": "cd4569672a435f7a286c42525a430d88efd9f6f95d1fb463f793fb718f1be942",
   "splitV2": "ee05797f17a333e95d53bdb9098a9567e33ee1fd11dd229ebb48395da41d5107",
   "splitV1": "1edd07d30c3836fbf92beff132a4277aecaeafbfc764239a0d5ed2fd6a308a04",
   "worldRuntime": {

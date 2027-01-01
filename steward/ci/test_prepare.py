@@ -13,7 +13,7 @@ import cases
 import prepare
 
 SOURCE = Path(__file__).resolve().parents[1] / "src/steward"
-SPLIT = (SOURCE / "benchmark-splits.v2.1.json").read_bytes().replace(b"\r\n", b"\n")
+SPLIT = (SOURCE / "benchmark-splits.v2.2.json").read_bytes().replace(b"\r\n", b"\n")
 PINS = json.loads((SOURCE / "benchmark_downloads.json").read_bytes())
 
 
@@ -38,7 +38,7 @@ class OfflineInstall(unittest.TestCase):
         path.rename(self.downloads / (sha + ".zip"))
         return sha
 
-    def test_installs_selected_worlds_and_five_external_adapters_with_v21(self):
+    def test_installs_selected_worlds_and_five_external_adapters_with_v22(self):
         catalog = b"version = 1\n"
         (self.downloads / (digest(catalog) + ".gz")).write_bytes(gzip.compress(catalog))
         libero = self.archive({"src/libero/libero/assets/table.xml": b"table"})
@@ -55,12 +55,12 @@ class OfflineInstall(unittest.TestCase):
                 f"sources/steward/data/scenes/{name}-v3.json": b"{}",
             })
         pins = {
-            "split": PINS["split"], "catalog": {"scenarios/benchmark-scenes.toml": digest(catalog)},
+            "splitV22": PINS["splitV22"], "catalog": {"scenarios/benchmark-scenes.toml": digest(catalog)},
             "groups": {g: [self.archive({f"adapters/{g}.py": b"adapter"})] for g in groups},
             "worlds": worlds, "worldRuntime": {name: digest(data) for name, data in runtime.items()},
         }
         prepare.install(pins, SPLIT.replace(b"\n", b"\r\n"))
-        self.assertEqual((self.root / "config/benchmark-splits.v2.1.json").read_bytes(), SPLIT)
+        self.assertEqual((self.root / "config/benchmark-splits.v2.2.json").read_bytes(), SPLIT)
         self.assertFalse((self.root / "config/benchmark-splits.v2.json").exists())
         self.assertEqual((self.root / "scenarios/benchmark-scenes.toml").read_bytes(), catalog)
         self.assertTrue((self.root / "sources/LIBERO-master/libero/libero/assets/table.xml").is_file())
@@ -77,7 +77,7 @@ class OfflineInstall(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Bad checksum"):
             prepare.install_split(PINS, raw)
         with self.assertRaisesRegex(ValueError, "Review validation cases"):
-            prepare.install_split({"split": digest(raw)}, raw)
+            prepare.install_split({"splitV22": digest(raw)}, raw)
         self.assertFalse(self.root.exists())
 
     def test_rejects_missing_scene_and_corrupt_archive(self):

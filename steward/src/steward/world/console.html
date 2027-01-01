@@ -2245,7 +2245,7 @@ function displayArm(job) {
 
 // Benchmark selections share one set of controls with built-in and locally authored Worlds.
 function indexCategories(source, catalog) {
-  if (!catalog.revision || source.revision !== catalog.revision) {
+  if (!catalog.revision || source.revision !== (catalog.taxonomyRevision ?? catalog.revision)) {
     throw new Error('当前数据集划分与分类版本不一致，请按 Benchmark 选择。');
   }
   const { environments, tasks, variants, labels } = source;

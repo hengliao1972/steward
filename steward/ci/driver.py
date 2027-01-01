@@ -40,6 +40,7 @@ def configuration(group, index, checkout, root):
     values = dict(params, root=str(root), python=str(root / spec["python"]), body=body)
     env = {k: v.format_map(values) for k, v in spec.get("env", {}).items()}
     env.update(STEWARD_BODY=body, STEWARD_BENCH_RENDERER="native")
+    benchmark._select_camera_size(env, row)
     argv = ["env", "-C", str(root), *(a.format_map(values) for a in spec["port"])]
     if group == "metaworld":
         taxonomy = json.loads((checkout / "src/steward/world/scene_taxonomy.json").read_bytes())
@@ -69,6 +70,8 @@ def configuration(group, index, checkout, root):
 
 def score(cfg, result):
     """Require a usable World goal and verify the final SimplerEnv verdict against its counters."""
+    if cfg.bench in {"libero", "robocasa", "robotwin"} and result.get("camera_size") != [640, 480]:
+        return 1, {}
     if cfg.bench == "steward_bot":
         if result.get("task") != cfg.task or result.get("seed") != cfg.seed:
             return 1, {}

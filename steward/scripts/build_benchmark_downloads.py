@@ -137,9 +137,10 @@ def snapshot(output, path, *, normalize_lf=False):
 
 
 def split_snapshots(output):
-    """Publish the packaged LIBERO test split alongside the two historical catalogs."""
+    """Keep the taxonomy's task revision and the RGB-D revision independently addressable."""
     current = Path(__file__).resolve().parents[1] / "src/steward/benchmark-splits.v2.1.json"
     return {"split": snapshot(output, current, normalize_lf=True),
+            "splitV22": snapshot(output, current.with_name("benchmark-splits.v2.2.json"), normalize_lf=True),
             "splitV2": snapshot(output, "config/benchmark-splits.v2.json"),
             "splitV1": snapshot(output, "config/benchmark-splits.v1.json")}
 

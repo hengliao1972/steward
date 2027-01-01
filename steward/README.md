@@ -198,7 +198,7 @@ Use `operator` and `anchors` to rank candidates by `between`, `beside`, `on` or 
 
 For deep containers, `place` can estimate the interior height. Use `into: false` for surface placement. A completed release can return `succeeded` with `verified: false` when the object is out of view. If retraction stalls, the skill reports `failed` unless a fresh observation confirms the placement. Check the gripper and the object’s position before retrying.
 
-In `/console`, the default **Benchmark** view lets you choose a benchmark, split and scene ID. Use this view for unpartitioned local scenes or when the split manifest differs from the published v2.1 manifest.
+In `/console`, the default **Benchmark** view lets you choose a benchmark, split and scene ID. Use this view for unpartitioned local scenes or when a custom split differs from the published tasks.
 
 To browse across benchmarks, select **按场景和任务** (by scene and task). The table covers 4,054 scene instances across six environments and 13 primary tasks. Switch to template counts to group variants such as lighting and camera changes under the same task, giving 674 distinct templates overall. Select a count at the intersection of an environment and a task, then choose a template and a scene instance.
 
@@ -269,31 +269,45 @@ RoboTwin, SimplerEnv and built-in tasks record all camera views at 20 FPS during
 
 New ports with control intervals longer than 100 ms must implement `subscribe_video_steps(callback)`. On each physics step, call `callback(simulation_time_s, render)` using the control clock. The recorder calls `render()` only when a frame is due. Return a mapping of camera IDs to current RGB arrays without issuing an agent observation or advancing physics. Live export rejects gaps longer than 100 ms without a video clock.
 
-`--split train|validation|test` defaults to the [v2.1 manifest](src/steward/benchmark-splits.v2.1.json) in the published catalog. When a mount contains the official v2 manifest, Steward reads the bundled v2.1 file without writing to the mount. Custom v2 and v1-only installations keep their original split. To replay old runs, specify the original `--split-version v1` or `--split-version v2` in both `benchmark list` and `up`. Check `manifestSha256` before reusing a zero-based `index`.
+`--split train|validation|test` defaults to the [v2.2 manifest](src/steward/benchmark-splits.v2.2.json) in the published catalog. If a mount has an exact copy of the published v2 or v2.1 manifest, Steward reads the bundled v2.2 file without writing to the mount. Custom v2 and v1-only installations keep their original split. To replay a run, set the original `--split-version` in both `benchmark list` and `up`. Check `manifestSha256` before reusing a zero-based `index`.
 
-| Collection | Train | Validation | Test |
-|---|---:|---:|---:|
-| RoboCasa | 213 | 53 | 50 |
-| LIBERO | 104 | 26 | 350 |
-| RoboTwin | 32 | 8 | 10 |
-| MetaWorld | 36 | 9 | 5 |
-| Steward | 22 | 6 | 6 |
-| Five test-only collections | 0 | 0 | 3,104 |
-| ALOHA (port only) | 0 | 0 | 20 |
-| Total | 407 | 102 | 3,545 |
+V2.2 keeps the v2.1 tasks and indices and specifies the RGB-D camera output for each episode. These dimensions take precedence over camera size environment variables. Sizes below are width × height in pixels, measured before video encoding or model preprocessing.
 
-V2.1 keeps the v2 training and validation tasks and changes only the LIBERO test selection. RoboCasa Target and MetaWorld ML45 test tasks stay in test. VLABench, SimplerEnv, MolmoSpaces, CALVIN and ManiSkill3 remain test-only. Counts precede seed sweeps. An all-collection agent run excludes ALOHA, leaving 3,525 test entries.
+| Collection | Train | Validation | Test | RGB-D resolution |
+|---|---:|---:|---:|---|
+| RoboCasa | 213 | 53 | 50 | 640×480 |
+| LIBERO | 104 | 26 | 350 | 640×480, except 28 noise tests at 128×128 |
+| RoboTwin | 32 | 8 | 10 | 640×480 |
+| MetaWorld | 36 | 9 | 5 | 480×480 |
+| Internal TestBench (`steward`) | 22 | 6 | 6 | Head 2560×1920, wide 480×360, each wrist 640×400 |
+| SimplerEnv | 0 | 0 | 540 | Overhead 640×512, auxiliary 128×128 |
+| **Six-collection subtotal** | **407** | **102** | **961** | — |
+| VLABench | 0 | 0 | 2,460 | 480×480 |
+| MolmoSpaces | 0 | 0 | 69 | Native size reported by the renderer |
+| CALVIN | 0 | 0 | 27 | 640×480 |
+| ManiSkill3 | 0 | 0 | 8 | 640×480 |
+| ALOHA (port only) | 0 | 0 | 20 | 640×480 |
+| **Full catalog** | **407** | **102** | **3,545** | — |
+
+The full catalog has 4,054 entries before seed sweeps. The first six collections account for 1,470 entries, including 1,063 validation and test entries. RoboCasa Target and MetaWorld ML45 test tasks stay in test. An all-collection agent run excludes ALOHA, leaving 3,525 test entries.
 
 The 350 LIBERO tests measure robustness to changes in familiar tasks. Base tasks can overlap with training. Indices 0–149 cover all 150 LIBERO-PRO variants. Indices 150–349 cover 200 fixed LIBERO-Plus variants, 50 each from Spatial, Object, Goal and Long. Select `libero-pro` or `libero-plus` in the console or CLI to use zero-based indices within that subset. For example, LIBERO index 150 is Plus index 0. The two subsets count once in the total.
 
 The shared 910B catalog provides `bin/steward-libero` for listing and testing scenes. The adapters use `envs/libero/bin/python` when their own entry is missing. PRO reads its object models and initial states from LIBERO-PRO. The CLI and console select the camera mount for each arena, including the living room and study. To check both cameras and an arm command without calling a model, use `--bench-mode smoke`.
 
 ```sh
+steward benchmark list --split-version v2.2 --split test --benchmark libero
+steward up --scenario bench:libero --split-version v2.2 --split test --index 150 --bench-mode agent
+```
+
+V2.2 uses 640×480 for 322 tests, including all 150 PRO tests and 172 Plus tests. The 28 Plus `Sensor Noise` tests require square images and retain 128×128 on both cameras. Their LIBERO indices are 193–199, 243–249, 293–299 and 343–349. Report the version with each result. To reproduce the [v2.1](src/steward/benchmark-splits.v2.1.json) settings at 128×128 for all 350 tests, leave `LB_IMG` unset and use the following commands.
+
+```sh
 steward benchmark list --split-version v2.1 --split test --benchmark libero
 steward up --scenario bench:libero --split-version v2.1 --split test --index 150 --bench-mode agent
 ```
 
-For comparable results, run one episode per entry at the fixed `init=0`. Use native MuJoCo EGL rendering at 128×128, 20 Hz, at most 600 steps and a 720-second episode limit. Give the agent RGB, depth, robot state and the instruction. Keep the specified perturbations and withhold simulator ground truth. Use the simulator's goal check, count timeouts and incomplete episodes as failures, and rerun infrastructure failures. Report PRO and Plus separately, breaking each result down by base suite and perturbation. The manifest records the episode settings. Selecting the split alone does not configure the wall-clock limit.
+For either version, run one LIBERO test episode per entry at `init=0`. Use native MuJoCo EGL rendering at 20 Hz, at most 600 steps and a 720-second episode limit. Give the agent RGB, depth, robot state and the instruction. Keep the specified perturbations and withhold simulator ground truth. Use the simulator's goal check, count timeouts and incomplete episodes as failures, and rerun infrastructure failures. Report PRO and Plus separately, breaking each result down by base suite and perturbation. The manifest records the episode settings. Selecting the split alone does not configure the wall-clock limit.
 
 Use `steward` for the built-in collection. Pass the listed `index` or use `--all` to run the selection sequentially. The default is the first entry. Split runs reject changes to fixed selectors. Unfiltered runs allow manual selection. The split applies to the benchmark CLI and console. It does not filter previous training data or independent RSI runs.
 
@@ -456,7 +470,7 @@ The [core test manifest](tests/core_tests.json) covers HTTP and runtime interfac
 
 The live SAM check sends a synthetic image to the [configured SAM service](config/perception-services.toml) and requires the Steward client to decode a nonempty mask at the original image size. The client requests prompt labels and confidence scores alongside the masks. An outage or incompatible response blocks merging. The core suite also checks that the Python NovelAnything client probes `/api/health` and requires a ready response.
 
-On each PR, the server also runs [36 v2.1 cases across six benchmarks](ci/README.md) with DeepSeek and SAM. Keep the separate `Steward extensions` status optional. Its results do not affect the required check.
+On each PR, the server also runs [36 v2.2 cases across six benchmarks](ci/README.md) with DeepSeek and SAM. Keep the separate `Steward extensions` status optional. Its results do not affect the required check.
 
 The [manual x86-64 workflow](../.github/workflows/ci-steward.yml) runs `Steward extensions` in four parallel jobs covering Cobot Magic tasks, AgileX USD tasks, chores and puzzles, and remaining Python extensions. The last group also runs RSI and the Steward Harness and Skill tests. Leave these jobs optional in branch protection. Live SAM localization experiments and live Skill tests remain opt-in.
 

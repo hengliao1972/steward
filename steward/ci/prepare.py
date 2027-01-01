@@ -1,4 +1,4 @@
-"""Stage the reviewed v2.1 split and verified ARM64 benchmark archives for offline CI."""
+"""Stage the reviewed v2.2 split and verified ARM64 benchmark archives for offline CI."""
 
 from concurrent.futures import ThreadPoolExecutor
 import gzip
@@ -31,10 +31,10 @@ def unpack(digest):
 def install_split(pins, raw):
     """Check the reviewed split against both the release pins and the installed CI matrix."""
     data = raw.replace(b"\r\n", b"\n")
-    if hashlib.sha256(data).hexdigest() != pins["split"]:
-        raise ValueError("Bad checksum for benchmark-splits.v2.1.json")
+    if hashlib.sha256(data).hexdigest() != pins["splitV22"]:
+        raise ValueError("Bad checksum for benchmark-splits.v2.2.json")
     cases.validate(data)
-    target = ROOT / "config/benchmark-splits.v2.1.json"
+    target = ROOT / "config/benchmark-splits.v2.2.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
 
