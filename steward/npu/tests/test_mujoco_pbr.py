@@ -70,6 +70,12 @@ def test_layers_blend_only_visible_pixels_and_restore_materials_on_failure(tmp_p
     assert layers.compose(*args, draw)[0, :, 0].tolist() == [55, 140, 100, 100]
     assert torch.all(shader.mat_f == 1)
 
+    def masked(eye, drop, mirror, needed):
+        assert needed.tolist() == [[not mirror, mirror, False, False]]
+        return draw(eye, drop, mirror).masked_fill(~needed[..., None], 0)
+
+    assert torch.equal(layers.compose(*args, draw), layers.compose(*args, masked, mask_layers=True))
+
     def fail(eye, drop, mirror):
         if mirror:
             raise RuntimeError("reflection failed")
@@ -417,6 +423,55 @@ def test_adaptive_room_reuses_center_except_for_translucent_coverage():
     assert len(_room_views(view, ids, alpha)) == 3
     ids[2:6] = 0
     assert _room_views(view, ids, alpha) == _mesa_views(view)
+
+
+def test_shifted_samples_keep_separate_transparency_masks():
+    from steward_npu.renderer_tex.mujoco_layers import MujocoLayers
+
+    layer = SimpleNamespace(shader=SimpleNamespace(num_tris=2), alpha=torch.tensor([.2, 1.]), reflector=None)
+    ids = torch.tensor([[[0, 1, -1]], [[1, 0, 2147483647]]])
+    rgb = torch.full((*ids.shape, 3), 30, dtype=torch.uint8)
+
+    def draw(camera, drop, mirror, needed):
+        assert torch.equal(needed, ids == 0)
+        return torch.full_like(rgb, 180).masked_fill(~needed[..., None], 0)
+
+    result = MujocoLayers.compose(layer, rgb, ids, None, None, draw, mask_layers=True)
+    assert result[..., 0].tolist() == [[[150, 30, 30]], [[30, 150, 30]]]
+
+
+def test_sample_jitter_reuses_only_unchanged_transforms():
+    import sys
+    from unittest.mock import patch
+    from steward_npu.renderer_tex.paths import t2_source_dir
+
+    with patch.object(sys, "path", [str(t2_source_dir()), *sys.path]), patch.dict(sys.modules, torch_npu=SimpleNamespace()):
+        from proxy2real_render.pipeline import Renderer
+        from proxy2real_render.scene import CameraView, Frame
+
+    scene = SimpleNamespace(device="cpu", scene={}, near=.01, _calibrations={}, _geometry_only=True,
+                            reuse_vertices=True, _transform_inputs=(None, None, None))
+    scene._calibrate = Renderer._calibrate.__get__(scene)
+    poses, eye = np.eye(4)[None], np.eye(4)
+
+    def sample(dx):
+        view = CameraView("sample", (10., 10., 2. + dx, 2.), eye, 4, 4)
+        return Renderer._prepare_views(scene, Frame(0, poses, (view,)))
+
+    first, second = sample(0.), sample(.25)
+    assert first.poses is second.poses and first.world_from_camera is second.world_from_camera
+    assert first.vertex_key == second.vertex_key and not torch.equal(first.rays, second.rays)
+    eye[0, 3] = 1.
+    third = sample(.25)
+    assert third.poses is second.poses and third.world_from_camera is not second.world_from_camera
+    assert third.vertex_key != second.vertex_key
+    poses[0, 1, 3] = 2.
+    fourth = sample(.25)
+    assert fourth.poses is not third.poses and fourth.world_from_camera is third.world_from_camera
+    assert fourth.vertex_key != third.vertex_key
+    scene.reuse_vertices = False
+    last = sample(.25)
+    assert last.vertex_key is None and last.poses is not fourth.poses
 
 
 def test_room_background_shades_union_of_translucent_samples():
