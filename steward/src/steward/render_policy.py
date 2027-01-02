@@ -24,6 +24,14 @@ MUJOCO_DEFAULTS = {
     "STEWARD_NPU_PBR_CHECK_STATUS": "1",
 }
 ROBOTWIN_DEFAULTS = {"RT_CPU_SHADER": "default", "RT_CPU_SHADOWS": "0", "SAPIEN3_NPU_SHADOWS": "0"}
+# Only single-sample RGB is filtered. Depth, IDs and multisample color keep their original grids.
+T5_EDGE_CAMERAS = {
+    "libero": "agentview",
+    "libero_plus": "agentview",
+    "aloha": "top",
+    "metaworld": "corner",
+    "vlabench": "left",
+}
 T5_SETTINGS = {
     "robocasa": {"RC_T4_RGB": "msaa4", "RC_T4_DEPTH_SAMPLE": "mesa4"},
     "molmospaces": {"MS_T4_RGB": "adaptive"},
@@ -32,6 +40,9 @@ T5_SETTINGS = {
 
 
 def _camera_defaults(group, mode, env):
+    env.pop("STEWARD_T5_EDGE_CAMERA", None)
+    if mode == "t5" and group in T5_EDGE_CAMERAS:
+        env["STEWARD_T5_EDGE_CAMERA"] = T5_EDGE_CAMERAS[group]
     if group == "robotwin":
         env.update(ROBOTWIN_DEFAULTS)
     if group not in MUJOCO_PORTS or mode not in ("t4", "t5"):
@@ -166,7 +177,8 @@ def _check_profile(group, pipeline, profile):
         if profile.get("camera_samples") not in allowed:
             raise ValueError(f"Invalid {group} camera policy for {camera}")
         samples = (profile["camera_samples"],)
-    if (profile.get("rgb_samples") not in samples or profile.get("adaptive_room") is not room
+    edge_aa = pipeline == "t5" and T5_EDGE_CAMERAS.get(group) == profile["camera"] and profile.get("rgb_samples") == 1
+    if (profile.get("edge_aa") is not edge_aa or profile.get("rgb_samples") not in samples or profile.get("adaptive_room") is not room
             or profile.get("msaa4") is not (not room and profile["rgb_samples"] > 1)
             or "rgb_depth_sample" not in profile
             or profile["rgb_depth_sample"] != ([.375, .875] if casa else None)):

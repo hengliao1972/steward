@@ -58,19 +58,20 @@ def _hash_arrays(digest, model, names):
         array = np.ascontiguousarray(value)
         digest.update(name.encode())
         digest.update(str(array.shape).encode())
-        digest.update(array.tobytes())
+        digest.update(array.reshape(-1).view(np.uint8))
 
 
 # Small per-geom arrays: checked every frame so that run-time edits (colour, visibility) re-export.
 DYNAMIC_FIELDS = ("geom_rgba", "geom_group", "geom_size", "geom_pos", "geom_quat", "geom_matid",
-                  "site_rgba", "site_group", "site_size", "site_pos", "site_quat", "mat_rgba")
+                  "site_rgba", "site_group", "site_size", "site_pos", "site_quat", "mat_rgba",
+                  "mat_texid", "mat_texrepeat", "mat_texuniform")
 # Large or structural arrays: hashed once per model object.
 STATIC_FIELDS = ("geom_type", "geom_bodyid", "geom_dataid", "site_type", "site_bodyid", "site_matid",
                  "mesh_vertadr", "mesh_vertnum", "mesh_faceadr", "mesh_facenum", "mesh_vert", "mesh_face",
                  "mesh_normal", "mesh_normaladr", "mesh_normalnum", "mesh_facenormal",
                  "mesh_texcoord", "mesh_texcoordadr", "mesh_texcoordnum", "mesh_facetexcoord",
-                 "mat_texid", "mat_texrepeat", "mat_texuniform", "mat_specular", "mat_shininess",
-                 "mat_reflectance", "mat_emission", "tex_type", "tex_height", "tex_width", "tex_nchannel",
+                 "mat_specular", "mat_shininess", "mat_reflectance", "mat_emission",
+                 "tex_type", "tex_height", "tex_width", "tex_nchannel",
                  "tex_adr", "tex_data", "body_parentid", "body_jntadr", "body_jntnum", "jnt_type")
 
 

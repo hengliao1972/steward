@@ -172,7 +172,13 @@ def _load_scene(worker, key, pack, texpack, entities, *, t4, room_shadows=False,
     return reply["timing"]
 
 
-def _require_t4(reply, *, depth_sites=False, sample=None):
+def edge_aa_enabled(camera):
+    """Resolve the single selected camera from the benchmark launch policy."""
+    return (isinstance(camera, str) and bool(camera) and os.getenv("STEWARD_RENDER_PIPELINE") == "t5"
+            and camera == os.getenv("STEWARD_T5_EDGE_CAMERA") and gl8_enabled())
+
+
+def _require_t4(reply, *, depth_sites=False, sample=None, edge_aa=False):
     """Reject older workers that cannot confirm MuJoCo texture modulation."""
     if reply.get("using_ascendc") is not True or reply.get("mujoco_modulate") is not True:
         raise RuntimeError("T4 requires confirmed fused PBR with MuJoCo modulation. Rebuild the worker and operators.")
@@ -182,6 +188,8 @@ def _require_t4(reply, *, depth_sites=False, sample=None):
         raise RuntimeError("T4 worker did not confirm GL8 coverage")
     if reply["timing"].get("rgb_depth_sample") != sample:
         raise RuntimeError("The T4 worker did not confirm the requested RGB-pass depth sample")
+    if reply["timing"].get("edge_aa", False) is not edge_aa:
+        raise RuntimeError("T5 worker did not confirm the requested edge antialiasing")
     if depth_sites and reply["timing"].get("depth_site_pass") is not True:
         raise RuntimeError("T4 worker did not confirm the MuJoCo depth site pass")
 
@@ -237,6 +245,7 @@ class TexNpuRenderer:
         self.msaa4 = False
         self.camera_sampling = {}
         self._samples = 0
+        self._edge_aa = False
         self.adaptive_room = False
         self.rgb_depth_sample = None
         self._height = int(height)
@@ -271,10 +280,11 @@ class TexNpuRenderer:
 
     def update_scene(self, data, camera=-1, scene_option=None):
         _ORIGINAL.update_scene(self, data, camera, scene_option)
+        name = camera
+        if isinstance(camera, (int, np.integer)) and camera >= 0:
+            name = self._model.cam(int(camera)).name
+        self._edge_aa = self._t4 and edge_aa_enabled(name)
         if self.camera_sampling:
-            name = camera
-            if isinstance(camera, (int, np.integer)) and camera >= 0:
-                name = self._model.cam(int(camera)).name
             self._samples = self.camera_sampling.get(name, 0) if isinstance(name, str) else 0
             if self._samples not in (0, 1, 2, 3, 4):
                 raise ValueError("Unsupported T4 color sample count")
@@ -288,7 +298,7 @@ class TexNpuRenderer:
         self._rgb_misses = None
         self._pending_ids = None
 
-    def update_from_pose(self, data, pose, scene_option=None):
+    def update_from_pose(self, data, pose, scene_option=None, *, camera_name=None):
         """Use a port camera in MuJoCo axes without modifying model cameras or simulation data."""
         position = np.asarray(pose["pos"], dtype=np.float64).reshape(3)
         rotation = np.asarray(pose["mat"], dtype=np.float64).reshape(3, 3)
@@ -296,6 +306,7 @@ class TexNpuRenderer:
         if not 0 < fovy < 180 or not np.isfinite(position).all() or not np.isfinite(rotation).all():
             raise ValueError("Expected a finite camera pose and vertical FOV in (0, 180)")
         self.update_scene(data, camera=-1, scene_option=scene_option)
+        self._edge_aa = self._t4 and edge_aa_enabled(camera_name)
         # Preserve the port's float64 projection for rasterization. Rounding through
         # mjvGLCamera can turn a shared edge into a background pixel at the far plane.
         transform = np.eye(4)
@@ -363,7 +374,7 @@ class TexNpuRenderer:
                     t4=True, room_shadows=room_shadows, shadow_limit=self.shadow_limit)
         h, w = self._height, self._width
         block = _block(h * w)
-        reply = worker.request(dict(message, supersample_rgb=False, msaa4=False, rgb_depth_sample=None, shm=block.name))
+        reply = worker.request(dict(message, supersample_rgb=False, msaa4=False, edge_aa=False, rgb_depth_sample=None, shm=block.name))
         _require_t4(reply, depth_sites=message["site_poses"] is not None)
         if reply["timing"].get("supersample_rgb"):
             raise RuntimeError("T4 object IDs require the output resolution")
@@ -409,7 +420,8 @@ class TexNpuRenderer:
             from .mujoco_sites import site_transforms
 
             site_poses = site_transforms(self._data, export.depth_sites)
-        message = {"op": "render", "key": key,
+        edge_aa = self._edge_aa and not (self.supersample_rgb or self.msaa4 or self.adaptive_room)
+        message = {"op": "render", "key": key, "edge_aa": edge_aa,
                    "adaptive_room": self.adaptive_room, "center_msaa": self._samples if self.msaa4 else 0,
                    "supersample_rgb": self.supersample_rgb, "msaa4": self.msaa4,
                    "site_poses": site_poses, "rgb_depth_sample": self.rgb_depth_sample,
@@ -422,7 +434,7 @@ class TexNpuRenderer:
         reply = worker.request(message)
         if self._t4:
             _require_t4(reply, depth_sites=site_poses is not None and self.rgb_depth_sample is None,
-                        sample=self.rgb_depth_sample)
+                        sample=self.rgb_depth_sample, edge_aa=edge_aa)
             if reply["timing"].get("supersample_rgb", False) != self.supersample_rgb:
                 raise RuntimeError("T4 worker did not confirm RGB supersampling")
             if self._samples and reply["timing"].get("rgb_samples") != self._samples:

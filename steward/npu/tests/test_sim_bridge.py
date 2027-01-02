@@ -174,6 +174,10 @@ def test_two_spots_modulate_after_clamping_without_affecting_depth(tmp_path: Pat
     shader = DeferredPBRShader(pairs / ep / "pack.npz", scenes / "mj", "cpu", mujoco_modulate=True)
     assert shader.lights_tensor.shape == (16, 24)
     assert shader.feature_flags == 97
+    resident = DeferredPBRShader(None, snap, "cpu", mujoco_modulate=True)
+    assert resident.feature_flags == shader.feature_flags
+    for attr in ("V", "F", "mat_f", "tri_meta", "lights_tensor", "buf4", "mip_meta"):
+        assert torch.equal(getattr(resident, attr), getattr(shader, attr)), attr
     cam = np.diag([1., -1., -1., 1.])
     cam[2, 3] = 1
     z = torch.ones((1, 1, 3))

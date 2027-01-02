@@ -30,6 +30,8 @@ Direct port scripts and `planar_bridge.py` default to `STEWARD_BENCH_RENDERER=au
 
 The benchmark, RSI and direct ports share the defaults in [render_policy.py](../../src/steward/render_policy.py). T4 and T5 use Ascend C, Gouraud, GL8, `STEWARD_T4_RGB_SSAA=1` and device status checks. Per-camera T5 sampling is independent of this scale. RoboTwin uses the default raster shader with both `RT_CPU_SHADOWS=0` and `SAPIEN3_NPU_SHADOWS=0`.
 
+T5 applies adaptive edge antialiasing to single-sample RGB on LIBERO and LIBERO-Plus `agentview`, MetaWorld `corner`, ALOHA `top` and VLABench `left`. It skips multisampled views, including LIBERO Object’s two-sample external camera. Depth and segmentation stay on the original grid. Each camera profile records the worker’s `edge_aa` flag. Deploy the policy, port, sidecar and NPU worker together.
+
 Use `STEWARD_BENCH_RENDERER=t5` for strict rendering. The selected pipeline is recorded in `STEWARD_RENDER_PIPELINE`. T5 is limited to the eight MuJoCo benchmarks and uses the T4 Ascend C transport. Use `t4` for the previous MuJoCo sampling policy.
 
 LIBERO (including Plus and PRO) and RoboCasa reuse each T4 camera's RGB and depth at the same simulation step, time and resolution. RoboCasa counts idle simulation steps here. The ports rebuild sensor headers on every request and apply LIBERO-Plus noise to raw sensor rows before converting back to top-row-first RGB. In renderer diagnostics, `captures` counts renders and `cache_hits` counts reused frames.

@@ -14,6 +14,7 @@ Ascend 910B3 Da Vinci micro-architecture optimizations:
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import nullcontext
 import ctypes
 import json
 import math
@@ -27,6 +28,8 @@ import warnings
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+from .scene_spec import SceneSnapshot
 
 INT32_MAX = np.iinfo(np.int32).max
 MAX_PBR_LIGHTS = 16
@@ -173,8 +176,10 @@ class _PbrAclRunner:
 
         self._out_rgb = torch.empty((views, self.rgb_pitch), device=self.device, dtype=torch.uint8)
         self._out_depth = torch.empty((views, self.pixel_pitch), device=self.device, dtype=f32)
-        self._out_shade_st = torch.empty((views, self.blocks, 8), device=self.device, dtype=torch.int32)
-        self._out_sample_st = torch.empty((views, self.blocks, 8), device=self.device, dtype=torch.int32)
+        # The ACL descriptors bind each slice by data_ptr. Read both counters
+        # back together on the launch stream, avoiding two device reductions.
+        self._status = torch.empty((2, views, self.blocks, 8), device=self.device, dtype=torch.int32)
+        self._out_shade_st, self._out_sample_st = self._status.unbind()
 
         te_t = shader.te if (shader.has_e and shader.te is not None) else shader._dummy_te
         inputs = (
@@ -479,7 +484,7 @@ class DeferredPBRShader:
     def __init__(
         self,
         pack_path: Path | None,
-        scene_dir: Path,
+        scene_dir: Path | SceneSnapshot,
         device: torch.device | str,
         *,
         shared_geometry: dict[str, torch.Tensor] | None = None,
@@ -503,6 +508,9 @@ class DeferredPBRShader:
         self._acl_probe_done = False
         f32 = torch.float32
 
+        # A live MuJoCo worker already has a validated snapshot. Keep the file
+        # path for independent SAPIEN and USD producers.
+        scene = scene_dir if isinstance(scene_dir, SceneSnapshot) else None
         if shared_geometry is not None:
             V_raw = shared_geometry["V"].to(device=self.dev, dtype=f32)
             F_raw = shared_geometry["Fg"].to(device=self.dev, dtype=torch.long)
@@ -512,9 +520,10 @@ class DeferredPBRShader:
             else:
                 tobj_raw = vobj_raw.index_select(0, F_raw[:, 0])
         else:
-            if pack_path is None:
+            if pack_path is None and scene is None:
                 raise ValueError("Either pack_path or shared_geometry must be provided")
-            with np.load(pack_path, allow_pickle=False) as pk:
+            geometry = nullcontext(vars(scene)) if scene is not None else np.load(pack_path, allow_pickle=False)
+            with geometry as pk:
                 V_raw = _to_device(pk["V"].astype(np.float32), self.dev, f32)
                 F_raw = _to_device(pk["F"].astype(np.int64), self.dev, torch.long)
                 vobj_raw = _to_device(pk["vobj"].astype(np.int64), self.dev, torch.long)
@@ -530,12 +539,18 @@ class DeferredPBRShader:
         self.vobj = vobj_raw
         self.tobj = tobj_raw
 
-        with np.load(scene_dir / "template.npz", allow_pickle=False) as tp:
+        if scene is None:
+            tmpl = json.loads((scene_dir / "template.json").read_text())
+            tex_meta = tmpl.get("textures", [])
+            template = np.load(scene_dir / "template.npz", allow_pickle=False)
+        else:
+            tex_meta = [dict(srgb=srgb, mips=mips, shape=img.shape) for img, _, srgb, mips in scene.textures]
+            template = nullcontext(dict(base=scene.base, uv=scene.uv, tb=scene.tb,
+                                        **{f"tex_{i}": t[0] for i, t in enumerate(scene.textures)}))
+        with template as tp:
             base_np = tp["base"][:, :3].astype(np.float32, copy=False)
             uv_np = tp["uv"].astype(np.float32, copy=False).reshape(self.num_tris, 6)
             tb_np = tp["tb"].astype(np.int32, copy=False)
-            tmpl = json.loads((scene_dir / "template.json").read_text())
-            tex_meta = tmpl.get("textures", [])
             self.ntex = len(tex_meta)
             self.max_levels = 1
             if self.ntex > 0:
@@ -571,7 +586,8 @@ class DeferredPBRShader:
                 self.maxl_lut = torch.ones((1,), device=self.dev, dtype=torch.long)
                 self.tex_size0_f = torch.ones((1, 2), device=self.dev, dtype=f32)
 
-        with np.load(scene_dir / "lit_extra.npz", allow_pickle=False) as ex:
+        lit = nullcontext(vars(scene)) if scene is not None else np.load(scene_dir / "lit_extra.npz", allow_pickle=False)
+        with lit as ex:
             cn_np = ex["cn"].astype(np.float32, copy=False).reshape(self.num_tris, 9)
             tr_np = ex["tr"].astype(np.int32, copy=False)
             tm_np = ex["tm"].astype(np.int32, copy=False)
@@ -613,7 +629,8 @@ class DeferredPBRShader:
         self.tri_meta = tri_i32
         self.te = _to_device(te_np, self.dev, torch.int32) if self.has_e else None
 
-        lj = json.loads((scene_dir / "lights.json").read_text())
+        lj = (dict(lights=scene.lights, ambient=scene.ambient) if scene is not None
+              else json.loads((scene_dir / "lights.json").read_text()))
         amb_np = np.array((lj.get("ambient") or [0.0, 0.0, 0.0])[:3], np.float32)
         self.ambient = _to_device(amb_np, self.dev, f32)
         self.ambient4 = _to_device(np.array([amb_np[0], amb_np[1], amb_np[2], 0.0], np.float32), self.dev, f32)
@@ -1047,9 +1064,7 @@ class DeferredPBRShader:
 
         rgb, depth = runner.run(tri_i32, depth_i64, poses16, wfc16, K_batch, sm_t, lvp_t)
         if status_check_enabled():
-            stream.synchronize()
-            sh_err = int(runner._out_shade_st[:, :, 0].sum().item())
-            sm_err = int(runner._out_sample_st[:, :, 0].sum().item())
+            sh_err, sm_err = runner._status.cpu().numpy()[..., 0].sum(axis=(1, 2))
             if sh_err:
                 raise RuntimeError(f"SapienBatchPbrShade reported shade_err={sh_err}")
             if sm_err:

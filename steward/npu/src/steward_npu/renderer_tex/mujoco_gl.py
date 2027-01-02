@@ -66,7 +66,8 @@ def prepare_display_lists(model, pack, tex):
         break
     ids = pack["tri_geom"]
     types = np.concatenate((model.geom_type, model.site_type[::-1]))[ids]
-    mesh = np.flatnonzero((ids >= 0) & (types == mujoco.mjtGeom.mjGEOM_MESH))
+    # Comparing a NumPy array with a pybind enum can invoke Python for every triangle.
+    mesh = np.flatnonzero((ids >= 0) & (types == int(mujoco.mjtGeom.mjGEOM_MESH)))
     if mesh.size:
         # MuJoCo draws later opaque meshes over earlier ones at equal depth.
         # T2 resolves ties in favor of lower triangle indices.
@@ -83,13 +84,15 @@ def prepare_display_lists(model, pack, tex):
         crease = (corners * face[:, None]).sum(-1) < .8
         tex["tri_n"][mesh] = np.where(crease[..., None], face[:, None], corners)
 
-    rows = np.flatnonzero(types == mujoco.mjtGeom.mjGEOM_BOX)
+    is_box = types == int(mujoco.mjtGeom.mjGEOM_BOX)
+    rows = np.flatnonzero(is_box)
     n = int(model.vis.quality.numquads)
     if n < 1 or rows.size % 12 or not np.all(ids[rows].reshape(-1, 12) == ids[rows[::12], None]):
         raise ValueError("Invalid MuJoCo box grid or exporter face order")
-    planes = np.flatnonzero(types == mujoco.mjtGeom.mjGEOM_PLANE)
+    is_plane = types == int(mujoco.mjtGeom.mjGEOM_PLANE)
+    planes = np.flatnonzero(is_plane)
     reflective = (ids >= 0) & (tex["tri_mat"][:, 2] > 0) & (tex["tri_rgba"][:, 3] >= .995)
-    subdivide = (types == mujoco.mjtGeom.mjGEOM_BOX) | (types == mujoco.mjtGeom.mjGEOM_PLANE)
+    subdivide = is_box | is_plane
     reflective &= subdivide
     if reflective.any():
         row = int(np.flatnonzero(reflective)[0])
@@ -97,7 +100,7 @@ def prepare_display_lists(model, pack, tex):
         rot = np.empty(9)
         mujoco.mju_quat2Mat(rot, model.geom_quat[g])
         normal = rot.reshape(3, 3)[:, 2]
-        height = model.geom_size[g, 2] if types[row] == mujoco.mjtGeom.mjGEOM_BOX else 0.
+        height = model.geom_size[g, 2] if is_box[row] else 0.
         tex["reflector"] = np.r_[g, pack["tri_obj"][row], tex["tri_mat"][row, 2],
                                   model.geom_pos[g] + height * normal, normal]
     if not rows.size and not planes.size:
@@ -142,7 +145,7 @@ def prepare_display_lists(model, pack, tex):
     for arrays in (pack, tex):
         for key, array in arrays.items():
             if key.startswith("tri_") or key == "F":
-                arrays[key] = array[source]
+                arrays[key] = np.take(array, source, axis=0)
     pack["F"][replaced] = np.concatenate(faces)
     tex["tri_uv"][replaced] = np.concatenate(uv)
     tex["tri_dir"][replaced] = np.concatenate(directions)
