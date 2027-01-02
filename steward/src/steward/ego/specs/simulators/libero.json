@@ -1,0 +1,63 @@
+{
+  "id": "libero",
+  "aliases": [
+    "libero",
+    "libero_spatial",
+    "libero_object",
+    "libero_goal",
+    "libero_10",
+    "libero_90"
+  ],
+  "description": "LIBERO tabletop manipulation suites (canonical viewer stands at table front facing robot base)",
+  "default_embodiment": "franka_panda",
+  "port_script": "libero_port.py",
+  "action_interface": "tcp_6dof_osc",
+  "ik_mode": "mujoco_6dof",
+  "control_dt_s": 0.05,
+  "wait_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 600,
+  "default_resolution": [128, 128],
+  "launch": {
+    "python_env_var": "STEWARD_LIBERO_PYTHON",
+    "default_python": "/mnt/sfs_turbo/guzhai/code/gy_rua/.conda_env/bin/python",
+    "img_env_var": "LB_IMG",
+    "frame_dt_env_var": "LB_FRAME_DT",
+    "extra_pythonpath": ["/mnt/sfs_turbo/guzhai/code/gy_rua/third_party/LIBERO"],
+    "env": {
+      "LIBERO_CONFIG_PATH": "/mnt/sfs_turbo/guzhai/code/gy_rua/config/libero"
+    },
+    "ld_library_path_prefix": ["/mnt/sfs_turbo/guzhai/code/gy_rua/.conda_env/lib"],
+    "split_key": "libero",
+    "suite_flag": "--suite",
+    "task_flag": "--task-id",
+    "variant_flag": "--init",
+    "max_steps_flag": "--max-steps",
+    "default_renderer": "tex_lit"
+  },
+  "split_counts": {
+    "train": 104,
+    "validation": 26,
+    "test": 350
+  },
+  "cameras": {
+    "primary": "agentview",
+    "wrist": "robot0_eye_in_hand",
+    "available": ["agentview", "robot0_eye_in_hand"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "robot0_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words ('front/back/left/right') are defined in the fixed tabletop/base frame (canonical front viewer facing the robot base), NEVER changing when the camera viewpoint moves: task-front = +X (away from robot base), task-back = -X (toward robot base), task-right = +Y (robot's left), task-left = -Y (robot's right), up = +Z."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "multi_arena_dynamic_camera_to_base_unset_STEWARD_PROFILE_PATH",
+    "tex_lit_npu_sidecar_with_osmesa_physics_env",
+    "run_port_with_conda_env_python_not_cosmos_python_libhccl"
+  ]
+}

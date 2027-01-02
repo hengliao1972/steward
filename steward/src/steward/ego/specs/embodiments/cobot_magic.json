@@ -1,0 +1,51 @@
+{
+  "id": "cobot_magic",
+  "aliases": ["cobot-magic", "cobot_magic_piper", "agilex-usd"],
+  "description": "AgileX Cobot Magic (TRACER 2.0 planar base + lifting torso + dual 6-DoF Piper arms + visual-only ideal-attach grippers)",
+  "arm_dof": 6,
+  "orientation_controllable": true,
+  "mobile_base": true,
+  "bimanual": true,
+  "arms": ["left", "right"],
+  "use_cgn": true,
+  "reference_frame": "base",
+  "primary_camera": "wide_camera",
+  "wrist_camera": "L_wrist_camera",
+  "extra_cameras": ["head_camera", "R_wrist_camera"],
+  "wrist_cam_crop_bottom_frac": 0.0,
+  "max_reach_xy_m": 0.95,
+  "workspace_xy_bounds": [
+    [0.15, 0.95],
+    [-0.70, 0.70]
+  ],
+  "workspace_z_bounds": [0.25, 1.75],
+  "z_ceiling_m": 1.70,
+  "base_exclusion_radius_m": 0.32,
+  "base_exclusion_z_min_m": 0.16,
+  "shoulder_z_m": 1.25,
+  "arm_shoulder_y_m": 0.306,
+  "bimanual_shared_y_band_m": [-0.18, 0.18],
+  "tcp_exclusion_radius_m": 0.12,
+  "forearm_capsule_radius_m": 0.08,
+  "gripper": {
+    "gripper_type": "parallel_jaw",
+    "max_width_m": 0.100,
+    "min_width_m": 0.0,
+    "finger_thickness_m": 0.018,
+    "finger_y_half_m": 0.012,
+    "finger_z_min_m": -0.050,
+    "finger_z_max_m": 0.010,
+    "finger_open_clearance_m": 0.010,
+    "flange_to_pinch_m": 0.13503,
+    "finger_qpos_mode": "opening_sum",
+    "min_hold_gap_m": 0.0,
+    "width_grasp_check_reliable": false,
+    "hold_feedback_mode": "port_boolean"
+  },
+  "source_metadata": {
+    "source": "steward/embodiments/cobot-magic.yaml",
+    "grasp_sim": "ideal-attach",
+    "tcp_in_link6_m": [0.0, 0.0, 0.13503],
+    "base_footprint_m": [0.685, 0.570]
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "id": "robocasa",
+  "aliases": ["robocasa", "robocasa_kitchen"],
+  "description": "RoboCasa mobile kitchen manipulation (robot faces active fixture/countertop)",
+  "default_embodiment": "robocasa_panda_omron",
+  "port_script": "../robocasa/robocasa_port.py",
+  "action_interface": "mobile_base_plus_tcp_6dof",
+  "ik_mode": "mujoco_6dof",
+  "control_dt_s": 0.05,
+  "wait_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 600,
+  "default_resolution": [256, 256],
+  "launch": {
+    "python_env_var": "STEWARD_ROBOCASA_PYTHON",
+    "default_python": "/mnt/sfs_turbo/guzhai/code/gy_rua/.venv_robocasa/bin/python",
+    "img_env_var": "RC_CAMERA_SIZE",
+    "frame_dt_env_var": "RC_FRAME_DT",
+    "task_flag": "--task",
+    "variant_flag": "--seed",
+    "split_flag": "--split",
+    "default_split": "target",
+    "default_renderer": "tex_lit",
+    "env": {
+      "NUMBA_DISABLE_JIT": "1"
+    }
+  },
+  "cameras": {
+    "primary": "robot0_agentview_left",
+    "wrist": "robot0_eye_in_hand",
+    "available": ["robot0_agentview_left", "robot0_agentview_right", "robot0_eye_in_hand"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "robot_egocentric_fixture",
+    "reference_frame": "robot0_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, -1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words ('front/back/left/right') are defined in the robot/fixture-facing egocentric frame: task-front = +X (into countertop), task-back = -X (toward robot), task-left = +Y (robot's left), task-right = -Y (robot's right), up = +Z."
+  },
+  "hidden_goal_tasks": [],
+  "vlm_prompt_hints": [
+    "Articulated doors and drawers must reach full travel (~90 deg open or completely flush closed) to count as complete; never call 'done' while partially open or slightly ajar.",
+    "Panel controls and buttons require physical contact followed by full arm retract; if small controls or labels are unclear at low resolution, call 'inspect' on the control area first.",
+    "Cross-check all camera views before picking so background vessels or fixtures are not mistaken for the requested movable object."
+  ],
+  "quirks": [
+    "mobile_base_navigation_required",
+    "hybrid_mobile_base_mutex_base_or_arm",
+    "egocentric_left_right_opposite_libero",
+    "dual_shoulder_agentview_cameras",
+    "gripper_speed_0.218_mps",
+    "gripper_command_auto_settles_up_to_20_steps",
+    "tcp_accepts_4x4_or_move_tcp_dict",
+    "base_footprint_0.70x0.50_height_0.698",
+    "tex_lit_depth_mae_11.4mm"
+  ]
+}

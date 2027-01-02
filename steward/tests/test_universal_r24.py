@@ -69,6 +69,8 @@ def test_universal_http_acquire_plugins_and_release(tmp_path, monkeypatch):
     from test_universal_runtime import _MockRobotPort, _MockSam3Server, _make_test_segmenter
 
     monkeypatch.delenv("STEWARD_EGO_ENGINE", raising=False)
+    monkeypatch.setenv("STEWARD_GRASPNET_MODE", "geometric")
+    monkeypatch.setenv("STEWARD_EGO_INSTRUCTION", "pick up the bowl")
     monkeypatch.setenv("STEWARD_WORLD_ICL", "shadow")
     monkeypatch.setenv("STEWARD_WORLD_ICL_ACTIVATION", "always")
     phases = []
@@ -102,6 +104,7 @@ def test_universal_http_acquire_plugins_and_release(tmp_path, monkeypatch):
         segmenter = _make_test_segmenter(sam.start(), extra_vocab={"cup": "cup"})
         runtime, api = _start_ego(url, 0, tmp_path, body=port.body, segmenter=segmenter)
         try:
+            assert runtime._task_instruction == "pick up the bowl"
             port.joints.update(dict.fromkeys(runtime.robot._fk_joints, 0.0))
             port.target_joints.update(port.joints)
 
@@ -125,13 +128,17 @@ def test_universal_http_acquire_plugins_and_release(tmp_path, monkeypatch):
             patch = chat._robot_patch()
             assert identity.path_prefix in patch and "timeoutMs: 220000" in patch
             assert "mode: native" in patch and "tool-bash" in patch
-            assert {"pick", "move_arms"} <= set(call("GET", api.url + "/ego/body")["skills"])
+            assert caps["contactSkills"] is True
+            assert {"pick", "move_arms", "push", "push_to", "shake"} <= set(
+                call("GET", api.url + "/ego/body")["skills"])
             assert "motionAPI" in call("GET", api.url + "/ego/summary")
             with pytest.raises(HttpError, match="sam=true"):
                 post("/ego/predict", skill="pick", params={})
             assert post("/ego/perception/python", source="result = {}", sam=True)["ok"]
             with pytest.raises(HttpError, match="all three callbacks"):
                 post("/ego/predict", skill="move_arms", params={})
+            with pytest.raises(HttpError, match="all three callbacks"):
+                post("/ego/predict", skill="push", params={"target": "e:1", "direction_xy": [1, 0]})
             plugin = "/ego/estimator/plugin"
             with pytest.raises(HttpError, match="all three functions"):
                 post(plugin, action="install", name="guard", source="partial")

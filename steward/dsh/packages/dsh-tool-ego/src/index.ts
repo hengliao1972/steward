@@ -112,7 +112,7 @@ function profileTools(ego: EgoService, profile: string | undefined, attachments?
   if (!capabilities) return standardTools(ego)
   const python = researchPython(ego, provider => pythonTool(provider, attachments))
   return universalTools(ego, [
-    ...standardTools(ego, capabilities.explicitWaypoints), python, ...pluginTools(ego),
+    ...standardTools(ego, capabilities.explicitWaypoints, capabilities.contactSkills), python, ...pluginTools(ego),
   ], capabilities.explicitWaypoints)
 }
 
@@ -182,7 +182,7 @@ function pythonTool(ego: Pick<EgoService, 'runPerceptionPython'>, attachments?: 
   })
 }
 
-function standardTools(ego: EgoService, explicitWaypoints?: boolean): ToolDefinition[] {
+function standardTools(ego: EgoService, explicitWaypoints?: boolean, contactSkills = false): ToolDefinition[] {
   const nativeSkills = ['regrasp_upright', 'assemble_onto', 'fasten_onto', 'seat_screw', 'drive_screw', 'flip_assembly', 'insert_screw_into_hole', 'navigate', 'pick', 'place', 'pour', 'wipe', 'open', 'close'] as const
   const universal = explicitWaypoints !== undefined
   return [
@@ -415,7 +415,7 @@ function standardTools(ego: EgoService, explicitWaypoints?: boolean): ToolDefini
         flip: { type: 'boolean', description: 'place: turn the held object upside down before setting it down. pick: take it so that it can be turned over later; some arms take it tilted for that, and a place with flip says when the object must be picked again with flip.' },
         roll: { type: 'number', description: 'place: tip the held object about the arm before setting it down, radians (π/2 = 90° onto its side). Not together with flip. drive_screw: optional stand angle (default ±π/2, bit down).' },
         clearance: { type: 'number', description: 'place, pour: least gap in metres kept to objects already on the surface (default 0.015). With an offset, 0 allows contact or overlap (interlocking pieces, stacking): the spot is used exactly as requested, never shifted aside. Screw-hole alignment always uses 0.' },
-        ...(universal && predictionFields(nativeSkills, explicitWaypoints)),
+        ...(universal && predictionFields(nativeSkills, explicitWaypoints, contactSkills)),
       },
       output: { schema: JSON_OUTPUT, render: (_a, v) => text(v) },
       async execute(args, exec) {

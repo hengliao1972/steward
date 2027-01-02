@@ -1,0 +1,59 @@
+{
+  "id": "robotwin",
+  "aliases": ["robotwin", "robotwin2", "robotwin-2.0"],
+  "description": "RoboTwin 2.0 bimanual tabletop benchmark (robot egocentric head-camera frame anchored to left/right arms)",
+  "default_embodiment": "robotwin_aloha_agilex",
+  "port_script": "robotwin_port.py",
+  "action_interface": "bimanual_joint_positions",
+  "ik_mode": "continuous_cpu_ik",
+  "control_dt_s": 0.05,
+  "wait_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 400,
+  "default_resolution": [320, 240],
+  "launch": {
+    "python_env_var": "STEWARD_ROBOTWIN_PYTHON",
+    "default_python": "/public/apps/miniforge3/envs/cosmos/bin/python",
+    "task_flag": "--task",
+    "variant_flag": "--key",
+    "split_key": "robotwin",
+    "ld_preload_if_exists": "/usr/lib64/libLLVM-17.so",
+    "xdg_runtime_subdir": "xdg_runtime",
+    "env": {
+      "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
+      "OPENBLAS_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "4",
+      "LP_NUM_THREADS": "16",
+      "TORCH_DEVICE_BACKEND_AUTOLOAD": "0",
+      "RT_ROBOTWIN_ROOT": "/mnt/sfs_turbo/guzhai/code/RoboTwin"
+    }
+  },
+  "cameras": {
+    "primary": "head_camera",
+    "wrist": "left_camera",
+    "available": ["head_camera", "left_camera", "right_camera"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "robot_egocentric_head",
+    "reference_frame": "robot0_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, -1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words ('front/back/left/right') are robot-egocentric (head-camera perspective anchored to left/right arms): task-front = +X, task-back = -X, task-left = +Y (left arm side), task-right = -Y (right arm side), up = +Z."
+  },
+  "hidden_goal_tasks": [],
+  "vlm_prompt_hints": [
+    "Bimanual robot: left arm is on +Y side (left_camera), right arm is on -Y side (right_camera). Use the nearer arm or pass optional 'arm': 'left'|'right'.",
+    "For lifting a single shared object with two handles (or picking two objects simultaneously), prefer bimanual_pick(left_target_id=..., right_target_id=..., lift_dz_m=0.14) so both grasps are paired, closed together, and test-lifted; fall back to pick(lift=false) + dual_arm_move only if needed.",
+    "After placing or pressing onto surfaces (unless instructed to lift, hold, carry, or handover in the air), keep both grippers open.",
+    "For cross-table handover between arms, stage at table center (place_at -> retract_home -> pick with other arm -> move_held high to receiving arm's side).",
+    "If an initially upright object tips onto its side, re-pick it and call move_held(upright=True, dz_m=0.08) to stand it upright before placing."
+  ],
+  "quirks": [
+    "bimanual_6dof_trajectory_mode_continuous_cpu_ik",
+    "flange_to_pinch_mapped_via_R_END_TO_GRIP_and_120mm_bias",
+    "cpu_sapien_depth_uses_position_w_lt_1",
+    "low_object_top_down_ratio_1_15"
+  ]
+}

@@ -43,7 +43,7 @@ export class EgoRuntimeClient extends EgoService {
   private pointSegmentation = false
   private pythonAvailable = false
   private runtimePlugins = false
-  private universal?: { explicitWaypoints: boolean }
+  private universal?: { explicitWaypoints: boolean, contactSkills?: boolean }
   private nativePandaOmron = false
   private profileRequest?: Promise<'off' | 'toy'>
   private profile: 'off' | 'toy' = process.env.STEWARD_ASSEMBLY_PROFILE === 'toy' ? 'toy' : 'off'
@@ -78,7 +78,8 @@ export class EgoRuntimeClient extends EgoService {
       if (profile !== 'off' || !this.pythonAvailable || !this.runtimePlugins || typeof response.explicitWaypoints !== 'boolean') {
         throw new EgoError('Universal requires assemblyProfile=off, perceptionPython, runtimePlugins and a boolean explicitWaypoints')
       }
-      this.universal = { explicitWaypoints: response.explicitWaypoints }
+      this.universal = { explicitWaypoints: response.explicitWaypoints,
+        ...(response.contactSkills === true && { contactSkills: true }) }
     }
     const environment = process.env.STEWARD_ASSEMBLY_PROFILE || 'off'
     if (environment !== profile) {

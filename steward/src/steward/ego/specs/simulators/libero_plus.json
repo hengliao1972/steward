@@ -1,0 +1,60 @@
+{
+  "id": "libero_plus",
+  "aliases": ["libero_plus", "libero-plus"],
+  "description": "LIBERO-Plus robustness benchmark (7 perturbation dimensions including Camera Viewpoints and Sensor Noise)",
+  "default_embodiment": "franka_panda",
+  "port_script": "libero_plus_port.py",
+  "action_interface": "tcp_6dof_osc",
+  "ik_mode": "mujoco_6dof",
+  "control_dt_s": 0.05,
+  "wait_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 600,
+  "default_resolution": [128, 128],
+  "launch": {
+    "python_env_var": "STEWARD_LIBERO_PYTHON",
+    "default_python": "/mnt/sfs_turbo/guzhai/code/gy_rua/.conda_env/bin/python",
+    "img_env_var": "LB_IMG",
+    "frame_dt_env_var": "LB_FRAME_DT",
+    "extra_pythonpath": ["/mnt/sfs_turbo/guzhai/code/gy_rua/third_party/LIBERO-plus"],
+    "env": {
+      "LIBERO_CONFIG_PATH": "/mnt/sfs_turbo/guzhai/code/gy_rua/config/libero_plus_local",
+      "MAGICK_HOME": "/mnt/sfs_turbo/guzhai/code/gy_rua/.magick_env"
+    },
+    "ld_library_path_prefix": [
+      "/mnt/sfs_turbo/guzhai/code/gy_rua/.conda_env/lib",
+      "/mnt/sfs_turbo/guzhai/code/gy_rua/.magick_env/lib"
+    ],
+    "split_key": "libero",
+    "suite_flag": "--suite",
+    "task_flag": "--task-id",
+    "variant_flag": "--init",
+    "max_steps_flag": "--max-steps",
+    "default_renderer": "tex_lit"
+  },
+  "split_counts": {
+    "test": 200
+  },
+  "cameras": {
+    "primary": "agentview",
+    "wrist": "robot0_eye_in_hand",
+    "available": ["agentview", "robot0_eye_in_hand"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "robot0_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words ('front/back/left/right') are defined in the fixed tabletop/base frame (canonical front viewer facing the robot base), NEVER changing when the camera viewpoint moves: task-front = +X (away from robot base), task-back = -X (toward robot base), task-right = +Y (robot's left), task-left = -Y (robot's right), up = +Z."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "fog_requires_mapsize_patch_above_256px",
+    "motion_blur_requires_magick_home_and_ld_library_path",
+    "sensor_noise_applies_to_agentview_only_wrist_clean",
+    "camera_viewpoints_use_live_kinematics",
+    "separate_LIBERO_plus_pythonpath_and_config_path"
+  ]
+}

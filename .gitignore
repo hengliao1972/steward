@@ -53,3 +53,9 @@ native/system/test/bin/
 
 # Local robot episodes
 /trajectory_dataset/
+
+# Downloaded model checkpoints
+steward/checkpoints/
+
+# Compiled local C extensions
+steward/scripts/graspnet/_c_pointnet2_ops.so

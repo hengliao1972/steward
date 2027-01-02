@@ -1,0 +1,56 @@
+{
+  "id": "metaworld",
+  "aliases": ["metaworld", "meta-world", "meta_world", "metaworld-v3"],
+  "description": "Meta-World ML45 v3 tabletop RL benchmark (fixed world tabletop frame, 3-DoF Sawyer mocap)",
+  "default_embodiment": "metaworld_sawyer",
+  "port_script": "metaworld_port.py",
+  "action_interface": "tcp_3dof_mocap",
+  "ik_mode": "bbox_3dof",
+  "control_dt_s": 0.0125,
+  "wait_dt_s": 0.05,
+  "control_freq_hz": 80,
+  "max_steps": 500,
+  "default_resolution": [480, 480],
+  "task_text_file": "metaworld_tasks.json",
+  "vlm_prompt_hints": [
+    "Small colored spheres (red/green/blue)—whether floating in mid-air or sitting inside a hole, bin, or container—mark exact 3D goal coordinates; segment them (e.g. 'red sphere', 'blue sphere', 'green sphere') and ALWAYS target the colored goal sphere with 'reach', 'push_to', or 'place' (mode='at') whenever one is visible in either view."
+  ],
+  "launch": {
+    "python_env_var": "STEWARD_MW_PYTHON",
+    "default_python": "/mnt/sfs_turbo/guzhai/code/gy_rua/.venv_mw/bin/python",
+    "img_env_var": "MW_IMG",
+    "cameras_env_var": "MW_CAMERAS",
+    "lang_env_var": "MW_LANG",
+    "frame_dt_env_var": "MW_FRAME_DT",
+    "split_key": "metaworld",
+    "task_flag": "--task",
+    "variant_flag": "--variant",
+    "default_renderer": "tex_lit"
+  },
+  "split_counts": {
+    "train": 36,
+    "validation": 9,
+    "test": 5
+  },
+  "cameras": {
+    "primary": "corner",
+    "wrist": "gripperPOV",
+    "available": ["corner", "gripperPOV"],
+    "upright_flip_cameras": ["corner"]
+  },
+  "semantic_frame": {
+    "convention": "table_world",
+    "reference_frame": "world",
+    "front_vec": [0.0, -1.0, 0.0],
+    "right_vec": [1.0, 0.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Task spatial words ('front/back/left/right') are fixed in the world tabletop frame independent of rendering camera: task-right = +X, task-left = -X, task-front = -Y, task-back = +Y, up = +Z."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "orientation_ignored_by_mocap",
+    "finger_qpos_is_closing_displacement_not_opening",
+    "width_grasp_check_unreliable_use_eih_vlm",
+    "isolated_venv_mw_mujoco33"
+  ]
+}

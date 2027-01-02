@@ -47,6 +47,9 @@ class EpisodeDriverTest(unittest.TestCase):
         self.assertIn("ego_run_python(sam=true)", prompt)
         self.assertIn("ego_plugin_install", prompt)
         self.assertIn("on_motion", prompt)
+        self.assertIn("优先用 ego_predict 预测原生技能", prompt)
+        self.assertIn("不能额外传 arm 或 target", prompt)
+        self.assertIn("只有传感器提供 ee_contact", prompt)
         self.assertIn("TASK_UNCONFIRMED", prompt)
 
     def test_ci_placeholder_does_not_enable_external_visual_grounding(self):
@@ -102,6 +105,15 @@ class EpisodeDriverTest(unittest.TestCase):
         report = dict(selector, layout=1, seed=0, steps=0, done=False, development_success=False, official=False)
         driver._validate_selection(cfg, report)
         for change in (dict(layout=2), dict(layout_sha256="b"*64), dict(steps=1), dict(official=True), dict(done=True)):
+            with self.assertRaises(ValueError):
+                driver._validate_selection(cfg, report | change)
+
+    def test_metaworld_pinned_selection(self):
+        selector = dict(task="drawer-close-v3", variant="10")
+        cfg = self.config(bench="metaworld", task=selector["task"], seed=10, baseline_params=selector)
+        report = dict(selector, variant=10, steps=0, success=False)
+        driver._validate_selection(cfg, report)
+        for change in (dict(variant=0), dict(task="other"), dict(steps=1), dict(success=True)):
             with self.assertRaises(ValueError):
                 driver._validate_selection(cfg, report | change)
 
@@ -253,6 +265,7 @@ class EpisodeDriverTest(unittest.TestCase):
               patch.object(driver, "build_robot_prompt", return_value="place the cup")):
             self.assertEqual(driver._run_port_episode(cfg), 0)
         self.assertEqual(order, ["dsh", "ego", "port"])
+        self.assertEqual(groups[1].spawn.call_args.kwargs["env"]["STEWARD_EGO_INSTRUCTION"], "place the cup")
         self.assertEqual([c.args[2]["action"] for c in http.call_args_list], ["acquire", "release"])
         port = groups[0].spawn.call_args.kwargs
         self.assertEqual(port["pass_fds"], (21,))

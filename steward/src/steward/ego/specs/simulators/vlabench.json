@@ -1,0 +1,33 @@
+{
+  "id": "vlabench",
+  "aliases": ["vlabench", "vla-bench"],
+  "description": "VLABench Franka tabletop manipulation benchmark (dual external cameras, evaluator IK)",
+  "default_embodiment": "franka_panda",
+  "port_script": "vlabench_port.py",
+  "action_interface": "tcp_6dof_evaluator_ik",
+  "ik_mode": "evaluator_ik",
+  "control_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 400,
+  "default_resolution": [480, 480],
+  "cameras": {
+    "primary": "forward",
+    "wrist": null,
+    "available": ["forward", "left"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "link0",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Dual external cameras (forward, left) observing Franka tabletop scene."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "uses_evaluator_get_qpos_from_ee_pos_ik",
+    "no_wrist_camera_dual_external_views",
+    "thin_flat_objects_like_playing_cards_need_high_res"
+  ]
+}

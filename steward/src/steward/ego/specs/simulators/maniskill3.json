@@ -1,0 +1,32 @@
+{
+  "id": "maniskill3",
+  "aliases": ["maniskill3", "maniskill"],
+  "description": "ManiSkill3 SAPIEN3 manipulation benchmark (single base_camera, pd_ee_delta_pose)",
+  "default_embodiment": "franka_panda",
+  "port_script": "maniskill3_port.py",
+  "action_interface": "tcp_6dof_delta",
+  "ik_mode": "none",
+  "control_dt_s": 0.05,
+  "control_freq_hz": 20,
+  "max_steps": 200,
+  "default_resolution": [128, 128],
+  "cameras": {
+    "primary": "base_camera",
+    "wrist": null,
+    "available": ["base_camera"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "robot0_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Single base camera observing Panda tabletop scene with pd_ee_delta_pose control."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "sapien3_renderer",
+    "pd_ee_delta_pose_controller"
+  ]
+}

@@ -158,23 +158,34 @@ export function motionView(r: PredictionReceipt): JsonObject {
 }
 
 /**
- * Extend the native skill list only where the connected robot supports explicit motion.
+ * Extend the native skill list with capabilities advertised by the connected robot.
  * @param skills - stock native actions.
  * @param explicit - embodied waypoint support.
+ * @param contactSkills - whether Ego supports pushing and shaking.
  * @returns Universal prediction fields for defineTool.
  */
-export function predictionFields(skills: readonly EgoSkill[], explicit: boolean) {
-  const native = [...skills, 'press', 'turn_on', 'turn_off', 'look_around'] as const
+export function predictionFields(skills: readonly EgoSkill[], explicit: boolean, contactSkills = false) {
+  const contact = ['push', 'push_to', 'shake'] as const
+  const native = [...skills, 'press', 'turn_on', 'turn_off', 'look_around', ...(contactSkills ? contact : [])] as const
   return {
     skill: {
       type: 'string', required: true, enum: explicit ? [...native, 'move_arms'] as const : native,
       description: 'Use navigate with target or x,y. Use pick, open, close, press, turn_on or turn_off with target. Use place on a support or at XY. '
+        + (contactSkills ? 'Use push with target and direction_xy, push_to with target and dest, or shake while holding. ' : '')
         + 'Availability depends on the body and planner.' + (explicit ? ' Use move_arms for measured waypoints.' : ''),
     },
     target: { type: 'string', description: 'Ego ID of the requested object or control.' },
     into: { type: 'boolean', description: 'For place on a container, request placement inside.' },
     offset: { type: 'array', items: { type: 'number' }, description: 'Local [dx,dy] in metres from support centre. For controls, optional [dx,dy] or [dx,dy,dz] from object centre.' },
     at: { type: 'array', items: { type: 'number' }, description: 'Placement destination [x,y] in odometry metres. Omit on.' },
+    ...(contactSkills && {
+      dest: { type: 'string', description: 'For push_to, a different observed destination ID.' },
+      direction_xy: { type: 'array', items: { type: 'number' }, description: 'For push, a nonzero [dx,dy] direction in the robot base frame.' },
+      distance_m: { type: 'number', description: 'For push, positive travel in metres. Defaults to 0.20.' },
+      axis: { type: 'string', enum: ['horizontal', 'vertical'], description: 'Shake axis. Defaults to horizontal.' },
+      amplitude_m: { type: 'number', description: 'Shake amplitude in metres, 0.03 to 0.14. Defaults to 0.08.' },
+      cycles: { type: 'integer', description: 'Shake repetitions, 1 to 4. Defaults to 2.' },
+    } as const),
     ...(explicit && {
       waypoints: { type: 'array', items: { type: 'object', properties: {}, additionalProperties: true },
         description: 'Only for move_arms. Supply 1–40 absolute waypoints in odometry metres and radians. See ego_state.motionAPI.' },

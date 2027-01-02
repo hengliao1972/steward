@@ -1,0 +1,63 @@
+{
+  "id": "franka_robotiq_2f85",
+  "aliases": ["molmospaces-franka", "fr3-robotiq", "robotiq-2f85"],
+  "description": "MolmoSpaces Franka FR3 7-DoF arm with Robotiq 2F-85 gripper (8.7cm open pad distance, ctrl 0..255)",
+  "arm_dof": 7,
+  "orientation_controllable": true,
+  "mobile_base": false,
+  "bimanual": false,
+  "reference_frame": "robot_0/fr3_link0",
+  "primary_camera": "droid_shoulder_light_randomization",
+  "wrist_camera": null,
+  "extra_cameras": [],
+  "wrist_cam_crop_bottom_frac": 0.0,
+  "max_reach_xy_m": 0.92,
+  "workspace_xy_bounds": [
+    [0.06, 0.92],
+    [-0.55, 0.55]
+  ],
+  "workspace_z_bounds": [-0.15, 0.65],
+  "z_ceiling_m": 0.55,
+  "base_exclusion_radius_m": 0.24,
+  "base_exclusion_z_min_m": 0.04,
+  "shoulder_z_m": 0.36,
+  "tcp_exclusion_radius_m": 0.14,
+  "forearm_capsule_radius_m": 0.11,
+  "R_hand_to_tool": [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0]
+  ],
+  "gripper": {
+    "gripper_type": "parallel_jaw",
+    "max_width_m": 0.087,
+    "min_width_m": 0.0,
+    "gap_closed_m": 0.0,
+    "opening_stroke_m": 0.087,
+    "finger_thickness_m": 0.022,
+    "finger_y_half_m": 0.013,
+    "finger_z_min_m": -0.050,
+    "finger_z_max_m": 0.012,
+    "finger_open_clearance_m": 0.010,
+    "flange_to_pinch_m": 0.0,
+    "finger_qpos_mode": "normalized_0_1",
+    "min_hold_gap_m": 0.008,
+    "width_grasp_check_reliable": true,
+    "static_boxes": [
+      {
+        "name": "palm",
+        "mins": [-0.060, -0.038, -0.130],
+        "maxs": [0.060, 0.038, -0.045]
+      },
+      {
+        "name": "wrist",
+        "mins": [-0.045, -0.045, -0.205],
+        "maxs": [0.045, 0.045, -0.130]
+      }
+    ]
+  },
+  "source_metadata": {
+    "source": "steward/embodiments/generated/molmospaces-franka.yaml",
+    "opening_note": "Robotiq 2F-85 inter-finger pad distance at open posture (0.087m); ctrl range 0..255"
+  }
+}

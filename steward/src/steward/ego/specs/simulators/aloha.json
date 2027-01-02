@@ -1,0 +1,33 @@
+{
+  "id": "aloha",
+  "aliases": ["aloha", "gym-aloha", "aloha_sim"],
+  "description": "ALOHA (gym-aloha) bimanual ViperX 300s tabletop manipulation benchmark",
+  "default_embodiment": "aloha_viperx",
+  "port_script": "aloha_port.py",
+  "action_interface": "joint_qpos_14dof",
+  "ik_mode": "none",
+  "control_dt_s": 0.02,
+  "control_freq_hz": 50,
+  "max_steps": 400,
+  "default_resolution": [640, 480],
+  "cameras": {
+    "primary": "top",
+    "wrist": "left_wrist",
+    "available": ["top", "angle", "vis", "left_wrist", "right_wrist"],
+    "upright_flip_cameras": []
+  },
+  "semantic_frame": {
+    "convention": "canonical_front_viewer",
+    "reference_frame": "aloha_base",
+    "front_vec": [1.0, 0.0, 0.0],
+    "right_vec": [0.0, 1.0, 0.0],
+    "up_vec": [0.0, 0.0, 1.0],
+    "summary": "Overhead top camera over bimanual ViperX 300s workspace; direct 14-DoF joint + gripper targets."
+  },
+  "hidden_goal_tasks": [],
+  "quirks": [
+    "bimanual_14dof_direct_joint_targets_no_planar_bridge",
+    "port_only_no_steward_generated_body_profile",
+    "max_width_72mm_filter_cgn_proposals"
+  ]
+}

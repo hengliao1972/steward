@@ -36,7 +36,7 @@ export interface JsonObject {
 
 /** Skills the Ego Runtime can predict and run. */
 export type EgoSkill = 'complete_assembly' | 'regrasp_upright' | 'assemble_onto' | 'fasten_onto' | 'seat_screw' | 'drive_screw' | 'flip_assembly' | 'insert_screw_into_hole' | 'navigate' | 'pick' | 'place' | 'pour' | 'wipe' | 'open' | 'close'
-  | 'move_arms' | 'press' | 'turn_on' | 'turn_off' | 'look_around'
+  | 'push' | 'push_to' | 'shake' | 'move_arms' | 'press' | 'turn_on' | 'turn_off' | 'look_around'
 
 /** Closed set of HTTP actions for a single, internally planned command. */
 export type AtomicMotion = 'move-tcp-delta' | 'gripper' | 'base-delta'
@@ -290,7 +290,7 @@ export abstract class EgoService extends Service {
   }
 
   /** @returns Universal capabilities after profile discovery, or undefined for other runtimes. */
-  universalCapabilities(): { explicitWaypoints: boolean } | undefined {
+  universalCapabilities(): { explicitWaypoints: boolean, contactSkills?: boolean } | undefined {
     return undefined
   }
 
