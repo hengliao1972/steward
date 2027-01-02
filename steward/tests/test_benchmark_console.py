@@ -718,3 +718,119 @@ def test_passive_perception_waits_for_the_skill_clock_instead_of_advancing_the_a
         with pytest.raises(HttpError):
             pending.result(timeout=2)
     send.assert_called_once()
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+def test_subprocess_agent_views(panel, monkeypatch, count):
+    names = [f"sensor-{i}" for i in range(count)]
+    child = Mock()
+    child.poll.return_value = None
+    url = "http://127.0.0.1:12345"
+
+    def launch(args, **kwargs):
+        log = kwargs["stdout"]
+        log.write(b'{"robot": "http://other-host:12345"}\n')
+        log.write(json.dumps({"robot": url, "body": "test"}).encode() + b"\n")
+        log.flush()
+        return child
+
+    discover = Mock(side_effect=[TimeoutError(), names, names])
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(benchmark_console.windows_benchmark, "cameras", discover)
+    selection = request(panel) | {"mode": "agent"}
+    panel.start(selection)
+    assert "agentViews" not in panel.status()
+    views = panel.status()["agentViews"]
+    discover.assert_called_with(url, 2)
+    assert list(views.values()) == names
+    read = Mock(return_value=b"image")
+    monkeypatch.setattr(panel, "_rgb", read)
+    with pytest.raises(HttpError):
+        panel.frame("sensor-0")
+    for key, name in views.items():
+        assert panel.frame(key).data == b"image"
+        read.assert_called_with(url, name)
+    child.poll.return_value = child.returncode = 0
+    assert panel.status()["status"] == "passed"
+    assert panel.frame(key).data == b"image"
+    assert read.call_count == count
+    child.poll.return_value = None
+    panel.start(selection)
+    assert key not in panel.status()["agentViews"]
+    with pytest.raises(HttpError):
+        panel.frame(key)
+    child.poll.return_value = 1
+    child.returncode = 1
+    assert panel.status()["status"] == "error"
+
+
+def test_agent_views_before_ego_ready_and_after_stop(panel, monkeypatch):
+    out = panel.root / "batches" / "benchmarks" / "run"
+    out.mkdir(parents=True)
+    child = Mock()
+    child.poll.return_value = None
+    child.returncode = 130
+
+    def launch(args, **kwargs):
+        kwargs["stdout"].write(f"Benchmark run: {out}\n".encode())
+        kwargs["stdout"].flush()
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    discover = Mock(return_value=["left"])
+    monkeypatch.setattr(benchmark_console.windows_benchmark, "cameras", discover)
+    panel.start(request(panel) | {"mode": "agent"})
+    assert "agentViews" not in panel.status()
+    log = out / "run.log"
+    log.write_text("robot port up on 127.0.0.1:123")
+    assert "agentViews" not in panel.status()
+    log.write_text("loading\nrobot port up on 127.0.0.1:12345 task=example\n")
+    key, = panel.status()["agentViews"]
+    discover.assert_called_once_with("http://127.0.0.1:12345", 2)
+    read = Mock(side_effect=[b"last", TimeoutError()])
+    monkeypatch.setattr(panel, "_rgb", read)
+    assert panel.frame(key).data == b"last"
+    with pytest.raises(HttpError):
+        panel.frame(key)
+    child.terminate.side_effect = lambda: setattr(child.poll, "return_value", 130)
+    assert panel.cancel()["status"] == "stopped"
+    assert panel.frame(key).data == b"last"
+
+
+@pytest.mark.parametrize("score, unit", [
+    ({"steps": 7, "horizon_steps": 1200}, None),
+    ({"take_action_cnt": 7, "step_lim": 1200}, "actions"),
+])
+def test_console_activity_reads_complete_records_and_keeps_score(panel, monkeypatch, score, unit):
+    out = panel.root / "batches" / "benchmarks" / "run"
+    out.mkdir(parents=True)
+    evaluator = out / "eval.json"
+    evaluator.write_text(json.dumps(dict(score, success=False)))
+    child = Mock()
+    child.poll.return_value = None
+
+    def launch(args, **kwargs):
+        assert kwargs["env"]["STEWARD_CONSOLE_PROGRESS"] == "1"
+        child.log = kwargs["stdout"]
+        child.log.write(f"Benchmark run: {out}\n".encode())
+        child.log.flush()
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    assert panel.start(request(panel) | {"mode": "agent"})["activity"]["kind"] == "loading"
+    child.log.write(b'Benchmark activity: {"kind":"ego"}\nBenchmark activity: {"kind":"tool",')
+    child.log.flush()
+    status = panel.status()
+    assert status["activity"]["kind"] == "ego"
+    assert (status["steps"], status["horizon"], status.get("stepUnit")) == (7, 1200, unit)
+    evaluator.write_text("{")
+    child.log.write(b'"tool":"ego_run_python","since":12}\n')
+    child.log.flush()
+    status = panel.status()
+    assert status["activity"] == {"kind": "tool", "tool": "ego_run_python", "since": 12}
+    assert status["steps"] == 7
+    child.log.write(b'{"scenario":"bench:sample","status":"incomplete"}\n')
+    child.log.flush()
+    child.poll.return_value = child.returncode = 0
+    final = panel.status()
+    assert final["status"] == "incomplete" and "activity" not in final
