@@ -492,7 +492,27 @@ def use_npu_renderer(env, *, mode: str = "npu_tex"):
     else:
         renderer = Renderer(U, mode=mode, benchmark="simplerenv")
     U._cameras = {uid: NpuRenderCamera(cam, renderer) for uid, cam in U._cameras.items()}
-    return renderer, _refresh_obs(env)
+    try:
+        if os.getenv("SX_FAST_RGBD") == "1":
+            from npu_renderer._rgbd import FastRGBD
+
+            original = U.get_obs
+            fast = FastRGBD(U, renderer)
+            cameras = U._cameras
+
+            def restore():
+                if U.get_obs is fast:
+                    U.get_obs = original
+                if U._cameras is cameras:
+                    U._cameras = renderer._cam_handles
+
+            renderer.restore = restore
+            U.get_obs = fast
+        return renderer, _refresh_obs(env)
+    except BaseException:
+        U._cameras = renderer._cam_handles
+        renderer.close()
+        raise
 
 
 def use_plugin_renderer(env, spec: str):
@@ -1002,7 +1022,9 @@ class SimplerPort:
                "wall": time.time()}
         if self.stop_on_success:
             rec["stop_on_success"] = True
-        if self.renderer == "tex_lit" and not self.is_widowx:
+        if os.getenv("STEWARD_RENDER_PIPELINE") == "t6":
+            rec["renderer_runtime"] = self.npu_render.capture_report()
+        elif self.renderer == "tex_lit" and not self.is_widowx:
             rec["renderer_runtime"] = self._google_t3_runtime()
         success = {"success": self.success_now}
         if self.sink.f is not None:

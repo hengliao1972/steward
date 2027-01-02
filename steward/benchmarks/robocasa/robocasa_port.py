@@ -39,7 +39,7 @@ Environment (defaults in brackets):
   STEWARD_PROFILE_DIR [auto]              directory holding <id>.yaml; auto = the first
                                           ``steward/embodiments/generated`` or ``embodiments/generated``
                                           found walking up from this file
-  STEWARD_BENCH_RENDERER [auto]           auto | native | cpu | t2 | t3 | t4 | t5 | npu_tex | tex_lit | torch_render | module:factory
+  STEWARD_BENCH_RENDERER [auto]           auto | native | cpu | t2 | t3 | t4 | t5 | t6 | npu_tex | tex_lit | torch_render | module:factory
   STEWARD_EVAL_FD [unset]                 file descriptor of the evaluator pipe; unset = <out>/eval.json
   --replay DIR                            rebuild a recorded episode from DIR/{ep_meta.json,model.xml,state0.npy}, as
                                           RoboCasa's playback_dataset.reset_to does
@@ -374,7 +374,7 @@ class EvalSink:
             self.f = None
 
 
-def _skybox_depth(metres, missing, intrinsics, pose, far, slices):
+def _skybox_depth(metres, missing, intrinsics, pose, far, slices, *, near=None):
     """Intersect camera rays with MuJoCo's closed regular sky cylinder in world axes."""
     row, col = np.nonzero(missing)
     fx, fy, cx, cy = intrinsics
@@ -384,8 +384,17 @@ def _skybox_depth(metres, missing, intrinsics, pose, far, slices):
     # Within a polygon sector the side plane is perpendicular to its mid-angle.
     angle = np.arctan2(y, x) % (2 * half) - half
     wall = np.hypot(x, y) * np.cos(angle) / np.cos(half)
+    sky = (.70 * far) / np.maximum(np.abs(z), wall)
+    if near is not None:
+        # Match the float32 GL projection and robosuite's depth readback.
+        # At the sky cylinder a single depth-buffer step can span metres.
+        n, f = np.float32(near), np.float32(far)
+        offset = 0.5 * float((f + n) / (f - n)) + 0.5
+        scale = float(f * n / (f - n))
+        window = np.clip(offset - scale / sky, 0., 1.).astype(np.float32)
+        sky = n / (1. - window * (1. - near / far))
     result = metres.copy()
-    result[row, col] = (.70 * far) / np.maximum(np.abs(z), wall)
+    result[row, col] = sky
     return result
 
 
@@ -937,12 +946,15 @@ class RoboCasaPort:
         from steward_npu.renderer_tex.scene_export import camera_from_scene
 
         h, w = metres.shape
-        intrinsics, pose, _, far = camera_from_scene(renderer.scene, w, h)
+        intrinsics, pose, near, far = camera_from_scene(renderer.scene, w, h)
         sample = getattr(renderer, "rgb_depth_sample", None)
         if sample is not None:
             fx, fy, cx, cy = intrinsics
             intrinsics = fx, fy, cx + .5 - sample[0], cy + .5 - sample[1]
-        return _skybox_depth(metres, missing, intrinsics, pose, far, self.m.vis.quality.numslices)
+        return _skybox_depth(
+            metres, missing, intrinsics, pose, far, self.m.vis.quality.numslices,
+            near=near if os.getenv("STEWARD_RENDER_PIPELINE") == "t6" else None,
+        )
 
     def image(self, cam: str):
         """(rgb uint8 HxWx3 top row first, depth metres HxW) of an official camera at its configured size."""

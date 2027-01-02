@@ -509,9 +509,11 @@ class Sapien3Cameras:
             views[cid] = {
                 "K": (float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2])),
                 "Twc": self.pose_cv(cid),
+                "q_ros": self.comps[cid].get_global_pose().q.copy() if self.mode == "t4" else None,
                 "H": s["height"],
                 "W": s["width"],
                 "near": float(getattr(self.comps[cid], "near", 0.01)),
+                "far": getattr(self.comps[cid], "far", None),
             }
         res = self._r.render_views(views)
         self.captures += 1

@@ -13,14 +13,8 @@ import os
 import time
 
 import numpy as np
-from transforms3d.quaternions import quat2mat
 
-
-def pmat(p):
-    M = np.eye(4)
-    M[:3, :3] = quat2mat(p.q)
-    M[:3, 3] = p.p
-    return M
+from ._geometry import pmat
 
 
 def g(o, n, d=None):
@@ -48,6 +42,9 @@ def export(u, src, dst, meta, *, benchmark="simplerenv"):
         ents += [(l, "link", art.name) for l in art.get_links()]
     V, F, UV, VN, TM, TF, TP = [], [], [], [], [], [], []
     mats, matkey = [], {}
+    want_frames = os.getenv("SAPIEN_NPU_NORMAL_FRAMES") == "1"
+    flips = []
+    any_frame = False
     nv = 0; k = 0; npart = 0; ent_names = []
 
 
@@ -61,7 +58,7 @@ def export(u, src, dst, meta, *, benchmark="simplerenv"):
     for a, kind, art in ents:
         parts = []
         for vb in a.get_visual_bodies():
-            L = pmat(vb.local_pose); sc = np.asarray(vb.scale, np.float64) if vb.type == "mesh" else None
+            L = pmat(vb.local_pose, visual=not is_ms2); sc = np.asarray(vb.scale, np.float64) if vb.type == "mesh" else None
             for si, sh in enumerate(vb.get_render_shapes()):
                 v = np.asarray(sh.mesh.vertices, np.float64); f = np.asarray(sh.mesh.indices, np.int64).reshape(-1, 3)
                 if len(f) == 0:
@@ -99,6 +96,19 @@ def export(u, src, dst, meta, *, benchmark="simplerenv"):
                 if key not in matkey:
                     matkey[key] = len(mats); md["first_entity"] = a.name; md["first_vb"] = str(g(vb, "name", "")); md["vb_type"] = vb.type; md["shape_idx"] = si
                     md["uv_range"] = [uv.min(0).tolist(), uv.max(0).tolist()]; mats.append(md)
+                if want_frames:
+                    bits = None
+                    if md["normal_tex"] is not None:
+                        from steward_npu.sim_bridge.normal_frame import orientation
+
+                        tangent = np.asarray(g(sh.mesh, "tangents", []))
+                        bitangent = np.asarray(g(sh.mesh, "bitangents", []))
+                        if tangent.shape == bitangent.shape == v.shape:
+                            xyz = np.asarray(sh.mesh.vertices, np.float64)
+                            bits = orientation(xyz[f], uv[f], tangent[f], bitangent[f])
+                            any_frame |= bool(bits.any())
+                    if not (is_ms2 and "goal" in a.name):
+                        flips.append((len(f), bits))
                 parts.append((v, f, uv, n, matkey[key], bool(g(vb, "shade_flat", False))))
         if not parts:
             continue
@@ -141,7 +151,14 @@ def export(u, src, dst, meta, *, benchmark="simplerenv"):
               urdf_version=str(g(u, "urdf_version", "")), rgb_overlay_path=str(g(u, "rgb_overlay_path", "")))
     os.makedirs(dst, exist_ok=True)
     tmp = os.path.join(dst, "texpack.tmp.npz")
-    np.savez_compressed(tmp, uv=np.concatenate(UV).astype(np.float32), vn=np.concatenate(VN).astype(np.float32), tri_mat=np.concatenate(TM).astype(np.int32),
+    extra = {}
+    if any_frame:
+        extra["normal_frame"] = np.concatenate([
+            np.zeros(count, np.uint8) if bits is None else bits for count, bits in flips
+        ])
+        if len(extra["normal_frame"]) != len(F):
+            raise ValueError("Normal frame and geometry pack disagree")
+    np.savez_compressed(tmp, **extra, uv=np.concatenate(UV).astype(np.float32), vn=np.concatenate(VN).astype(np.float32), tri_mat=np.concatenate(TM).astype(np.int32),
                         tri_flat=np.concatenate(TF), tri_part=np.concatenate(TP).astype(np.int32))
     os.replace(tmp, os.path.join(dst, "texpack.npz"))
     json.dump(dict(materials=mats, entities=ent_names), open(os.path.join(dst, "materials.json"), "w"))

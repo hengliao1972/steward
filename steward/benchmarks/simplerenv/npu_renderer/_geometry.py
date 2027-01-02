@@ -13,9 +13,19 @@ def pose7(p):
     return np.concatenate([p.p, p.q]).astype(np.float32)
 
 
-def pmat(p):
-    M = np.eye(4); M[:3, :3] = quat2mat(p.q); M[:3, 3] = p.p
-    return M
+def pmat(p, *, visual=False):
+    """Match the SAPIEN 2 visual node's raw quaternion cast for SimplerEnv."""
+    matrix = np.eye(4)
+    if visual:
+        # The arena uses (0.707, 0.707, 0, 0). Normalizing this as a physics
+        # pose displaces the table and changes visibility along its edges.
+        w, x, y, z = np.asarray(p.q, dtype=np.float32)
+        cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]], dtype=np.float32)
+        matrix[:3, :3] = np.eye(3, dtype=np.float32) + 2 * (w * cross + cross @ cross)
+    else:
+        matrix[:3, :3] = quat2mat(p.q)
+    matrix[:3, 3] = p.p
+    return matrix
 
 
 class Geometry:
@@ -36,7 +46,7 @@ class Geometry:
             vbs = a.get_visual_bodies()
             parts = []
             for vb in vbs:
-                L = pmat(vb.local_pose); sc = np.asarray(vb.scale, np.float64) if vb.type == "mesh" else None
+                L = pmat(vb.local_pose, visual=not is_ms2); sc = np.asarray(vb.scale, np.float64) if vb.type == "mesh" else None
                 for sh in vb.get_render_shapes():
                     v = np.asarray(sh.mesh.vertices, np.float64); f = np.asarray(sh.mesh.indices, np.int64).reshape(-1, 3)
                     if len(f) == 0:

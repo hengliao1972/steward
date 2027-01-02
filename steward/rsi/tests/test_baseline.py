@@ -160,6 +160,8 @@ class BaselineTest(unittest.TestCase):
         report = {"renderer": "t4", "renderer_runtime": runtime}
         with self.assertRaisesRegex(ValueError, "pipeline"):
             baseline._check_renderer("libero", "t5", report)
+        with self.assertRaisesRegex(ValueError, "pipeline"):
+            baseline._check_renderer("libero", "t6", report)
         runtime["pipeline"] = "t5"
         with self.assertRaisesRegex(ValueError, "profiles"):
             baseline._check_renderer("libero", "t5", report)
@@ -169,6 +171,8 @@ class BaselineTest(unittest.TestCase):
             msaa4=True, adaptive_room=False, rgb_samples=2, rgb_depth_sample=None,
         )]
         baseline._check_renderer("libero", "t5", report)
+        with patch.dict(runtime, pipeline="t6"):
+            baseline._check_renderer("libero", "t6", report)
         with self.assertRaises(ValueError):
             baseline._check_renderer("libero", "t4", report)
         with patch.object(self.cfg, "bench", "libero"), patch.dict(self.cfg.port_env, STEWARD_RENDER_PIPELINE="t5"):

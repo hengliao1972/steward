@@ -72,6 +72,13 @@ def _sapien3(episode, data, device):
 
 def prepare_scene(episode, device, *, geometry_only: bool = False):
     with np.load(episode.geometry) as pack:
+        if geometry_only and getattr(episode, "retain_geometry", False):
+            # Keep the decoded host arrays only through material setup and culling.
+            if hasattr(episode, "geometry_read"):
+                pack = episode.geometry_read.result()
+            else:
+                pack = {k: pack[k] for k in ("V", "F", "vobj", "obj_inst", "near")}
+            episode.host_geometry = pack
         geometry, near = prepare_geometry(pack, episode, device, "obj_inst")
         if geometry_only:
             triangles = len(geometry["Fg"])

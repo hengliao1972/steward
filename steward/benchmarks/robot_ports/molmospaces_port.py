@@ -435,7 +435,7 @@ class MolmoSpacesPort(lb.LiberoPort):
         self.eval_sink = EvalSink(out, use_pipe=use_pipe)
 
         self.native = rf.is_native()
-        quality = rf.t5_enabled() and rf.renderer_choice() == "t4" and os.environ.get("MS_T4_RGB", "legacy") != "legacy"
+        quality = rf.camera_policy_enabled() and rf.renderer_choice() == "t4" and os.environ.get("MS_T4_RGB", "legacy") != "legacy"
         if quality:
             if os.environ.get("MS_T4_RGB") not in {"msaa4", "adaptive"}:
                 raise ValueError("MS_T4_RGB must be legacy, msaa4 or adaptive")
@@ -700,7 +700,7 @@ class MolmoSpacesPort(lb.LiberoPort):
             "fovy": float(c.fov),
             # The port overrides both eye poses *after* updating the default free camera's light.
             "free_camera_headlight": True,
-            "room_shadows": rf.t5_enabled(),
+            "room_shadows": rf.camera_policy_enabled(),
         }
 
     # ---- robot-side state -------------------------------------------------------------------------------------

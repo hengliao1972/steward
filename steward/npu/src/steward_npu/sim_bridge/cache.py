@@ -212,6 +212,7 @@ def compute_scene_fingerprint(export: Any, *, include_lit: bool) -> str:
         ("tb", export.tb),
     ]
     if include_lit:
+        arrays.extend(sorted(getattr(export, "corner_data", {}).items()))
         arrays.extend([
             ("cn", export.cn),
             ("tr", export.tr),
@@ -450,7 +451,7 @@ class SceneCache:
                     rough=export.rough,
                     metal=export.metal,
                     spec=export.spec,
-                    emis=export.emis,
+                    emis=export.emis, **getattr(export, "corner_data", {}),
                 )
             # Wire scene task directory additively (never remove sibling tasks/episodes!)
             _link_or_copy(shared / "template.npz", sc_dir / "template.npz")

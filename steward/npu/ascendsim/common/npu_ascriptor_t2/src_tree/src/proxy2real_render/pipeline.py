@@ -32,6 +32,7 @@ class _BatchInputs:
     far_planes: torch.Tensor | None
     entity_rgb: torch.Tensor | None
     vertex_key: tuple | None = None
+    reduced: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +107,8 @@ class Renderer:
         self.reuse_vertices = False
         self._transform_inputs = (None, None, None)
         self.vertex_hits = 0
+        self._subset = None
+        self._omitted = self._reduced = None
         self._batch_key = None
         self._batch = None
         self._shadow_batch_key = None
@@ -119,6 +122,8 @@ class Renderer:
             self._close_batch(shadow=False, samples=True)
             self._transform_inputs = (None, None, None)
             self._workspace.buffers.clear()
+            self._omitted = self._reduced = None
+            self._subset = None
 
     def _close_batch(self, *, shadow, samples=False):
         batch = self._sample_batch if samples else self._shadow_batch if shadow else self._batch
@@ -137,10 +142,10 @@ class Renderer:
         if torch.npu.current_stream(self.device) != self._stream:
             raise RuntimeError("Renderer inputs and batches must use the stream that created the renderer")
 
-    def _check_hbm_budget(self, views, *, skip_color):
+    def _check_hbm_budget(self, views, *, skip_color, subset=None):
         capacities = self.slot_capacity, self.entry_capacity, self.packet_capacity
         estimated = DeviceBatchFrame.estimate_bytes(
-            self.scene, len(views.cameras), views.width, views.height, capacities,
+            self.scene if subset is None else subset, len(views.cameras), views.width, views.height, capacities,
             skip_color=skip_color, camera_offsets=views.camera_offsets is not None,
             small_groups=bool(self.projection_retries),
         )
@@ -231,6 +236,7 @@ class Renderer:
         return _BatchInputs(
             tuple(view.name for view in views), width, height, poses, world_from_camera, cameras, rays,
             cull_exempt_views, camera_offsets, far_planes, entity_rgb, key,
+            self._omitted is not None and self._omitted.outside(frame.poses, views),
         )
 
     def _resize_raster(self, slots, entries, packets):
@@ -248,10 +254,77 @@ class Renderer:
                 raise ValueError("Renderer initialized with geometry_only=True requires skip_color=True")
             return self._render(views, skip_color=skip_color, shadow=False)
 
+    def visibility_batch(self, views):
+        """Return independent depth and original triangle buffers for all views."""
+        with self._lock:
+            return self._render(views, skip_color=True, shadow=False, visibility_only=True)
+
     def render_samples(self, views: _BatchInputs) -> tuple[DeviceImage, ...]:
         """Rasterize color samples in auxiliary buffers without evicting the depth camera."""
         with self._lock:
             return self._render(views, skip_color=True, shadow=False, samples=True)
+
+    def prepare_culling(self, episode, counts, *, reduction=None):
+        """Prepare an alternate geometry stream. The shader still reads the full scene."""
+        from .loaders.sapien_cull import reduce_mesh
+        from .ascrip_kernels.stage02_chunk_cull.reference import chunk_spheres
+
+        if not self._geometry_only or not isinstance(episode, SapienEpisode):
+            raise ValueError("A SAPIEN geometry-only renderer is required")
+        if not counts or max(counts) < max(250000, sum(counts) // 4):
+            return
+        if reduction is not None:
+            reduced = reduction.result()
+        elif getattr(episode, "host_geometry", None) is not None:
+            pack = episode.host_geometry
+            reduced = reduce_mesh(pack["V"], pack["F"], pack["vobj"], counts)
+        else:
+            with np.load(episode.geometry) as pack:
+                reduced = reduce_mesh(pack["V"], pack["F"], pack["vobj"], counts)
+        if reduced is None:
+            return
+        omitted, xyz, faces, owners = reduced
+        v = torch.as_tensor(xyz, device=self.device, dtype=torch.float32)
+        f = torch.as_tensor(faces, device=self.device, dtype=torch.int64)
+        o = torch.as_tensor(owners, device=self.device, dtype=torch.int64)
+        centers, radii, chunks = chunk_spheres(v, f, o)
+        self._reduced = dict(V=v, Fg=f, vobj=o, cc=centers.contiguous(), cr=radii.contiguous(),
+                             cent=chunks.contiguous(), ex=torch.zeros(len(f), dtype=torch.int8, device=self.device),
+                             sapien_version=self.scene["sapien_version"])
+        self._omitted = omitted
+
+    def render_subset(self, views: _BatchInputs, ranges):
+        """Rasterize a fixed set of triangle intervals using compact local vertex indices.
+
+        Returns the local images and the lookup back to scene triangle IDs.
+        """
+        from .ascrip_kernels.stage02_chunk_cull.reference import chunk_spheres
+
+        with self._lock:
+            self._require_stream()
+            if not self._geometry_only or "sapien_version" not in self.scene:
+                raise ValueError("A SAPIEN geometry-only renderer is required")
+            ranges = tuple(ranges)
+            if self._subset is None or self._subset[0] != ranges:
+                if not ranges or any(not 0 <= lo < hi <= len(self.scene["Fg"]) for lo, hi in ranges):
+                    raise ValueError("Invalid triangle intervals")
+                self._close_batch(shadow=False, samples=True)
+                ids = np.concatenate([np.arange(lo, hi, dtype=np.int32) for lo, hi in ranges])
+                lookup = torch.as_tensor(ids, device=self.device)
+                faces = self.scene["Fg"].index_select(0, lookup.long())
+                # Only the small transparent submesh crosses the device boundary, once per scene.
+                vertices, indices = np.unique(faces.cpu().numpy().reshape(-1), return_inverse=True)
+                local = torch.as_tensor(indices.reshape(-1, 3), device=self.device)
+                select = torch.as_tensor(vertices, device=self.device, dtype=torch.long)
+                xyz = self.scene["V"].index_select(0, select)
+                owners = self.scene["vobj"].index_select(0, select)
+                centers, radii, chunks = chunk_spheres(xyz, local, owners)
+                scene = dict(V=xyz, Fg=local, vobj=owners, cc=centers.contiguous(), cr=radii.contiguous(),
+                             cent=chunks.contiguous(), ex=self.scene["ex"].index_select(0, lookup.long()),
+                             sapien_version=self.scene["sapien_version"])
+                self._subset = ranges, scene, lookup
+            _, scene, lookup = self._subset
+            return self._render(views, skip_color=True, shadow=False, samples=True, subset=scene), lookup
 
     def render_shadow(self, views: _BatchInputs) -> DeviceImage:
         """Render one depth-only shadow map on the renderer's owning NPU stream."""
@@ -267,14 +340,17 @@ class Renderer:
                 raise ValueError("Room shadow depth requires one geometry-only light view")
             return self._render(views, skip_color=True, shadow=True, depth_bits_only=True)
 
-    def _render(self, views, *, skip_color, shadow, samples=False, depth_bits_only=False):
+    def _render(self, views, *, skip_color, shadow, samples=False, depth_bits_only=False, subset=None, visibility_only=False):
         self._require_stream()
+        reduced = views.reduced and not shadow and subset is None
+        if reduced:
+            subset = self._reduced
         while True:
             pool_key = (
                 len(views.cameras), len(views.poses), views.width, views.height,
                 self.slot_capacity, self.entry_capacity, self.packet_capacity,
                 views.cull_exempt_views, views.camera_offsets is not None,
-                views.far_planes is not None, bool(skip_color), self.projection_retries,
+                views.far_planes is not None, bool(skip_color), self.projection_retries, subset is not None, reduced,
             )
             if samples:
                 batch, batch_key = self._sample_batch, self._sample_batch_key
@@ -290,9 +366,10 @@ class Renderer:
             else:
                 self._close_batch(shadow=shadow, samples=samples)
                 batch = None
-                self._check_hbm_budget(views, skip_color=skip_color)
+                self._check_hbm_budget(views, skip_color=skip_color, subset=subset)
                 batch = DeviceBatchFrame(
-                    self.scene, views.poses, views.world_from_camera, views.intrinsics, views.rays, self.light,
+                    self.scene if subset is None else subset, views.poses, views.world_from_camera,
+                    views.intrinsics, views.rays, self.light,
                     width=views.width, height=views.height, slot_capacity=self.slot_capacity,
                     entry_capacity=self.entry_capacity, packet_capacity=self.packet_capacity,
                     cann_path=self.cann_path, vendor=self.vendor, workspace=self._workspace,
@@ -332,9 +409,15 @@ class Renderer:
         rgb_h, rgb_w = h // batch.rgb_downsample, w // batch.rgb_downsample
         if depth_bits_only:
             return batch.depth[0, :pixels].reshape(h, w).int()
+        ids = batch.triangle[:, :pixels]
+        if reduced:
+            ids = self._omitted.restore(ids)
+        if visibility_only:
+            depth = batch.depth[:, :pixels].reshape(-1, h, w).clone()
+            return depth, ids.reshape(-1, h, w).clone()
         if samples:
             # Snapshot both planes before the next pair overwrites the auxiliary batch.
-            ids = batch.triangle[:, :pixels].reshape(-1, h, w).clone()
+            ids = ids.reshape(-1, h, w).clone()
             depth = batch.depth[:, :pixels].reshape(-1, h, w).clone()
             return tuple(DeviceImage(camera, batch.rgb[i].clone(), ids[i], depth[i])
                          for i, camera in enumerate(views.cameras))
@@ -342,7 +425,7 @@ class Renderer:
             DeviceImage(
                 camera,
                 batch.rgb[i].clone() if skip_color else batch.rgb[i, :batch.rgb_elements].reshape(rgb_h, rgb_w, 3).clone(),
-                batch.triangle[i, :pixels].reshape(h, w).clone(),
+                ids[i].reshape(h, w).clone(),
                 batch.depth[i, :pixels].reshape(h, w).clone(),
             )
             for i, camera in enumerate(views.cameras)

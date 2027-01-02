@@ -22,7 +22,7 @@ from urllib.request import urlopen
 
 from steward.benchmark_download import SPLIT_PATHS, DownloadCache, DownloadError, installation, retired_world, split_manifest
 from steward.net import HttpError
-from steward.render_policy import AUTO_PORTS, VERSIONS, check_render_report, configure
+from steward.render_policy import AUTO_PORTS, T6_PORTS, VERSIONS, check_render_report, configure
 from steward.trajectory import default_root
 
 SPLITS = ("train", "validation", "test")
@@ -45,7 +45,7 @@ def _interrupt(signum, frame):
 def add_options(parser: argparse.ArgumentParser) -> None:
     """Add external episode options to the existing scenario launcher."""
     group = parser.add_argument_group("external scenarios (--scenario bench:NAME)")
-    parser.add_argument("--renderer", choices=VERSIONS, help="auto prefers T5 for supported MuJoCo ports and T4 for RoboTwin on an assigned NPU, explicit versions are strict")
+    parser.add_argument("--renderer", choices=VERSIONS, help="auto prefers T5 for supported MuJoCo ports and T4 for RoboTwin on an assigned NPU, t6 selects MuJoCo or SAPIEN by port, explicit versions are strict")
     parser.add_argument("--bench-root", type=Path, help="trusted asset and adapter root (STEWARD_BENCH_ROOT)")
     group.add_argument("--bench-mode", choices=("smoke", "serve", "ego", "agent"),
                        help="test connectivity (default), serve the robot port, start Ego, or run one task")
@@ -560,7 +560,7 @@ def _robodojo_npu_runtime(env):
     keys = ("ASCEND_RT_VISIBLE_DEVICES", "ASCEND_HOME_PATH", "ASCEND_TOOLKIT_HOME", "ASCEND_OPP_PATH",
             "ASCEND_CUSTOM_OPP_PATH", "ASCEND_AICPU_PATH", "ASCEND_CACHE_PATH", "ASCEND_WORK_PATH",
             "TOOLCHAIN_HOME", "TORCH_DEVICE_BACKEND_AUTOLOAD", "STEWARD_ISAAC51_SOURCE",
-            "STEWARD_NPU_DYNAMICS", "STEWARD_NPU_TEX_VENDOR", "STEWARD_ASCENDSIM_DIR", "STEWARD_NPU_TEX_CACHE")
+            "STEWARD_NPU_DYNAMICS", "STEWARD_SAPIEN2_VENDOR", "STEWARD_SAPIEN3_VENDOR", "STEWARD_NPU_TEX_VENDOR", "STEWARD_ASCENDSIM_DIR", "STEWARD_NPU_TEX_CACHE")
     for key in keys:
         if key in os.environ:
             env.setdefault(key, os.environ[key])
@@ -656,7 +656,7 @@ def _episode(args, root, spec, out, result):
         raise BenchmarkError("Catalog smoke scripts do not guarantee a renderer. Select serve, ego or agent")
     for key in ("STEWARD_T3_SOURCE", "STEWARD_NPU_PYTHON", "STEWARD_NPU_TEX_PYTHON", "STEWARD_MUJOCO_COVERAGE",
                 "STEWARD_MUJOCO_SHADING", "STEWARD_RENDER_SIDECAR", "STEWARD_ASCENDSIM_DIR", "ASCEND_HOME_PATH",
-                "ASCEND_OPP_PATH", "ASCEND_CUSTOM_OPP_PATH", "STEWARD_NPU_TEX_CACHE", "STEWARD_NPU_TEX_VENDOR",
+                "ASCEND_OPP_PATH", "ASCEND_CUSTOM_OPP_PATH", "STEWARD_NPU_TEX_CACHE", "STEWARD_SAPIEN2_VENDOR", "STEWARD_SAPIEN3_VENDOR", "STEWARD_NPU_TEX_VENDOR",
                 "ASCEND_TOOLKIT_HOME", "STEWARD_T4_RGB_SSAA", "STEWARD_NPU_TEX_CULL"):
         # RoboDojo resolves its backend-specific environment in _command.
         if body != "robodojo-arx-x5" and key in os.environ:
@@ -717,7 +717,7 @@ def _episode(args, root, spec, out, result):
             if score.get("final") is not True:
                 raise BenchmarkError("missing final evaluator verdict")
             pipeline = result["renderer_pipeline"]
-            if group.replace("-", "_") in AUTO_PORTS and pipeline in ("t4", "t5"):
+            if group.replace("-", "_") in (T6_PORTS if pipeline == "t6" else AUTO_PORTS) and pipeline in ("t4", "t5", "t6"):
                 try:
                     check_render_report(group, pipeline, score)
                 except ValueError as exc:

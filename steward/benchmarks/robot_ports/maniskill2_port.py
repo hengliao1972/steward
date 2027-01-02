@@ -1124,6 +1124,8 @@ class ManiSkill2Port(lb.LiberoPort):
                "renderer": self.renderer_label, "official_comparable": self.renderer_mode == "native",
                "cameras": list(self.cameras), "camera_size": list(next(iter(self.cameras.values()))),
                "official_camera_size": set(self.cameras.values()) == {OFFICIAL_SIZES[self.robot_uid]}}
+        if os.getenv("STEWARD_RENDER_PIPELINE") == "t6":
+            rec["renderer_runtime"] = self._ext_renderer.capture_report()
         self.sink.write(rec)
 
     def tcp_root(self):

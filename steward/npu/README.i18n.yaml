@@ -23,9 +23,15 @@
 /optional-ascend-npu-backends/t2-texture-renderer-npu-tex:
   en: 44625e27acc9ab9b
   zh: 5887558b0ff2ad7a
+/optional-ascend-npu-backends/t6-operator-selection:
+  en: 5ac32d26754b6042
+  zh: aff8aff80de8577e
+/optional-ascend-npu-backends/simplerenv-rgb-d-observations:
+  en: e37413d85456f550
+  zh: ad3933c9b29075fa
 /optional-ascend-npu-backends/robotwin-rendering-on-ascend:
-  en: 3b36c3b90ca68ae8
-  zh: 7c1c53fe0fb8a79a
+  en: 702db7652e8be7a3
+  zh: 98f5ebeedd314a7b
 /optional-ascend-npu-backends/offline-rendering-of-openusd-scenes:
   en: 764ff638110d1ae3
   zh: 34324c949095b608

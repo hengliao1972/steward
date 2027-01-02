@@ -214,9 +214,9 @@ class DeferredCameras:
         return self._frames[cam]
 
 
-def t5_enabled():
+def camera_policy_enabled():
     """The wire protocol and fused shader are shared with T4."""
-    return os.getenv("STEWARD_RENDER_PIPELINE") == "t5"
+    return os.getenv("STEWARD_RENDER_PIPELINE") in ("t5", "t6")
 
 
 def _camera_sampling(port):
@@ -237,7 +237,7 @@ def _record_capture(renderer, cam, width, height, worker):
     ) if k in worker}
     if isinstance(profile.get("rgb_depth_sample"), tuple):
         profile["rgb_depth_sample"] = list(profile["rgb_depth_sample"])
-    sampling = _camera_sampling(renderer.port) if t5_enabled() else {}
+    sampling = _camera_sampling(renderer.port) if camera_policy_enabled() else {}
     profile.update(camera=str(cam), width=int(width), height=int(height), camera_samples=sampling.get(cam, 1))
     profiles = info.setdefault("camera_profiles", [])
     for row in profiles:
@@ -256,7 +256,7 @@ class InProcessMjCameras:
         self.renderer_cls = renderer_cls
         self.info = dict(mode=renderer_choice(), captures=0)
         if self.info["mode"] == "t4":
-            self.info["pipeline"] = "t5" if t5_enabled() else "t4"
+            self.info["pipeline"] = os.getenv("STEWARD_RENDER_PIPELINE", "t4") if camera_policy_enabled() else "t4"
         self.renderers: dict[tuple[int, int], Any] = {}
         self.option = _make_mj_option(hide_groups=hide_groups, hide_sites=hide_sites)
 
@@ -265,14 +265,14 @@ class InProcessMjCameras:
         r = self.renderers.get(key)
         if r is None:
             r = self.renderer_cls(self.port.m, height=key[1], width=key[0])
-            if self.info["mode"] == "t4" and t5_enabled():
+            if self.info["mode"] == "t4" and camera_policy_enabled():
                 if hasattr(type(self.port), "t4_shadow_limit"):
                     r.shadow_limit = self.port.t4_shadow_limit
                 sampling = _camera_sampling(self.port)
                 if sampling:
                     r.camera_sampling = sampling
             configure = getattr(type(self.port), "configure_t4_camera", None)
-            if self.info["mode"] == "t4" and t5_enabled() and configure is not None:
+            if self.info["mode"] == "t4" and camera_policy_enabled() and configure is not None:
                 try:
                     configure(self.port, r)
                 except Exception:
@@ -287,7 +287,7 @@ class InProcessMjCameras:
         rgb = r.render()
         r.enable_depth_rendering()
         metres = r.render()
-        if self.info["mode"] == "t4" and t5_enabled():
+        if self.info["mode"] == "t4" and camera_policy_enabled():
             adapt = getattr(self.port, "adapt_t4_depth", None)
             if adapt is not None:
                 metres = adapt(r, metres)
@@ -501,7 +501,7 @@ class SidecarCameras:
             )
         self.info = dict(info, captures=0)
         if self.info["mode"] == "t4":
-            self.info["pipeline"] = "t5" if t5_enabled() else "t4"
+            self.info["pipeline"] = os.getenv("STEWARD_RENDER_PIPELINE", "t4") if camera_policy_enabled() else "t4"
         print("render sidecar:", json.dumps(info), flush=True)
 
     def _init_model(self, port, *, mode: str, hide_groups, hide_sites: bool) -> dict:
@@ -583,13 +583,13 @@ class SidecarCameras:
             }
             if cam_pose is not None:
                 req["cam_pose"] = cam_pose
-        if self.mode == "t4" and t5_enabled():
+        if self.mode == "t4" and camera_policy_enabled():
             if hasattr(type(self.port), "t4_shadow_limit"):
                 req["shadow_limit"] = self.port.t4_shadow_limit
             sampling = _camera_sampling(self.port)
             if sampling:
                 req["camera_sampling"] = sampling
-        if self.mode == "t4" and t5_enabled() and getattr(type(self.port), "project_cubes", False):
+        if self.mode == "t4" and camera_policy_enabled() and getattr(type(self.port), "project_cubes", False):
             req["project_cubes"] = True
         rep = self._call(req)
         _record_capture(self, cam, width, height, rep.get("worker"))
@@ -773,8 +773,8 @@ def _accelerated(port, kind, *, hide_groups, hide_sites):
                 if kind == "t4":
                     tex_cls = partial(tex_cls, t4=True)
                 return InProcessMjCameras(port, tex_cls, hide_groups=hide_groups, hide_sites=hide_sites)
-        if kind == "t4" and t5_enabled() and (os.getenv("MS_T4_RGB") == "adaptive" or os.getenv("RC_T4_RGB") == "msaa4"):
-            raise RuntimeError("T5 room and kitchen cameras require the in-process MuJoCo renderer")
+        if kind == "t4" and camera_policy_enabled() and (os.getenv("MS_T4_RGB") == "adaptive" or os.getenv("RC_T4_RGB") == "msaa4"):
+            raise RuntimeError("Adaptive room and multisample kitchen cameras require the in-process MuJoCo renderer")
         return SidecarCameras(port, mode=kind, hide_groups=hide_groups, hide_sites=hide_sites)
     if kind == "tex_lit":
         return SidecarCameras(port, mode="tex_lit", hide_groups=hide_groups, hide_sites=hide_sites)

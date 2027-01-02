@@ -95,6 +95,12 @@ class Renderer:
             _textures.resolve(str(dst), str(asset_dir), str(description_dir), str(scenes / "_textures"))
         else:
             _textures.resolve_maniskill2(str(dst), str(scenes / "_textures"))
+        fused = benchmark == "simplerenv" and mode == "tex_lit" and os.getenv("SX_NPU_FUSED") == "1"
+        self.pipeline = fused and os.getenv("SX_PIPELINE") == "1"
+        if fused:
+            from ._fused import convert
+
+            convert(src / "pack.npz", dst)
         self.actor_ids = np.concatenate([[0], [int(e["sim_id"]) for e in self.geometry.ents]]).astype(np.int32)
         self.intrinsics = {uid: _intrinsics(camera) for uid, camera in cam_objs.items()}
         # one worker per image size: a worker renders a single resolution
@@ -122,45 +128,97 @@ class Renderer:
         os.environ.setdefault("STEWARD_NPU_PYTHON", sys.executable)
         far_clip = float(first.far) if benchmark == "maniskill2" else 0.0
         self.bridges, self.runtime = {}, {}
-        for (height, width), uids in sizes.items():
-            init = {"pairs_root": str(pairs), "scenes_root": str(scenes), "episode_id": self.episode_id,
-                    "benchmark": benchmark, "mode": mode, "far": far_clip,
-                    "cameras": uids, "height": height, "width": width, "cull": cull,
-                    "texture_map": None, "vendor": vendor,
-                    "intrinsics": {uid: self.intrinsics[uid] for uid in uids}}
-            bridge = Bridge(str(Path(__file__).with_name("run_worker.sh")), init)
-            for uid in uids:
-                self.bridges[uid] = bridge
-            self.runtime[(height, width)] = bridge.runtime
+        self.restore = None
+        try:
+            for (height, width), uids in sizes.items():
+                init = {"pairs_root": str(pairs), "scenes_root": str(scenes), "episode_id": self.episode_id,
+                        "benchmark": benchmark, "mode": mode, "far": far_clip, "fused": fused, "pipeline": self.pipeline,
+                        "cameras": uids, "height": height, "width": width, "cull": cull,
+                        "texture_map": None, "vendor": vendor,
+                        "intrinsics": {uid: self.intrinsics[uid] for uid in uids}}
+                bridge = Bridge(str(Path(__file__).with_name("run_worker.sh")), init, wait=not fused)
+                for uid in uids:
+                    self.bridges[uid] = bridge
+            for size, uids in sizes.items():
+                self.runtime[size] = self.bridges[uids[0]].await_ready()
+        except BaseException:
+            self.close()
+            raise
         self.index = 0
         self.frame_ms = []
         self._cache = {}
 
-    def render(self, uid):
-        """RGB (uint8 HxWx3), depth (float32 HxW metres, 0 where nothing is hit) and actor ids (int32 HxW)."""
-        bridge = self.bridges[uid]
-        poses = self.geometry.poses()
+    def _views(self, bridge):
         views = {}
         for name in bridge.cameras:
             camera = self._cam_handles[name].camera
             views[name] = {"intrinsics": _intrinsics(camera),
                            "world_from_camera": (np.asarray(camera.get_model_matrix(), np.float64)
                                                  @ GL_TO_CV).tolist()}
-        # one device round trip per bridge and state: the port asks for each camera separately
-        key = (poses.tobytes(), json.dumps(views, sort_keys=True))
-        cached = self._cache.get(id(bridge))
-        if cached is None or cached[0] != key:
+        return views
+
+    def _capture(self, bridges):
+        poses = self.geometry.poses()
+        pose_key = poses.tobytes()
+        pending = []
+        for bridge in bridges:
+            views = self._views(bridge)
+            key = (pose_key, json.dumps(views, sort_keys=True))
+            cached = self._cache.get(id(bridge))
+            if cached is not None and cached[0] == key:
+                continue
             started = time.perf_counter()
-            frames, _timing = bridge.render(0, self.index, poses, views)
-            self.frame_ms.append(1000 * (time.perf_counter() - started))
+            bridge.submit(0, self.index, poses, views)
             self.index += 1
-            cached = (key, dict(zip(bridge.cameras, frames, strict=True)))
-            self._cache[id(bridge)] = cached
-        rgb, depth, segmentation = cached[1][uid]
+            pending.append((bridge, key, started))
+
+        # Each resolution has its own worker and frame buffer. Consume every
+        # response before the simulator can advance or reuse either buffer.
+        for bridge, key, started in pending:
+            frames, _timing = bridge.receive()
+            self.frame_ms.append(1000 * (time.perf_counter() - started))
+            self._cache[id(bridge)] = (key, dict(zip(bridge.cameras, frames, strict=True)))
+
+    def _frame(self, uid):
+        rgb, depth, segmentation = self._cache[id(self.bridges[uid])][1][uid]
         return (np.ascontiguousarray(rgb), np.ascontiguousarray(depth, dtype=np.float32),
-                self.actor_ids[np.asarray(segmentation, np.int64)])
+                self.actor_ids[segmentation])
+
+    def capture_report(self):
+        """Describe completed RGB-D batches and each participating worker."""
+        workers = []
+        for bridge in dict.fromkeys(self.bridges.values()):
+            if id(bridge) not in self._cache:
+                raise RuntimeError("Missing SAPIEN 2 frames for a camera group")
+            info = bridge.runtime
+            if (info.get("physical_card") != os.environ["NPU_DEVICE"]
+                    or info.get("cameras") != list(bridge.cameras) or info.get("fallback")):
+                raise RuntimeError("Unexpected SAPIEN 2 camera worker")
+            workers.append({key: info[key] for key in (
+                "mode", "benchmark", "device", "ready", "using_ascendc", "cameras", "resolution",
+            )})
+        return dict(pipeline=os.environ["STEWARD_RENDER_PIPELINE"], captures=len(self.frame_ms),
+                    pipelined=self.pipeline, workers=workers)
+
+    def render_all(self):
+        """Capture all resolutions from the same live pose snapshot."""
+        self._capture(dict.fromkeys(self.bridges.values()))
+        return {uid: self._frame(uid) for uid in self.bridges}
+
+    def render(self, uid):
+        """RGB uint8, metric depth float32, actor IDs int32."""
+        self._capture([self.bridges[uid]])
+        return self._frame(uid)
 
     def close(self):
+        if self.restore is not None:
+            self.restore()
+            self.restore = None
+        failures = []
         for bridge in set(self.bridges.values()):
             bridge.close()
+            if bridge.init.get("fused") and bridge.worker.returncode:
+                failures.append(bridge.worker.returncode)
         self.bridges.clear()
+        if failures:
+            raise RuntimeError(f"Fused render worker exit codes: {failures}")

@@ -11,6 +11,10 @@ standalone or under ``planar_bridge.py``) and mobile-base ``fetch`` (``maniskill
 ``torso_lift_link`` frame + gripper + 3-D body ``[head_pan, head_tilt, torso_lift]`` + 2-D ``PDBaseForwardVelController``,
 default ``fetch_head,fetch_hand``). Use ``--robot`` or ``MS3_ROBOT_UID`` (default ``auto`` from ``env.agent.uid``).
 
+The fixed-base ``panda_wristcam`` uses the Panda controller and adds ``hand_camera``.
+Set ``MS3_NPU_SENSORS=1`` with explicit T4 to replace RGB-D sensor capture after scene setup.
+All environment cameras share a render request per observation. Port reads reuse those tensors.
+
 Robot routes: as ``libero_port.serve``.
   panda   ``/command`` {"tcp": 4x4 TCP pose in ``panda_link0``} and/or {"gripper": open|close}.
   fetch   ``/command`` accepts planar (``lift``, ``reach``, ``wrist_yaw``, ``wrist_roll``, ``wrist_pitch``),
@@ -51,8 +55,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import libero_port as lb  # noqa: E402
 import renderer_factory as rf  # noqa: E402
 
-DEFAULT_BODIES = {"panda": "maniskill3-panda", "fetch": "maniskill3-fetch", "unitree_g1": "maniskill3-g1"}
-DEFAULT_CAMERAS = {"panda": ("base_camera",), "fetch": ("fetch_head", "fetch_hand"),
+DEFAULT_BODIES = {"panda": "maniskill3-panda", "panda_wristcam": "maniskill3-panda", "fetch": "maniskill3-fetch", "unitree_g1": "maniskill3-g1"}
+DEFAULT_CAMERAS = {"panda": ("base_camera",), "panda_wristcam": ("base_camera", "hand_camera"), "fetch": ("fetch_head", "fetch_hand"),
                    "unitree_g1": ("base_camera", "head_camera")}
 G1_ROBOT_ALIASES = {
     "unitree_g1": "unitree_g1_simplified_upper_body_with_head_camera",
@@ -318,6 +322,8 @@ class EvalSink:
 
 
 class ManiSkill3Port(lb.LiberoPort):
+    _sensor_capture = None
+
     def __init__(
         self,
         env_id: str,
@@ -345,11 +351,11 @@ class ManiSkill3Port(lb.LiberoPort):
         req_robot = (robot if robot is not None else os.environ.get("MS3_ROBOT_UID", "")).strip().lower()
         if not req_robot and os.environ.get("STEWARD_BODY", "").strip() == "maniskill3-g1":
             req_robot = "unitree_g1"
-        allowed_robots = {"", "auto", "panda", "fetch", *G1_ROBOT_ALIASES}
+        allowed_robots = {"", "auto", "panda", "panda_wristcam", "fetch", *G1_ROBOT_ALIASES}
         if req_robot not in allowed_robots:
             raise SystemExit(
                 f"unsupported --robot / MS3_ROBOT_UID {req_robot!r}; "
-                f"expected 'panda', 'fetch', 'unitree_g1', or 'auto'"
+                f"expected 'panda', 'panda_wristcam', 'fetch', 'unitree_g1', or 'auto'"
             )
         spec_entry = REGISTERED_ENVS.get(env_id)
         env_cls = getattr(spec_entry, "cls", None) or getattr(spec_entry, "env_cls", None) if spec_entry is not None else None
@@ -368,7 +374,7 @@ class ManiSkill3Port(lb.LiberoPort):
             "sim_backend": sim_backend,
             "render_backend": render_backend,
         }
-        if req_robot in ("panda", "fetch"):
+        if req_robot in ("panda", "panda_wristcam", "fetch"):
             kw["robot_uids"] = req_robot
         elif req_robot in G1_ROBOT_ALIASES and accepts_robot_uids:
             kw["robot_uids"] = G1_ROBOT_ALIASES[req_robot]
@@ -384,9 +390,12 @@ class ManiSkill3Port(lb.LiberoPort):
             if int(req_max_steps) <= 0:
                 raise SystemExit(f"max_episode_steps must be positive, got {req_max_steps!r}")
             kw["max_episode_steps"] = int(req_max_steps)
+        self.renderer_mode, self.renderer_spec = _parse_renderer_spec()
+        self._sensor_capture = None
+        replace_sensors = self.renderer_mode == "t4" and os.getenv("MS3_NPU_SENSORS") == "1"
         if show_hidden_visuals is None:
             raw_shv = os.environ.get("MS3_SHOW_HIDDEN_VISUALS", "").strip().lower()
-            show_hidden_visuals = True if not raw_shv else (raw_shv in ("1", "true", "yes"))
+            show_hidden_visuals = (not replace_sensors) if not raw_shv else (raw_shv in ("1", "true", "yes"))
         self.show_hidden_visuals = bool(show_hidden_visuals)
         self.env = gym.make(env_id, **kw)
         self.obs, _ = self.env.reset(seed=seed)
@@ -396,10 +405,10 @@ class ManiSkill3Port(lb.LiberoPort):
         self.robot_uid = str(getattr(self.u.agent, "uid", "panda")).lower()
         self.is_fetch = self.robot_uid == "fetch"
         self.is_g1 = self.robot_uid.startswith("unitree_g1")
-        if not self.is_g1 and self.robot_uid not in ("panda", "fetch"):
+        if not self.is_g1 and self.robot_uid not in ("panda", "panda_wristcam", "fetch"):
             raise SystemExit(
                 f"unsupported ManiSkill3 agent.uid {self.robot_uid!r}; "
-                f"expected 'panda', 'fetch', or a 'unitree_g1*' agent"
+                f"expected 'panda', 'panda_wristcam', 'fetch', or a 'unitree_g1*' agent"
             )
         if req_robot in G1_ROBOT_ALIASES and not accepts_robot_uids:
             expected = G1_ROBOT_ALIASES[req_robot]
@@ -556,7 +565,6 @@ class ManiSkill3Port(lb.LiberoPort):
         self.last_info = {}
         self.n_frames, self.next_frame = 0, 0.0
         self.renderer = None
-        self.renderer_mode, self.renderer_spec = _parse_renderer_spec()
         self.renderer_label = (
             "native_sapien3" if self.renderer_mode == "native"
             else (self.renderer_spec if self.renderer_mode == "plugin" else self.renderer_mode)
@@ -577,10 +585,17 @@ class ManiSkill3Port(lb.LiberoPort):
                 self.u.scene.sub_scenes[0],
                 {"name": first_cam, "W": fw, "H": fh, "K_mat": K0, "Twc": self._cam_pose(first_cam), "near": near},
                 mode=self.renderer_mode,
+                opacity_depth=False,
                 hidden_ids=(set() if self.show_hidden_visuals else self._hidden_ids),
                 task="live",
                 name=f"live_s{seed}",
             )
+            if replace_sensors:
+                try:
+                    self._install_sensor_capture()
+                except BaseException:
+                    self._close_renderer()
+                    raise
             atexit.register(self._close_renderer)
         elif self.renderer_mode == "plugin":
             self._ext_renderer = _load_plugin(self.renderer_spec, self.env, dict(self.cameras))
@@ -617,7 +632,61 @@ class ManiSkill3Port(lb.LiberoPort):
                     except Exception:
                         pass
 
+    def _install_sensor_capture(self) -> None:
+        """Validate the reset schema and replace only this environment's RGB-D callback."""
+        import torch
+
+        data = self.obs["sensor_data"]
+        if not data or set(data) != set(self.u._sensors) or self.u.gpu_sim_enabled:
+            raise RuntimeError("MS3_NPU_SENSORS requires one CPU environment with RGB-D cameras")
+        self._sensor_sizes = {}
+        for name, images in data.items():
+            if set(images) != {"rgb", "depth"}:
+                raise RuntimeError(f"Unsupported ManiSkill3 sensor channels for {name}: {list(images)}")
+            rgb, depth = images["rgb"], images["depth"]
+            if (rgb.ndim != 4 or rgb.shape[0] != 1 or rgb.shape[-1] != 3 or rgb.dtype != torch.uint8
+                    or depth.shape != (*rgb.shape[:-1], 1) or depth.dtype != torch.int16
+                    or rgb.device.type != "cpu" or depth.device.type != "cpu"):
+                raise RuntimeError(f"Expected batched CPU uint8 RGB and int16 millimetres for {name}")
+            self._sensor_sizes[name] = (rgb.shape[2], rgb.shape[1])
+        self._sensor_scene = self.u.scene
+        self._sensor_capture = self.u._get_obs_sensor_data
+        self.u._get_obs_sensor_data = self._capture_rgbd
+        self.obs["sensor_data"] = self._capture_rgbd()
+        self._s3_renderer.runtime["sensor_cameras"] = list(self._sensor_sizes)
+
+    def _capture_rgbd(self, apply_texture_transforms: bool = True) -> dict:
+        """Render all live views once, including sensors outside the port's public camera subset."""
+        import torch
+
+        if not apply_texture_transforms:
+            raise RuntimeError("MS3_NPU_SENSORS only supports transformed RGB-D observations")
+        if self.u.scene is not self._sensor_scene or self.u._sensors.keys() != self._sensor_sizes.keys():
+            raise RuntimeError("ManiSkill3 scene reconfigured, create a new port for this episode")
+        if not self.show_hidden_visuals:
+            for obj in self.u._hidden_objects:
+                obj.hide_visual()
+        self.u.scene.update_render(update_sensors=True, update_human_render_cameras=False)
+        params = self.u.get_sensor_params()
+        views = {name: self._view(name, size, params[name]) for name, size in self._sensor_sizes.items()}
+        frames = self._s3_renderer.render_views(views)
+        result = {}
+        for name, (w, h) in self._sensor_sizes.items():
+            rgb, z = frames[name]
+            if (rgb.shape != (h, w, 3) or rgb.dtype != np.uint8 or z.shape != (h, w)
+                    or not np.isfinite(z).all()):
+                raise RuntimeError(f"Invalid T4 RGB-D frame for {name}")
+            # The minimal shader stores negative camera Z in R16_SINT. Negating
+            # saturated INT16_MIN in int16 retains ManiSkill's out-of-range sentinel.
+            mm = -np.clip(z * -1000, np.iinfo(np.int16).min, 0).astype(np.int16)
+            result[name] = {"rgb": torch.from_numpy(rgb[None]), "depth": torch.from_numpy(mm[None, ..., None])}
+        return result
+
     def _close_renderer(self) -> None:
+        if self._sensor_capture is not None:
+            self.u._get_obs_sensor_data = self._sensor_capture
+            self._sensor_capture = None
+            self._sensor_scene = None
         for obj in (self._s3_renderer, self._ext_renderer):
             if obj is not None and hasattr(obj, "close"):
                 try:
@@ -874,12 +943,33 @@ class ManiSkill3Port(lb.LiberoPort):
         return out
 
     def _cam_pose(self, cam):
-        E = _np(self.obs["sensor_param"][cam]["extrinsic_cv"]).astype(float)  # world -> camera (OpenCV axes)
+        return self._camera_pose_cv(self.obs["sensor_param"][cam])
+
+    @staticmethod
+    def _camera_pose_cv(params):
+        E = _np(params["extrinsic_cv"]).astype(float)  # world -> camera (OpenCV axes)
         if E.ndim == 3:
             E = E[0]
         if E.shape == (3, 4):
             E = np.vstack([E, [0, 0, 0, 1]])
         return np.linalg.inv(E)
+
+    def _view(self, name, size, params):
+        w, h = size
+        sensor = self.u._sensors[name]
+        config = getattr(sensor, "config", None)
+        far = getattr(sensor.camera, "far", getattr(config, "far", None))
+        K = _np(params["intrinsic_cv"]).astype(np.float64)
+        if K.ndim == 3:
+            K = K[0]
+        return {
+            "K": (float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2])),
+            "Twc": self._camera_pose_cv(params),
+            "H": h, "W": w,
+            "near": float(getattr(sensor.camera, "near", 0.01)),
+            "far": float(far) if far is not None and os.getenv("STEWARD_RENDER_PIPELINE") == "t6" else None,
+            "black_clear": getattr(config, "shader_pack", None) == "minimal",
+        }
 
     def camera_fovy(self, cam: str) -> float:
         K = _np(self.obs["sensor_param"][cam]["intrinsic_cv"]).astype(float)
@@ -902,21 +992,8 @@ class ManiSkill3Port(lb.LiberoPort):
             raise KeyError(f"no camera {cam!r}; port cameras: {list(self.cameras)}")
         if self.renderer_mode == "t4" and self._s3_renderer is None:
             raise RuntimeError("ManiSkill3 T4 renderer is unavailable")
-        if self._s3_renderer is not None:
-            w, h = self.cameras[cam]
-            K = _np(self.obs["sensor_param"][cam]["intrinsic_cv"]).astype(np.float64)
-            if K.ndim == 3:
-                K = K[0]
-            near = float(getattr(self.u._sensors[cam].camera, "near", 0.01))
-            views = {
-                cam: {
-                    "K": (float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2])),
-                    "Twc": self._cam_pose(cam),
-                    "H": h,
-                    "W": w,
-                    "near": near,
-                }
-            }
+        if self._s3_renderer is not None and self._sensor_capture is None:
+            views = {cam: self._view(cam, self.cameras[cam], self.obs["sensor_param"][cam])}
             rgb, depth = self._s3_renderer.render_views(views)[cam]
             return np.ascontiguousarray(rgb[..., :3], dtype=np.uint8), np.asarray(depth, dtype=np.float64)
         if self._ext_renderer is not None:
@@ -1742,7 +1819,7 @@ def main() -> None:
     ap.add_argument(
         "--robot",
         choices=[
-            "auto", "panda", "fetch", "unitree_g1", "g1",
+            "auto", "panda", "panda_wristcam", "fetch", "unitree_g1", "g1",
             "unitree_g1_simplified_upper_body_with_head_camera",
             "unitree_g1_simplified_upper_body",
             "unitree_g1_simplified_legs",

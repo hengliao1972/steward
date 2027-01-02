@@ -114,6 +114,27 @@ T4 Gouraud 对可见圆柱的几何和材质三角形统一使用模型的 `vis.
 
 worker 把显存上限设为整卡的 `STEWARD_NPU_TEX_MEMORY_FRACTION`（默认 0.4）。MuJoCo 的批量分配检查沿用该额度，适用于 RoboCasa 厨房等大贴图场景。其他 T2 调用方的显存预算默认为 7680 MiB。可用正整数 `STEWARD_NPU_HBM_BUDGET_MB` 按 MiB 设置预算，MuJoCo 仍受 worker 额度限制。渲染器在创建时的 NPU 流上复用相同规格的相机批次缓冲区。结束使用时调用 `close()` 释放资源。绘制哪些 geom 由调用方的 `MjvOption.geomgroup` 决定，与 `mujoco.Renderer` 相同：第 0 组的碰撞 geom 会被画出，除非调用方像 robosuite 那样隐藏该组。与 worker 之间的消息只含普通 Python 值（像素走共享内存），所以仿真进程和 worker 可以用不同的 NumPy 版本，例如 RoboCasa 用 NumPy 2、worker 用 NumPy 1.26。`install()`（`python -m steward_npu.renderer_tex` 会调用）在设置了 `NPU_DEVICE` 时启动 worker 并等它导入完 torch_npu/CANN，使导入不拖慢第一帧（任务线程最多等 10 秒）；`STEWARD_NPU_TEX_EAGER=0` 改为在第一次渲染时启动。fork 出的子进程会启动自己的 worker。
 
+## T6 算子选择
+
+使用 `--renderer t6` 时按仿真器选择算子。为 MuJoCo 和 ManiSkill2 设置标准的 `STEWARD_NPU_TEX_VENDOR`。RoboTwin 和 ManiSkill3 使用 `STEWARD_SAPIEN3_VENDOR`，SimplerEnv 使用 `STEWARD_SAPIEN2_VENDOR`。这些变量指向各构建目录下的 `custom_op/vendors/customize`。仅运行一类任务时，也可直接将 `STEWARD_NPU_TEX_VENDOR` 指向该类算子。保留对应的 `build_record.json`，用独立目录分别构建。
+
+```sh
+python -m proxy2real_render.custom_op.build --sapien3-materials --sapien3-raster --output build-s3
+python -m proxy2real_render.custom_op.build --sapien2-normals --output build-s2
+```
+
+## SimplerEnv 的 RGB-D 观测
+
+在 SimplerEnv 的 SAPIEN 2 端口选择 `STEWARD_BENCH_RENDERER=tex_lit`，再用
+`SX_NPU_FUSED=1` 启用实验性的 AscendC 融合 RGB-D 着色器。`SX_NPU_AUDIT=1` 可记录
+每批融合调用。该适配器需要已编译的算子，融合不可用时会报错。端口初始化和第一次反照率采集仍使用原生渲染。
+
+标准 RGB-D 包装器和实拍背景合成模式可加用 `SX_FAST_RGBD=1`。适配器直接返回所有相机的
+RGB-D 图像，分割的前两个通道均为实体 ID。场景、相机或照片变化时需重建端口。
+合成前和合成后的 RGB 精度应分别统计，深度始终来自几何。
+
+同时启用上述两个开关后，在 Linux 上设置 `SX_PIPELINE=1` 可先提交所有分辨率的渲染请求，再等待各路 RGB-D 帧。模拟器在缓冲区复用前读取各工作进程的共享内存快照。Google Robot 和 WidowX 都保留原控制器。
+
 ## 在昇腾上运行 RoboTwin 渲染
 
 在装有 SAPIEN 3、RoboTwin 2.0 及其资产的 Linux 环境中，进入 `steward/npu` 运行评测。按上文步骤编译包含 PBR 算子的 T2 包。将 `ASCEND_TOOLKIT_HOME` 指向配套的 CANN 安装目录，将 `RT_ROBOTWIN_ROOT` 指向 RoboTwin 仓库。渲染子进程需要装有 torch_npu 的 Python 环境。
@@ -129,6 +150,28 @@ python benchmarks/robotwin_bench.py --robotwin-root "$RT_ROBOTWIN_ROOT" --render
 `tex_lit` 批量渲染多相机几何信息，再执行 PBR 延迟着色。用 `STEWARD_NPU_PBR_BACKEND=torch` 运行 PyTorch 参考实现。未设置时允许回退到 PyTorch。评测算子时用 `ascendc`，算子不可用就报错。查看 `runtime` 中各后端的采集次数及 `shadows_active` 的实际值。评测脚本默认给 `tex_lit` 开启阴影，传入 `--no-shadows` 可关闭。评测以外的渲染器默认关闭阴影，可用 `SAPIEN3_NPU_SHADOWS=1` 开启。
 
 渲染器通过共享内存传输图像，在 `SAPIEN3_NPU_CACHE_DIR` 或渲染工作目录中缓存场景，并在同一宿主进程内复用渲染子进程。设置 `SAPIEN3_NPU_RESIDENT_WORKER=0` 后，关闭渲染器会停止子进程。`SAPIEN3_NPU_REQUEST_TIMEOUT_S` 默认为 180 秒。
+
+设置 `SAPIEN3_NPU_MATERIALS=1` 可启用双面几何、线性光透明合成和未命中射线的环境光底色。导出时在部件内合并相同位置，逐面角保留法线和 UV。对于本地 glTF 文件，仅当三角面数量匹配的所有图元都声明了 `doubleSided` 时才补反面。开启法线坐标系修正后，两个绕序都保留源法线，贴图扰动后再将法线朝向相机。
+
+处理细小的 SAPIEN 3 网格时，在已配置的构建环境中运行 `python -m proxy2real_render.custom_op.build --sapien3-materials --output <build>`，设置 `STEWARD_NPU_TEX_VENDOR=<build>/custom_op/vendors/customize`，并保留相邻的构建记录。派生内核降低了三角形边向量叉积模长平方的判定阈值，保留亚毫米网格的 UV 插值。此选项和 `--sapien2-normals` 互斥。开启材质开关后，PyTorch 参考实现使用相同的较小阈值。
+
+融合着色器将前景视角与看见无基础色贴图半透明表面的相机所需的透射像素一起处理。前六次采集有两次看见透明表面时，之后分别光栅化不透明场景和紧凑的透明网格，省去第二次全场景几何计算。对于两端面双面、轮廓相同且对齐坐标轴的薄片，后绘制端面可见时近似为两个等辐亮度的透明层。边缘遮挡可能存在偏差。RoboTwin 按最前层的不透明度对深度加权。ManiSkill3 通过 `opacity_depth=False` 读取前表面深度。暂不支持纹理透明度、任意多层透明叠加和透明阴影。
+
+设置 `SAPIEN_NPU_NORMAL_FRAMES=1` 可开启逐三角形法线贴图方向修正。SAPIEN 3 融合渲染器使用独立缓存，先核对本地 GLB 与导入网格的逐面角位置、法线和 UV，再使用模型切线及其手性。SAPIEN 2 导出器优先使用网格提供的切线和副切线。无法验证方向时沿用 UV 推导的基底。融合路径在导出时选择线性贴图变体，仅修正坐标轴符号，未插值完整的顶点切线。两个材质选项默认关闭。
+
+使用 SAPIEN 3 光栅路径时，在独立构建中同时传入 `--sapien3-materials --sapien3-raster`，让 `STEWARD_NPU_TEX_VENDOR` 指向该构建，配合材质和法线开关启用 `SAPIEN3_NPU_RASTER=1`。该路径按截断方式输出 RGB8，省略未用的 mip 层，为未提供切线且带法线贴图的双面 glTF 图元插值生成的切线基底。法线纹理槽的标签指向顶点缓冲区末尾每面六条 float4 记录。工作进程检查构建记录，缓存使用独立命名空间。仅当大体量刚性网格的包围盒在全部相机视锥外时跳过该网格，输出保留原始三角形编号。
+
+实时 SAPIEN 3 光栅路径未命中缓存时，渲染器在提取网格期间启动工作进程，在设备初始化期间校验 CRC 并私有映射几何和材质。小型共面标识和接触面可使用原始局部绘制数据、物体四元数与 FP32 窗口深度。能恢复俯仰角的水平相机和提供匹配 ROS 四元数的腕相机使用齐次裁剪与 FP32 仿射变换。相邻三角形跨越视锥边界时，仍按各自裁剪情况舍入视口坐标。主机仅为有界重叠区准备候选，设备按可见性与原面归属限制替换，仅更改着色编号。对部分出画的小型边缘，可逐像素比较顶点顺序不同的重合三角形。缺少变换信息或重叠区过大时仍使用近似覆盖率。每局最多缓存 16 份接触面投影，每处边缘最多缓存 16 个窗口，按位姿和相机参数区分。连续的透射相机使用张量切片。
+
+独立 Ascend C 构建记录顶点变换、裁剪投影、区间打包和图块光栅化四个头文件的摘要。投影按跨步访问三个顶点平面，向量化计算 XY 范围。跨相机分派图块行，每次最多打包 48 列，每列循环使用 4 个数据包，在行末统一等待尾包写入完成后复用缓冲区。光栅化每次最多读取连续 16 个数据包。玻璃后方斜视接触面的量化深度与相对深度判断不一致时，同一批可采样两种材质。每台相机除透射层外最多增加一张稀疏采样图，三目最多着色九张图，返回三组 RGB-D。
+
+非 glTF 平面四边形若法线恒定、UV 覆盖完整，并使用边长至多 2048 像素且水平连续段总数不超过 16384 的文件透明掩码，则按半覆盖阈值细分。小型网格内不透明三角形完全重合、绕序及角点法线一致时，优先采用唯一带纹理的面。薄片在四个 float32 深度间隔内覆盖重合的不透明表面。这些近似仍无法复现任意多层透明、亚像素透明度过滤和不同物体间的 Vulkan 深度竞争。
+
+SAPIEN 2 融合渲染可在已配置的构建环境中运行 `python -m proxy2real_render.custom_op.build --sapien2-normals --output <build>`，生成独立算子包。保留同一次构建的记录，设置 `STEWARD_NPU_TEX_VENDOR=<build>/custom_op/vendors/customize` 和 `SX_NPU_S2_NORMALS=1`，保留可见表面的法线贴图方向，并按原生材质选择最近邻或双线性采样。仅法线槽携带采样标记，其他贴图仍用原有采样方式。此选项默认关闭，需要上述派生内核。
+
+T6 验证使用 [sapien_quality.py](benchmarks/sapien_quality.py)，对齐状态、相机矩阵和原生目标掩码。每项任务至少 5 个种子，覆盖干净和随机场景或等价配置。纳入官方相机、多角度近景、适用的抓取、抬升、翻转、倾倒状态，以及法线、透明、金属度、粗糙度专项。合成前后分开评分。每个视角的整图和目标 RGB SSIM 都应达到 0.95，报告均值、最低值及未达标数。目标内完整的 7×7 窗口不足 50 个时标为缺测。报告 RGB MAE、深度、掩码重叠度、首帧、稳态及实际融合次数。回退样本不计入加速。
+
+在本目录执行 `python benchmarks/t6_quality.py manifest.json episodes.jsonl`，统一验收十二套机器人基准。清单把 `SUITES` 中的各套基准映射到任务列表。按[样例](tests/test_t6_quality.py)逐行写入配对记录，从实测变换生成状态和相机位姿标识，分别记录外观与轨迹标识。每条轨迹采样至少 20 个状态，覆盖全部官方相机和两个近景角度。分别核验机器人运动、物体运动或接触、任务成功。回放 RoboCasa 时，在当前 GL 上下文中调用 [t6_quality.py](benchmarks/t6_quality.py) 的 `robocasa_rgbd`，从同一渲染过程读取颜色和深度。单独渲染分割图会改变天空和透明表面的深度。SimplerEnv 同时保留原图和合成图。命令分开报告覆盖缺口和 SSIM 未达标，两者都会返回非零退出码。ManiSkill2 使用独立的设备着色路径。只有 RGB-D 时使用原生实例掩码并报告深度重叠度，预测实例标签留空。
 
 `total_obs` 统计每次物理步进后的渲染更新及 RGB-D 采集耗时，不含场景初始化、预热、物理步进和动作执行。传入 `--concurrency 4 --cards 0,1,2,3` 可并行运行。按实际经过时间计算的吞吐量包含物理步进。同步吞吐量用相同帧序号的最大耗时估算，进程之间不逐帧同步。使用 `benchmarks/compare_reports.py` 的 `--reports`、`--ref-snapshot`、`--test-snapshots` 比较任务及种子相同的目录，例如 `run/frames/place_empty_cup/tex_lit`。单独运行 `benchmarks/kunpeng_phys_bench.py --urdf /path/to/X5A.urdf` 可测量合成双臂场景。
 
