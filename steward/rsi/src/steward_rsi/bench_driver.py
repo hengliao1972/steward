@@ -1040,10 +1040,10 @@ def _render_policy(repo):
 def _verify_rendering(cfg, report):
     """Mark recoveries and reject unverified results from pinned renderer comparisons."""
     pipeline = cfg.port_env.get("STEWARD_RENDER_PIPELINE")
-    if pipeline not in ("t4", "t5"):
+    if pipeline not in ("t4", "t5", "t6"):
         return
     policy = _render_policy(cfg.repo_root)
-    if cfg.bench.replace("-", "_") not in policy["AUTO_PORTS"]:
+    if cfg.bench.replace("-", "_") not in policy["T6_PORTS" if pipeline == "t6" else "AUTO_PORTS"]:
         return
     try:
         policy["check_render_report"](cfg.bench, pipeline, report)
@@ -1084,11 +1084,11 @@ def _run_port_episode(cfg: DriverConfig) -> int:
 
     try:
         p_env = _base_child_env(port_extra_env)
-        # Custom commands opt in by supplying a renderer. Already resolved T5 uses the T4 wire name.
+        # Custom commands opt in by supplying a renderer. Resolved pipelines already have their worker mode.
         if "STEWARD_RENDER_REQUESTED" not in port_extra_env and (
                 not cfg.port_cmd_template or "STEWARD_BENCH_RENDERER" in port_extra_env):
             requested = p_env.get("STEWARD_BENCH_RENDERER", "auto")
-            if requested in ("auto", "cpu", "t2", "t3", "t4", "t5"):
+            if requested in ("auto", "cpu", "t2", "t3", "t4", "t5", "t6"):
                 configure = _render_policy(cfg.repo_root)["configure"]
                 configure(cfg.bench, requested, p_env, cfg.repo_root)
                 selection = {k: p_env[k] for k in ("STEWARD_RENDER_PIPELINE", "STEWARD_BENCH_RENDERER", "STEWARD_RENDER_REQUESTED")}

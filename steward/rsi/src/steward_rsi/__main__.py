@@ -860,7 +860,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--instruction", help="explicit instruction override (default: eval.json lang/instruction)")
     p.add_argument("--port-cmd", help="custom shell command template overriding built-in PORT_SPECS")
     p.add_argument("--extra-port-arg", action="append", default=[], help="extra argument appended to port CLI")
-    p.add_argument("--renderer", choices=("auto", "native", "cpu", "t2", "t3", "t4", "t5"))
+    p.add_argument("--renderer", choices=("auto", "native", "cpu", "t2", "t3", "t4", "t5", "t6"))
     p.add_argument("--port-env", action="append", default=[], help="KEY=VALUE environment override for the port process")
     p.add_argument("--model-patch", help="optional Harness model patch YAML (default: $STEWARD_RSI_MODEL_PATCH)")
     p.add_argument("--wall-s", type=float, default=1800.0,

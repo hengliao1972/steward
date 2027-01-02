@@ -252,6 +252,18 @@ def test_robocasa_sky_depth_intersects_side_and_caps_without_overwriting_hits(mo
     np.testing.assert_allclose(depth, [[100., 100., 1.25]])
 
 
+def test_robocasa_sky_depth_matches_float32_rgb_readback(monkeypatch):
+    pytest.importorskip("mujoco")
+    monkeypatch.syspath_prepend(str(ROOT / "steward/benchmarks/robocasa"))
+    from robocasa_port import _skybox_depth
+
+    n, f = 0.029580652713775635, 1479.0325927734375
+    raw = np.array([[f, 0.8]], dtype=np.float32)
+    sky = _skybox_depth(raw, raw > 1, (1., 1., .5, .5), np.eye(4), f, 32, near=n)
+    np.testing.assert_allclose(sky, [[1033.918701171875, 0.8]], atol=1e-4)
+    assert raw[0, 0] == np.float32(f)
+
+
 def test_robocasa_t4_depth_sampling_is_opt_in(monkeypatch):
     pytest.importorskip("mujoco")
     monkeypatch.syspath_prepend(str(ROOT / "steward/benchmarks/robocasa"))
@@ -354,14 +366,14 @@ def test_robocasa_quality_mode_scopes_sampling_to_its_color_pass(monkeypatch):
 ])
 @pytest.mark.skipif(sys.platform != "linux", reason="OSMesa is a Linux backend")
 def test_mujoco_pipeline_selection(group):
-    for request, pipeline in (("auto", "t5"), ("t5", "t5"), ("t4", "t4")):
+    for request, pipeline in (("auto", "t5"), ("t5", "t5"), ("t6", "t6"), ("t4", "t4")):
         env = dict(NPU_DEVICE="0")
         assert configure(group, request, env, ROOT) == "t4"
         assert env["STEWARD_RENDER_PIPELINE"] == pipeline
         assert env["STEWARD_RENDER_REQUESTED"] == request
         assert ("STEWARD_RENDER_FALLBACK" in env) == (request == "auto")
-        assert env.get("RC_T4_RGB") == ("msaa4" if group == "robocasa" and pipeline == "t5" else None)
-        assert env.get("MS_T4_RGB") == ("adaptive" if group == "molmospaces" and pipeline == "t5" else None)
+        assert env.get("RC_T4_RGB") == ("msaa4" if group == "robocasa" and pipeline in ("t5", "t6") else None)
+        assert env.get("MS_T4_RGB") == ("adaptive" if group == "molmospaces" and pipeline in ("t5", "t6") else None)
 
 
 def test_t5_requires_a_supported_port_and_device(monkeypatch):
@@ -394,14 +406,14 @@ def test_robotwin_keeps_both_shadow_paths_disabled():
 
 
 @pytest.mark.parametrize("group", sorted(MUJOCO_PORTS))
-@pytest.mark.parametrize("pipeline", ["t4", "t5"])
+@pytest.mark.parametrize("pipeline", ["t4", "t5", "t6"])
 def test_worker_profiles_cover_every_capture_and_reject_drift(group, pipeline, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "steward/benchmarks/robot_ports"))
     import renderer_factory as rf
 
     monkeypatch.setenv("STEWARD_RENDER_PIPELINE", pipeline)
-    casa = group == "robocasa" and pipeline == "t5"
-    room = group == "molmospaces" and pipeline == "t5"
+    casa = group == "robocasa" and pipeline in ("t5", "t6")
+    room = group == "molmospaces" and pipeline in ("t5", "t6")
     timing = dict(operator="SapienBatchPbrShade", ascendc_batches=1, shading="gouraud", coverage="gl8",
                   msaa4=casa, status_checked=True, adaptive_room=room, rgb_samples=4 if casa else 3 if room else 1,
                   rgb_depth_sample=(.375, .875) if casa else None)
@@ -432,3 +444,66 @@ def test_object_suite_needs_actual_external_camera_supersampling():
         check_render_report("libero", "t5", report)
     profile.update(msaa4=True, camera_samples=2, rgb_samples=2)
     check_render_report("libero", "t5", report)
+
+
+@pytest.mark.parametrize("group", ["robotwin", "maniskill3", "maniskill2", "simplerenv", *sorted(MUJOCO_PORTS)])
+def test_t6_does_not_require_old_public_versions(group, monkeypatch):
+    from steward import render_policy
+
+    monkeypatch.setattr(render_policy, "VERSIONS", ("native", "t6"))
+    env = dict(NPU_DEVICE="3", STEWARD_RENDER_FALLBACK="cpu", STEWARD_NPU_TEX_VENDOR="standard",
+               STEWARD_SAPIEN2_VENDOR="s2", STEWARD_SAPIEN3_VENDOR="s3")
+    mode = configure(group, "t6", env, ROOT)
+    assert env["STEWARD_RENDER_PIPELINE"] == env["STEWARD_RENDER_REQUESTED"] == "t6"
+    assert "STEWARD_RENDER_FALLBACK" not in env
+    assert mode == ("tex_lit" if group in render_policy.SAPIEN2_PORTS else "t4")
+    if group in render_policy.SAPIEN3_PORTS:
+        assert env["SAPIEN3_NPU_MATERIALS"] == env["SAPIEN3_NPU_RASTER"] == env["SAPIEN_NPU_NORMAL_FRAMES"] == "1"
+        assert env["STEWARD_NPU_TEX_VENDOR"] == "s3"
+        assert (env.get("MS3_NPU_SENSORS") == "1") == (group == "maniskill3")
+    elif group == "simplerenv":
+        assert env["SX_NPU_S2_NORMALS"] == env["SX_NPU_FUSED"] == env["SX_PIPELINE"] == env["SX_FAST_RGBD"] == "1"
+        assert env["STEWARD_NPU_TEX_VENDOR"] == "s2"
+    else:
+        assert env["STEWARD_NPU_TEX_VENDOR"] == "standard"
+
+
+def test_t6_rejects_an_unknown_port_and_missing_card(monkeypatch):
+    monkeypatch.delenv("NPU_DEVICE", raising=False)
+    with pytest.raises(ValueError, match="NPU_DEVICE"):
+        configure("robotwin", "t6", {}, ROOT)
+    with pytest.raises(ValueError, match="No T6"):
+        configure("calvin", "t6", {"NPU_DEVICE": "3"}, ROOT)
+
+
+@pytest.mark.parametrize("group", ["robotwin", "maniskill3"])
+def test_t6_checks_material_and_sensor_captures(group):
+    runtime = dict(pipeline="t6", layered=True, normal_frames=True, raster=True, sensor_cameras=["head"],
+                   using_ascendc=True, shadows_active=False, ascendc_captures=2)
+    report = (dict(renderer=dict(renderer="t4", runtime=runtime)) if group == "robotwin"
+              else dict(renderer="t4", renderer_runtime=runtime))
+    check_render_report(group, "t6", report)
+    for key in ("pipeline", "layered", "normal_frames", "raster", "using_ascendc", "ascendc_captures"):
+        value = runtime.pop(key)
+        with pytest.raises(ValueError):
+            check_render_report(group, "t6", report)
+        runtime[key] = value
+    runtime["other_captures"] = 1
+    with pytest.raises(ValueError):
+        check_render_report(group, "t6", report)
+
+
+@pytest.mark.parametrize("group", ["maniskill2", "simplerenv"])
+def test_t6_checks_sapien2_workers(group):
+    fused = group == "simplerenv"
+    worker = dict(benchmark=group, ready=True, mode="tex_lit", device="npu:0", using_ascendc=fused, cameras=["front"])
+    runtime = dict(pipeline="t6", pipelined=fused, workers=[worker], captures=1)
+    report = dict(renderer="tex_lit", renderer_runtime=runtime)
+    check_render_report(group, "t6", report)
+    for change in (dict(device="cpu"), dict(using_ascendc=not fused), dict(fallback=True)):
+        runtime["workers"] = [worker, dict(worker, **change)]
+        with pytest.raises(ValueError):
+            check_render_report(group, "t6", report)
+    runtime["workers"] = []
+    with pytest.raises(ValueError):
+        check_render_report(group, "t6", report)

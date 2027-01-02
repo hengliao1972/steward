@@ -1,6 +1,8 @@
 """Bounded subprocess protocol between the simulator process and the NPU renderer sidecar."""
 
 import json
+import mmap
+import os
 import struct
 import subprocess
 from pathlib import Path
@@ -39,7 +41,7 @@ def read_message(stream):
 
 
 class Bridge:
-    """Strictly serial request/response: the caller blocks until the device round trip returns."""
+    """One outstanding frame per worker. Different resolutions can be in flight together."""
 
     def __init__(self, command, init, *, wait=True):
         self.command = str(Path(command).resolve())
@@ -49,8 +51,28 @@ class Bridge:
         pixels = self.height * self.width
         self.lengths = (pixels * 3 * RGB.itemsize, pixels * DEPTH.itemsize, pixels * SEG.itemsize)
         self.spawn_started = perf_counter()
-        self.worker = subprocess.Popen(["bash", self.command], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        send_message(self.worker.stdin, init)
+        self.pending = None
+        self.buffer = None
+        fd = None
+        try:
+            inherited = ()
+            if init.get("pipeline"):
+                size = sum(self.lengths) * len(self.cameras)
+                fd = os.memfd_create("simplerenv-rgbd")
+                os.ftruncate(fd, size)
+                self.buffer = mmap.mmap(fd, size, access=mmap.ACCESS_READ)
+                inherited = (fd,)
+                init = dict(init, frame_fd=fd)
+            self.worker = subprocess.Popen(["bash", self.command], stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, pass_fds=inherited)
+        finally:
+            if fd is not None:
+                os.close(fd)
+        try:
+            send_message(self.worker.stdin, init)
+        except BaseException:
+            self.close()
+            raise
         self.spawn_returned = perf_counter()
         self.runtime = None
         self.ready_wait_s = 0.0
@@ -74,16 +96,35 @@ class Bridge:
         return self.runtime
 
     def render(self, episode, index, poses, views):
+        self.submit(episode, index, poses, views)
+        return self.receive()
+
+    def submit(self, episode, index, poses, views):
+        if self.pending is not None:
+            raise RuntimeError("Unconsumed camera frame")
+        self.pending = (episode, index)
         send_message(self.worker.stdin, {"episode": episode, "index": index,
                                          "poses": poses.tolist(), "views": views})
+
+    def receive(self):
+        if self.pending is None:
+            raise RuntimeError("No pending camera frame")
+        episode, index = self.pending
         response = read_message(self.worker.stdout)
         if response is None or (response.get("episode"), response.get("index")) != (episode, index):
             raise RuntimeError(f"Renderer returned no frame or the wrong frame for {episode}/{index}")
+        stream = self.worker.stdout
+        if self.buffer is not None:
+            if response.get("frame_bytes") != len(self.buffer):
+                raise ValueError("Invalid shared RGB-D frame length")
+            # Snapshot each plane before another submit can overwrite this buffer.
+            stream = self.buffer
+            stream.seek(0)
         frames = []
         for _ in self.cameras:
             buffers = []
             for size, dtype in zip(self.lengths, (RGB, DEPTH, SEG)):
-                data = self.worker.stdout.read(size)
+                data = stream.read(size)
                 if len(data) != size:
                     raise EOFError(f"Incomplete camera buffer on {episode}/{index}")
                 buffers.append(np.frombuffer(data, dtype=dtype))
@@ -91,6 +132,7 @@ class Bridge:
             frames.append((rgb.reshape(self.height, self.width, 3),
                            depth.reshape(self.height, self.width),
                            seg.reshape(self.height, self.width)))
+        self.pending = None
         return frames, response["timing"]
 
     def close(self):
@@ -107,3 +149,5 @@ class Bridge:
                 self.worker.wait()
         if self.worker.stdout and not self.worker.stdout.closed:
             self.worker.stdout.close()
+        if self.buffer is not None:
+            self.buffer.close()

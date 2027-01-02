@@ -30,11 +30,17 @@ CALVIN、LIBERO、LIBERO-Plus、LIBERO-PRO、ManiSkill2、ManiSkill3 和 RoboTwi
 
 评测、RSI 和独立端口共用 [render_policy.py](../../src/steward/render_policy.py) 中的默认值。T4 和 T5 使用 Ascend C、Gouraud、GL8、`STEWARD_T4_RGB_SSAA=1`，并检查设备错误状态。T5 各相机的采样策略独立于该缩放系数。RoboTwin 使用默认光栅化着色器，同时设置 `RT_CPU_SHADOWS=0` 和 `SAPIEN3_NPU_SHADOWS=0`。
 
+评测和 RSI 可用 `--renderer t6`，直接启动端口时设置 `STEWARD_BENCH_RENDERER=t6`。显式选择 T6 需要指定 `NPU_DEVICE`，禁止回退。八套 MuJoCo 基准沿用下文的 T5 相机采样策略。RoboTwin 和 ManiSkill3 启用 SAPIEN 3 材质和光栅化，ManiSkill3 合批采集传感器。使用 minimal 着色器时，未命中几何体以及达到或超出当前相机远裁剪面的像素返回黑色和零深度。RoboCasa 对天空像素复现单精度深度回读，保留几何体命中深度。其他 SAPIEN 3 相机沿用环境光背景。SimplerEnv 使用融合 RGB-D 和实拍背景合成，ManiSkill2 使用独立着色。算子配置见 [NPU 指南](../../npu/README.zh.md)。
+
+`STEWARD_RENDER_PIPELINE=t6` 标识本次选择。底层工作进程仍接收 `t4` 或 `tex_lit` 作为通信模式。移除旧版命令选项时保留共享的工作进程、采样策略和对应的算子。默认的 `auto` 选择不变。
+
 显式 `STEWARD_BENCH_RENDERER=t5` 禁止自动回退。`STEWARD_RENDER_PIPELINE` 记录所选管线。T5 仅支持这八套 MuJoCo 基准，使用 T4 的 Ascend C 通信协议。显式 `t4` 保留旧版 MuJoCo 采样策略。
 
 T5 在 LIBERO-Plus 的原始传感器方向施加噪声，再转换回顶行在前的图像。VLABench 自动模式优先直接使用进程内的 MuJoCo 模型，显式设置的独立渲染选项仍然有效。较新的独立渲染进程可能拒绝原生模拟器接受的网格。固定 T4 并继承了 `LB_SIDE_PY` 时可设置 `STEWARD_RENDER_SIDECAR=0`。ALOHA 和 VLABench 通过 dm_control 回退，MolmoSpaces 通过自身相机注册表回退。检查 `renderer_runtime` 可识别部分使用 T4 的局次。
 
 MuJoCo T4 在进程内和子进程中均支持 ALOHA 和 MolmoSpaces 的外部相机位姿。MolmoSpaces 切换视角后沿用默认自由相机的头灯方向。工作进程配置一致时，T4Run 可在串行运行的 LIBERO、LIBERO-Plus、LIBERO-PRO、RoboCasa、MetaWorld、ALOHA、VLABench 和 MolmoSpaces 任务间复用进程。RSI 验证清单仍只包含 LIBERO、RoboCasa 和 RoboTwin。
+
+ManiSkill3 单环境 CPU 仿真显式选择 T4 时，可设置 `MS3_NPU_SENSORS=1`，将全部 RGB-D 传感器一起渲染，端口读图复用当前观测。初始化时仍通过原生重置核验相机格式。后续步骤返回 CPU 张量，RGB 为 uint8，深度为 int16 毫米值。此模式默认隐藏标记物。在支持的任务上用 `--robot panda_wristcam` 可同时获取基座和腕部视角。场景重建后需重新创建端口。暂不支持原始纹理、额外通道或 GPU 仿真。
 
 对比 ManiSkill3 时，同时设置 `STEWARD_BENCH_RENDERER=tex_lit` 和 `STEWARD_NPU_PBR_BACKEND=torch`，确保 PyTorch 参考实现与 T4 分开运行。对于两个纹理视图共用同一张内嵌贴图的 glTF 材质，T4 从绿色通道读取粗糙度，从蓝色通道读取金属度。采集后检查 `renderer_runtime.ascendc_captures`。环境每步仍生成原生 RGB-D，控制步与外部相机读取应分开计时。
 

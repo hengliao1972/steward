@@ -8,11 +8,15 @@ import sys
 import warnings
 from pathlib import Path
 
-VERSIONS = ("auto", "native", "cpu", "t2", "t3", "t4", "t5")
+VERSIONS = ("auto", "native", "cpu", "t2", "t3", "t4", "t5", "t6")
 MUJOCO_PORTS = frozenset({
     "aloha", "libero", "libero_plus", "libero_pro", "metaworld", "molmospaces", "robocasa", "vlabench",
 })
 AUTO_PORTS = MUJOCO_PORTS | {"robotwin"}
+SAPIEN3_PORTS = frozenset({"robotwin", "maniskill3"})
+SAPIEN2_PORTS = frozenset({"maniskill2", "simplerenv"})
+T6_PORTS = MUJOCO_PORTS | SAPIEN3_PORTS | SAPIEN2_PORTS
+CAMERA_PIPELINES = frozenset({"t5", "t6"})
 WORLD = "steward_bot"
 
 
@@ -24,7 +28,7 @@ MUJOCO_DEFAULTS = {
     "STEWARD_NPU_PBR_CHECK_STATUS": "1",
 }
 ROBOTWIN_DEFAULTS = {"RT_CPU_SHADER": "default", "RT_CPU_SHADOWS": "0", "SAPIEN3_NPU_SHADOWS": "0"}
-T5_SETTINGS = {
+MUJOCO_CAMERA_SETTINGS = {
     "robocasa": {"RC_T4_RGB": "msaa4", "RC_T4_DEPTH_SAMPLE": "mesa4"},
     "molmospaces": {"MS_T4_RGB": "adaptive"},
     "vlabench": {},
@@ -34,7 +38,7 @@ T5_SETTINGS = {
 def _camera_defaults(group, mode, env):
     if group == "robotwin":
         env.update(ROBOTWIN_DEFAULTS)
-    if group not in MUJOCO_PORTS or mode not in ("t4", "t5"):
+    if group not in MUJOCO_PORTS or mode not in ("t4", "t5", "t6"):
         return
     defaults = MUJOCO_DEFAULTS
     shading = "STEWARD_MUJOCO_SHADING"
@@ -42,12 +46,37 @@ def _camera_defaults(group, mode, env):
         defaults = dict(defaults, STEWARD_MUJOCO_COVERAGE="legacy")
     for key, default in defaults.items():
         env.setdefault(key, os.getenv(key, default))
-    for settings in T5_SETTINGS.values():
+    for settings in MUJOCO_CAMERA_SETTINGS.values():
         for key in settings:
             env.pop(key, None)
-    if mode == "t5" and group in T5_SETTINGS:
+    if mode in CAMERA_PIPELINES and group in MUJOCO_CAMERA_SETTINGS:
         env.setdefault("STEWARD_RENDER_SIDECAR", "0")
-        env.update(T5_SETTINGS[group])
+        env.update(MUJOCO_CAMERA_SETTINGS[group])
+
+
+def _t6_defaults(group, env):
+    """Select a simulator implementation independently of legacy CLI names."""
+    if group not in T6_PORTS:
+        raise ValueError(f"No T6 renderer for {group}")
+    for key in ("SAPIEN3_NPU_MATERIALS", "SAPIEN3_NPU_RASTER", "SAPIEN_NPU_NORMAL_FRAMES",
+                "SX_NPU_FUSED", "SX_PIPELINE", "SX_FAST_RGBD", "SX_NPU_S2_NORMALS", "MS3_NPU_SENSORS"):
+        env.pop(key, None)
+    if group in SAPIEN3_PORTS:
+        env.update(SAPIEN3_NPU_MATERIALS="1", SAPIEN_NPU_NORMAL_FRAMES="1",
+                   SAPIEN3_NPU_RASTER="1", SAPIEN3_NPU_SHADOWS="0")
+        if group == "maniskill3":
+            env["MS3_NPU_SENSORS"] = "1"
+        vendor = "STEWARD_SAPIEN3_VENDOR"
+    elif group in SAPIEN2_PORTS:
+        env["SAPIEN_NPU_NORMAL_FRAMES"] = "1"
+        if group == "simplerenv":
+            env.update(SX_NPU_FUSED="1", SX_PIPELINE="1", SX_FAST_RGBD="1", SX_NPU_S2_NORMALS="1")
+        vendor = "STEWARD_SAPIEN2_VENDOR" if group == "simplerenv" else "STEWARD_NPU_TEX_VENDOR"
+    else:
+        vendor = "STEWARD_NPU_TEX_VENDOR"
+    path = env.get(vendor) or os.getenv(vendor)
+    if path:
+        env["STEWARD_NPU_TEX_VENDOR"] = path
 
 
 def configure(group: str, requested: str, env: dict[str, str], repo: Path) -> str:
@@ -67,9 +96,11 @@ def configure(group: str, requested: str, env: dict[str, str], repo: Path) -> st
         else:
             warnings.warn(f"{group}: NPU rendering needs NPU_DEVICE, using native rendering", RuntimeWarning)
             mode = "native"
+    if mode == "t6":
+        _t6_defaults(group, env)
     if mode == "t5" and group not in MUJOCO_PORTS:
         raise ValueError(f"No T5 renderer for {group}")
-    if mode in ("t2", "t3", "t4", "t5"):
+    if mode in ("t2", "t3", "t4", "t5", "t6"):
         if not card.isdecimal():
             raise ValueError(f"{mode} requires NPU_DEVICE set to one physical card")
         env.update(NPU_DEVICE=card, ASCEND_RT_VISIBLE_DEVICES=card)
@@ -81,7 +112,7 @@ def configure(group: str, requested: str, env: dict[str, str], repo: Path) -> st
                 env[key] = os.pathsep.join(dict.fromkeys([src, *filter(None, previous.split(os.pathsep))]))
         if mode == "t3" and group != "robotwin":
             env["STEWARD_TEX_LIT_DEVICE"] = "npu:0"
-        if mode in ("t4", "t5"):
+        if mode in ("t4", "t5", "t6"):
             env["STEWARD_NPU_PBR_BACKEND"] = "ascendc"
     _camera_defaults(group, mode, env)
     if mode == "cpu" or env.get("STEWARD_RENDER_FALLBACK"):
@@ -97,7 +128,7 @@ def configure(group: str, requested: str, env: dict[str, str], repo: Path) -> st
             env.update(MUJOCO_GL="osmesa", PYOPENGL_PLATFORM="osmesa", LIBGL_ALWAYS_SOFTWARE="1")
         else:
             raise ValueError(f"No verified CPU renderer for {group}")
-    name = {"t5": "t4", "cpu": "native", "t2": "npu_tex", "t3": "t3_pre93" if group == "robotwin" else "tex_lit"}.get(mode, mode)
+    name = {"t6": "tex_lit" if group in SAPIEN2_PORTS else "t4", "t5": "t4", "cpu": "native", "t2": "npu_tex", "t3": "t3_pre93" if group == "robotwin" else "tex_lit"}.get(mode, mode)
     env.update(STEWARD_RENDER_PIPELINE=mode, STEWARD_BENCH_RENDERER=name, STEWARD_RENDER_REQUESTED=requested)
     if group == WORLD:
         if mode == "t3":
@@ -109,20 +140,40 @@ def configure(group: str, requested: str, env: dict[str, str], repo: Path) -> st
 def check_render_report(group: str, pipeline: str, report: dict) -> None:
     """Require every recorded capture to match the selected benchmark pipeline."""
     group = group.replace("-", "_")
-    if pipeline not in ("t4", "t5") or group not in AUTO_PORTS:
-        raise ValueError(f"No T4/T5 comparison for {group} with {pipeline}")
+    if pipeline not in ("t4", "t5", "t6") or group not in (T6_PORTS if pipeline == "t6" else AUTO_PORTS):
+        raise ValueError(f"No comparison for {group} with {pipeline}")
     if report.get("renderer_pipeline", pipeline) != pipeline or report.get("renderer_verified") is False:
         raise ValueError(f"Non-comparable {pipeline} report for {group}")
     actual = report.get("renderer")
-    if group == "robotwin":
-        if pipeline != "t4":
+    if group in SAPIEN2_PORTS:
+        runtime = report.get("renderer_runtime")
+        fused = group == "simplerenv"
+        if (actual != "tex_lit" or not isinstance(runtime, dict) or runtime.get("pipeline") != pipeline
+                or runtime.get("fallback") or type(runtime.get("captures")) is not int or runtime["captures"] < 1
+                or runtime.get("pipelined") is not fused or not isinstance(runtime.get("workers"), list)
+                or not runtime["workers"]):
+            raise ValueError(f"Missing {group} SAPIEN 2 captures")
+        for worker in runtime["workers"]:
+            if (not isinstance(worker, dict) or worker.get("benchmark") != group or worker.get("fallback")
+                    or worker.get("ready") is not True or worker.get("using_ascendc") is not fused
+                    or worker.get("mode") != actual or worker.get("device") != "npu:0" or not worker.get("cameras")):
+                raise ValueError(f"Unverified {group} SAPIEN 2 camera worker")
+        return
+    if group in SAPIEN3_PORTS:
+        if pipeline not in ("t4", "t6"):
             raise ValueError("No T5 renderer for robotwin")
+        if group == "maniskill3":
+            actual = dict(renderer=actual, runtime=report.get("renderer_runtime"))
         runtime = actual.get("runtime") if isinstance(actual, dict) else None
+        if pipeline == "t6" and (not isinstance(runtime, dict) or runtime.get("pipeline") != pipeline
+                                 or any(runtime.get(k) is not True for k in ("layered", "normal_frames", "raster"))
+                                 or (group == "maniskill3" and not runtime.get("sensor_cameras"))):
+            raise ValueError(f"Missing {group} T6 material or sensor evidence")
         if (not isinstance(runtime, dict) or actual.get("renderer") != "t4" or runtime.get("fallback")
                 or type(runtime.get("ascendc_captures")) is not int
                 or actual.get("fallback") or runtime.get("using_ascendc") is not True or runtime.get("shadows_active") is not False
                 or runtime.get("other_captures") or runtime["ascendc_captures"] < 1):
-            raise ValueError("RoboTwin requires continuous T4 Ascend C captures with shadows off")
+            raise ValueError(f"{group} requires continuous {pipeline} Ascend C captures with shadows off")
         return
     runtime = report.get("renderer_runtime")
     if (not isinstance(runtime, dict) or actual != "t4" or runtime.get("mode") != "t4"
@@ -135,11 +186,11 @@ def check_render_report(group: str, pipeline: str, report: dict) -> None:
     total = 0
     for profile in profiles:
         _check_profile(group, pipeline, profile)
-        if pipeline == "t5" and group in ("libero", "libero_pro") and "suite" in report:
+        if pipeline in CAMERA_PIPELINES and group in ("libero", "libero_pro") and "suite" in report:
             suite = report["suite"]
             objects = suite == "libero_object" or str(suite).startswith("libero_object_")
             if profile["rgb_samples"] != (2 if objects and profile["camera"] == "agentview" else 1):
-                raise ValueError(f"Unexpected T5 sampling for {suite}")
+                raise ValueError(f"Unexpected {pipeline} sampling for {suite}")
         if "camera_size" in report and report["camera_size"] != [profile["width"], profile["height"]]:
             raise ValueError(f"Camera resolution differs from {group} report")
         total += profile["captures"]
@@ -155,10 +206,10 @@ def _check_profile(group, pipeline, profile):
             or profile.get("shading") != MUJOCO_DEFAULTS["STEWARD_MUJOCO_SHADING"]
             or profile.get("coverage") != MUJOCO_DEFAULTS["STEWARD_MUJOCO_COVERAGE"]):
         raise ValueError(f"Unverified {pipeline} Ascend C camera settings for {group}")
-    room = pipeline == "t5" and group == "molmospaces"
-    casa = pipeline == "t5" and group == "robocasa"
+    room = pipeline in CAMERA_PIPELINES and group == "molmospaces"
+    casa = pipeline in CAMERA_PIPELINES and group == "robocasa"
     samples = (3, 4) if room else (4,) if casa else (1,)
-    if pipeline == "t5" and group in ("libero", "libero_pro", "vlabench"):
+    if pipeline in CAMERA_PIPELINES and group in ("libero", "libero_pro", "vlabench"):
         camera = profile["camera"]
         allowed = (1, 3, 4) if group == "vlabench" and camera == "forward" else (1,)
         if group != "vlabench" and camera == "agentview":

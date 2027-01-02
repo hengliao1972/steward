@@ -30,6 +30,10 @@ Direct port scripts and `planar_bridge.py` default to `STEWARD_BENCH_RENDERER=au
 
 The benchmark, RSI and direct ports share the defaults in [render_policy.py](../../src/steward/render_policy.py). T4 and T5 use Ascend C, Gouraud, GL8, `STEWARD_T4_RGB_SSAA=1` and device status checks. Per-camera T5 sampling is independent of this scale. RoboTwin uses the default raster shader with both `RT_CPU_SHADOWS=0` and `SAPIEN3_NPU_SHADOWS=0`.
 
+Use `--renderer t6` with benchmark or RSI, or set `STEWARD_BENCH_RENDERER=t6` for direct ports. T6 requires an assigned `NPU_DEVICE` and disables fallback. The eight MuJoCo benchmarks share the T5 camera policies below. RoboTwin and ManiSkill3 enable SAPIEN 3 materials and rasterization. ManiSkill3 batches sensor capture. Its minimal shader returns black and zero depth for misses and hits at or beyond each sensor’s far plane. RoboCasa reproduces float32 depth readback for sky pixels while preserving geometry hits. Other SAPIEN 3 cameras retain ambient background lighting. SimplerEnv uses fused RGB-D with photo compositing and ManiSkill2 uses separate shading. See the [NPU guide](../../npu/README.md) for operator selection.
+
+`STEWARD_RENDER_PIPELINE=t6` records the selection. Workers still accept `t4` or `tex_lit` as transport modes. Keep the shared workers, camera policies and operators when retiring older CLI choices. The default `auto` selection is unchanged.
+
 Use `STEWARD_BENCH_RENDERER=t5` for strict rendering. The selected pipeline is recorded in `STEWARD_RENDER_PIPELINE`. T5 is limited to the eight MuJoCo benchmarks and uses the T4 Ascend C transport. Use `t4` for the previous MuJoCo sampling policy.
 
 LIBERO (including Plus and PRO) and RoboCasa reuse each T4 camera's RGB and depth at the same simulation step, time and resolution. RoboCasa counts idle simulation steps here. The ports rebuild sensor headers on every request and apply LIBERO-Plus noise to raw sensor rows before converting back to top-row-first RGB. In renderer diagnostics, `captures` counts renders and `cache_hits` counts reused frames.
@@ -39,6 +43,8 @@ For these ports, `STEWARD_T4_RGB_SSAA=2` adds a T4 render at twice the width and
 For VLABench auto prefers the in-process model even if a LIBERO interpreter is configured. A newer sidecar may reject meshes accepted by the simulator. An explicit `STEWARD_RENDER_SIDECAR` takes precedence. ALOHA and VLABench recover through dm_control. MolmoSpaces recovers through its own camera registry. Check `renderer_runtime` for partial T5 runs.
 
 MuJoCo T4 accepts external camera poses from ALOHA and MolmoSpaces both in process and through the sidecar. MolmoSpaces keeps the default free camera headlight when the port changes the view. T4Run can reuse one worker across sequential LIBERO, LIBERO-Plus, LIBERO-PRO, RoboCasa, MetaWorld, ALOHA, VLABench and MolmoSpaces episodes with matching worker settings. The RSI validation list remains limited to LIBERO, RoboCasa and RoboTwin.
+
+For a single ManiSkill3 CPU simulation with explicit T4, set `MS3_NPU_SENSORS=1` to render all RGB-D sensors together and reuse each observation for port reads. Setup still uses native reset to validate the camera schema. Subsequent steps return CPU tensors with uint8 RGB and int16 depth in millimetres. Hidden markers stay hidden by default in this mode. Use `--robot panda_wristcam` for base and wrist views on compatible tasks. Create a new port after scene reconfiguration. Raw textures, extra channels and GPU simulation are unsupported.
 
 For ManiSkill3 comparisons, pair `STEWARD_BENCH_RENDERER=tex_lit` with `STEWARD_NPU_PBR_BACKEND=torch` to keep the PyTorch reference separate from T4. T4 reads embedded glTF roughness from green and metallic from blue when both texture views contain the same image. Verify `renderer_runtime.ascendc_captures` after capturing frames. The environment still produces native RGB-D on each step, so time control and external camera reads separately.
 

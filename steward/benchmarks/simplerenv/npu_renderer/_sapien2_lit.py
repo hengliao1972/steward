@@ -67,6 +67,7 @@ class Sapien2LitShader:
         with np.load(scene_dir / "texpack.npz", allow_pickle=False) as tp:
             uv = _t(tp["uv"].astype(np.float32), f32)
             vn = _t(tp["vn"].astype(np.float32), f32)
+            frame = tp.get("normal_frame")
             self.uvc = uv[self.F]
             self.vnc = vn[self.F]
             self.tflat = _t(tp["tri_flat"].astype(bool), torch.bool) | (self.vnc.norm(dim=2).amin(1) < 0.5)
@@ -147,6 +148,9 @@ class Sapien2LitShader:
         self.has_n = bool((self.ntex_ >= 0).any().item())
         if self.has_n:
             self.Tg, self.Bg = _tri_tangents(self.V, self.F, self.uvc)
+            if frame is not None:
+                self.Tg *= _t(np.where(frame & 1, -1., 1.)[:, None], f32)
+                self.Bg *= _t(np.where(frame & 2, -1., 1.)[:, None], f32)
         else:
             self.Tg = self.Bg = None
 

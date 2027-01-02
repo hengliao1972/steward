@@ -12,6 +12,7 @@
 set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 unset PYTHONPATH LD_LIBRARY_PATH VK_ICD_FILENAMES MUJOCO_GL PYOPENGL_PLATFORM
+unset LD_PRELOAD VK_DRIVER_FILES ASCEND_CUSTOM_OPP_PATH
 cann="${ASCEND_TOOLKIT_HOME:-/usr/local/Ascend/cann-8.5.2}"
 source "$cann/set_env.sh"
 py="${STEWARD_NPU_PYTHON:?STEWARD_NPU_PYTHON must name a python with torch_npu}"

@@ -8,6 +8,7 @@ Run through ``run_worker.sh``, which scrubs the simulator's own Vulkan and libra
 before this process imports CANN. The renderer itself is the one vendored in ``steward/npu``.
 """
 
+import mmap
 import os
 from pathlib import Path
 import sys
@@ -50,9 +51,30 @@ def run(stdout):
                       benchmark=benchmark,
                       texture_map=Path(texture_map) if texture_map else None)
     loaded = perf_counter()
-    renderer = Renderer(episode, vendor)
+    fused = init.get("fused", False)
+    shared = None
+    if init.get("pipeline"):
+        if not fused:
+            raise ValueError("Shared frames require fused RGB-D")
+        fd = init["frame_fd"]
+        try:
+            shared = mmap.mmap(fd, len(cameras) * height * width * 9, access=mmap.ACCESS_WRITE)
+        finally:
+            os.close(fd)
+    if fused and (benchmark != "simplerenv" or mode != "tex_lit"):
+        raise ValueError("Fused mode requires SimplerEnv tex_lit")
+    renderer = Renderer(episode, vendor, geometry_only=True) if fused else Renderer(episode, vendor)
+    shader = None
     lit_shader = None
-    if mode == "tex_lit":
+    if fused:
+        os.environ["STEWARD_NPU_PBR_BACKEND"] = "ascendc"
+        from steward_npu.sim_bridge import DeferredPBRShader
+
+        shader = DeferredPBRShader(None, episode.scene.parent / "fused", torch.device("npu:0"),
+                                   shared_geometry=renderer.scene, vendor=vendor, cann_path=renderer.cann_path)
+        if not shader.using_ascendc:
+            raise RuntimeError("Missing AscendC RGB-D shader")
+    elif mode == "tex_lit":
         from _sapien2_lit import Sapien2LitShader
 
         lit_shader = Sapien2LitShader(episode.geometry.parent, episode.scene.parent,
@@ -60,8 +82,12 @@ def run(stdout):
     prepared = perf_counter()
     with np.load(episode.geometry, allow_pickle=False) as geometry:
         owners = np.asarray(geometry["tri_obj"])
+    if fused:
+        if owners.min() < 0 or owners.max() >= np.iinfo(np.int16).max:
+            raise ValueError("Invalid segmentation owner")
+        owner_table = np.append(owners.astype(np.int16) + 1, np.int16(0))
     send_message(stdout, {
-        "ready": True, "device": "npu:0",
+        "using_ascendc": fused, "ready": True, "device": "npu:0",
         "render_mode": f"{episode.render_mode}_{mode.upper()}" if mode != "npu_tex" else episode.render_mode,
         "mode": mode, "benchmark": benchmark,
         "cameras": list(cameras), "resolution": [height, width],
@@ -75,6 +101,13 @@ def run(stdout):
     while True:
         message = read_message(sys.stdin.buffer)
         if message is None:
+            if fused:
+                if shared is not None:
+                    shared.close()
+                shader.close()
+                renderer.close()
+                if os.getenv("SX_NPU_AUDIT") == "1":
+                    print("CLOSED", os.getpid(), file=sys.stderr, flush=True)
             return
         pose = np.asarray(message["poses"], dtype=np.float64)
         if pose.ndim != 2 or pose.shape[1] != 7 or not np.isfinite(pose).all():
@@ -91,11 +124,33 @@ def run(stdout):
             for chunk in chunks:
                 frame = Frame(message["index"], matrices, tuple(views[name] for name in chunk))
                 mark = perf_counter()
-                images = renderer.render(renderer.prepare_views(frame))
+                prepared_views = renderer.prepare_views(frame)
+                if fused:
+                    images = renderer.render(prepared_views, skip_color=True)
+                    count = shader.ascendc_batches
+                    colors, depths = shader.shade_batch(
+                        torch.stack([im.depth_raw_bits for im in images]),
+                        torch.stack([im.triangle_raw for im in images]), matrices,
+                        np.stack([views[c].world_from_camera for c in chunk]),
+                        tuple(views[c].intrinsics for c in chunk), height, width,
+                    )
+                    if (shader.ascendc_batches != count + 1 or colors.device.type != "npu"
+                            or depths.device.type != "npu"):
+                        raise RuntimeError("Expected one fused RGB-D batch on NPU")
+                else:
+                    images = renderer.render(prepared_views)
                 renderer.synchronize()
                 synced = perf_counter()
                 sync_s += synced - mark
-                for name, image in zip(chunk, images, strict=True):
+                if fused and os.getenv("SX_NPU_AUDIT") == "1":
+                    print("FUSED", os.getpid(), os.environ["NPU_DEVICE"], count + 1, chunk,
+                          file=sys.stderr, flush=True)
+                for j, (name, image) in enumerate(zip(chunk, images, strict=True)):
+                    if fused:
+                        outputs[name] = (colors[j].cpu().numpy().reshape(height, width, 3),
+                                         depths[j].cpu().numpy().reshape(height, width),
+                                         image.triangle_raw.cpu().numpy().reshape(height, width))
+                        continue
                     if image.rgb.device.type != "npu":
                         raise RuntimeError("Non-NPU render output")
                     if lit_shader is not None:
@@ -134,21 +189,37 @@ def run(stdout):
         packed = {}
         for name, (rgb, depth, triangle) in outputs.items():
             hit = triangle != np.iinfo(np.int32).max
+            if fused:
+                if triangle.min() < 0 or ((triangle >= len(owners)) & hit).any():
+                    raise ValueError("Invalid visible original triangle ID")
+                seg = np.take(owner_table, triangle, mode="clip")
+                depth[~hit] = 0
+                packed[name] = (rgb, depth, seg)
+                continue
             if not np.all((triangle[hit] >= 0) & (triangle[hit] < len(owners))):
                 raise ValueError("Invalid visible original triangle ID")
             seg = np.zeros((height, width), dtype=np.int16)
             seg[hit] = owners[triangle[hit]].astype(np.int16) + 1
             packed[name] = (rgb, np.where(hit, depth, 0.0).astype(np.float32), seg)
         pack_s += perf_counter() - mark
+        # Publish the completion message only after the entire shared frame is ready.
+        def write_planes(stream):
+            for name in cameras:
+                for array, dtype in zip(packed[name], ("u1", "<f4", "<i2"), strict=True):
+                    stream.write(memoryview(np.ascontiguousarray(array, dtype=dtype)).cast("B"))
+
+        copied = perf_counter()
+        if shared is not None:
+            shared.seek(0)
+            write_planes(shared)
         send_message(stdout, {"episode": message["episode"], "index": message["index"],
+                              "frame_bytes": shared.tell() if shared is not None else 0,
                               "timing": {"device_and_sync_s": sync_s, "device_readback_s": readback_s,
-                                         "pack_depth_seg_s": pack_s,
+                                         "pack_depth_seg_s": pack_s, "publish_s": perf_counter() - copied,
                                          "peak_reserved_bytes": int(torch.npu.max_memory_reserved())}})
-        for name in cameras:
-            rgb, depth, seg = packed[name]
-            for array, dtype in zip((rgb, depth, seg), ("u1", "<f4", "<i2")):
-                stdout.write(np.ascontiguousarray(array, dtype=dtype).tobytes())
-        stdout.flush()
+        if shared is None:
+            write_planes(stdout)
+            stdout.flush()
 
 
 if __name__ == "__main__":

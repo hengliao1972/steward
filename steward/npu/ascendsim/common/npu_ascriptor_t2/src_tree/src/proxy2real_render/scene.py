@@ -16,6 +16,7 @@ class CameraView:
     near: float | None = None
     cull_exempt: bool = True
     far: float | None = None
+    q_ros: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -42,7 +42,7 @@ def test_port_auto_matches_launcher(monkeypatch, tmp_path, group, expected):
 
 
 @pytest.mark.parametrize(("version", "expected"), [
-    ("t2", "npu_tex"), ("t3", "t3_pre93"), ("t4", "t4"), ("tex_lit", "tex_lit"), ("native", "native"),
+    ("t2", "npu_tex"), ("t3", "t3_pre93"), ("t4", "t4"), ("t6", "t4"), ("tex_lit", "tex_lit"), ("native", "native"),
 ])
 def test_direct_pins_clear_inherited_recovery(monkeypatch, version, expected):
     monkeypatch.syspath_prepend(str(PORTS))

@@ -47,7 +47,7 @@ def _configure_target(project, compute_unit):
         host.write_text(source.replace(token, f'AddConfig("{compute_unit}",'))
 
 
-def _record_build(output, cann_path, compute_unit, *, edge_headers=None):
+def _record_build(output, cann_path, compute_unit, *, edge_headers=None, normal_header=None, material_header=None, raster_header=None, transform_header=None, tile_header=None, binning_headers=None):
     """Record the portable source identity and target binaries without absolute build paths."""
     project = output / "project"
     vendor = output / "custom_op/vendors/customize"
@@ -71,11 +71,41 @@ def _record_build(output, cann_path, compute_unit, *, edge_headers=None):
     }
     if edge_headers is not None:
         record["shared_edge_sha256"] = edge_headers
+    if normal_header is not None:
+        record["sapien2_normal_sha256"] = normal_header
+    if material_header is not None:
+        record["sapien3_materials_sha256"] = material_header
+    if raster_header is not None:
+        record["sapien3_raster_sha256"] = raster_header
+    if binning_headers:
+        for key, digest in binning_headers.items():
+            record[f"sapien3_{key}_sha256"] = digest
+    if tile_header is not None:
+        record['sapien3_tiles_sha256'] = tile_header
+    if transform_header is not None:
+        record["sapien3_transform_sha256"] = transform_header
     (output / "build_record.json").write_bytes((json.dumps(record, indent=2) + "\n").encode())
     return vendor
 
 
-def build(output, cann_path, *, compute_unit="ascend910b", shared_edges=False):
+def _configure_sapien3_materials(project):
+    """Keep sub-millimetre UVs. The squared cross product is in metres to the fourth."""
+    header = project / "op_kernel/sapien_batch_pbr_shade_vec.h"
+    selector = "(feature_flags & 128) ? 1e-30f : 1e-12f"
+    source = header.read_text()
+    if source.count(selector) != 1:
+        raise ValueError("Unexpected barycentric denominator in SapienBatchPbrShade")
+    derived = source.replace(selector, "1e-30f").encode()
+    header.write_bytes(derived)
+    return hashlib.sha256(derived).hexdigest()
+
+
+def build(output, cann_path, *, compute_unit="ascend910b", shared_edges=False, sapien2_normals=False,
+          sapien3_materials=False, sapien3_raster=False):
+    if sapien3_raster and not sapien3_materials:
+        raise ValueError("SAPIEN raster specialization requires --sapien3-materials")
+    if sapien2_normals and sapien3_materials:
+        raise ValueError("Select one SAPIEN shader version")
     output = output.resolve()
     project = output / "project"
     install = output / "custom_op"
@@ -86,6 +116,18 @@ def build(output, cann_path, *, compute_unit="ascend910b", shared_edges=False):
     if shared_edges:
         from .shared_edges import configure_shared_edges
         edge_headers = configure_shared_edges(project)
+    normal_header = None
+    if sapien2_normals:
+        from .sapien2_normals import configure_sapien2_normals
+        normal_header = configure_sapien2_normals(project)
+    material_header = _configure_sapien3_materials(project) if sapien3_materials else None
+    raster_header = transform_header = tile_header = binning_headers = None
+    if sapien3_raster:
+        from .sapien3_raster import configure_binning, configure_raster, configure_tiles, configure_transform
+        binning_headers = configure_binning(project)
+        tile_header = configure_tiles(project)
+        transform_header = configure_transform(project)
+        raster_header = configure_raster(project)
     _configure_target(project, compute_unit)
     # Generated build.sh otherwise overrides CMAKE_BUILD_PARALLEL_LEVEL with nproc.
     script = project / "build.sh"
@@ -113,7 +155,10 @@ def build(output, cann_path, *, compute_unit="ascend910b", shared_edges=False):
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"CANN build or install failed. See {log}") from exc
 
-    return _record_build(output, cann_path, compute_unit, edge_headers=edge_headers)
+    return _record_build(output, cann_path, compute_unit, edge_headers=edge_headers, normal_header=normal_header,
+                         material_header=material_header, raster_header=raster_header,
+                         transform_header=transform_header, tile_header=tile_header,
+                         binning_headers=binning_headers)
 
 
 def main():
@@ -123,10 +168,18 @@ def main():
     parser.add_argument("--compute-unit", choices=("ascend910b", "ascend910_93"), default="ascend910b")
     parser.add_argument("--shared-edges", action="store_true",
                         help="Use conservative row spans and three direct edge tests for X5 geometry")
+    parser.add_argument("--sapien2-normals", action="store_true",
+                        help="Support SAPIEN 2 surface normals and filtering in SapienBatchPbrShade")
+    parser.add_argument("--sapien3-materials", action="store_true",
+                        help="Preserve UV interpolation on fine SAPIEN 3 meshes")
+    parser.add_argument("--sapien3-raster", action="store_true",
+                        help="Use native RGB truncation and specialize one-level texture atlases")
     args = parser.parse_args()
     if not args.cann_path:
         parser.error("Set ASCEND_HOME_PATH or pass --cann-path")
-    vendor = build(args.output, args.cann_path, compute_unit=args.compute_unit, shared_edges=args.shared_edges)
+    vendor = build(args.output, args.cann_path, compute_unit=args.compute_unit, shared_edges=args.shared_edges,
+                   sapien2_normals=args.sapien2_normals, sapien3_materials=args.sapien3_materials,
+                   sapien3_raster=args.sapien3_raster)
     print(f"Installed vendor: {vendor}")
 
 

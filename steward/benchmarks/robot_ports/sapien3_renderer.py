@@ -69,7 +69,7 @@ def _gltf_scalar_maps(roughness, metallic):
     return r, m
 
 
-def _shape_parts(vs):
+def _shape_parts(vs, frames=None):
     """Convert one SAPIEN 3 render shape into parts: ``(V_local, F, uv, cn, material)``."""
     import trimesh
 
@@ -98,6 +98,12 @@ def _shape_parts(vs):
                     except Exception:
                         vn = None
                     break
+            if frames is not None and getattr(part.material, "normal_texture", None) is not None:
+                from steward_npu.sim_bridge.normal_frame import glb_orientation
+
+                frames[len(parts_raw)] = glb_orientation(
+                    getattr(vs, "filename", None), np.asarray(part.vertices), f, uv, vn,
+                )
             parts_raw.append((v, f, uv, vn, sc, part.material))
     else:
         if tn == "RenderShapeBox":
@@ -149,10 +155,377 @@ def _entity_poses(handles) -> np.ndarray:
     ])
 
 
+def _double_sided_parts(filename, parts, *, faceforward=False, generated=None):
+    """Recover glTF sidedness when the imported triangle layout is unambiguous."""
+    path = Path(filename)
+    if not path.is_file():
+        return parts
+    with path.open("rb") as stream:
+        if path.suffix.lower() == ".glb":
+            header = stream.read(20)
+            if len(header) != 20:
+                raise ValueError(f"Truncated GLB header in {path}")
+            magic, version, length, size, tag = struct.unpack("<4sIII4s", header)
+            if magic != b"glTF" or version != 2 or tag != b"JSON" or size > length - 20:
+                raise ValueError(f"Invalid GLB header in {path}")
+            doc = json.loads(stream.read(size))
+        else:
+            doc = json.load(stream)
+    sides, missing = {}, {}
+    for mesh in doc.get("meshes", ()):
+        for primitive in mesh["primitives"]:
+            if primitive.get("mode", 4) != 4:
+                continue
+            index = primitive.get("indices", primitive["attributes"]["POSITION"])
+            count = doc["accessors"][index]["count"] // 3
+            material = doc["materials"][primitive["material"]] if "material" in primitive else {}
+            sides.setdefault(count, set()).add(material.get("doubleSided", False))
+            attrs = primitive["attributes"]
+            missing.setdefault(count, set()).add(
+                "TANGENT" not in attrs and "NORMAL" in attrs and "TEXCOORD_0" in attrs
+                and "normalTexture" in material and not primitive.get("extensions")
+                and material["normalTexture"].get("texCoord", 0) == 0
+            )
+    result = []
+    for v, f, uv, cn, mt in parts:
+        if sides.get(len(f)) == {True}:
+            if generated is not None and missing.get(len(f)) == {True}:
+                from steward_npu.sim_bridge.normal_frame import generated_axes
+
+                ids, axes = generated_axes(v, f, uv, cn)
+                if len(ids):
+                    generated[id(v)] = (np.r_[ids, ids + len(f)], np.concatenate((axes, axes[:, ::-1])))
+            f = np.concatenate((f, f[:, ::-1]))
+            uv = np.concatenate((uv, uv[:, ::-1]))
+            # Vulkan applies faceforward after the normal texture. Negating N
+            # alone here reflects tangent-space detail on the second winding.
+            back = cn[:, ::-1] if faceforward else -cn[:, ::-1]
+            cn = np.concatenate((cn, back))
+        result.append((v, f, uv, cn, mt))
+    return result
+
+
+def _material_groups(parts, layered):
+    """Keep whole material parts together so a second pass can hide translucent surfaces."""
+    if not layered:
+        return {1.0: parts}
+    groups = {}
+    for part, gltf in parts:
+        mt = part[-1]
+        rgba = mt.base_color
+        # SAPIEN substitutes the sampled albedo for the constant color when textured.
+        alpha = 1.0
+        if len(rgba) > 3 and getattr(mt, "base_color_texture", None) is None:
+            alpha = int(np.clip(float(rgba[3]), 0, 1) * 255) / 255
+        if alpha > 0:
+            groups.setdefault(alpha, []).append((part, gltf))
+    return groups
+
+
+def _prefer_textured_faces(v, f, tb, uv, cn):
+    """Resolve coincident opaque faces with one unambiguous textured overlay per winding."""
+    if not (tb >= 0).any() or not (tb < 0).any():
+        return 0
+    xyz = np.ascontiguousarray(v[f], dtype=np.float32)
+    xyz[xyz == 0] = 0
+    # Cyclic permutation preserves winding. Reversed faces may carry a different material.
+    _, labels = np.unique(xyz.reshape(-1, 3).view("V12"), return_inverse=True)
+    labels = labels.reshape(-1, 3)
+    rotation = np.argmin(labels, axis=1)
+    order = (rotation[:, None] + np.arange(3)) % 3
+    keys = np.take_along_axis(labels, order, axis=1)
+    _, inv, count = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+    inv = inv.ravel()
+    dst = np.flatnonzero((count[inv] == 2) & (tb < 0))
+    if not len(dst):
+        return 0
+    partner = np.full(len(count), -1, int)
+    partner[inv[tb >= 0]] = np.flatnonzero(tb >= 0)
+    dst = dst[partner[inv[dst]] >= 0]
+    src = partner[inv[dst]]
+    ix = (np.arange(3) + (rotation[src] - rotation[dst])[:, None]) % 3
+    matched = (np.abs(cn[dst] - cn[src[:, None], ix]) < 1e-4).all((1, 2))
+    uv[dst[matched]] = uv[src[matched, None], ix[matched]]
+    tb[dst[matched]] = tb[src[matched]]
+    return int(matched.sum())
+
+
+def _cutout_quad(part):
+    """Tessellate the half-coverage contour of a flat, full-UV rectangular decal."""
+    v, f, uv, cn, material = part
+    if len(f) != 2 or not np.isin(uv, (0., 1.)).all():
+        return part
+    tex = getattr(material, "base_color_texture", None)
+    filename = getattr(tex, "filename", "")
+    if not filename or not os.path.isfile(filename) or getattr(material, "normal_texture", None) is not None:
+        return part
+    from PIL import Image
+
+    with Image.open(filename) as image:
+        if "A" not in image.getbands() or max(image.size) > 2048:
+            return part
+        mask = np.asarray(image.getchannel("A")) >= 128
+    if mask.all() or not mask.any():
+        return part
+    corners = uv.reshape(6, 2).astype(np.float64)
+    if len(np.unique(corners, axis=0)) != 4 or not np.allclose(cn, cn[0, 0], atol=1e-5):
+        return part
+    a, b = uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]
+    det = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+    design = np.column_stack((corners, np.ones(6)))
+    points = v[f].reshape(6, 3)
+    transform = np.linalg.lstsq(design, points, rcond=None)[0]
+    if det.prod() != 1 or not np.allclose(design @ transform, points, atol=1e-8, rtol=0):
+        return part
+    # Each horizontal run becomes one quad. No additional per-frame texture fetch.
+    ys, xs = np.nonzero(np.diff(np.pad(mask, ((0, 0), (1, 1))), axis=1))
+    if len(xs) > 32768:
+        return part
+    u = xs.reshape(-1, 2)[:, (0, 1, 1, 0)]
+    w = ys[::2, None] + np.array([0, 0, 1, 1])
+    coords = (np.stack((u, w), axis=-1).reshape(-1, 2) / mask.shape[::-1]).astype(np.float32)
+    pos = coords @ transform[:2] + transform[2]
+    faces = np.arange(len(coords), dtype=np.int32).reshape(-1, 4)[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3)
+    if det[0] < 0:
+        faces = faces[:, ::-1]
+    return pos, faces, coords[faces], np.broadcast_to(cn[:1], (len(faces), 3, 3)), material
+
+
+def _index_positions(vertices, faces):
+    """Weld identical packed XYZ inside one rigid part. UVs/normals are per corner."""
+    if len(vertices) < 512 or len(vertices) < 2 * len(faces):
+        return vertices, faces
+    xyz = np.ascontiguousarray(vertices, dtype=np.float32)
+    # Bound temporary sort storage on large triangle soups. Preserve even signed zero.
+    offsets = np.empty(len(xyz), dtype=np.int32)
+    blocks = []
+    start = 0
+    for i in range(0, len(xyz), 65536):
+        raw = xyz[i:i + 65536].view("V12").ravel()
+        unique, inverse = np.unique(raw, return_inverse=True)
+        offsets[i:i + len(raw)] = inverse.reshape(-1) + start
+        blocks.append(unique.view(np.float32).reshape(-1, 3))
+        start += len(unique)
+    return np.concatenate(blocks), offsets[faces]
+
+
+def _opacity_spans(entities):
+    """Store sparse translucent triangle intervals without a lookup per opaque triangle."""
+    spans = []
+    start = 0
+    for index, entry in enumerate(entities):
+        stop = start + entry["tris"]
+        if entry.get("opacity", 1.0) < 1:
+            spans.append((index, start, stop, entry["opacity"]))
+        start = stop
+    return spans
+
+
+def _visible_layers(tids, spans):
+    """Return opacity maps and camera indices needing an opaque pass."""
+    import torch
+
+    alpha = torch.ones_like(tids, dtype=torch.float32)
+    for _, lo, hi, value in spans:
+        alpha.masked_fill_((tids >= lo) & (tids < hi), value)
+    visible = (alpha < 1).flatten(1).any(dim=1).tolist()
+    return alpha, [i for i, hit in enumerate(visible) if hit]
+
+
+def _later_cap(triangles):
+    """Recognize a thin, extruded pane with two matching, double-sided planar caps.
+
+    Vulkan depth writes retain the earlier cap only when the later one is
+    nearest. Exclude the rim and open, coincident or unmatched surfaces.
+    """
+    extent = np.ptp(triangles.reshape(-1, 3), axis=0)
+    axis = int(np.argmin(extent))
+    thickness = extent[axis]
+    if thickness <= 0 or thickness > 0.1 * np.delete(extent, axis).min():
+        return None
+    h = triangles[:, :, axis]
+    flat = np.ptp(h, axis=1) <= 1e-5 * thickness
+    a = np.flatnonzero(flat & (h[:, 0] <= h.min() + 1e-5 * thickness))
+    b = np.flatnonzero(flat & (h[:, 0] >= h.max() - 1e-5 * thickness))
+    if len(a) < 2 or len(a) != len(b) or flat.sum() == len(h):
+        return None
+    if b[-1] < a[0]:
+        a, b = b, a
+    if a[-1] >= b[0]:
+        return None
+    xy = np.delete(triangles, axis, axis=2)
+    def footprint(ids):
+        points = xy[ids].reshape(-1, 2)
+        return np.unique(points, axis=0)
+    if not np.array_equal(footprint(a), footprint(b)):
+        return None
+    for ids in (a, b):
+        x, y, z = xy[ids].transpose(1, 0, 2)
+        area = (y - x)[:, 0] * (z - x)[:, 1] - (y - x)[:, 1] * (z - x)[:, 0]
+        if not (area.min() < 0 < area.max()) or abs(area.sum()) > abs(area).sum() * 1e-5:
+            return None
+    return b
+
+
+def _pane_faces(renderer, spans):
+    """Check the geometry once, on the first transmitted ray, never per camera."""
+    import torch
+
+    scene = renderer.scene
+    groups = [scene["Fg"][lo:hi] for _, lo, hi, _ in spans]
+    faces = torch.cat(groups).long().flatten()
+    points = scene["V"].index_select(0, faces).reshape(-1, 3, 3).cpu().numpy()
+    offset = 0
+    ids = []
+    for _, lo, hi, _ in spans:
+        cap = _later_cap(points[offset:offset + hi - lo])
+        if cap is not None:
+            ids.extend((lo + cap).tolist())
+        offset += hi - lo
+    return ids
+
+
+def _background(rgb, triangle_ids, clear):
+    """Apply the camera shader’s clear color only where geometry was missed."""
+    import torch
+
+    return torch.where((triangle_ids == np.iinfo(np.int32).max).unsqueeze(-1), clear, rgb)
+
+
+def _clip_minimal_frames(frames, views):
+    """Clear distant hits on the copied RGB-D pair, before conversion to signed millimetres."""
+    for name, (rgb, depth) in frames.items():
+        view = views[name]
+        far = view.get("far")
+        if view.get("black_clear") and far is not None:
+            outside = depth >= far
+            if outside.any():
+                rgb[outside] = 0
+                depth[outside] = 0
+    return frames
+
+
+def _opaque_poses(poses, spans):
+    opaque = poses.copy()
+    opaque[[e[0] for e in spans], :3, :] = 0
+    return opaque
+
+
+def _camera_index(active):
+    """Avoid device index tensors for consecutive cameras, including a single view."""
+    if active and active[-1] - active[0] + 1 == len(active):
+        return slice(active[0], active[-1] + 1)
+    return active
+
+
+def _layer_visibility(renderer, frame, episode, frame_type, raw_poses=None):
+    """Return front visibility plus an optional sparse batch of transmitted samples."""
+    import torch
+
+    spans = episode.opacity_spans
+    episode.captures += 1
+    views = frame.views
+    def buffers(images):
+        return (torch.stack([im.depth_raw_bits for im in images]),
+                torch.stack([im.triangle_raw for im in images]))
+
+    inputs = renderer.prepare_views(frame)
+    def opaque_buffers(batch):
+        if getattr(episode, "retain_geometry", False):
+            return renderer.visibility_batch(batch)
+        return buffers(renderer.render(batch, skip_color=True))
+
+    if not spans and os.getenv("SAPIEN3_NPU_RASTER") == "1":
+        z, tid = renderer.visibility_batch(inputs)
+        return z, tid, None, []
+    if episode.compact:
+        # Rasterize the full opaque scene once, then just the transparent triangles.
+        opaque = frame_type(frame.step, _opaque_poses(frame.poses, spans), views)
+        bz, bt = opaque_buffers(renderer.prepare_views(opaque))
+        images, lookup = renderer.render_subset(inputs, [(lo, hi) for _, lo, hi, _ in spans])
+        gz, gt = buffers(images)
+        valid = (gt >= 0) & (gt < len(lookup))
+        indices = gt.clamp(0, len(lookup) - 1).long().flatten()
+        ids = lookup.index_select(0, indices).reshape_as(gt)
+        front = valid & ((bt == 2147483647) | (gz < bz) | ((gz == bz) & (ids < bt)))
+        if getattr(episode, "caps", None) is not None and os.getenv("SAPIEN3_NPU_RASTER") == "1":
+            # With coincident surfaces, SAPIEN composites glass after the opaque pass.
+            front |= valid & (gz <= bz + 4)
+        z, tid = torch.where(front, gz, bz), torch.where(front, ids, bt)
+        alpha = episode.layer_alpha.index_select(0, indices).reshape_as(gt)
+        alpha = torch.where(front, alpha, 1.)
+        active = [i for i, hit in enumerate(front.flatten(1).any(dim=1).tolist()) if hit]
+        if not active:
+            return z, tid, None, []
+        index = _camera_index(active)
+        bz, bt = bz[index], bt[index]
+    else:
+        z, tid = opaque_buffers(inputs)
+        if not spans:
+            return z, tid, None, []
+        candidates = spans
+        if getattr(episode, "layer_bounds", None) is not None:
+            from steward_npu.sim_bridge.sapien_planes import visible_runs
+
+            candidates = visible_runs(episode.layer_bounds, spans, frame)
+            if not candidates:
+                return z, tid, None, []
+        alpha, active = _visible_layers(tid, candidates)
+        if not active:
+            return z, tid, None, []
+        subset = tuple(views[j] for j in active)
+        back = frame_type(frame.step, _opaque_poses(frame.poses, spans), subset)
+        batch = renderer.prepare_views(back)
+        bg = renderer.render(batch, skip_color=True) if len(active) == len(views) else renderer.render_samples(batch)
+        bz, bt = buffers(bg)
+        if episode.glass_hits == 0 and not getattr(episode, "retain_geometry", False):
+            caps = _pane_faces(renderer, spans)
+            if caps:
+                mask = np.zeros(len(renderer.scene["Fg"]) + 1, dtype=bool)
+                mask[caps] = True
+                episode.caps = torch.as_tensor(mask, device=tid.device)
+        episode.glass_hits += 1
+        if episode.glass_hits == 2 and episode.captures <= 6:
+            weights = np.concatenate([np.full(hi - lo, a, np.float32) for _, lo, hi, a in spans])
+            episode.layer_alpha = torch.as_tensor(weights, device=tid.device)
+            episode.compact = True
+    # Uncovered background pixels do not need shading. Empty tiles exit the fused kernel early.
+    visible = alpha[_camera_index(active)] < 1
+    if getattr(episode, "contacts", ()):
+        from steward_npu.sim_bridge.sapien_planes import resolve_contacts
+
+        alternate = resolve_contacts(episode.contacts, frame, active, bt, visible, raw_poses, episode.tie_cache)
+        # Up to one additional sparse sample per view, still in one PBR call.
+        rows = sorted({item[0] for item in alternate})
+        if rows:
+            other = torch.full_like(bt[:len(rows)], 2147483647)
+            for row, y, x, target in alternate:
+                if row in rows:
+                    other[rows.index(row), y, x] = target
+            episode.alternate = rows, other
+    bt = torch.where(visible, bt, 2147483647)
+    return torch.cat((z, bz)), torch.cat((tid, bt)), alpha, active
+
+
+def _blend_front(front, back, alpha, *, pane=None, opacity_depth=True):
+    """Blend in linear light. Only RoboTwin multiplies Position.z by camera opacity."""
+    import torch
+
+    rgb, z = front
+    a = alpha.reshape(z.shape)
+    # A thin pane has nearly equal radiance on both caps. Only color
+    # accumulates. SAPIEN reports the nearest surface's own opacity in z.
+    color_alpha = a if pane is None else torch.where(pane, a * (2 - a), a)
+    w = color_alpha.unsqueeze(-1)
+    linear = (rgb.float() / 255).pow(2.2) * w + (back.float() / 255).pow(2.2) * (1 - w)
+    mixed = (linear.clamp(0, 1).pow(1 / 2.2) * 255).round().to(rgb.dtype)
+    return torch.where(w < 1, mixed, rgb), (z * a if opacity_depth else z)
+
+
 class Sapien3LiveExport:
     """Snapshot of a live SAPIEN 3 scene's geometry, materials, textures, and lights."""
 
-    def __init__(self, scene, *, hidden_ids=(), skip_names=(), near: float = 0.01, gltf_materials=False):
+    def __init__(self, scene, *, hidden_ids=(), skip_names=(), near: float = 0.01, gltf_materials=False, layered=False, normal_frames=False):
         import sapien
 
         hidden = set(int(x) for x in hidden_ids)
@@ -176,7 +549,7 @@ class Sapien3LiveExport:
             return _store_tex(img, fn, srgb if default_srgb else False, mips)
 
         def _store_tex(img, fn, srgb_use, mips):
-            key = (fn or hashlib.md5(img.tobytes()).hexdigest(), srgb_use)
+            key = (fn or hashlib.md5(img.tobytes()).hexdigest(), srgb_use, img.shape, mips)
             if key not in tex_index:
                 tex_index[key] = len(self.textures)
                 self.textures.append((img, fn, srgb_use, mips))
@@ -185,7 +558,11 @@ class Sapien3LiveExport:
         V, F, vobj, tobj, base_all, uv_all, cn_all = [], [], [], [], [], [], []
         tb_all, tr_all, tm_all, tn_all, te_all = [], [], [], [], []
         rough_all, metal_all, spec_all, emis_all = [], [], [], []
-        nv = 0
+        nv = offset = 0
+        self.corner_data = {}
+        plane_rows = []
+        frame_ids, frame_axes = [], []
+        source = -1
 
         for e in scene.entities:
             if e.name in skip or int(e.per_scene_id) in hidden:
@@ -194,63 +571,126 @@ class Sapien3LiveExport:
             if rb is None or float(getattr(rb, "visibility", 1.0)) <= 0:
                 continue
             parts, kinds = [], set()
+            local_models = {}
+            frame_bits = {}
+            generated = {} if normal_frames and os.getenv("SAPIEN3_NPU_RASTER") == "1" else None
             for vs in rb.render_shapes:
-                ps, tn = _shape_parts(vs)
+                frames = {} if normal_frames and gltf_materials else None
+                ps, tn = _shape_parts(vs, frames) if frames is not None else _shape_parts(vs)
                 kinds.add(tn)
                 if not ps:
                     self.notes.append(f"skipped {tn} on {e.name}")
                 gltf = gltf_materials and str(getattr(vs, "filename", "")).lower().endswith((".glb", ".gltf"))
+                if layered and not gltf and os.getenv("SAPIEN3_NPU_RASTER") == "1":
+                    if tn in ("RenderShapeTriangleMesh", "RenderShapeBox"):
+                        scale = np.asarray(vs.scale if tn == "RenderShapeTriangleMesh" else vs.half_size)
+                        if np.all(np.abs(scale) > 1e-10) and hasattr(vs, "parts"):
+                            model = _pmat(vs.local_pose).copy()
+                            model[:3, :3] *= scale
+                            for vertices, faces, *_ in ps:
+                                if len(faces) <= 65536:
+                                    local_models[id(vertices)] = (vertices, model)
+                    ps = [_cutout_quad(part) for part in ps]
+                if layered and gltf:
+                    ps = _double_sided_parts(vs.filename, ps, faceforward=normal_frames, generated=generated)
+                if frames:
+                    for i, bits in frames.items():
+                        v, f = ps[i][:2]
+                        if bits is None:
+                            self.notes.append(f"normal frame unavailable: {e.name} part={i}")
+                            continue
+                        if len(f) == 2 * len(bits):
+                            bits = np.tile(bits, 2)
+                        frame_bits[id(v)] = bits
+                        counts = np.bincount(bits, minlength=4).tolist()
+                        self.notes.append(f"normal frame {e.name} part={i} unchanged/R/G/RG={counts}")
                 parts.extend((part, gltf) for part in ps)
             if not parts:
                 continue
-            k = len(self.entities)
-            ntri = 0
-            for (v, f, cuv, cn, mt), gltf in parts:
-                n = len(f)
-                rgba = np.asarray(mt.base_color, np.float32).reshape(-1)
-                if rgba.size == 3:
-                    rgba = np.append(rgba, 1.0)
-                rgba = rgba[:4]
-                emis = np.asarray(getattr(mt, "emission", [0.0, 0.0, 0.0]), np.float32).reshape(-1)[:3]
-                if emis.size < 3:
-                    emis = np.zeros(3, np.float32)
-                ib = _add_tex(getattr(mt, "base_color_texture", None), True)
-                rt, mt_tex = getattr(mt, "roughness_texture", None), getattr(mt, "metallic_texture", None)
-                if gltf and rt is not None and mt_tex is not None and rt != mt_tex:
-                    ir, im = (_store_tex(img, fn, False, levels)
-                              for img, fn, _, levels in _gltf_scalar_maps(rt, mt_tex))
-                else:
-                    ir = _add_tex(rt, False)
-                    im = _add_tex(mt_tex, False)
-                inm = _add_tex(getattr(mt, "normal_texture", None), False)
-                ie = _add_tex(getattr(mt, "emission_texture", None), True)
+            source += 1
+            for opacity, group in _material_groups(parts, layered).items():
+                k = len(self.entities)
+                ntri = 0
+                preserve = local_models and opacity == 1 and sum(len(part[1]) for part, _ in group) <= 65536
+                for (v, f, cuv, cn, mt), gltf in group:
+                    n = len(f)
+                    rgba = np.asarray(mt.base_color, np.float32).reshape(-1)
+                    if rgba.size == 3:
+                        rgba = np.append(rgba, 1.0)
+                    rgba = rgba[:4]
+                    emis = np.asarray(getattr(mt, "emission", [0.0, 0.0, 0.0]), np.float32).reshape(-1)[:3]
+                    if emis.size < 3:
+                        emis = np.zeros(3, np.float32)
+                    ib = _add_tex(getattr(mt, "base_color_texture", None), True)
+                    rt, mt_tex = getattr(mt, "roughness_texture", None), getattr(mt, "metallic_texture", None)
+                    if gltf and rt is not None and mt_tex is not None and rt != mt_tex:
+                        ir, im = (_store_tex(img, fn, False, levels)
+                                  for img, fn, _, levels in _gltf_scalar_maps(rt, mt_tex))
+                    else:
+                        ir = _add_tex(rt, False)
+                        im = _add_tex(mt_tex, False)
+                    bits = frame_bits.get(id(v))
+                    normal_tex = getattr(mt, "normal_texture", None)
+                    if bits is None or not bits.any():
+                        normal_ids = np.full(n, _add_tex(normal_tex, False), np.int16)
+                    else:
+                        from steward_npu.sim_bridge.normal_frame import oriented_image
 
-                V.append(v)
-                F.append(f + nv)
-                nv += len(v)
-                vobj.append(np.full(len(v), k, np.int32))
-                tobj.append(np.full(n, k, np.int32))
-                base_all.append(np.repeat(rgba[None], n, axis=0))
-                uv_all.append(cuv)
-                cn_all.append(cn)
-                tb_all.append(np.full(n, ib, np.int16))
-                tr_all.append(np.full(n, ir, np.int16))
-                tm_all.append(np.full(n, im, np.int16))
-                tn_all.append(np.full(n, inm, np.int16))
-                te_all.append(np.full(n, ie, np.int16))
-                rough_all.append(np.full(n, float(getattr(mt, "roughness", 0.5)), np.float32))
-                metal_all.append(np.full(n, float(getattr(mt, "metallic", 0.0)), np.float32))
-                spec_all.append(np.full(n, float(getattr(mt, "specular", 0.5)), np.float32))
-                emis_all.append(np.repeat(emis[None], n, axis=0))
-                ntri += n
+                        img, fn, _, levels = _texture_image(normal_tex)
+                        normal_ids = np.empty(n, np.int16)
+                        for code in np.unique(bits):
+                            oriented = oriented_image(img, code) if code else img
+                            normal_ids[bits == code] = _store_tex(oriented, None if code else fn, False, levels)
+                    if generated and id(v) in generated and bits is None and (normal_ids >= 0).all():
+                        ids, axes = generated[id(v)]
+                        frame_ids.append(ids + offset)
+                        frame_axes.append(axes)
+                        self.notes.append(f"generated normal frame {e.name} triangles={len(ids)}")
+                    if preserve and id(v) in local_models:
+                        # Save pre-weld coordinates only for possible planar ties.
+                        from steward_npu.sim_bridge.sapien_planes import planar_rows
 
-            is_link = e.find_component_by_type(sapien.physx.PhysxArticulationLinkComponent) is not None
-            self.entities.append(dict(
-                name=e.name, kind="link" if is_link else "actor",
-                sim_id=int(e.per_scene_id), tris=int(ntri), vis_types=sorted(kinds),
-            ))
-            self.handles.append(e)
+                        plane_rows.extend(planar_rows(v, f, local_models[id(v)][1], offset))
+                    offset += n
+                    ie = _add_tex(getattr(mt, "emission_texture", None), True)
 
+                    if layered:
+                        v, f = _index_positions(v, f)
+                    V.append(v)
+                    F.append(f + nv)
+                    nv += len(v)
+                    vobj.append(np.full(len(v), k, np.int32))
+                    tobj.append(np.full(n, k, np.int32))
+                    base_all.append(np.repeat(rgba[None], n, axis=0))
+                    uv_all.append(cuv)
+                    cn_all.append(cn)
+                    tb_all.append(np.full(n, ib, np.int16))
+                    tr_all.append(np.full(n, ir, np.int16))
+                    tm_all.append(np.full(n, im, np.int16))
+                    tn_all.append(normal_ids)
+                    te_all.append(np.full(n, ie, np.int16))
+                    rough_all.append(np.full(n, float(getattr(mt, "roughness", 0.5)), np.float32))
+                    metal_all.append(np.full(n, float(getattr(mt, "metallic", 0.0)), np.float32))
+                    spec_all.append(np.full(n, float(getattr(mt, "specular", 0.5)), np.float32))
+                    emis_all.append(np.repeat(emis[None], n, axis=0))
+                    ntri += n
+
+                is_link = e.find_component_by_type(sapien.physx.PhysxArticulationLinkComponent) is not None
+                self.entities.append(dict(
+                    name=e.name, kind="link" if is_link else "actor",
+                    sim_id=int(e.per_scene_id), tris=int(ntri), vis_types=sorted(kinds),
+                ))
+                if layered:
+                    self.entities[-1].update(source=source, opacity=opacity)
+                self.handles.append(e)
+
+        if frame_ids:
+            self.corner_data = dict(corner_ids=np.concatenate(frame_ids).astype(np.int32),
+                                    corner_axes=np.concatenate(frame_axes))
+        if plane_rows:
+            ids, points, models = zip(*plane_rows)
+            self.corner_data.update(plane_ids=np.concatenate(ids), plane_xyz=np.concatenate(points),
+                                    plane_models=np.concatenate(models))
         if V:
             self.V = np.concatenate(V)
             self.F = np.concatenate(F).astype(np.int32)
@@ -268,6 +708,18 @@ class Sapien3LiveExport:
             self.metal = np.concatenate(metal_all).astype(np.float32)
             self.spec = np.concatenate(spec_all).astype(np.float32)
             self.emis = np.concatenate(emis_all).astype(np.float32)
+            if layered and os.getenv("SAPIEN3_NPU_RASTER") == "1":
+                start = 0
+                for obj in self.entities:
+                    stop = start + obj["tris"]
+                    region = slice(start, stop)
+                    start = stop
+                    if obj["tris"] > 65536 or obj["opacity"] < 1 or (self.tn[region] >= 0).any():
+                        continue
+                    resolved = _prefer_textured_faces(
+                        self.V, self.F[region], self.tb[region], self.uv[region], self.cn[region])
+                    if resolved:
+                        self.notes.append(f"resolved textured overlays {obj['name']} triangles={resolved}")
         else:
             self.V = np.zeros((0, 3), dtype=np.float64)
             self.F = np.zeros((0, 3), dtype=np.int32)
@@ -331,7 +783,7 @@ class Sapien3LiveExport:
         np.savez(
             sc_dir / "lit_extra.npz",
             cn=self.cn, tr=self.tr, tm=self.tm, tn=self.tn, te=self.te,
-            rough=self.rough, metal=self.metal, spec=self.spec, emis=self.emis,
+            rough=self.rough, metal=self.metal, spec=self.spec, emis=self.emis, **self.corner_data,
         )
         tri0 = np.cumsum([0] + [e["tris"] for e in self.entities])[:-1]
         tmpl = dict(
@@ -476,19 +928,72 @@ def _worker_main() -> None:
             episode = Episode(
                 Path(req["pairs_root"]), Path(req["scenes_root"]), req["episode_id"], benchmark="maniskill3"
             )
-            renderer = Renderer(episode, vendor, geometry_only=(mode == "tex_lit"))
-            lit_shader = (
-                DeferredPBRShader(
-                    None,
-                    episode.scene.parent,
-                    torch.device("npu:0"),
-                    shared_geometry=renderer.scene,
-                    vendor=vendor,
-                    cann_path=renderer.cann_path,
+            episode.opacity_spans = []
+            episode.compact = False
+            episode.caps = None
+            episode.captures = 0
+            episode.glass_hits = 0
+            episode.clear_rgb = None
+            episode.retain_geometry = bool(req.get("layered") and mode == "tex_lit"
+                                           and os.getenv("SAPIEN3_NPU_RASTER") == "1")
+            episode.contacts = ()
+            episode.tie_cache = {}
+            if req.get("layered"):
+                entities = json.loads(episode.meta_path.read_text())["entities"]
+                episode.opacity_spans = _opacity_spans(entities)
+            from contextlib import ExitStack
+
+            with ExitStack() as stack:
+                if episode.retain_geometry:
+                    from concurrent.futures import ThreadPoolExecutor
+
+                    from steward_npu.sim_bridge.sapien_materials_io import load_materials, stage_rows
+
+                    pool = stack.enter_context(ThreadPoolExecutor(max_workers=5))
+                    episode.geometry_read = pool.submit(load_materials, episode.geometry)
+                    decoded = {k: pool.submit(load_materials, episode.scene.parent / k)
+                               for k in ("lit_extra.npz", "template.npz")}
+                    staged = pool.submit(stage_rows, decoded, pool)
+                renderer = Renderer(episode, vendor, geometry_only=(mode == "tex_lit"))
+                if episode.retain_geometry:
+                    from proxy2real_render.loaders.sapien_cull import reduce_mesh
+
+                    pack = episode.host_geometry
+                    reduction = pool.submit(reduce_mesh, pack["V"], pack["F"], pack["vobj"],
+                                            [entity["tris"] for entity in entities])
+                lit_shader = (
+                    DeferredPBRShader(
+                        None,
+                        episode.scene.parent,
+                        torch.device("npu:0"),
+                        shared_geometry=renderer.scene,
+                        host_scene=(episode.host_geometry, entities, decoded, staged) if episode.retain_geometry else None,
+                        vendor=vendor,
+                        cann_path=renderer.cann_path,
+                    )
+                    if mode == "tex_lit"
+                    else None
                 )
-                if mode == "tex_lit"
-                else None
-            )
+            if req.get("layered") and lit_shader is not None:
+                if os.getenv("SAPIEN3_NPU_RASTER") == "1":
+                    renderer.prepare_culling(episode, [e["tris"] for e in entities], reduction=reduction)
+                    spans = episode.opacity_spans
+                    from steward_npu.sim_bridge.sapien_planes import contact_planes, transparent_bounds
+
+                    episode.contacts = (contact_planes(episode.host_geometry, entities, decoded["lit_extra.npz"].result())
+                                        if spans else ())
+                    if spans:
+                        episode.layer_bounds = transparent_bounds(episode.host_geometry, spans)
+                    del episode.geometry_read, episode.host_geometry
+                    caps = _pane_faces(renderer, spans) if spans else []
+                    if caps:
+                        mask = np.zeros(len(renderer.scene["Fg"]) + 1, dtype=bool)
+                        mask[caps] = True
+                        episode.caps = torch.as_tensor(mask, device=renderer.device)
+                        weights = np.concatenate([np.full(hi - lo, a, np.float32) for _, lo, hi, a in spans])
+                        episode.layer_alpha = torch.as_tensor(weights, device=renderer.device)
+                        episode.compact = True
+                episode.clear_rgb = (lit_shader.ambient.clamp(0, 1).pow(1 / 2.2) * 255).to(torch.uint8)
             render_mode = f"{episode.render_mode}_{mode.upper()}" if mode != "npu_tex" else episode.render_mode
             scenes[full_key] = (episode, renderer, lit_shader, render_mode, cull)
             active_key = full_key
@@ -537,11 +1042,11 @@ def _worker_main() -> None:
             shadow_strength = float(msg.get("shadow_strength", 1.0))
             shadow_half_extent = float(msg.get("shadow_half_extent", 2.0))
 
-            # Group requested views by (height, width) because one ACLNN batch renders a single resolution
+            # One batch shares resolution and clear color, including any transparent layers.
             by_size = {}
             for name, entry in views_in.items():
-                hw = (int(entry["H"]), int(entry["W"]))
-                by_size.setdefault(hw, []).append((name, entry))
+                key = (int(entry["H"]), int(entry["W"]), entry.get("black_clear", False))
+                by_size.setdefault(key, []).append((name, entry))
 
             out_frames = {}
             with torch.no_grad():
@@ -580,7 +1085,7 @@ def _worker_main() -> None:
                     shadow_map = DeferredPBRShader.depth_bits_to_float(shadow_img.depth_raw_bits)
                     shadow_light_idx = lit_shader.primary_shadow_light_idx
 
-                for (h, w), items in by_size.items():
+                for (h, w, black_clear), items in by_size.items():
                     for i in range(0, len(items), BATCH_MAX_VIEWS):
                         chunk = items[i:i + BATCH_MAX_VIEWS]
                         cviews = tuple(
@@ -591,36 +1096,67 @@ def _worker_main() -> None:
                                 h,
                                 w,
                                 cull=cull,
+                                far=entry.get("far"),
+                                q_ros=entry.get("q_ros"),
                                 near=float(entry.get("near", episode.near if hasattr(episode, "near") else 0.01)),
                             )
                             for name, entry in chunk
                         )
-                        images = renderer.render(
-                            renderer.prepare_views(Frame(index, poses, cviews)),
-                            skip_color=(lit_shader is not None),
-                        )
+                        frame = Frame(index, poses, cviews)
                         if lit_shader is not None:
-                            zbuf_batch = torch.stack([img.depth_raw_bits for img in images], dim=0)
-                            tid_batch = torch.stack([img.triangle_raw for img in images], dim=0)
+                            episode.alternate = None
+                            zbuf_batch, tid_batch, alpha, active = _layer_visibility(renderer, frame, episode, Frame, msg["poses"])
                             twc_batch = np.stack([np.asarray(entry["Twc"], dtype=np.float32) for _, entry in chunk])
                             k_batch = tuple(tuple(float(v) for v in entry["K"]) for _, entry in chunk)
+                            samples = active
+                            if episode.alternate is not None:
+                                rows, other_ids = episode.alternate
+                                samples = active + [active[j] for j in rows]
+                                tid_batch = torch.cat((tid_batch, other_ids))
+                                zbuf_batch = torch.cat((zbuf_batch, zbuf_batch[len(chunk):][_camera_index(rows)]))
+                            if samples:
+                                twc_batch = np.concatenate((twc_batch, twc_batch[samples]))
+                                k_batch += tuple(k_batch[j] for j in samples)
                             before = lit_shader.ascendc_batches
-                            lit_rgb_b, lit_depth_b = lit_shader.shade_batch(
-                                zbuf_batch,
-                                tid_batch,
-                                poses,
-                                twc_batch,
-                                k_batch,
-                                h,
-                                w,
-                                shadow_map=shadow_map,
-                                light_vp=light_vp,
-                                shadow_light_idx=shadow_light_idx,
-                                shadow_bias=shadow_bias,
-                                shadow_strength=shadow_strength,
+                            rgb_all, depth_all = lit_shader.shade_batch(
+                                zbuf_batch, tid_batch, poses, twc_batch, k_batch, h, w,
+                                raw_poses=msg["poses"],
+                                camera_views=cviews + tuple(cviews[j] for j in samples),
+                                shadow_map=shadow_map, light_vp=light_vp, shadow_light_idx=shadow_light_idx,
+                                shadow_bias=shadow_bias, shadow_strength=shadow_strength,
                             )
                             fused = fused and lit_shader.ascendc_batches == before + 1
-                            renderer.synchronize()
+                            if episode.clear_rgb is not None:
+                                rgb_all = _background(rgb_all, tid_batch, 0 if black_clear else episode.clear_rgb)
+                            count = len(chunk)
+                            lit_rgb_b, lit_depth_b = rgb_all[:count], depth_all[:count]
+                            if active:
+                                selection = _camera_index(active)
+                                front = lit_rgb_b[selection], lit_depth_b[selection]
+                                pane = None
+                                if episode.caps is not None:
+                                    ids = tid_batch[:count][selection].clamp(0, len(episode.caps) - 1)
+                                    pane = episode.caps.index_select(0, ids.long().flatten()).reshape_as(ids)
+                                    if os.getenv("SAPIEN3_NPU_RASTER") == "1":
+                                        opaque_z = zbuf_batch[count:count + len(active)]
+                                        pane &= (opaque_z == 0) | (opaque_z > zbuf_batch[:count][selection] + 4)
+                                back = rgb_all[count:count + len(active)]
+                                if episode.alternate is not None:
+                                    primary = back[_camera_index(rows)]
+                                    other = rgb_all[count + len(active):]
+                                    mix = torch.lerp(primary.float(), other.float(), .5).round().to(back.dtype)
+                                    use = (other_ids != 2147483647).reshape(*primary.shape[:-1], 1)
+                                    back[_camera_index(rows)] = torch.where(use, mix, primary)
+                                    episode.alternate = None
+                                rgb, depth = _blend_front(
+                                    front, back, alpha[selection], pane=pane, opacity_depth=msg.get("opacity_depth", True),
+                                )
+                                lit_rgb_b[selection], lit_depth_b[selection] = rgb, depth
+                            if shm_name and shm_layout and os.getenv("SAPIEN3_NPU_RASTER") == "1":
+                                lit_rgb_b = lit_rgb_b.cpu().numpy()
+                                lit_depth_b = lit_depth_b.cpu().numpy()
+                            else:
+                                renderer.synchronize()
                             for vi, (name, _entry) in enumerate(chunk):
                                 if shm_name and shm_layout:
                                     _lh, _lw, rgb_off, depth_off = shm_layout[name]
@@ -633,6 +1169,7 @@ def _worker_main() -> None:
                                         (np.ascontiguousarray(depth, dtype=np.float32).tobytes(), "<f4", depth.shape),
                                     )
                         else:
+                            images = renderer.render(renderer.prepare_views(frame))
                             depths_dev = [
                                 torch.where(
                                     img.triangle_raw != int32_max,
@@ -738,7 +1275,8 @@ class Sapien3Renderer:
                  task: str = "live", name: str = "live_000", workdir: str | None = None,
                  shadows: bool | None = None, shadow_size: int | None = None,
                  shadow_bias: float | None = None, shadow_strength: float | None = None,
-                 shadow_half_extent: float | None = None):
+                 shadow_half_extent: float | None = None, opacity_depth: bool = True):
+        self.opacity_depth = opacity_depth
         self._owner_pid = os.getpid()
         self._render_lock = threading.RLock()
         self._proc = None
@@ -785,8 +1323,23 @@ class Sapien3Renderer:
         fast_key, fast_handles = compute_fast_sapien_key(
             scene, hidden_ids=hidden_ids, skip_names=skip_names, near=near, include_lit=include_lit
         )
+        layered = self.mode == "t4" and os.getenv("SAPIEN3_NPU_MATERIALS") == "1"
+        normal_frames = self.mode == "t4" and os.getenv("SAPIEN_NPU_NORMAL_FRAMES") == "1"
         if self.mode == "t4" and fast_key is not None:
-            fast_key = hashlib.sha256(f"t4-gltf-v1:{fast_key}".encode()).hexdigest()
+            namespace = "sapien-materials-v2" if layered else "t4-gltf-v1"
+            if normal_frames:
+                namespace += "-normal-frames-v2"
+            if os.getenv("SAPIEN3_NPU_RASTER") == "1":
+                namespace += "-raster-v2"
+            fast_key = hashlib.sha256(f"{namespace}:{fast_key}".encode()).hexdigest()
+        can_refresh = fast_key is not None
+        if layered and can_refresh:
+            # Each logical layer shares its source object's pose on cache hits too.
+            meta = cache.root / fast_key / "shared" / "meta_base.json"
+            can_refresh = meta.is_file()
+            if can_refresh:
+                entries = json.loads(meta.read_text())["entities"]
+                fast_handles = [fast_handles[e["source"]] for e in entries]
         ep_slot_name = f"{name}_p{os.getpid()}_{uuid.uuid4().hex[:8]}"
         episode_args = dict(
             task=task, name=ep_slot_name, cam_name=first_cam["name"], width=first_cam["W"], height=first_cam["H"],
@@ -794,58 +1347,85 @@ class Sapien3Renderer:
         )
         fast_hit = (
             cache.refresh_episode(fast_key, poses=_entity_poses(fast_handles), **episode_args)
-            if fast_key is not None
+            if can_refresh
             else None
         )
-        if fast_hit is not None:
-            pairs, scenes, ep_id, cache_key, from_cache = fast_hit
-            # Lightweight pose-only proxy avoids 35s CPU mesh re-extraction on cache hits!
-            class _CachedExportProxy:
-                def __init__(self, handles, near_val, meta_path: Path):
-                    self.handles = handles
-                    self.near = near_val
-                    meta = json.loads(meta_path.read_text())
-                    self.entities = meta.get("entities", [])
-                    self.notes = meta.get("notes", [])
-                    self.F = np.empty((int(meta.get("tris", 0)), 3), dtype=np.int32)
-                    self.textures = [None] * len(json.loads((scenes / task / "template.json").read_text()).get("textures", []))
-
-                def poses(self) -> np.ndarray:
-                    return _entity_poses(self.handles)
-
-            self.export = _CachedExportProxy(fast_handles, near, pairs / ep_id / "meta.json")
-        else:
-            self.export = Sapien3LiveExport(
-                scene, hidden_ids=hidden_ids, skip_names=skip_names, near=near, gltf_materials=self.mode == "t4",
-            )
-            pairs, scenes, ep_id, cache_key, from_cache = cache.get_or_write(
-                self.export, override_key=fast_key, **episode_args,
-            )
-        self.root = pairs.parent
-        self._private_ep_dir: Path | None = pairs / ep_id
-        self._scene_key = f"{cache_key}|{mode}|{float(cull):.6g}"
-        self._load_req = {
-            "op": "load",
-            "pairs_root": str(pairs),
-            "scenes_root": str(scenes),
-            "episode_id": ep_id,
-            "scene_key": cache_key,
-            "mode": mode,
-            "cull": float(cull),
-            "vendor": vendor,
-        }
-
         py = os.environ.get("STEWARD_NPU_PYTHON") or sys.executable
         cann = os.environ.get("ASCEND_TOOLKIT_HOME") or os.environ.get("ASCEND_HOME_PATH") or "/usr/local/Ascend/cann-8.5.2"
         driver_lib = os.environ.get("ASCEND_DRIVER_LIB_PATH", "/usr/local/Ascend/driver/lib64")
         card = os.environ.get("NPU_DEVICE")
-        try:
-            if card is None or card == "":
-                raise RuntimeError("NPU_DEVICE must name one physical NPU card index")
+        if card is None or card == "":
+            raise RuntimeError("NPU_DEVICE must name one physical NPU card index")
 
-            backend = "ascendc" if self.mode == "t4" else os.environ.get("STEWARD_NPU_PBR_BACKEND", "")
-            worker_key = (str(card), str(vendor), str(py), backend)
-            my_pid = os.getpid()
+        backend = "ascendc" if self.mode == "t4" else os.environ.get("STEWARD_NPU_PBR_BACKEND", "")
+        worker_key = (str(card), str(vendor), str(py), backend)
+        my_pid = os.getpid()
+
+        def launch():
+            cmd = (
+                "set -eo pipefail; "
+                "unset PYTHONPATH LD_LIBRARY_PATH LD_PRELOAD VK_ICD_FILENAMES MUJOCO_GL PYOPENGL_PLATFORM ASCEND_VISIBLE_DEVICES; "
+                f"source {shlex.quote(cann + '/set_env.sh')}; "
+                f"export ASCEND_RT_VISIBLE_DEVICES={shlex.quote(str(card))}; "
+                f"export LD_LIBRARY_PATH={shlex.quote(str(Path(py).resolve().parents[1] / 'lib'))}:${{LD_LIBRARY_PATH:-}}:{shlex.quote(driver_lib)}; "
+                f"export PYTHONPATH={shlex.quote(npu_src + ':' + str(Path(__file__).resolve().parent))}${{PYTHONPATH:+:$PYTHONPATH}}; "
+                "export TORCH_DEVICE_BACKEND_AUTOLOAD=0 PYTHONDONTWRITEBYTECODE=1; "
+                f"source {shlex.quote(vendor + '/bin/set_env.bash')}; "
+                f"exec {shlex.quote(py)} -u {shlex.quote(str(Path(__file__).resolve()))} --worker"
+            )
+            return subprocess.Popen(
+                ["bash", "-c", cmd], env=dict(os.environ, STEWARD_NPU_PBR_BACKEND=backend),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+            )
+
+        # The worker imports the device runtime before reading its first request.
+        # On a cache miss overlap those imports with host-only mesh extraction.
+        pending = None
+        try:
+            if fast_hit is None and layered and os.getenv("SAPIEN3_NPU_RASTER") == "1":
+                with _WORKER_LOCK:
+                    if not self._resident or worker_key not in _RESIDENT_WORKERS:
+                        pending = launch()
+            if fast_hit is not None:
+                pairs, scenes, ep_id, cache_key, from_cache = fast_hit
+                # Lightweight pose-only proxy avoids 35s CPU mesh re-extraction on cache hits!
+                class _CachedExportProxy:
+                    def __init__(self, handles, near_val, meta_path: Path):
+                        self.handles = handles
+                        self.near = near_val
+                        meta = json.loads(meta_path.read_text())
+                        self.entities = meta.get("entities", [])
+                        self.notes = meta.get("notes", [])
+                        self.F = np.empty((int(meta.get("tris", 0)), 3), dtype=np.int32)
+                        self.textures = [None] * len(json.loads((scenes / task / "template.json").read_text()).get("textures", []))
+
+                    def poses(self) -> np.ndarray:
+                        return _entity_poses(self.handles)
+
+                self.export = _CachedExportProxy(fast_handles, near, pairs / ep_id / "meta.json")
+            else:
+                self.export = Sapien3LiveExport(
+                    scene, hidden_ids=hidden_ids, skip_names=skip_names, near=near, gltf_materials=self.mode == "t4",
+                    layered=layered, normal_frames=normal_frames,
+                )
+                pairs, scenes, ep_id, cache_key, from_cache = cache.get_or_write(
+                    self.export, override_key=fast_key, **episode_args,
+                )
+            self.root = pairs.parent
+            self._private_ep_dir: Path | None = pairs / ep_id
+            self._scene_key = f"{cache_key}|{mode}|{float(cull):.6g}"
+            self._load_req = {
+                "op": "load",
+                "pairs_root": str(pairs),
+                "scenes_root": str(scenes),
+                "episode_id": ep_id,
+                "scene_key": cache_key,
+                "layered": layered,
+                "mode": mode,
+                "cull": float(cull),
+                "vendor": vendor,
+            }
+
             with _WORKER_LOCK:
                 entry = _RESIDENT_WORKERS.get(worker_key) if self._resident else None
                 proc = None
@@ -857,21 +1437,8 @@ class Sapien3Renderer:
                         _RESIDENT_WORKERS.pop(worker_key, None)
 
                 if proc is None:
-                    cmd = (
-                        "set -eo pipefail; "
-                        "unset PYTHONPATH LD_LIBRARY_PATH LD_PRELOAD VK_ICD_FILENAMES MUJOCO_GL PYOPENGL_PLATFORM ASCEND_VISIBLE_DEVICES; "
-                        f"source {shlex.quote(cann + '/set_env.sh')}; "
-                        f"export ASCEND_RT_VISIBLE_DEVICES={shlex.quote(str(card))}; "
-                        f"export LD_LIBRARY_PATH={shlex.quote(str(Path(py).resolve().parents[1] / 'lib'))}:${{LD_LIBRARY_PATH:-}}:{shlex.quote(driver_lib)}; "
-                        f"export PYTHONPATH={shlex.quote(npu_src + ':' + str(Path(__file__).resolve().parent))}${{PYTHONPATH:+:$PYTHONPATH}}; "
-                        "export TORCH_DEVICE_BACKEND_AUTOLOAD=0 PYTHONDONTWRITEBYTECODE=1; "
-                        f"source {shlex.quote(vendor + '/bin/set_env.bash')}; "
-                        f"exec {shlex.quote(py)} -u {shlex.quote(str(Path(__file__).resolve()))} --worker"
-                    )
-                    proc = subprocess.Popen(
-                        ["bash", "-c", cmd], env=dict(os.environ, STEWARD_NPU_PBR_BACKEND=backend),
-                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
-                    )
+                    proc = pending if pending is not None else launch()
+                    pending = None
                     try:
                         os.set_blocking(proc.stdin.fileno(), False)
                         os.set_blocking(proc.stdout.fileno(), False)
@@ -892,11 +1459,17 @@ class Sapien3Renderer:
         except BaseException:
             self.close(force_kill=True)
             raise
+        finally:
+            _terminate_proc(pending)
         resp["disk_cache_hit"] = from_cache
         self.runtime = resp
+        if os.getenv("STEWARD_RENDER_PIPELINE") == "t6":
+            self.runtime.update(pipeline="t6", layered=self._load_req["layered"],
+                                normal_frames=os.getenv("SAPIEN_NPU_NORMAL_FRAMES") == "1",
+                                raster=os.getenv("SAPIEN3_NPU_RASTER") == "1")
 
     def render_views(self, views: dict) -> dict:
-        """Render ``{cam: {K: (fx,fy,cx,cy), Twc: 4x4, H: int, W: int, near: float}}`` -> ``{cam: (rgb, depth_m)}``."""
+        """Render ``{cam: {K: (fx,fy,cx,cy), Twc: 4x4, H: int, W: int, near: float, far: float | None}}`` -> ``{cam: (rgb, depth_m)}``."""
         if os.getpid() != self._owner_pid:
             raise RuntimeError("Cannot render with an inherited SAPIEN 3 NPU renderer after fork")
         with self._render_lock:
@@ -911,6 +1484,7 @@ class Sapien3Renderer:
                         "scene_key": self._scene_key,
                         "load_req": self._load_req,
                         "poses": poses,
+                        "opacity_depth": self.opacity_depth,
                         "views": views,
                         "shm_name": shm_name,
                         "shm_layout": shm_layout,
@@ -933,7 +1507,7 @@ class Sapien3Renderer:
                 except BaseException:
                     self.close(force_kill=True)
                     raise
-            return self._shm.read_frames(shm_layout)
+            return _clip_minimal_frames(self._shm.read_frames(shm_layout), views)
 
     def close(self, *, force_kill: bool = False) -> None:
         """Release this handle and stop its worker when requested."""

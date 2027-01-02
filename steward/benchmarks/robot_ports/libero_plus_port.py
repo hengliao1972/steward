@@ -198,7 +198,7 @@ class LiberoPlusPort(lb.LiberoPort):
             from robosuite import macros
 
             # The official wrapper corrupts the raw sensor image before conversion to top-row-first RGB.
-            flip = rf.t5_enabled() and macros.IMAGE_CONVENTION == "opengl"
+            flip = rf.camera_policy_enabled() and macros.IMAGE_CONVENTION == "opengl"
             pil_image = Image.fromarray(rgb[::-1] if flip else rgb)
             n = self.noise
             if n <= 10:

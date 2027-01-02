@@ -401,7 +401,10 @@ def _texture_atlas(tp, metadata, device, area):
     sizes = []
     for i, meta in enumerate(metadata):
         shape = meta.get("shape") or tp[f"tex_{i}"].shape
-        sizes.append(list(_mip_sizes(*shape[:2], area)))
+        levels = list(_mip_sizes(*shape[:2], area))
+        if not area and os.getenv("SAPIEN3_NPU_RASTER") == "1":
+            levels = levels[:max(1, int(meta.get("mips", 1) or 1))]
+        sizes.append(levels)
     pixels = sum(h * w for levels in sizes for h, w in levels)
     if device.type == "npu":
         _check_npu_budget(device, 16 * pixels, "PBR texture atlas")
@@ -483,6 +486,7 @@ class DeferredPBRShader:
         device: torch.device | str,
         *,
         shared_geometry: dict[str, torch.Tensor] | None = None,
+        host_scene=None,
         sparse_texture_eval: bool = True,
         mujoco_modulate: bool = False,
         mujoco_gouraud: bool = False,
@@ -520,6 +524,8 @@ class DeferredPBRShader:
                 vobj_raw = _to_device(pk["vobj"].astype(np.int64), self.dev, torch.long)
                 tobj_raw = _to_device(pk["tri_obj"].astype(np.int64), self.dev, torch.long)
 
+        self.overlaps = []
+        aliases = []
         self.num_tris = int(F_raw.shape[0])
         # Pad vertex table to width=4 (16-byte aligned) for fast NPU index_select
         self.V4 = torch.cat(
@@ -530,12 +536,35 @@ class DeferredPBRShader:
         self.vobj = vobj_raw
         self.tobj = tobj_raw
 
-        with np.load(scene_dir / "template.npz", allow_pickle=False) as tp:
+        def archive(name):
+            if host_scene is not None:
+                from contextlib import nullcontext
+
+                return nullcontext(host_scene[2][name].result())
+            return np.load(scene_dir / name, allow_pickle=False)
+
+        with archive("lit_extra.npz") as extra:
+            cn_np = extra["cn"].astype(np.float32, copy=False).reshape(self.num_tris, 9)
+        with archive("template.npz") as tp:
             base_np = tp["base"][:, :3].astype(np.float32, copy=False)
             uv_np = tp["uv"].astype(np.float32, copy=False).reshape(self.num_tris, 6)
             tb_np = tp["tb"].astype(np.int32, copy=False)
             tmpl = json.loads((scene_dir / "template.json").read_text())
             tex_meta = tmpl.get("textures", [])
+            if host_scene is not None:
+                from collections import ChainMap
+                from .sapien_planes import apply_decals
+
+                pack, entities, _, staged = host_scene
+                mat_f_np, blocks = staged.result()
+                for block in blocks:
+                    block.result()
+                # Decals update the packed UVs after all concurrent readers have finished.
+                uv_np = mat_f_np[:, 3:9]
+                overlays = apply_decals((pack["V"], pack["F"]), entities, tex_meta,
+                                        tb_np, uv_np, base_np, cn_np, tp, self.overlaps, extra, aliases)
+                if overlays:
+                    tp = ChainMap(overlays, tp)
             self.ntex = len(tex_meta)
             self.max_levels = 1
             if self.ntex > 0:
@@ -571,8 +600,7 @@ class DeferredPBRShader:
                 self.maxl_lut = torch.ones((1,), device=self.dev, dtype=torch.long)
                 self.tex_size0_f = torch.ones((1, 2), device=self.dev, dtype=f32)
 
-        with np.load(scene_dir / "lit_extra.npz", allow_pickle=False) as ex:
-            cn_np = ex["cn"].astype(np.float32, copy=False).reshape(self.num_tris, 9)
+        with archive("lit_extra.npz") as ex:
             tr_np = ex["tr"].astype(np.int32, copy=False)
             tm_np = ex["tm"].astype(np.int32, copy=False)
             tn_np = ex["tn"].astype(np.int32, copy=False)
@@ -582,6 +610,21 @@ class DeferredPBRShader:
             spec_np = ex["spec"].astype(np.float32, copy=False).reshape(self.num_tris, 1)
             emis_np = ex["emis"].astype(np.float32, copy=False).reshape(self.num_tris, 3)
 
+            self.frame_count = 0
+            if os.getenv("SAPIEN3_NPU_RASTER") == "1" and "corner_ids" in ex:
+                ids, axes = ex["corner_ids"], ex["corner_axes"]
+                count = len(ids)
+                if (not count or ids.shape != (count,) or axes.shape != (count, 3, 2, 3)
+                        or ids.min() < 0 or ids.max() >= self.num_tris or np.any(np.diff(ids) <= 0)
+                        or not np.isfinite(axes).all() or (tn_np[ids] < 0).any()
+                        or (tn_np[ids] >= self.ntex).any() or (count + 1) * self.ntex > 2**31):
+                    raise ValueError("Invalid SAPIEN corner frames")
+                self.frame_count = count
+                tn_np = tn_np.copy()
+                tn_np[ids] += self.ntex * np.arange(count, 0, -1, dtype=np.int32)
+                padded = np.pad(axes, ((0, 0), (0, 0), (0, 0), (0, 1))).reshape(-1, 4)
+                self.V4 = torch.cat((self.V4, _to_device(padded, self.dev, f32)))
+
         self.has_b = self.ntex > 0 and bool((tb_np >= 0).any())
         self.has_r = self.ntex > 0 and bool((tr_np >= 0).any())
         self.has_m = self.ntex > 0 and bool((tm_np >= 0).any())
@@ -590,7 +633,14 @@ class DeferredPBRShader:
 
         # Pack ALL 24 per-triangle float attributes into ONE 32-byte-aligned (num_tris, 24) tensor:
         #   [0:3]=base, [3:9]=uv(3x2), [9:18]=cn(3x3), [18]=rough, [19]=metal, [20]=spec, [21:24]=emis
-        mat_f_np = np.concatenate((base_np, uv_np, cn_np, rough_np, metal_np, spec_np, emis_np), axis=1)
+        if host_scene is None:
+            mat_f_np = np.concatenate((base_np, uv_np, cn_np, rough_np, metal_np, spec_np, emis_np), axis=1)
+        if aliases:
+            # Append shader-only materials. The renderer's face table and instance IDs stay fixed.
+            src = np.concatenate([ids for ids, slot in aliases])
+            slots = np.concatenate([np.full(len(ids), slot, np.int32) for ids, slot in aliases])
+            mat_f_np = np.concatenate((mat_f_np, mat_f_np[src]))
+            te_np = np.concatenate((te_np, te_np[src]))
         self.mat_f = _to_device(mat_f_np, self.dev, f32)
         del mat_f_np
 
@@ -610,6 +660,11 @@ class DeferredPBRShader:
             ),
             dim=1,
         ).contiguous()
+        if aliases:
+            extra_rows = tri_i32.index_select(0, _to_device(src, self.dev, torch.long))
+            extra_rows[:, 4] = _to_device(slots, self.dev, torch.int32)
+            tri_i32 = torch.cat((tri_i32, extra_rows))
+            self.num_tris = len(tri_i32)
         self.tri_meta = tri_i32
         self.te = _to_device(te_np, self.dev, torch.int32) if self.has_e else None
 
@@ -729,6 +784,10 @@ class DeferredPBRShader:
                 raise RuntimeError(f"Cannot resolve vendor ({vendor}) or CANN ({cann}) for SapienBatchPbrShade")
             return False
 
+        if os.getenv("SAPIEN3_NPU_RASTER") == "1":
+            record = Path(vendor).parents[2] / "build_record.json"
+            if not record.is_file() or not json.loads(record.read_text()).get("sapien3_raster_sha256"):
+                raise RuntimeError("SAPIEN3_NPU_RASTER requires an operator built with --sapien3-raster")
         opapi_so = Path(vendor) / "op_api" / "lib" / "libcust_opapi.so"
         nnopbase_so = Path(cann) / "lib64" / "libnnopbase.so"
         if not opapi_so.is_file() or not nnopbase_so.is_file():
@@ -1047,9 +1106,13 @@ class DeferredPBRShader:
 
         rgb, depth = runner.run(tri_i32, depth_i64, poses16, wfc16, K_batch, sm_t, lvp_t)
         if status_check_enabled():
-            stream.synchronize()
-            sh_err = int(runner._out_shade_st[:, :, 0].sum().item())
-            sm_err = int(runner._out_sample_st[:, :, 0].sum().item())
+            if self.feature_flags & MUJOCO_MODULATE:
+                stream.synchronize()
+                sh_err = int(runner._out_shade_st[:, :, 0].sum().item())
+                sm_err = int(runner._out_sample_st[:, :, 0].sum().item())
+            else:
+                status = torch.stack((runner._out_shade_st[:, :, 0].sum(), runner._out_sample_st[:, :, 0].sum()))
+                sh_err, sm_err = status.tolist()
             if sh_err:
                 raise RuntimeError(f"SapienBatchPbrShade reported shade_err={sh_err}")
             if sm_err:
@@ -1200,7 +1263,8 @@ class DeferredPBRShader:
         d01 = (e0 * e1).sum(1)
         d11 = (e1 * e1).sum(1)
         den = d00 * d11 - d01 * d01
-        good = den.abs() > (1e-30 if self.feature_flags & MUJOCO_GOURAUD else 1e-12)
+        fine_mesh = self.feature_flags & MUJOCO_GOURAUD or os.getenv("SAPIEN3_NPU_MATERIALS") == "1"
+        good = den.abs() > (1e-30 if fine_mesh else 1e-12)
         ones = torch.ones_like(den)
         inv_dens = 1.0 / torch.where(good, den, ones)
 
@@ -1373,7 +1437,10 @@ class DeferredPBRShader:
         if self.has_n:
             tnn = tmeta[:, 7].long()
             has_n = (tnn >= 0) & hit
-            if self.sparse_texture_eval:
+            if self.frame_count:
+                rows = torch.div(tnn.clamp_min(0), self.ntex, rounding_mode="floor")
+                tnn = torch.where(has_n, tnn % self.ntex, tnn)
+            if self.sparse_texture_eval and not self.frame_count:
                 idx_n = torch.nonzero(has_n, as_tuple=False).squeeze(1)
                 if idx_n.numel() > 0:
                     ns = self._bilin_flat(self.mip_meta0, tnn.index_select(0, idx_n), uv.index_select(0, idx_n))
@@ -1411,6 +1478,13 @@ class DeferredPBRShader:
                 bg_l = (e2_l * duv1_n[:, 0:1] - e1_l * duv2_n[:, 0:1]) * inv_det[:, None]
                 tw = F.normalize(_mat3_vec3(Rw, tg_l), dim=1)
                 bw = F.normalize(_mat3_vec3(Rw, bg_l), dim=1)
+                if self.frame_count:
+                    frames = self.V4[-6 * self.frame_count:].view(-1, 3, 2, 4)
+                    axes = frames.index_select(0, self.frame_count - rows.clamp_min(1))[..., :3]
+                    weights = torch.stack((c0, c1, c2), dim=1)
+                    tb = (axes * weights[:, :, None, None]).sum(1)
+                    tw = torch.where(rows[:, None] > 0, _mat3_vec3(Rw, tb[:, 0]), tw)
+                    bw = torch.where(rows[:, None] > 0, _mat3_vec3(Rw, tb[:, 1]), bw)
                 tv = ns * 2.0 - 1.0
                 nn = F.normalize(tw * tv[:, 0:1] + bw * tv[:, 1:2] + nw * tv[:, 2:3], dim=1)
                 good_n = has_n & (tw.abs().sum(1) > 0) & (bw.abs().sum(1) > 0)
@@ -1490,7 +1564,8 @@ class DeferredPBRShader:
                 col = col * texel
         else:
             col = col ** (1.0 / 2.2)
-        lit = (col * 255.0 * hit[:, None]).add(0.5).clamp(0.0, 255.0).to(torch.uint8)
+        bias = 0.0 if os.getenv("SAPIEN3_NPU_RASTER") == "1" else 0.5
+        lit = (col * 255.0 * hit[:, None]).add(bias).clamp(0.0, 255.0).to(torch.uint8)
         depth = torch.where(hit, zbuf, torch.zeros_like(zbuf))
         return lit.view(num_views, H, W, 3), depth.view(num_views, H, W)
 
@@ -1506,6 +1581,8 @@ class DeferredPBRShader:
         W: int,
         hit_batch: torch.Tensor | None = None,
         *,
+        camera_views=(),
+        raw_poses=None,
         shadow_map: torch.Tensor | None = None,
         light_vp: np.ndarray | torch.Tensor | None = None,
         shadow_light_idx: int | None = None,
@@ -1513,6 +1590,10 @@ class DeferredPBRShader:
         shadow_strength: float = 1.0,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Shade ``V`` equal-resolution views from NumPy poses/extrinsics and device visibility."""
+        if self.overlaps and camera_views:
+            from .sapien_planes import shading_faces
+
+            tid_batch = shading_faces(self.overlaps, poses_np, Twc_batch_np, camera_views, tid_batch, raw_poses)
         Mi = _to_device(np.asarray(poses_np, dtype=np.float32), self.dev, torch.float32)
         Twc = _to_device(np.asarray(Twc_batch_np, dtype=np.float32), self.dev, torch.float32)
         lvp_t = None

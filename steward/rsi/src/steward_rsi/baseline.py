@@ -35,7 +35,7 @@ def _renderer(group, mode):
     if mode == "t5" and group == "robotwin":
         raise ValueError("No T5 renderer for robotwin")
     return {"native": "native", "t2": "npu_tex", "t3": "t3_pre93" if group == "robotwin" else "tex_lit",
-            "t4": "t4", "t5": "t4"}[mode]
+            "t4": "t4", "t5": "t4", "t6": "t4"}[mode]
 
 
 def _comparison_port(repo, group, mode, command, env):
@@ -56,7 +56,7 @@ def _comparison_port(repo, group, mode, command, env):
 
 def _check_renderer(group, mode, report):
     """Reject missing or mismatched adapter evidence before publishing comparison scores."""
-    if mode in ("t4", "t5"):
+    if mode in ("t4", "t5", "t6"):
         from steward.render_policy import check_render_report
 
         return check_render_report(group, mode, report)
@@ -167,7 +167,7 @@ def main() -> int:
     parser.add_argument("--dsh-bin", default="")
     parser.add_argument("--train-index", type=int, help="Use one v2 LIBERO train index inside a configured RSI run")
     parser.add_argument("--init", type=int, help="LIBERO train initial state")
-    parser.add_argument("--renderer", choices=("auto", "cpu", "native", "t2", "t3", "t4", "t5"),
+    parser.add_argument("--renderer", choices=("auto", "cpu", "native", "t2", "t3", "t4", "t5", "t6"),
                         default=os.getenv("STEWARD_BENCH_RENDERER", "auto"),
                         help="Select training or validation renderer. Pin a version for strict comparisons")
     parser.add_argument("--benchmark", choices=tuple(VALIDATION), help="Run only six cases from one benchmark")
@@ -177,7 +177,7 @@ def main() -> int:
         parser.error("--train-index and --init must be supplied together")
     if args.train_index is not None and args.benchmark:
         parser.error("--benchmark applies to validation only")
-    if args.renderer in ("t2", "t3", "t4", "t5") and not os.environ.get("NPU_DEVICE", "").isdecimal():
+    if args.renderer in ("t2", "t3", "t4", "t5", "t6") and not os.environ.get("NPU_DEVICE", "").isdecimal():
         parser.error("Set NPU_DEVICE to one physical card for renderer comparisons")
     args.out = args.out.resolve()
     configs = plan(args)
