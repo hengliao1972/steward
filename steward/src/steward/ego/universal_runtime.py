@@ -13463,6 +13463,12 @@ class NativeEgoRuntime:
     def _send_cmd(self, cmd: dict) -> None:
         if self._stop_event.is_set():
             raise _SkillAborted("stopped by operator")
+        mode = (getattr(self, "_identity", None) or {}).get("tcpControl")
+        if mode in ("delta", "absolute") and "tcp" in cmd and not isinstance(cmd["tcp"], dict):
+            from steward.ego.port_pose import tcp_action
+
+            measured = self._read_proprio() if mode == "delta" else None
+            cmd = {**cmd, "tcp": tcp_action(cmd["tcp"], mode, measured)}
         try:
             res = self.link.command(cmd)
         except HttpError as exc:
@@ -17140,6 +17146,10 @@ class NativeEgoRuntime:
                     T[:3, 3] = np.asarray(tcp["p"], dtype=float)
                     return T
         raw_tcp = header.get("tcp") if isinstance(header, dict) else None
+        if raw_tcp is None and arm is None and isinstance(header, dict) and "tcpInBase" in header:
+            from steward.ego.port_pose import measured_tcp
+
+            raw_tcp = measured_tcp(header)
         if raw_tcp is not None:
             arr = np.asarray(raw_tcp, dtype=float)
             if arr.shape == (4, 4) and np.all(np.isfinite(arr)):

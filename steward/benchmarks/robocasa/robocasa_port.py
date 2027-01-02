@@ -571,7 +571,6 @@ class RoboCasaPort:
         self.telemetry_frames = 0
         self.dt = 1.0 / float(self.env.control_freq)
         self.steps, self.sim_steps = 0, 0  # steps: counted against the horizon; sim_steps: every env.step
-        self._init_qpos = self.d.qpos.copy()
         from robocasa.utils.dataset_registry_utils import get_task_horizon
         self.horizon_steps = int(get_task_horizon(task))
         self.success_now, self.success_step = False, None
@@ -615,9 +614,7 @@ class RoboCasaPort:
                 if hasattr(ctrl, "goal_pos") and getattr(ctrl, "input_ref_frame", None) == "base":
                     ctrl.goal_pos = None
                     ctrl.goal_ori = None
-        obs = env._get_observations(force_update=True)
-        self._init_qpos = env.sim.data._data.qpos.copy()
-        return obs
+        return env._get_observations(force_update=True)
 
     # ---- robot-side state (official proprioception, re-expressed in Steward's planar / dual-arm terms) ----------
     def _base_frame(self):
@@ -821,17 +818,9 @@ class RoboCasaPort:
             g = self.gripper()
             p0, R0 = self._tcp_base_frame()
             p, R = self.d.site_xpos[self.site], self.d.site_xmat[self.site].reshape(3, 3)
-            p_b = R0.T @ (p - p0)
-            R_b = R0.T @ R
             q = np.empty(4)
-            mujoco.mju_mat2Quat(q, np.ascontiguousarray(R_b).ravel())
-            T_b = np.eye(4, dtype=np.float64)
-            T_b[:3, :3] = R_b
-            T_b[:3, 3] = p_b
-            x, y, yaw = self.base_pose()
-            return {"tcpInBase": {"p": p_b.tolist(), "q": q.tolist()},
-                    "tcp": T_b.tolist(),
-                    "odometry": {"x": x, "y": y, "yaw": yaw, "sigma": {"pos": 0.0, "yaw": 0.0}},
+            mujoco.mju_mat2Quat(q, np.ascontiguousarray(R0.T @ R).ravel())
+            return {"tcpInBase": {"p": (R0.T @ (p - p0)).tolist(), "q": q.tolist()},
                     "tcpAtTarget": self.arm_goal is not None and bool(np.linalg.norm(p - self.arm_goal[0]) <= ARM_AT_TARGET_M)
                     and bool(np.linalg.norm(_rotvec(self.arm_goal[1] @ R.T)) <= ARM_AT_TARGET_RAD),
                     "stamp": float(self.d.time), "episode": self.episode, "joints": self.joints(),
@@ -874,12 +863,8 @@ class RoboCasaPort:
         return float(self.m.cam_fovy[self.m.camera(cam).id])
 
     def kinematics(self) -> dict:
-        """Robot kinematics packet: joint encoders and the official cameras' poses relative to the reference camera
-        and to the robot base frame (OpenCV axes) at this sample."""
-        p0, R0 = self._base_frame() if self.is_gr1 else self._tcp_base_frame()
-        T_base_world = np.eye(4, dtype=np.float64)
-        T_base_world[:3, :3] = R0.T
-        T_base_world[:3, 3] = -R0.T @ p0
+        """Robot kinematics packet: joint encoders and the official cameras' poses relative to the reference camera,
+        the first official camera (the first camera of the body profile), OpenCV axes, at this sample."""
         poses = {}
         for c in self.cameras:
             cid = self.m.camera(c).id
@@ -889,31 +874,9 @@ class RoboCasaPort:
             poses[c] = pose
         ref = next(iter(self.cameras))
         inv = np.linalg.inv(poses[ref])
-        joint_limits = {}
-        initial_joints = {}
-        joint_names = (
-            list(self.real_joints)
-            if self.is_gr1
-            else list(getattr(self.arm_ctrls.get("right"), "joint_names", None) or self.real_joints)
-        )
-        init_q = getattr(self, "_init_qpos", None)
-        for name in joint_names:
-            try:
-                jid = self.m.joint(name).id
-            except Exception:
-                continue
-            if self.m.jnt_limited[jid]:
-                joint_limits[name] = [float(self.m.jnt_range[jid, 0]), float(self.m.jnt_range[jid, 1])]
-            if init_q is not None:
-                initial_joints[name] = float(init_q[self.m.jnt_qposadr[jid]])
         return {"stamp": float(self.d.time), "reference_camera": ref, "calibration_source": "rig_calibration",
                 "camera_axes": "opencv_x_right_y_down_z_forward", "joint_encoders": self.joints(),
-                "joint_limits": joint_limits,
-                "initial_joints": initial_joints,
-                "views": {c: {"camera_to_reference": np.round(inv @ poses[c], 12).tolist(),
-                              "camera_to_base": np.round(T_base_world @ poses[c], 12).tolist(),
-                              "fovy": self.camera_fovy(c),
-                              "width": w, "height": h}
+                "views": {c: {"camera_to_reference": np.round(inv @ poses[c], 12).tolist(), "width": w, "height": h}
                           for c, (w, h) in self.cameras.items()}}
 
     def sensors(self) -> dict:
@@ -1229,150 +1192,6 @@ class RoboCasaPort:
         return {"ok": True, "t": float(self.d.time), "gripper_steps_consumed": gripper_steps_consumed,
                 **self.step_metadata()}
 
-    def ik_check(self, req: dict) -> dict:
-        """Read-only damped-least-squares Jacobian IK check for pose chains in ``_tcp_base_frame()``."""
-        if self.is_gr1:
-            raise Unsupported("ik_check only implemented for single-arm PandaOmron")
-        ctrl = (getattr(self, "arm_ctrls", None) or {}).get("right")
-        arm_names = [n for n in getattr(self, "real_joints", []) if "right_joint" in n or "arm_joint" in n]
-        if ctrl is not None and getattr(ctrl, "joint_index", None) is not None and len(ctrl.joint_index) > 0:
-            qpos_adrs = np.asarray(ctrl.qpos_index, dtype=np.int32)
-            dof_adrs = np.asarray(ctrl.joint_index, dtype=np.int32)
-            arm_jids = [int(j) for j in range(self.m.njnt) if int(self.m.jnt_qposadr[j]) in set(qpos_adrs.tolist())]
-            # Preserve controller ordering of qpos/dof indices.
-            j_by_qadr = {int(self.m.jnt_qposadr[j]): int(j) for j in range(self.m.njnt)}
-            arm_jids = [j_by_qadr[int(qa)] for qa in qpos_adrs]
-        elif arm_names:
-            arm_jids = [self.m.joint(n).id for n in arm_names]
-            qpos_adrs = np.array([self.m.jnt_qposadr[j] for j in arm_jids], dtype=np.int32)
-            dof_adrs = np.array([self.m.jnt_dofadr[j] for j in arm_jids], dtype=np.int32)
-        else:
-            raise Unsupported("ik_check could not resolve PandaOmron arm joints")
-
-        chains = req.get("chains") or []
-        pos_tol = float(req.get("pos_tol_m", 0.015))
-        rot_tol_deg = float(req.get("rot_tol_deg", 8.0))
-        max_iters = int(req.get("max_iters", 80))
-        damping = float(req.get("damping", 0.05))
-        max_dq = float(req.get("max_dq", 0.25))
-
-        m = self.m
-        jnt_low = np.array([m.jnt_range[j, 0] for j in arm_jids], dtype=np.float64)
-        jnt_high = np.array([m.jnt_range[j, 1] for j in arm_jids], dtype=np.float64)
-        jnt_span = np.maximum(jnt_high - jnt_low, 1e-6)
-        q_mid = 0.5 * (jnt_low + jnt_high)
-        init_q_full = getattr(self, "_init_qpos", None)
-        init_q_arm = (
-            np.asarray(init_q_full[qpos_adrs], dtype=np.float64).copy()
-            if init_q_full is not None
-            else None
-        )
-        q_cur_arm = np.asarray(self.d.qpos[qpos_adrs], dtype=np.float64).copy()
-        q_pref = (0.75 * init_q_arm + 0.25 * q_mid) if init_q_arm is not None else q_mid
-        q_ref_posture = init_q_arm if init_q_arm is not None else q_mid
-        n_arm_dof = len(dof_adrs)
-        p0, R0 = self._tcp_base_frame()
-        scratch = mujoco.MjData(m)
-        jacp = np.zeros((3, m.nv), dtype=np.float64)
-        jacr = np.zeros((3, m.nv), dtype=np.float64)
-
-        def _run_dls(q_seed: np.ndarray, p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> tuple[dict, np.ndarray]:
-            scratch.qpos[qpos_adrs] = q_seed
-            J_arm = np.zeros((6, n_arm_dof), dtype=np.float64)
-            eye_arm = np.eye(n_arm_dof, dtype=np.float64)
-            for _ in range(max_iters):
-                mujoco.mj_kinematics(m, scratch)
-                mujoco.mj_comPos(m, scratch)
-                pc = scratch.site_xpos[self.site]
-                Rc = scratch.site_xmat[self.site].reshape(3, 3)
-                e_pos = p_tgt_w - pc
-                e_rot = _rotvec(R_tgt_w @ Rc.T)
-                pos_err = float(np.linalg.norm(e_pos))
-                rot_err_deg = math.degrees(float(np.linalg.norm(e_rot)))
-                if pos_err <= pos_tol * 0.4 and rot_err_deg <= rot_tol_deg * 0.4:
-                    break
-                mujoco.mj_jacSite(m, scratch, jacp, jacr, self.site)
-                J_arm[:3, :] = jacp[:, dof_adrs]
-                J_arm[3:, :] = jacr[:, dof_adrs]
-                err = np.concatenate([e_pos, e_rot])
-                A = J_arm @ J_arm.T + (damping * damping) * np.eye(6, dtype=np.float64)
-                dq_task = J_arm.T @ np.linalg.solve(A, err)
-                if n_arm_dof > 6:
-                    J_pinv_J = J_arm.T @ np.linalg.solve(A, J_arm)
-                    dq_null = 0.15 * ((eye_arm - J_pinv_J) @ (q_pref - scratch.qpos[qpos_adrs]))
-                    null_norm = float(np.linalg.norm(dq_null))
-                    if null_norm > 0.10:
-                        dq_null *= 0.10 / null_norm
-                    dq = dq_task + dq_null
-                else:
-                    dq = dq_task
-                step_norm = float(np.linalg.norm(dq))
-                if step_norm > max_dq:
-                    dq *= max_dq / step_norm
-                scratch.qpos[qpos_adrs] = np.clip(scratch.qpos[qpos_adrs] + dq, jnt_low, jnt_high)
-
-            mujoco.mj_kinematics(m, scratch)
-            mujoco.mj_comPos(m, scratch)
-            pc = scratch.site_xpos[self.site]
-            Rc = scratch.site_xmat[self.site].reshape(3, 3)
-            pos_err = float(np.linalg.norm(p_tgt_w - pc))
-            rot_err_deg = math.degrees(float(np.linalg.norm(_rotvec(R_tgt_w @ Rc.T))))
-            mujoco.mj_jacSite(m, scratch, jacp, jacr, self.site)
-            J_arm[:3, :] = jacp[:, dof_adrs]
-            J_arm[3:, :] = jacr[:, dof_adrs]
-            manip = math.sqrt(max(0.0, float(np.linalg.det(J_arm @ J_arm.T))))
-            q_sol = scratch.qpos[qpos_adrs].copy()
-            d_low = (q_sol - jnt_low) / jnt_span
-            d_high = (jnt_high - q_sol) / jnt_span
-            j_margin = float(np.min(np.minimum(d_low, d_high)))
-            posture_cost = float(np.sqrt(np.mean(((q_sol - q_ref_posture) / jnt_span) ** 2)))
-            joint_jump = float(np.sqrt(np.mean((q_sol - q_cur_arm) ** 2)))
-            return (
-                {
-                    "reachable": bool(pos_err <= pos_tol and rot_err_deg <= rot_tol_deg),
-                    "pos_err_m": round(pos_err, 5),
-                    "rot_err_deg": round(rot_err_deg, 2),
-                    "manipulability": round(manip, 5),
-                    "joint_margin": round(max(0.0, min(0.5, j_margin)), 4),
-                    "posture_cost": round(posture_cost, 4),
-                    "joint_jump": round(joint_jump, 4),
-                },
-                q_sol,
-            )
-
-        def _solve_one(p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> dict:
-            res, q_sol = _run_dls(scratch.qpos[qpos_adrs].copy(), p_tgt_w, R_tgt_w)
-            used_home_seed = False
-            poor_posture = res["reachable"] and (res["joint_margin"] < 0.06 or res["posture_cost"] > 0.26)
-            if ((not res["reachable"]) or poor_posture) and init_q_arm is not None:
-                res2, q_sol2 = _run_dls(init_q_arm.copy(), p_tgt_w, R_tgt_w)
-                if not res["reachable"]:
-                    err1 = res["pos_err_m"] + 0.005 * res["rot_err_deg"]
-                    err2 = res2["pos_err_m"] + 0.005 * res2["rot_err_deg"]
-                    if res2["reachable"] or err2 < err1:
-                        res, q_sol = res2, q_sol2
-                        used_home_seed = bool(res2["reachable"])
-                elif (
-                    res2["reachable"]
-                    and res2["posture_cost"] + 0.04 < res["posture_cost"]
-                    and res2["joint_margin"] >= res["joint_margin"] - 0.01
-                ):
-                    res, q_sol = res2, q_sol2
-                    used_home_seed = True
-            res["needs_unwind"] = used_home_seed
-            scratch.qpos[qpos_adrs] = q_sol
-            return res
-
-        out_chains = []
-        for chain in chains:
-            scratch.qpos[:] = self.d.qpos[:]
-            chain_res = []
-            for T_raw in chain:
-                T_b = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
-                chain_res.append(_solve_one(p0 + R0 @ T_b[:3, 3], R0 @ T_b[:3, :3]))
-            out_chains.append(chain_res)
-        return {"results": out_chains}
-
     def command(self, cmd: dict) -> dict:
         if self.is_gr1:
             return self._gr1_command(cmd)
@@ -1406,29 +1225,22 @@ class RoboCasaPort:
         tcp_goal = None
         if has_tcp:
             step = cmd["tcp"]
-            if isinstance(step, dict):
-                if step.get("action") != "move_tcp" or step.get("frame") != "base":
-                    raise Unsupported("Expected absolute move_tcp in base frame")
-                if "position" not in step or "orientation" not in step:
-                    raise Unsupported("Invalid TCP position or unit quaternion")
-                try:
-                    p = np.asarray(step["position"], float)
-                    q = np.asarray(step["orientation"], float)
-                except (TypeError, ValueError) as exc:
-                    raise Unsupported(f"Invalid TCP position or unit quaternion: {exc}") from exc
-                if (p.shape != (3,) or q.shape != (4,) or not np.isfinite(p).all() or not np.isfinite(q).all()
-                        or not abs(np.linalg.norm(q) - 1.0) <= 1e-5):
-                    raise Unsupported("Invalid TCP position or unit quaternion")
-                rot = np.empty(9)
-                mujoco.mju_quat2Mat(rot, q)
-                R_b = rot.reshape(3, 3)
-            else:
-                T = np.asarray(step, dtype=float)
-                if T.shape != (4, 4) or not np.all(np.isfinite(T)):
-                    raise Unsupported("tcp: expected move_tcp dict or finite 4x4 matrix")
-                p, R_b = T[:3, 3], T[:3, :3]
+            if not isinstance(step, dict) or step.get("action") != "move_tcp" or step.get("frame") != "base":
+                raise Unsupported("Expected absolute move_tcp in base frame")
+            if "position" not in step or "orientation" not in step:
+                raise Unsupported("Invalid TCP position or unit quaternion")
+            try:
+                p = np.asarray(step["position"], float)
+                q = np.asarray(step["orientation"], float)
+            except (TypeError, ValueError) as exc:
+                raise Unsupported(f"Invalid TCP position or unit quaternion: {exc}") from exc
+            if (p.shape != (3,) or q.shape != (4,) or not np.isfinite(p).all() or not np.isfinite(q).all()
+                    or not abs(np.linalg.norm(q) - 1.0) <= 1e-5):
+                raise Unsupported("Invalid TCP position or unit quaternion")
+            rot = np.empty(9)
+            mujoco.mju_quat2Mat(rot, q)
             p0, R0 = self._tcp_base_frame()
-            tcp_goal = (p0 + R0 @ p, R0 @ R_b)
+            tcp_goal = (p0 + R0 @ p, R0 @ rot.reshape(3, 3))
         has_arm = bool(planar) or has_tcp
         has_base = "base" in cmd
         # Prevent stale target carryover across actions (e.g. pure base move, pure arm move,
@@ -1652,7 +1464,6 @@ def serve(backend, host: str, port: int, banner: str = "") -> None:
         ("GET", "/sensors/rgbd"): lambda q, b: (backend.rgbd(q.get("camera")), "application/octet-stream"),
         ("GET", "/camera/rgb"): lambda q, b: (backend.camera_png(q.get("camera"), q.get("width"), q.get("height")),
                                               "image/png"),
-        ("POST", "/ik"): lambda q, b: backend.ik_check(b or {}),
         ("POST", "/command"): lambda q, b: backend.command(b or {}),
         ("POST", "/telemetry"): telemetry,
         ("POST", "/clock/wait"): wait,

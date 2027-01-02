@@ -1,7 +1,7 @@
 """MetaWorld robot port: one MetaWorld v3 task variant behind Steward's HTTP robot port.
 
 The episode is MetaWorld's own environment class (``metaworld.env_dict.ALL_V3_ENVIRONMENTS[task]``) with the task
-variant k indexed across successive MT1 seeds from zero. Reset once, then at most ``max_path_length`` (500) official
+variant ``metaworld.MT1(task, seed=0).train_tasks[k]``, reset once, then at most ``max_path_length`` (500) official
 ``env.step`` calls. Success: ``info["success"]`` of every env.step (MetaWorld's own evaluation flag), on the evaluator
 channel only (``<out>/eval.json``).
 
@@ -96,17 +96,6 @@ def _configure_goal_site_visibility(model, data, target_pos=None) -> list[str]:
     return kept
 
 
-def _variant_task(mt1, task: str, variant: int):
-    """Keep seed-zero indices stable and use the next seed for each additional block."""
-    if type(variant) is not int or variant < 0:
-        raise ValueError("Expected a non-negative MetaWorld variant index")
-    tasks = mt1(task, seed=0).train_tasks
-    seed, index = divmod(variant, len(tasks))
-    if seed:
-        tasks = mt1(task, seed=seed).train_tasks
-    return tasks[index]
-
-
 class MetaWorldPort(lb.LiberoPort):
     """Reuses the LIBERO port's sensor, imaging and evaluator code paths; the environment is MetaWorld's."""
 
@@ -127,9 +116,9 @@ class MetaWorldPort(lb.LiberoPort):
         os.makedirs(out, exist_ok=True)
         self.task_key, self.variant = task, variant
         self.instruction = os.environ.get("MW_LANG") or TASK_TEXT.get(task, "")
-        selected = _variant_task(metaworld.MT1, task, variant)
         self.env = ALL_V3_ENVIRONMENTS[task](render_mode=None)
-        self.env.set_task(selected)
+        tasks = metaworld.MT1(task, seed=0).train_tasks
+        self.env.set_task(tasks[variant])
         self.mw_obs, _ = self.env.reset()
         self.max_steps = int(self.env.max_path_length)
         self.m, self.d = self.env.model, self.env.data
@@ -214,9 +203,6 @@ class MetaWorldPort(lb.LiberoPort):
         R = self.d.body("hand").xmat.reshape(3, 3).copy()
         return p, R
 
-    def identity(self) -> dict:
-        return {"robotId": "robot-1", "embodiment": BODY}
-
     def gripper(self) -> dict:
         state = None if self.closed is None else ("closed" if self.closed else "open")
         return {"state": state, "holding": None, "fingerQpos": [self._q(n) for n in self.finger_names]}
@@ -252,9 +238,6 @@ class MetaWorldPort(lb.LiberoPort):
             T = np.asarray(v["camera_to_reference"], float)
             T = (turn if ref in self.upright else np.eye(4)) @ T @ (turn if c in self.upright else np.eye(4))
             v["camera_to_reference"] = np.round(T, 12).tolist()
-            if c in self.upright and "camera_to_base" in v:
-                T_cb = np.asarray(v["camera_to_base"], float) @ turn
-                v["camera_to_base"] = np.round(T_cb, 12).tolist()
         return out
 
     def _render(self, cam: str):
@@ -358,46 +341,11 @@ class MetaWorldPort(lb.LiberoPort):
         T[:3, 3] = R0.T @ (p - p0)
         return T
 
-    def ik_check(self, req: dict) -> dict:
-        """3-DoF mocap workspace-envelope reachability check for MetaWorld's translation-only hand."""
-        chains = req.get("chains") or []
-        pos_tol = float(req.get("pos_tol_m", 0.015))
-        hand_low = np.asarray(getattr(self.env, "hand_low", [-0.5, 0.4, 0.05]), dtype=np.float64)
-        hand_high = np.asarray(getattr(self.env, "hand_high", [0.5, 1.0, 0.5]), dtype=np.float64)
-        span = np.maximum(hand_high - hand_low, 1e-6)
-        p0, R0 = self._root()
-        results = []
-        for chain in chains:
-            chain_res = []
-            for T_raw in chain:
-                T_b = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
-                if not np.all(np.isfinite(T_b)):
-                    chain_res.append({
-                        "reachable": False, "pos_err_m": float("inf"), "rot_err_deg": 0.0,
-                        "manipulability": 0.0, "joint_margin": 0.0,
-                    })
-                    continue
-                p_w = p0 + R0 @ T_b[:3, 3]
-                p_mocap = p_w + self.mocap_off
-                clipped = np.clip(p_mocap, hand_low, hand_high)
-                pos_err = float(np.linalg.norm(p_mocap - clipped))
-                reachable = bool(pos_err <= pos_tol)
-                margin = float(np.min(np.minimum((p_mocap - hand_low) / span, (hand_high - p_mocap) / span)))
-                chain_res.append({
-                    "reachable": reachable,
-                    "pos_err_m": pos_err,
-                    "rot_err_deg": 0.0,
-                    "manipulability": 1.0 if reachable else 0.0,
-                    "joint_margin": max(0.0, min(0.5, margin)),
-                })
-            results.append(chain_res)
-        return {"results": results}
-
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--task", required=True)
-    ap.add_argument("--variant", type=int, default=0, help="zero-based task index across successive MT1 seeds")
+    ap.add_argument("--variant", type=int, default=0, help="index into MT1(task, seed=0).train_tasks")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=21001)
     ap.add_argument("--out", required=True)

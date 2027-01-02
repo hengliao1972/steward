@@ -157,41 +157,6 @@ def test_continuous_ik_reachable_cache_and_fast_unreachable():
     assert dt_ms < 100.0
 
 
-def test_deepseek_vision_effort_override_and_null_json_retry(monkeypatch):
-    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
-    if ports_dir not in sys.path:
-        sys.path.insert(0, ports_dir)
-    import eval_libero_route_a as mod
-
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
-    monkeypatch.setenv("DEEPSEEK_EFFORT", "low")
-    seen_payloads = []
-    responses = [
-        b"null",
-        json.dumps({"content": [{"type": "text", "text": '{"holding": true}'}], "stop_reason": "end_turn"}).encode(),
-    ]
-
-    class _FakeResp(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            self.close()
-
-    def _fake_urlopen(req, timeout=45.0):
-        seen_payloads.append(json.loads(req.data.decode("utf-8")))
-        return _FakeResp(responses.pop(0))
-
-    img = np.zeros((16, 16, 3), dtype=np.uint8)
-    with patch("urllib.request.urlopen", side_effect=_fake_urlopen), patch("time.sleep", return_value=None):
-        out = mod._call_deepseek_vision_json("sys", "user", [("cam", img)], effort_override="off")
-
-    assert out == {"holding": True}
-    assert len(seen_payloads) == 2
-    assert seen_payloads[0]["thinking"] == {"type": "disabled"}
-    assert "output_config" not in seen_payloads[0]
-
-
 def test_check_pose_ik_tolerance_override_and_single_shot_fallback():
     import math
 
@@ -240,36 +205,6 @@ def test_check_pose_ik_tolerance_override_and_single_shot_fallback():
     )
     assert r_ss["status"] == "Success", r_ss
     assert calls["n"] >= 2
-
-
-def test_vlm_select_grasp_pose_uses_real_vision_wrapper(monkeypatch):
-    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
-    if ports_dir not in sys.path:
-        sys.path.insert(0, ports_dir)
-    import eval_libero_route_a as mod
-
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
-    seen_payloads = []
-
-    class _FakeResp(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            self.close()
-
-    def _fake_urlopen(req, timeout=45.0):
-        seen_payloads.append(json.loads(req.data.decode("utf-8")))
-        return _FakeResp(
-            json.dumps({"content": [{"type": "text", "text": '{"choice": 3, "reason": "clean handle"}'}], "stop_reason": "end_turn"}).encode()
-        )
-
-    img = np.zeros((240, 320, 3), dtype=np.uint8)
-    with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-        choice = mod._vlm_select_grasp_pose(img, "lift the pot", "pot handle", "left", 4)
-    assert choice == 3
-    assert len(seen_payloads) == 1
-    assert seen_payloads[0]["thinking"] == {"type": "disabled"}
 
 
 def test_plan_path_single_shot_fallback_flag():
@@ -369,16 +304,7 @@ def test_dual_arm_move_ik_error_missing_midpoint_and_nan():
     assert (not res_n["ok"]) and n_n == 1, (res_n, n_n)
 
 
-def test_strict_check_ik_and_select_ignore_prior_loose_preflight():
-    import sys
-    from pathlib import Path
-    from types import SimpleNamespace as NS
-
-    ports_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports")
-    if ports_dir not in sys.path:
-        sys.path.insert(0, ports_dir)
-    from robotwin_ee_port import RoboTwinEEPort
-
+def test_strict_path_ignores_prior_loose_preflight():
     w = ContinuousCartesianIKWrapper(_MockCpuIKPlanner())
     q = np.zeros(8, dtype=np.float64)
     q[w.indices] = np.array([0.0, 0.4, -0.5, 0.2, 0.3, -0.2], dtype=np.float64)
@@ -393,17 +319,7 @@ def test_strict_check_ik_and_select_ignore_prior_loose_preflight():
         return orig_solve(q_full, q_prev, target, w_reg, max_nfev, T_root=T_root)
 
     w._solve_substep = _mid_fail
-    p = RoboTwinEEPort.__new__(RoboTwinEEPort)
-    p.env = NS(robot=NS(left_entity=NS(get_qpos=lambda: q), left_planner=w))
-    p._sapien = NS(Pose=lambda x: x)
-    p._ee_link_pose_world_from_tcp_base = lambda _arm, t: t
-
     assert w.plan_path(q, T_tgt, allow_single_shot_fallback=True)["status"] == "Success"
-    pre = p.check_ik({"chains": [[T_tgt.tolist()]], "arm": "left", "strict_path": True, "allow_single_shot": False, "skip_sym_fallback": True})
-    actual = p._select_best_sym_tcp_base("left", T_tgt, allow_single_shot=False, allow_sym_flip=False)
-    assert pre["results"][0][0]["reachable"] is False
-    assert actual[1] is False
-
-
-
-
+    strict = w.plan_path(q, T_tgt, allow_single_shot_fallback=False,
+                         consume_pending_preflight=False, record_pending_preflight=False)
+    assert strict["status"] == "Fail"

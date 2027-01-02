@@ -43,7 +43,7 @@ def run(key: str, idx: int, out: str) -> dict:
     bot.command({"gripper": "open"})
     bot.command({"base": [0.0, 0.0, bearing]})
     bot.wait_until(None, 2.0, 600.0)
-    bot.command({"joints": {"reach": rng - bot.tool_offset, "lift": z + ABOVE_M, "wrist_pitch": 0.0, "wrist_roll": 0.0,
+    bot.command({"joints": {"reach": rng - P.TOOL_OFFSET, "lift": z + ABOVE_M, "wrist_pitch": 0.0, "wrist_roll": 0.0,
                             "wrist_yaw": 0.0}})
     bot.wait_until(None, 5.0, 600.0)
     bot.command({"joints": {"lift": z + 0.005}})

@@ -26,7 +26,7 @@ Runtime (serving `cgn_npu_sidecar.py`):
 - `numpy`, `scipy`, `pyyaml`
 
 Weight conversion only (TF V2 Bundle -> `model.pt`, no TensorFlow needed):
-- `cramjam` (for Snappy SSTable decompression inside `benchmarks/robot_ports/cgn_nvidia_torch.py`)
+- `cramjam` (for Snappy SSTable decompression inside `scripts/graspnet/cgn_nvidia_torch.py`)
 
 ## 3. Weight Download & Lossless Conversion
 
@@ -61,7 +61,7 @@ Mirrors:
    `steward/checkpoints/cgn_nvidia/scene_test_2048_bs3_hor_sigma_001/`
 3. Convert losslessly to PyTorch:
    ```bash
-   python benchmarks/robot_ports/cgn_nvidia_torch.py \
+   python scripts/graspnet/cgn_nvidia_torch.py \
      --ckpt-dir checkpoints/cgn_nvidia/scene_test_2048_bs3_hor_sigma_001 \
      --ckpt-name model.ckpt-144144
    ```
@@ -77,12 +77,12 @@ Mirrors:
 
 ## 4. Deploying the HTTP Service
 
-`benchmarks/robot_ports/cgn_npu_sidecar.py` uses `ThreadingHTTPServer` with an internal inference lock so concurrent callers (e.g. multiple parallel evaluation workers) serialize safely on the NPU while `/health` and `/api/health` stay immediately responsive.
+`scripts/graspnet/cgn_npu_sidecar.py` uses `ThreadingHTTPServer` with an internal inference lock so concurrent callers (e.g. multiple parallel evaluation workers) serialize safely on the NPU while `/health` and `/api/health` stay immediately responsive.
 
 ### Ascend 910B NPU
 
 ```bash
-ASCEND_RT_VISIBLE_DEVICES=7 python -u benchmarks/robot_ports/cgn_npu_sidecar.py \
+ASCEND_RT_VISIBLE_DEVICES=7 python -u scripts/graspnet/cgn_npu_sidecar.py \
   --device auto --host 0.0.0.0 --port 21501 \
   --ckpt-dir checkpoints/cgn_nvidia/scene_test_2048_bs3_hor_sigma_001
 ```
@@ -90,7 +90,7 @@ ASCEND_RT_VISIBLE_DEVICES=7 python -u benchmarks/robot_ports/cgn_npu_sidecar.py 
 ### CUDA / CPU
 
 ```bash
-python -u benchmarks/robot_ports/cgn_npu_sidecar.py \
+python -u scripts/graspnet/cgn_npu_sidecar.py \
   --device cuda:0 --host 0.0.0.0 --port 21501
 # or --device cpu
 ```

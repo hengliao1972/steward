@@ -24,7 +24,7 @@ The port only translates:
                                          qpos and tcp_pose) re-expressed in Steward's planar terms plus the real joints
   /sensors/kinematics                    joint encoders; the official camera is its own reference camera (single camera)
   /identity                              the real robot: ``simplerenv-google-robot`` or ``simplerenv-widowx``
-  /command                               Planar arm, base-frame TCP pose (4x4) or delta, and gripper -> official action
+  /command                               Steward's planar arm and gripper targets -> the official action
                                          (``ee_align`` / ``ee_align2`` pose delta + gripper); a base command that only
                                          turns the heading turns the vertical plane the planar targets are expressed in
                                          (the real root stays fixed); a base translation and anything else get HTTP 400
@@ -90,6 +90,8 @@ if __name__ == "__main__" and not os.getenv("STEWARD_RENDER_REQUESTED"):
         os.environ["STEWARD_BENCH_RENDERER"] = "native"
 
 import numpy as np
+import sapien.core as sapien
+from transforms3d.euler import euler2quat
 from transforms3d.quaternions import mat2quat, quat2mat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -165,8 +167,6 @@ def overlay_dir() -> str:
 
 def build_env(ep: dict):
     """maniskill2_evaluator.run_maniskill2_eval_single_episode: env build and reset, unchanged."""
-    import sapien.core as sapien
-    from transforms3d.euler import euler2quat
     import mani_skill2_real2sim.envs  # noqa: F401  (registers the envs)
     from simpler_env.utils.env.env_builder import build_maniskill2_env
 
@@ -534,6 +534,13 @@ def _load_profile(body: str) -> tuple[str, dict]:
     return path, prof
 
 
+BODY_ID = os.environ.get("STEWARD_BODY", "simplerenv-google-robot")
+PROFILE_PATH, BODY = _load_profile(BODY_ID)
+_ARM_P = BODY["arms"][0]
+TOOL_OFFSET = float(_ARM_P["tool_offset"])
+LATERAL = float(_ARM_P["lateral"])
+PIVOT = (float(BODY["base"]["pivot"][0]), float(BODY["base"]["pivot"][1]))
+OFFICIAL_CAMERA = "3rd_view_camera" if BODY_ID == "simplerenv-widowx" else "overhead_camera"
 PLANAR = ("lift", "reach", "wrist_yaw", "wrist_roll", "wrist_pitch")  # Steward planar-arm targets this port translates
 # Steward turns a fixed root "in place": a base command that only changes the heading. The real root does not
 # move; the heading is the direction of the vertical plane the planar-arm targets are expressed in, about the
@@ -622,10 +629,7 @@ class SimplerPort:
 
     def __init__(self, key: str, idx: int, out: str, frame_dt: float = 0.25, robot: str | None = None):
         self.key, self.idx, self.out, self.frame_dt = key, idx, out, frame_dt
-        grid = episodes(key)
-        if type(idx) is not int or not 0 <= idx < len(grid):
-            raise ValueError(f"Expected {key} idx in [0, {len(grid)})")
-        self.ep = grid[idx]
+        self.ep = episodes(key)[idx]
         self.robot_kind = "widowx" if str(self.ep["robot"]).startswith("widowx") else "google_robot"
         req_robot = (robot if robot is not None else os.environ.get("SX_ROBOT", "auto")).strip().lower() or "auto"
         if req_robot not in ("auto", "google_robot", "widowx"):
@@ -655,8 +659,7 @@ class SimplerPort:
         self.tool_down = np.asarray((arm_p.get("tcp") or {}).get("tool_down") or TOOL_DOWN, dtype=float)
         self.frame_base_link = self.body["base"].get("frame") == "base_link"
         self.fingers = WIDOWX_FINGERS if self.is_widowx else FINGERS
-        camera, = self.body["cameras"]
-        self.cam = camera["id"]
+        self.cam = "3rd_view_camera" if self.is_widowx else "overhead_camera"
         self.eval_w, self.eval_h = (320, 240) if self.is_widowx else (EVAL_W, EVAL_H)
 
         os.makedirs(out, exist_ok=True)
@@ -678,8 +681,6 @@ class SimplerPort:
         self.over = False
         self.dt = 1.0 / float(self.ep["control_freq"])
         self.cam_obj = U._cameras[self.cam].camera
-        if (self.cam_obj.width, self.cam_obj.height) != (camera["width"], camera["height"]):
-            raise ValueError(f"Camera size disagrees with {self.body_id} profile for {self.cam}")
         self.robot = U.agent.robot
         self.joint_names = [j.name for j in self.robot.get_active_joints()]
         self.finger_idx = [self.joint_names.index(n) for n in self.fingers]
@@ -762,35 +763,24 @@ class SimplerPort:
         g = self.gripper()
         p, R = self._tcp()
         goal = self._arm_goal() if self.arm_goal is not None else None
-        # Expose the measured pose in both formats used by the native runtime.
-        tcp = np.eye(4)
-        tcp[:3, 3] = self.root_R.T @ (p - self.root_p)
-        tcp[:3, :3] = self.root_R.T @ R
-        return {"tcp": tcp.tolist(),
-                "tcpInBase": {"p": tcp[:3, 3].tolist(), "q": mat2quat(tcp[:3, :3]).tolist()},
+        return {"tcpInBase": {"p": (self.root_R.T @ (p - self.root_p)).tolist(),
+                              "q": mat2quat(self.root_R.T @ R).tolist()},
                 "tcpAtTarget": goal is not None and bool(np.linalg.norm(goal[0] - p) <= ARM_AT_TARGET_M
                     and np.linalg.norm(_rotvec(goal[1] @ R.T)) <= ARM_AT_TARGET_RAD),
                 "stamp": float(self.t), "episode": f"simplerenv-{self.key}-{self.idx}", "joints": self.joints(),
                 "grippers": {"gripper": g}, "gripper": g}
 
     def intrinsics(self) -> dict:
-        K = np.asarray(self.obs["camera_param"][self.cam]["intrinsic_cv"], dtype=float)
         return {"width": int(self.cam_obj.width), "height": int(self.cam_obj.height),
-                "fx": float(K[0, 0]), "fy": float(K[1, 1]), "cx": float(K[0, 2]), "cy": float(K[1, 2]),
-                "fovy": math.degrees(2 * math.atan(self.cam_obj.height / (2 * K[1, 1])))}
+                "fovy": math.degrees(float(self.cam_obj.fovy))}
 
     def kinematics(self) -> dict:
         """Robot kinematics packet: joint encoders and the official camera, which is its own reference camera."""
-        # The Bridge sink and tabletop rigs share a camera ID but have different mounts.
-        # Convert the observation's OpenCV extrinsic to the fixed robot frame.
-        world_to_cam = np.asarray(self.obs["camera_param"][self.cam]["extrinsic_cv"], dtype=float)
-        base_to_world = np.eye(4)
-        base_to_world[:3, :3], base_to_world[:3, 3] = self.root_R, self.root_p
-        cam_to_base = np.linalg.inv(world_to_cam @ base_to_world)
+        i = self.intrinsics()
         return {"stamp": float(self.t), "reference_camera": self.cam, "calibration_source": "rig_calibration",
                 "camera_axes": "opencv_x_right_y_down_z_forward", "joint_encoders": self.joints(),
-                "views": {self.cam: {**self.intrinsics(), "camera_to_reference": np.eye(4).tolist(),
-                                     "camera_to_base": cam_to_base.tolist()}}}
+                "views": {self.cam: {"camera_to_reference": np.eye(4).tolist(), "width": i["width"],
+                                     "height": i["height"]}}}
 
     def sensors(self) -> dict:
         frame = self.proprioception()
@@ -840,38 +830,16 @@ class SimplerPort:
             self.arm_goal = None
             return {"ok": True, "t": float(self.t)}
         if set(cmd) == {"tcp"}:
-            # The native grasp planner sends an absolute TCP pose in the fixed
-            # robot base. Work-block commands instead specify a base-frame delta.
-            # Both become world targets for the official controller in _action.
             from scipy.spatial.transform import Rotation
             step = cmd["tcp"]
-            if isinstance(step, dict):
-                if step.get("action") != "move_tcp_delta" or step.get("frame") != "base":
-                    raise Unsupported("Expected move_tcp_delta in the fixed root frame")
-                try:
-                    dp = np.asarray(step.get("translation"), float)
-                    dr = np.asarray(step.get("rotation"), float)
-                except (TypeError, ValueError, OverflowError) as exc:
-                    raise Unsupported("Invalid TCP delta") from exc
-                if dp.shape != (3,) or dr.shape != (3,) or not (np.isfinite(dp).all() and np.isfinite(dr).all()):
-                    raise Unsupported("Invalid TCP delta")
-                p, R = self._tcp()
-                target = (p + self.root_R @ dp, Rotation.from_rotvec(self.root_R @ dr).as_matrix() @ R)
-            else:
-                try:
-                    T = np.asarray(step, float)
-                except (TypeError, ValueError, OverflowError) as exc:
-                    raise Unsupported("Invalid TCP pose") from exc
-                if (T.shape != (4, 4) or not np.isfinite(T).all()
-                        or not np.allclose(T[3], [0, 0, 0, 1], atol=1e-6, rtol=0)):
-                    raise Unsupported("Expected a finite 4x4 TCP pose in the fixed root frame")
-                R = T[:3, :3]
-                # The planner rounds each matrix element to five decimal places.
-                if not np.allclose(R.T @ R, np.eye(3), atol=5e-5, rtol=0) or np.linalg.det(R) <= 0:
-                    raise Unsupported("Invalid TCP rotation")
-                target = (self.root_p + self.root_R @ T[:3, 3], self.root_R @ Rotation.from_matrix(R).as_matrix())
+            if step["action"] != "move_tcp_delta" or step["frame"] != "base":
+                raise Unsupported("Expected move_tcp_delta in the fixed root frame")
+            dp, dr = np.asarray(step["translation"], float), np.asarray(step["rotation"], float)
+            if dp.shape != (3,) or dr.shape != (3,) or not (np.isfinite(dp).all() and np.isfinite(dr).all()):
+                raise Unsupported("Invalid TCP delta")
+            p, R = self._tcp()
             self.arm_cmd = {}
-            self.arm_goal = target
+            self.arm_goal = (p + self.root_R @ dp, Rotation.from_rotvec(self.root_R @ dr).as_matrix() @ R)
             return {"ok": True, "t": float(self.t)}
         joints = dict(cmd.get("joints") or {})
         unknown = sorted(set(cmd) - {*PLANAR, "joints", "gripper", "base"}) + sorted(set(joints) - set(PLANAR))
@@ -1028,7 +996,6 @@ class SimplerPort:
         rec = {"key": self.key, "idx": self.idx, "env_name": self.ep["env_name"], "robot": self.ep["robot"],
                "kw": self.ep["kw"], "lang": self.instruction, "max_steps": self.max_steps,
                "control_hz": self.ep["control_freq"], "steps": self.steps, "sim_steps": self.sim_steps,
-               "horizon_steps": self.max_steps,
                "step_count": STEP_COUNT, "sim_t": round(self.t, 3), "n_frames": self.n_frames,
                "telemetry_frames": self.telemetry_frames, "body": self.body_id, "renderer": self.renderer,
                "official_comparable": self.renderer == "native" and STEP_COUNT == "all" and not self.stop_on_success,

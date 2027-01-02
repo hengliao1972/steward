@@ -26,7 +26,7 @@ DSH (ego/native, deepseek-flash/low)
 - `numpy`、`scipy`、`pyyaml`
 
 仅权重转换阶段需要（无需安装 TensorFlow）：
-- `cramjam`（供 `benchmarks/robot_ports/cgn_nvidia_torch.py` 解压 TF V2 SSTable 中的 Snappy 块）
+- `cramjam`（供 `scripts/graspnet/cgn_nvidia_torch.py` 解压 TF V2 SSTable 中的 Snappy 块）
 
 ## 3. 权重下载与无损转换
 
@@ -61,7 +61,7 @@ python scripts/download_cgn_weights.py
    `steward/checkpoints/cgn_nvidia/scene_test_2048_bs3_hor_sigma_001/`
 3. 运行无损转换脚本生成 `model.pt`：
    ```bash
-   python benchmarks/robot_ports/cgn_nvidia_torch.py \
+   python scripts/graspnet/cgn_nvidia_torch.py \
      --ckpt-dir checkpoints/cgn_nvidia/scene_test_2048_bs3_hor_sigma_001 \
      --ckpt-name model.ckpt-144144
    ```
@@ -77,12 +77,12 @@ python scripts/download_cgn_weights.py
 
 ## 4. 部署 HTTP 服务
 
-`benchmarks/robot_ports/cgn_npu_sidecar.py` 基于 `ThreadingHTTPServer` 并内置推理互斥锁：多并发评测（如 3 项并发）时推理在 NPU 上安全串行执行，`/health` 和 `/api/health` 始终即时响应。
+`scripts/graspnet/cgn_npu_sidecar.py` 基于 `ThreadingHTTPServer` 并内置推理互斥锁：多并发评测（如 3 项并发）时推理在 NPU 上安全串行执行，`/health` 和 `/api/health` 始终即时响应。
 
 ### Ascend 910B NPU
 
 ```bash
-ASCEND_RT_VISIBLE_DEVICES=7 python -u benchmarks/robot_ports/cgn_npu_sidecar.py \
+ASCEND_RT_VISIBLE_DEVICES=7 python -u scripts/graspnet/cgn_npu_sidecar.py \
   --device auto --host 0.0.0.0 --port 21501 \
   --ckpt-dir checkpoints/cgn_nvidia/scene_test_2048_bs3_hor_sigma_001
 ```
@@ -90,7 +90,7 @@ ASCEND_RT_VISIBLE_DEVICES=7 python -u benchmarks/robot_ports/cgn_npu_sidecar.py 
 ### CUDA / CPU
 
 ```bash
-python -u benchmarks/robot_ports/cgn_npu_sidecar.py \
+python -u scripts/graspnet/cgn_npu_sidecar.py \
   --device cuda:0 --host 0.0.0.0 --port 21501
 # 或 --device cpu
 ```

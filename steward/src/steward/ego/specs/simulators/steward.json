@@ -3,7 +3,6 @@
   "aliases": ["steward", "steward_native", "steward-native"],
   "description": "Steward native MuJoCo WorldSim benchmark (34 scenes across steward-bot and cobot-magic, ideal-attach)",
   "default_embodiment": "steward_bot",
-  "port_script": "steward_native_port.py",
   "action_interface": "mobile_base_plus_arm",
   "ik_mode": "steward_native",
   "control_dt_s": 0.05,

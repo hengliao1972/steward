@@ -279,29 +279,43 @@ class UniversalLinkAs6DoFPort:
     def proprioception(self) -> dict:
         return dict(self._rt._read_proprio())
 
+    def _camera_to_base(self, camera: str, joints: dict | None) -> np.ndarray:
+        from steward.math3d import matrix_from_quat
+
+        pose = self._rt._camera_pose(camera, joints=joints, odometry={"x": 0., "y": 0., "yaw": 0.})
+        # Steward sensors use forward/left/up. Depth rays use OpenCV right/down/forward.
+        R = matrix_from_quat(pose["q"])
+        T = np.eye(4)
+        T[:3, :3] = np.column_stack((-R[:, 1], -R[:, 2], R[:, 0]))
+        T[:3, 3] = pose["p"]
+        return T
+
     def kinematics(self) -> dict:
+        kin = None
         if callable(getattr(self._rt.link, "kinematics", None)):
             try:
                 kin = self._rt.link.kinematics()
-                if isinstance(kin, dict) and isinstance(kin.get("views"), dict):
-                    return dict(kin)
             except Exception:
                 pass
-        # Synthesize views from cached RGB-D + URDF camera pose (for mock links).
-        views: dict[str, dict] = {}
-        odom_zero = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+        if isinstance(kin, dict) and isinstance(kin.get("views"), dict):
+            views = dict(kin["views"])
+            ref = kin.get("reference_camera")
+            base_ref = None
+            for cid, view in views.items():
+                if "camera_to_base" in view or not ref or "camera_to_reference" not in view:
+                    continue
+                if base_ref is None:
+                    base_ref = self._camera_to_base(ref, kin.get("joint_encoders"))
+                T = base_ref @ np.asarray(view["camera_to_reference"], dtype=float)
+                views[cid] = {**view, "camera_to_base": T.tolist()}
+            return {**kin, "views": views}
+
+        # Links without a rig packet can still supply individual RGB-D samples.
+        views = {}
         for cid, rgbd in (getattr(self._rt, "_last_rgbd", None) or {}).items():
             hdr = rgbd.get("header") or {}
-            cam_pose = self._rt._camera_pose(cid, joints=hdr.get("joints"), odometry=odom_zero)
-            from steward.math3d import matrix_from_quat
-
-            T = np.eye(4, dtype=np.float64)
-            T[:3, :3] = matrix_from_quat(cam_pose["q"])
-            T[:3, 3] = np.asarray(cam_pose["p"], dtype=np.float64)
-            views[cid] = {
-                "camera_to_base": T.tolist(),
-                "fovy": float(rgbd.get("fovy") or 45.0),
-            }
+            T = self._camera_to_base(cid, hdr.get("joints"))
+            views[cid] = {"camera_to_base": T.tolist(), "fovy": float(rgbd.get("fovy") or 45.)}
         return {"views": views}
 
     def rgbd(self, camera: str = "agentview") -> dict:

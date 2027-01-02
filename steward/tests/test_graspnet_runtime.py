@@ -1819,7 +1819,10 @@ def test_inspect_wrist_reprojects_or_clears_stale_wrist_boxes():
 
 
 def test_needs_tier2_grounding_catches_handle_padded_missing_target():
-    from eval_libero_route_a import _needs_tier2_grounding
+    from steward.ego.vlm_fusion import needs_tier2_grounding
+
+    def _needs_tier2_grounding(task, objects, resolution):
+        return needs_tier2_grounding([], objects, resolution, task_text=task)
 
     # t15-like: 1 cabinet + 3 drawer handles + 1 pink plate = 5 boxes, but 0 bowls!
     t15_objs = [
@@ -5094,28 +5097,6 @@ def test_continuous_ik_wrapper_tracks_linear_path():
     assert res["ik"]["position_error_m"] <= 0.002
 
 
-def test_robotwin_opencv_steward_pose_roundtrip_and_depth_mask():
-    sys.path.insert(0, str(ROOT / "benchmarks" / "robot_ports"))
-    from scipy.spatial.transform import Rotation
-    from steward.ego.graspnet_planner import steward_cam_pose_to_opencv_T
-    from robotwin_ee_port import extract_sapien_depth_m, opencv_T_to_steward_pose
-
-    T_bc = np.eye(4, dtype=np.float64)
-    T_bc[:3, :3] = Rotation.from_euler("xyz", [25.0, -18.0, 42.0], degrees=True).as_matrix()
-    T_bc[:3, 3] = [0.22, -0.14, 0.91]
-    pose = opencv_T_to_steward_pose(T_bc)
-    T_back = steward_cam_pose_to_opencv_T(pose)
-    assert np.allclose(T_back, T_bc, atol=1e-10)
-
-    pos_buf = np.zeros((2, 2, 4), dtype=np.float64)
-    pos_buf[0, 0] = [0.0, 0.0, -0.75, 0.5]   # valid hit at 0.75m
-    pos_buf[0, 1] = [0.0, 0.0, -1.20, 1.0]   # background w==1.0 -> masked
-    pos_buf[1, 0] = [0.0, 0.0, 0.30, 0.5]    # behind camera -> masked
-    pos_buf[1, 1] = [0.0, 0.0, -0.42, 0.0]   # valid hit at 0.42m
-    d = extract_sapien_depth_m(pos_buf)
-    assert np.allclose(d, [[0.75, 0.0], [0.0, 0.42]], atol=1e-12)
-
-
 def test_direct_port_trajectory_mode_and_bimanual():
     T_l = np.eye(4, dtype=np.float64)
     T_l[:3, :3] = _tool_down()
@@ -5585,74 +5566,6 @@ def test_press_and_reach_bimanual_auto_arm_and_place_yaw():
     assert pl["ok"] is True and len(first_yaw_R) >= 1
     # Rotating _tool_down() by +90 deg around world Z maps +X axis ([0,1,0]) -> [-1,0,0]
     assert np.allclose(first_yaw_R[0][:, 0], [-1.0, 0.0, 0.0], atol=1e-2)
-
-
-def test_robotwin_ee_port_clears_pending_tcp_and_preserves_gripper():
-    sys.path.insert(0, str(ROOT / "benchmarks" / "robot_ports"))
-    from types import SimpleNamespace
-    from robotwin_ee_port import RoboTwinEEPort
-
-    actions: list[np.ndarray] = []
-    gripper_commands = []
-    cur_l = np.array([0.1, 0.2, 0.3, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
-    cur_r = np.array([0.4, 0.5, 0.6, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
-
-    bot = RoboTwinEEPort.__new__(RoboTwinEEPort)
-    bot.steps = 0
-    bot.max_steps = 100
-    bot.success_step = None
-    bot.success_now = False
-    bot.settle_steps = 1
-    bot.dt = 0.05
-    bot.sim_t = 0.0
-    bot.frame_dt = 0.0
-    bot._dirty_cmd = False
-    bot._pending_arms = {"left": {}, "right": {}}
-    bot._last_gripper_cmd = {"left": None, "right": None}
-    bot._last_plan_status = {
-        "left": {"status": "Idle", "sym_flipped": False, "reason": ""},
-        "right": {"status": "Idle", "sym_flipped": False, "reason": ""},
-    }
-    bot._img_cache = {}
-    bot._render_synced_step = -1
-    bot._dump = lambda: None
-    bot._score = lambda: None
-    bot._select_best_sym_tcp_base = lambda _arm, T, **kw: (T, True, False, "")
-    bot._arm_ee_pose7_world_from_tcp_base = lambda arm, T: np.array([T[0, 3], T[1, 3], T[2, 3], 1.0, 0.0, 0.0, 0.0])
-    bot._gripper_val = lambda _arm: 1.0
-    bot.env = SimpleNamespace(
-        robot=SimpleNamespace(
-            get_left_ee_pose=lambda: cur_l.copy(),
-            get_right_ee_pose=lambda: cur_r.copy(),
-            set_gripper=lambda value, side: gripper_commands.append((side, value)),
-        ),
-        take_action=lambda act, action_type="ee": actions.append(np.asarray(act, dtype=np.float64).copy()),
-        scene=SimpleNamespace(step=lambda: None),
-    )
-
-    T_l = np.eye(4, dtype=np.float64)
-    T_l[:3, 3] = [0.5, 0.2, 0.8]
-    bot.command({"arm": "left", "tcp": T_l.tolist(), "gripper": "close"})
-    bot.wait_until(None, 0.05, 5.0)
-    assert bot._pending_arms["left"] == {} and bot._pending_arms["right"] == {}
-    assert np.allclose(actions[-1][:3], [0.5, 0.2, 0.8]) and actions[-1][7] == 0.0
-    assert gripper_commands == [("left", 0.0)] * 40
-    gripper_commands.clear()
-
-    # Right arm command must NOT replay stale left TCP, and MUST preserve left gripper=0.0
-    T_r = np.eye(4, dtype=np.float64)
-    T_r[:3, 3] = [0.6, -0.2, 0.8]
-    bot.command({"arm": "right", "tcp": T_r.tolist()})
-    bot.wait_until(None, 0.05, 5.0)
-    assert np.allclose(actions[-1][:3], cur_l[:3])  # live left EE pose, NOT stale [0.5, 0.2, 0.8]
-    assert actions[-1][7] == 0.0  # preserved closed left gripper
-    assert np.allclose(actions[-1][8:11], [0.6, -0.2, 0.8])
-    assert not gripper_commands
-
-    # An idle wait maintains the last explicit target without replaying a TCP command.
-    bot.wait_until(None, 0.05, 5.0)
-    assert len(actions) == 2
-    assert gripper_commands == [("left", 0.0)] * 10
 
 
 def test_pca_axes_and_place_auto_align_axis_match_dest():
@@ -6169,29 +6082,6 @@ def test_place_records_dest_id_zero_and_dual_arm_move_inward_y():
     assert res_clamp["right_pos"][1] <= -0.04 + 1e-4
 
 
-def test_patch_transforms3d_numpy2_handles_float32(monkeypatch):
-    import sys
-    import types
-    import robotwin_ee_port as rtp
-
-    def _strict_mat2euler(mat, axes="sxyz"):
-        if np.asarray(mat).dtype != np.float64:
-            raise ValueError("Unable to avoid copy while creating an array as requested.")
-        return (0.0, 0.0, 0.0)
-
-    fake_euler = types.SimpleNamespace(mat2euler=_strict_mat2euler)
-    fake_pkg = types.SimpleNamespace(euler=fake_euler)
-    monkeypatch.setitem(sys.modules, "transforms3d", fake_pkg)
-    monkeypatch.setitem(sys.modules, "transforms3d.euler", fake_euler)
-
-    rtp._patch_transforms3d_numpy2()
-    assert fake_euler.mat2euler(np.eye(3, dtype=np.float32)) == (0.0, 0.0, 0.0)
-    # Idempotent when called a second time
-    first_fn = fake_euler.mat2euler
-    rtp._patch_transforms3d_numpy2()
-    assert fake_euler.mat2euler is first_fn
-
-
 def test_aloha_urdf_pinch_floor_clamp_and_bimanual_roof_filter():
     from steward.ego.graspnet_planner import GraspCandidate, plan_6dof_grasps
     from steward.ego.graspnet_runtime import TrackedObj, _filter_robot_arm_points, _find_free_place_xy
@@ -6512,12 +6402,3 @@ def test_cgn_unchained_analytic_floor_rigid_body_place_and_dual_pullback():
     assert res_du["ok"] is True
     assert res_du["left_pos"][0] < 0.57
     assert res_du["left_pos"][2] >= 1.00
-
-
-
-
-
-
-
-
-

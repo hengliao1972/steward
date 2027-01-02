@@ -2,7 +2,8 @@
 
 English | [中文](README.zh.md)
 
-`simplerenv_port.py` translates Steward HTTP requests into official SimplerEnv observations and actions for one episode. The task key selects Google Robot or WidowX. The table below describes Google Robot.
+`simplerenv_port.py` serves Steward's HTTP robot port on one official SimplerEnv Google Robot visual-matching episode.
+It only translates between Steward and the benchmark.
 
 SimplerEnv uses SAPIEN 2 and retains its own overlay path. The port rejects `STEWARD_BENCH_RENDERER=t4` because its renderer does not implement the fused T4 shader.
 
@@ -29,9 +30,8 @@ SimplerEnv uses SAPIEN 2 and retains its own overlay path. The port rejects `STE
 | Body numbers | `steward/embodiments/generated/simplerenv-google-robot.yaml` |
 | Action | the evaluator's control mode `arm_pd_ee_delta_pose_align_interpolate_by_planner_gripper_pd_joint_target_delta_pos_interpolate_by_planner` |
 
-WidowX uses the `simplerenv-widowx` profile and `3rd_view_camera` at 5 Hz. The spoon, carrot and cube tasks allow 60 steps each. The eggplant task allows 120. Each task accepts `--idx` from 0 through 23. Drawer tasks require a ray-traced shader and remain unsupported.
-
-For both arms, `/sensors/proprioception` returns the measured tool center point in the robot base frame as a 4×4 matrix in `tcp` and a position and quaternion in `tcpInBase`. The `tcp` field of `/command` accepts an absolute pose matrix or a `move_tcp_delta` command in that frame. An invalid matrix returns HTTP 400 and leaves the previous target unchanged.
+Drawer, apple-in-drawer and WidowX (Bridge) tasks are not included (drawers need the ray-traced shader; WidowX is a
+different body).
 
 The robot port returns robot-side data only. Success goes to `$STEWARD_EVAL_FD` when set. Otherwise the port writes it to `<out>/eval.json` only at the configured endpoint or on SIGTERM.
 
@@ -39,12 +39,11 @@ The robot port returns robot-side data only. Success goes to `$STEWARD_EVAL_FD` 
 
 ```sh
 python simplerenv_port.py --key coke_h --idx 12 --port 20961 --out runs/coke_h_12
-python simplerenv_port.py --key widowx_stack_cube --idx 0 --port 20962 --out runs/widowx_stack_cube_0
 ```
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `STEWARD_BODY` | inferred from task | profile id |
+| `STEWARD_BODY` | `simplerenv-google-robot` | profile id |
 | `STEWARD_PROFILE_DIR` | found above this file | directory with `<id>.yaml` |
 | `STEWARD_EVAL_FD` | unset | evaluator pipe |
 | `SIMPLER_OVERLAY_DIR` | `<ManiSkill2_real2sim ASSET_DIR>/real_inpainting` | official overlay images |

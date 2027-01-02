@@ -1759,4 +1759,3 @@ def rank_bimanual_grasp_pairs(
             scored.append((float(pair_score), pl, pr, diag))
     scored.sort(key=lambda item: item[0], reverse=True)
     return scored[: max(1, int(max_pairs))]
-

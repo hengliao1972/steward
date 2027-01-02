@@ -125,8 +125,6 @@ class LiberoPort:
         self.site = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, "gripper0_grip_site")
         self.arm_names = [f"robot0_joint{i}" for i in range(1, 8)]
         self.finger_names = ["gripper0_finger_joint1", "gripper0_finger_joint2"]
-        _arm_jids = [m.joint(n).id for n in self.arm_names]
-        self._arm_home_qpos = np.array([float(self.d.qpos[m.jnt_qposadr[j]]) for j in _arm_jids], dtype=np.float64)
         self.arm_goal = None
         self.closed = None
         self.telemetry_frames = 0
@@ -189,17 +187,12 @@ class LiberoPort:
         g = self.gripper()
         return {"stamp": float(self.d.time), "episode": self.episode, "joints": self.joints(),
                 "grippers": {"gripper": g}, "gripper": g,
-                "tcp": np.round(self.tcp_root(), 6).tolist(),
                 "odometry": {"x": 0.0, "y": 0.0, "yaw": 0.0, "sigma": {"pos": 0.0, "yaw": 0.0}}}
 
     def camera_fovy(self, cam: str) -> float:
         return float(self.m.cam_fovy[self.m.camera(cam).id])
 
     def kinematics(self) -> dict:
-        p0, R0 = self._root()
-        T_base_world = np.eye(4)
-        T_base_world[:3, :3] = R0.T
-        T_base_world[:3, 3] = -R0.T @ p0
         poses = {}
         for c in self.cameras:
             cid = self.m.camera(c).id
@@ -211,10 +204,7 @@ class LiberoPort:
         inv = np.linalg.inv(poses[ref])
         return {"stamp": float(self.d.time), "reference_camera": ref, "calibration_source": "rig_calibration",
                 "camera_axes": "opencv_x_right_y_down_z_forward", "joint_encoders": self.joints(),
-                "views": {c: {"camera_to_reference": np.round(inv @ poses[c], 12).tolist(),
-                              "camera_to_base": np.round(T_base_world @ poses[c], 12).tolist(),
-                              "fovy": self.camera_fovy(c),
-                              "width": w, "height": h}
+                "views": {c: {"camera_to_reference": np.round(inv @ poses[c], 12).tolist(), "width": w, "height": h}
                           for c, (w, h) in self.cameras.items()}}
 
     def sensors(self) -> dict:
@@ -382,141 +372,6 @@ class LiberoPort:
         T[:3, 3] = R0.T @ (self.d.site_xpos[self.site] - p0)
         return T
 
-    def ik_check(self, req: dict) -> dict:
-        """Read-only damped-least-squares Jacobian IK check for pose chains in ``robot0_base``."""
-        import mujoco
-
-        chains = req.get("chains") or []
-        pos_tol = float(req.get("pos_tol_m", 0.015))
-        rot_tol_deg = float(req.get("rot_tol_deg", 8.0))
-        max_iters = int(req.get("max_iters", 80))
-        damping = float(req.get("damping", 0.05))
-        max_dq = float(req.get("max_dq", 0.25))
-
-        m = self.m
-        arm_jids = [m.joint(n).id for n in self.arm_names]
-        qpos_adrs = np.array([m.jnt_qposadr[j] for j in arm_jids], dtype=np.int32)
-        dof_adrs = np.array([m.jnt_dofadr[j] for j in arm_jids], dtype=np.int32)
-        jnt_low = np.array([m.jnt_range[j, 0] for j in arm_jids], dtype=np.float64)
-        jnt_high = np.array([m.jnt_range[j, 1] for j in arm_jids], dtype=np.float64)
-        jnt_span = np.maximum(jnt_high - jnt_low, 1e-6)
-        q_mid = 0.5 * (jnt_low + jnt_high)
-        home_q_raw = getattr(self, "_arm_home_qpos", None)
-        init_q_arm = (
-            np.asarray(home_q_raw, dtype=np.float64).copy()
-            if home_q_raw is not None
-            else None
-        )
-        q_cur_arm = np.asarray(self.d.qpos[qpos_adrs], dtype=np.float64).copy()
-        q_pref = (0.75 * init_q_arm + 0.25 * q_mid) if init_q_arm is not None else q_mid
-        q_ref_posture = init_q_arm if init_q_arm is not None else q_mid
-        n_arm_dof = len(dof_adrs)
-
-        p0, R0 = self._root()
-        scratch = mujoco.MjData(m)
-        jacp = np.zeros((3, m.nv), dtype=np.float64)
-        jacr = np.zeros((3, m.nv), dtype=np.float64)
-
-        def _solve_one(p_tgt_w: np.ndarray, R_tgt_w: np.ndarray) -> dict:
-            pos_err = float("inf")
-            rot_err_deg = float("inf")
-            J_arm = np.zeros((6, n_arm_dof), dtype=np.float64)
-            eye_arm = np.eye(n_arm_dof, dtype=np.float64)
-            for _ in range(max_iters):
-                mujoco.mj_kinematics(m, scratch)
-                mujoco.mj_comPos(m, scratch)
-                pc = scratch.site_xpos[self.site]
-                Rc = scratch.site_xmat[self.site].reshape(3, 3)
-                e_pos = p_tgt_w - pc
-                e_rot = _rotvec(R_tgt_w @ Rc.T)
-                pos_err = float(np.linalg.norm(e_pos))
-                rot_err_deg = math.degrees(float(np.linalg.norm(e_rot)))
-                if pos_err <= pos_tol * 0.4 and rot_err_deg <= rot_tol_deg * 0.4:
-                    break
-                mujoco.mj_jacSite(m, scratch, jacp, jacr, self.site)
-                J_arm[:3, :] = jacp[:, dof_adrs]
-                J_arm[3:, :] = jacr[:, dof_adrs]
-                err = np.concatenate([e_pos, e_rot])
-                A = J_arm @ J_arm.T + (damping * damping) * np.eye(6, dtype=np.float64)
-                dq_task = J_arm.T @ np.linalg.solve(A, err)
-                if n_arm_dof > 6:
-                    J_pinv_J = J_arm.T @ np.linalg.solve(A, J_arm)
-                    dq_null = 0.15 * ((eye_arm - J_pinv_J) @ (q_pref - scratch.qpos[qpos_adrs]))
-                    null_norm = float(np.linalg.norm(dq_null))
-                    if null_norm > 0.10:
-                        dq_null *= 0.10 / null_norm
-                    dq = dq_task + dq_null
-                else:
-                    dq = dq_task
-                step_norm = float(np.linalg.norm(dq))
-                if step_norm > max_dq:
-                    dq *= max_dq / step_norm
-                scratch.qpos[qpos_adrs] = np.clip(scratch.qpos[qpos_adrs] + dq, jnt_low, jnt_high)
-
-            mujoco.mj_kinematics(m, scratch)
-            mujoco.mj_comPos(m, scratch)
-            pc = scratch.site_xpos[self.site]
-            Rc = scratch.site_xmat[self.site].reshape(3, 3)
-            pos_err = float(np.linalg.norm(p_tgt_w - pc))
-            rot_err_deg = math.degrees(float(np.linalg.norm(_rotvec(R_tgt_w @ Rc.T))))
-            mujoco.mj_jacSite(m, scratch, jacp, jacr, self.site)
-            J_arm[:3, :] = jacp[:, dof_adrs]
-            J_arm[3:, :] = jacr[:, dof_adrs]
-            manip = math.sqrt(max(0.0, float(np.linalg.det(J_arm @ J_arm.T))))
-            q_sol = scratch.qpos[qpos_adrs]
-            joint_margin = float(np.min(np.minimum((q_sol - jnt_low) / jnt_span, (jnt_high - q_sol) / jnt_span)))
-            posture_cost = float(np.sqrt(np.mean(((q_sol - q_ref_posture) / jnt_span) ** 2)))
-            joint_jump = float(np.sqrt(np.mean((q_sol - q_cur_arm) ** 2)))
-            return {
-                "reachable": bool(pos_err <= pos_tol and rot_err_deg <= rot_tol_deg),
-                "pos_err_m": pos_err,
-                "rot_err_deg": rot_err_deg,
-                "manipulability": manip,
-                "joint_margin": max(0.0, min(0.5, joint_margin)),
-                "posture_cost": round(posture_cost, 4),
-                "joint_jump": round(joint_jump, 4),
-            }
-
-        def _eval_chain(chain_in, seed_qpos_arm) -> list:
-            scratch.qpos[:] = self.d.qpos[:]
-            if seed_qpos_arm is not None:
-                scratch.qpos[qpos_adrs] = seed_qpos_arm
-            out_r = []
-            for T_raw in chain_in:
-                T_b = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
-                p_w = p0 + R0 @ T_b[:3, 3]
-                R_w = R0 @ T_b[:3, :3]
-                out_r.append(_solve_one(p_w, R_w))
-            return out_r
-
-        results = []
-        for chain in chains:
-            pose_res = _eval_chain(chain, None)
-            used_home_seed = False
-            n_ok = sum(1 for r in pose_res if r["reachable"])
-            all_ok = n_ok == len(pose_res) and len(pose_res) > 0
-            poor_posture = all_ok and any(
-                r["joint_margin"] < 0.06 or r["posture_cost"] > 0.26 for r in pose_res
-            )
-            if (n_ok < len(pose_res) or poor_posture) and init_q_arm is not None:
-                home_res = _eval_chain(chain, init_q_arm)
-                n_home_ok = sum(1 for r in home_res if r["reachable"])
-                if n_home_ok > n_ok:
-                    pose_res = home_res
-                    used_home_seed = True
-                elif all_ok and n_home_ok == len(pose_res):
-                    pc_cur = max(r["posture_cost"] for r in pose_res)
-                    pc_home = max(r["posture_cost"] for r in home_res)
-                    jm_cur = min(r["joint_margin"] for r in pose_res)
-                    jm_home = min(r["joint_margin"] for r in home_res)
-                    if pc_home + 0.04 < pc_cur and jm_home >= jm_cur - 0.01:
-                        pose_res = home_res
-                        used_home_seed = True
-            for r in pose_res:
-                r["needs_unwind"] = used_home_seed
-            results.append(pose_res)
-        return {"results": results}
-
 
 def serve(backend, host: str, port: int, banner: str = "") -> None:
     routes = {
@@ -527,8 +382,6 @@ def serve(backend, host: str, port: int, banner: str = "") -> None:
         ("GET", "/sensors/rgbd"): lambda q, b: (backend.rgbd(q.get("camera")), "application/octet-stream"),
         ("GET", "/camera/rgb"): lambda q, b: (backend.camera_png(q.get("camera"), q.get("width"), q.get("height")),
                                               "image/png"),
-        ("GET", "/tcp"): lambda q, b: {"tcp": np.round(backend.tcp_root(), 6).tolist()},
-        ("POST", "/ik"): lambda q, b: backend.ik_check(b or {}),
         ("POST", "/command"): lambda q, b: backend.command(b or {}),
         ("POST", "/telemetry"): lambda q, b: (backend.telemetry(b), {"accepted": True})[1],
         ("POST", "/clock/wait"): lambda q, b: {"t": backend.wait_until(

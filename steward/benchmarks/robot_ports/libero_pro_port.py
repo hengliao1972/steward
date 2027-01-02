@@ -11,9 +11,6 @@ every ``env.step``, on the evaluator channel only (``<out>/eval.json`` or ``$STE
 Instruction: ``OffScreenRenderEnv.language_instruction`` (parsed from the task's BDDL ``(:language ...)`` clause) takes
 precedence over ``task.language``, which LIBERO-PRO derives from the unperturbed BDDL filename.
 
-Instruction: ``OffScreenRenderEnv.language_instruction`` (parsed from the task's BDDL ``(:language ...)`` clause) takes
-precedence over ``task.language``, which LIBERO-PRO derives from the unperturbed BDDL filename.
-
 Suite registration: if the environment provides the ``adapter.libero.pro`` registrar alongside stock LIBERO, it is
 registered automatically before resolving ``--suite``; standalone LIBERO-PRO checkouts that register their suites
 directly in ``libero.libero.benchmark`` work without it.

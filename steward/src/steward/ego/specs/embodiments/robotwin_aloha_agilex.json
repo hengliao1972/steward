@@ -100,6 +100,6 @@
     "joint_upper_rad": [2.60, 3.00, 2.90, 2.60, 2.60, 3.10],
     "gripper_bias_m": 0.12,
     "robot_pose_world": [0.0, -0.65, 0.0, 0.707, 0.0, 0.0, 0.707],
-    "note": "robotwin_ee_port converts ALOHA endpose into canonical Steward grip-site frame (+Z approach, +X opening), so R_hand_to_tool is I_3."
+    "note": "The controller converts ALOHA endpose into canonical Steward grip-site frame (+Z approach, +X opening), so R_hand_to_tool is I_3."
   }
 }

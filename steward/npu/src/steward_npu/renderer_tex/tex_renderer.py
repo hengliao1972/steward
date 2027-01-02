@@ -14,7 +14,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from . import paths, protocol, scene_export
+from . import protocol, scene_export
 from .mujoco_gl import gl8_enabled, shading_mode
 
 _ORIGINAL = mujoco.Renderer
@@ -60,21 +60,6 @@ class _Worker:
         env = os.environ.copy()
         env["ASCEND_RT_VISIBLE_DEVICES"] = device
         env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-        pkg_src = str(Path(__file__).resolve().parents[2])
-        cur_pp = env.get("PYTHONPATH", "")
-        if pkg_src not in cur_pp.split(os.pathsep):
-            env["PYTHONPATH"] = f"{pkg_src}{os.pathsep}{cur_pp}" if cur_pp else pkg_src
-        env.setdefault("ASCEND_HOME_PATH", env.get("ASCEND_TOOLKIT_HOME") or "/usr/local/Ascend/cann-9.1.0")
-        vendor = paths.vendor_dir()
-        if (vendor / "op_api" / "lib" / "libcust_opapi.so").is_file():
-            v_str = str(vendor)
-            cur_opp = env.get("ASCEND_CUSTOM_OPP_PATH", "")
-            if v_str not in cur_opp.split(os.pathsep):
-                env["ASCEND_CUSTOM_OPP_PATH"] = f"{v_str}{os.pathsep}{cur_opp}" if cur_opp else v_str
-            v_lib = str(vendor / "op_api" / "lib")
-            cur_ld = env.get("LD_LIBRARY_PATH", "")
-            if v_lib not in cur_ld.split(os.pathsep):
-                env["LD_LIBRARY_PATH"] = f"{v_lib}{os.pathsep}{cur_ld}" if cur_ld else v_lib
         python = os.environ.get("STEWARD_NPU_TEX_PYTHON") or os.environ.get("STEWARD_NPU_PYTHON") or sys.executable
         started = time.perf_counter()
         self.owner_pid = os.getpid()

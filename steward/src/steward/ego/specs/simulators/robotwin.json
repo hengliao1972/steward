@@ -3,8 +3,8 @@
   "aliases": ["robotwin", "robotwin2", "robotwin-2.0"],
   "description": "RoboTwin 2.0 bimanual tabletop benchmark (robot egocentric head-camera frame anchored to left/right arms)",
   "default_embodiment": "robotwin_aloha_agilex",
-  "port_script": "robotwin_ee_port.py",
-  "action_interface": "bimanual_tcp_6dof",
+  "port_script": "robotwin_port.py",
+  "action_interface": "bimanual_joint_positions",
   "ik_mode": "continuous_cpu_ik",
   "control_dt_s": 0.05,
   "wait_dt_s": 0.05,
@@ -15,11 +15,7 @@
     "python_env_var": "STEWARD_ROBOTWIN_PYTHON",
     "default_python": "/public/apps/miniforge3/envs/cosmos/bin/python",
     "task_flag": "--task",
-    "variant_flag": "--seed",
-    "max_steps_flag": "--max-steps",
-    "renderer_flag": "--renderer",
-    "frame_dt_flag": "--frame-dt",
-    "default_renderer": "t4",
+    "variant_flag": "--key",
     "split_key": "robotwin",
     "ld_preload_if_exists": "/usr/lib64/libLLVM-17.so",
     "xdg_runtime_subdir": "xdg_runtime",
@@ -57,9 +53,7 @@
   "quirks": [
     "bimanual_6dof_trajectory_mode_continuous_cpu_ik",
     "flange_to_pinch_mapped_via_R_END_TO_GRIP_and_120mm_bias",
-    "wrist_camera_near_overridden_to_0_01m",
     "cpu_sapien_depth_uses_position_w_lt_1",
-    "sapien_t4_ascendc_renderer_supported",
     "low_object_top_down_ratio_1_15"
   ]
 }

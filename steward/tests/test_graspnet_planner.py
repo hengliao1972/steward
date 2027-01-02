@@ -1050,7 +1050,7 @@ def test_download_cgn_weights_verify_only(tmp_path: Path):
 
 def test_cgn_sidecar_api_health_alias():
     """Verify cgn_npu_sidecar.py exposes /api/health alongside /health and guards predict with a lock."""
-    sidecar_path = Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports" / "cgn_npu_sidecar.py"
+    sidecar_path = Path(__file__).resolve().parents[1] / "scripts" / "graspnet" / "cgn_npu_sidecar.py"
     src = sidecar_path.read_text(encoding="utf-8")
     assert 'if self.path in ("/health", "/api/health"):' in src
     assert "self._predict_lock = threading.Lock()" in src
@@ -1120,19 +1120,11 @@ def test_universal_runtime_all5_env_routing_and_dual_arm_ik():
     assert "results" in out and len(out["results"]) == 1 and len(out["results"][0]) == 2
     assert out["results"][0][0]["reachable"] is False
 
-    # 5. robotwin_ee_port command() handles dict {"gripper": {"left": "open"}} cleanly
-    ee_src = (Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports" / "robotwin_ee_port.py").read_text(encoding="utf-8")
-    assert "if isinstance(g_in, dict):" in ee_src
-
 
 def test_robotwin_fixed_base_prompt_priority_and_place_clamp():
-    """Verify robotwin_ee_port fixedRoot, extra_prompts priority, and place_6dof into centering/clamp."""
+    """Verify extra_prompts priority, and place_6dof into centering/clamp."""
     import types
     from steward.ego.universal_runtime import NativeEgoRuntime, _SkillJob, _TrackedObject
-
-    # 1. robotwin_ee_port identity advertises fixedRoot/fixedHeading + valid footprint so Universal never sends {"base": ...}
-    ee_src = (Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports" / "robotwin_ee_port.py").read_text(encoding="utf-8")
-    assert '"fixedRoot": True' in ee_src and '"fixedHeading": True' in ee_src and '"footprint": [0.70, 0.70]' in ee_src
 
     # 2. _collect_prompts places extra_prompts BEFORE static segmenter vocabulary
     rt_p = object.__new__(NativeEgoRuntime)
@@ -1194,7 +1186,3 @@ def test_robotwin_fixed_base_prompt_priority_and_place_clamp():
 
     T_on, _ = _run_place(False)
     assert float(np.linalg.norm(T_on[:2, 3] - np.array([0.50, 0.20]))) <= 0.06 + 1e-6
-
-
-
-

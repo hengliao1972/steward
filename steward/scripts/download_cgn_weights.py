@@ -116,9 +116,9 @@ def download_and_convert(
         print(f"[convert] cached OK {CONVERTED_PT_NAME}", flush=True)
         return pt_path
 
-    ports_dir = _STEWARD_DIR / "benchmarks" / "robot_ports"
-    if str(ports_dir) not in sys.path:
-        sys.path.insert(0, str(ports_dir))
+    graspnet_dir = _STEWARD_DIR / "scripts" / "graspnet"
+    if str(graspnet_dir) not in sys.path:
+        sys.path.insert(0, str(graspnet_dir))
     from cgn_nvidia_torch import convert_tf_ckpt_to_pt
 
     convert_tf_ckpt_to_pt(out_dir, ckpt_name="model.ckpt-144144", out_path=pt_path)

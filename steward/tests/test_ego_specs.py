@@ -377,7 +377,7 @@ def test_robocasa_port_spec_and_direct_base_client():
     assert state["cmds"][0] == {"base": [0.3, -0.2, 0.2]}
 
 
-def test_robocasa_port_command_mutex_and_camera_to_base():
+def test_robocasa_port_command_mutex_and_reference_camera():
     import importlib.util
     from pathlib import Path
     from types import SimpleNamespace
@@ -413,7 +413,10 @@ def test_robocasa_port_command_mutex_and_camera_to_base():
 
     T_cmd = np.eye(4)
     T_cmd[:3, 3] = [0.45, 0.10, 0.95]
-    stub.command({"tcp": T_cmd.tolist()})
+    from steward.ego.port_pose import tcp_action
+
+    stub.body = "robocasa-panda-omron"
+    stub.command({"tcp": tcp_action(T_cmd, stub.identity()["tcpControl"])})
     assert stub.base_goal is None
     assert stub.arm_goal is not None
     assert np.allclose(stub.arm_goal[0], [1.45, 2.10, 0.95])
@@ -423,13 +426,11 @@ def test_robocasa_port_command_mutex_and_camera_to_base():
     assert stub.arm_goal is None
 
     kin = stub.kinematics()
-    v = kin["views"]["robot0_agentview_left"]
-    assert "camera_to_base" in v and abs(v["fovy"] - 58.0) < 1e-6
-    T_bc = np.asarray(v["camera_to_base"])
-    assert np.allclose(T_bc[:3, 3], [0.0, 0.0, 1.5])
+    assert kin["reference_camera"] == "robot0_agentview_left"
+    assert np.allclose(kin["views"][kin["reference_camera"]]["camera_to_reference"], np.eye(4))
 
 
-def test_spec_driven_no_hardcodes_runtime_and_launcher(tmp_path):
+def test_spec_driven_no_hardcodes_runtime():
     # 1. Task texts loaded from JSON DB (50 MetaWorld tasks, zero hidden goals after PR #113).
     mw_sim = get_simulator("metaworld")
     mw_texts = mw_sim.load_task_texts()
@@ -466,45 +467,6 @@ def test_spec_driven_no_hardcodes_runtime_and_launcher(tmp_path):
     right_lib, away_lib = rt_lib._horizontal_axes()
     assert np.allclose(right_lib, [0.0, 1.0], atol=1e-6)
     assert np.allclose(away_lib, [1.0, 0.0], atol=1e-6)
-
-    # 4. Unified eval_route_a._build_port_launch drives metaworld, libero, and robocasa purely from specs.
-    import sys
-    from pathlib import Path
-
-    ports_dir = Path(__file__).resolve().parents[1] / "benchmarks" / "robot_ports"
-    if str(ports_dir) not in sys.path:
-        sys.path.insert(0, str(ports_dir))
-    import eval_route_a
-
-    cmd_mw, env_mw = eval_route_a._build_port_launch(
-        mw_sim, task="reach-v3", suite=None, variant=0, port=21001, out_dir=tmp_path,
-        img_size=360, max_steps=500, renderer="tex_lit", npu_card=0, side_ld="",
-        save_video=True, frame_dt=0.25, instruction=mw_texts["reach-v3"],
-    )
-    assert any(x.endswith("metaworld_port.py") for x in cmd_mw)
-    assert "--task" in cmd_mw and "reach-v3" in cmd_mw
-    assert env_mw["MW_IMG"] == "360" and env_mw["MW_CAMERAS"] == "corner,gripperPOV"
-    assert env_mw["MW_LANG"] == "reach the red goal sphere"
-
-    lib_sim = get_simulator("libero")
-    cmd_lb, env_lb = eval_route_a._build_port_launch(
-        lib_sim, task="0", suite="libero_spatial", variant=0, port=21002, out_dir=tmp_path,
-        img_size=128, max_steps=600, renderer="tex_lit", npu_card=0, side_ld="",
-        save_video=False, frame_dt=0.0, instruction="",
-    )
-    assert any(x.endswith("libero_port.py") for x in cmd_lb)
-    assert "--suite" in cmd_lb and "--task-id" in cmd_lb and "--init" in cmd_lb
-    assert env_lb["LB_IMG"] == "128" and "LIBERO_CONFIG_PATH" in env_lb
-
-    rc_sim = get_simulator("robocasa")
-    cmd_rc, env_rc = eval_route_a._build_port_launch(
-        rc_sim, task="PnPCounterToCab", suite=None, variant=0, port=21003, out_dir=tmp_path,
-        img_size=256, max_steps=600, renderer="tex_lit", npu_card=0, side_ld="",
-        save_video=False, frame_dt=0.0, instruction="",
-    )
-    assert any(x.endswith("robocasa_port.py") for x in cmd_rc)
-    assert "--seed" in cmd_rc and "--split" in cmd_rc and "target" in cmd_rc
-    assert env_rc["RC_CAMERA_SIZE"] == "256"
 
     rc_emb = get_embodiment("robocasa_panda_omron").to_planner_spec()
     assert rc_emb.ws_z_range == (0.30, 1.95)
@@ -681,32 +643,3 @@ def test_primary_view_filters_gripper_mask_and_coord_grid_tags():
     assert grid_native.shape == (360, 360, 3)
     # The colored [0] tag pill sits right above box (140, 150), distinct from uniform gray 120.
     assert np.any(grid_native[138:150, 140:160] != 120)
-
-
-def test_build_spatial_frame_note_includes_all_views_and_mobile_base_heading():
-    from types import SimpleNamespace
-    import eval_route_a
-
-    rc_sim = get_simulator("robocasa")
-    T_left = np.eye(4, dtype=np.float64)
-    T_left[:3, :3] = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
-    T_right = np.eye(4, dtype=np.float64)
-    T_right[:3, :3] = np.array([[0.15, 0.0, 0.99], [-0.99, 0.0, 0.15], [0.0, -1.0, 0.0]], dtype=np.float64)
-
-    mock_rt = SimpleNamespace(
-        primary_camera="robot0_agentview_left",
-        T_base_cam_cv=T_left,
-        _last_extra_caps={"robot0_agentview_right": {"T_base_cam_cv": T_right}},
-        last_wrist_som_rgb=np.zeros((32, 32, 3), dtype=np.uint8),
-        embodiment=SimpleNamespace(mobile_base=True),
-    )
-    note = eval_route_a._build_spatial_frame_note(rc_sim, mock_rt)
-    assert "pos=[x,y,z]" in note
-    assert "robot0_agentview_left" in note
-    assert "robot0_agentview_right" in note
-    assert "wrist_view_som" in note
-    assert "dyaw_deg" in note
-
-
-
-

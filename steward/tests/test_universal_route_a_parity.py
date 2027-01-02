@@ -196,20 +196,10 @@ def test_hold_state_tracker_3state():
 
 
 def test_robotwin_identity_has_valid_footprint():
-    import ast, pathlib
+    from steward.assets.generated import GENERATED_DIR, load_profile
     from steward.ego.universal_runtime import declared_base
 
-    src = pathlib.Path("/mnt/sfs_turbo/guzhai/code/steward/steward/benchmarks/robot_ports/robotwin_ee_port.py").read_text()
-    tree = ast.parse(src)
-    base_dict = None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "identity":
-            for sub in ast.walk(node):
-                if isinstance(sub, ast.Dict):
-                    for k, v in zip(sub.keys, sub.values):
-                        if isinstance(k, ast.Constant) and k.value == "base":
-                            base_dict = ast.literal_eval(v)
-    assert base_dict is not None
+    base_dict = load_profile(GENERATED_DIR / "robotwin-aloha-agilex.yaml")["base"]
     assert base_dict.get("fixedRoot") is True and base_dict.get("fixedHeading") is True
     norm = declared_base({"base": base_dict})
     assert norm is not None and norm["footprint"][0] > 0 and norm["footprint"][1] > 0
